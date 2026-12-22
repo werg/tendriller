@@ -144,7 +144,7 @@ export function guestsOf(app) {
  * Where guests write and how much (`admission.guests`): `topics` (null: every public topic) and
  * `limits` (null: the defaults). Who they are is the access level's (`setAccess`).
  */
-export async function setGuestScope(app, { topics, limits } = {}) {
+export async function setGuestScope(app, /** @type {{ topics?: any, limits?: any }} */ { topics, limits } = {}) {
   const guests = guestsOf(app);
   if (!guests) throw refused('GUESTS_CLOSED', 'Nobody writes without joining here: set page access to write or write-anonymous first.');
   if (topics !== undefined) await setGuestWriters(app, guests.who === 'anyone' ? ANYONE : SIGNED_IN, guestTargets(app, topics));
@@ -163,7 +163,7 @@ const ACCEPTED = 'accepted';
  * those are returned as `refused`, so the timeline can list them with the undo. Facts dated
  * before `sinceMs` stay, and so does anything this device never held (behind its checkpoint).
  */
-export async function withdrawSince(app, { by, sinceMs } = {}) {
+export async function withdrawSince(app, /** @type {{ by?: any, sinceMs?: any }} */ { by, sinceMs } = {}) {
   const subject = typeof by === 'string' ? by.trim() : '';
   if (!WITHDRAW_SUBJECT.test(subject) || !Number.isSafeInteger(sinceMs) || sinceMs < 0) {
     throw refused('WITHDRAW_INPUT_INVALID', 'Undo names a key (hex) or account:<id>, and a time in milliseconds.');
@@ -454,7 +454,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   const methods = {
     'admission.state': state,
     'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
-    'admission.invite': async ({ role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
+    'admission.invite': async (/** @type {{ role?: any, expiresInMs?: number, binding?: any }} */ { role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
       const email = binding.kind === 'email' ? String(binding.email ?? '').trim().toLowerCase() : null;
       if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
       if (email !== null && !inviteEmail) throw refused('ADMISSION_EMAIL_UNAVAILABLE', 'This page cannot bind invites to an email address');
@@ -635,7 +635,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Chronolog's `enrollKeyring` stores the wrap key or lockboxes the host lacks (`repaired: true`),
      * answers only once the host holds them all, and refuses a slot holding something else.
      */
-    'admission.keyring.enroll': async (secret, { scope } = {}) => {
+    'admission.keyring.enroll': async (secret, /** @type {{ scope?: any }} */ { scope } = {}) => {
       const which = keyringScope(scope);
       const keyring = await keyringIdentity(app, secret);
       try {
@@ -665,7 +665,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
     /** Remove passkey keyrings (all, or one scope's, or one by key); each removal rotates the page keys. */
-    'admission.keyring.remove': async ({ scope, publicKey = null } = {}) => {
+    'admission.keyring.remove': async (/** @type {{ scope?: any, publicKey?: any }} */ { scope, publicKey = null } = {}) => {
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
       const removed = [];
       for (const m of await app.members()) {
@@ -726,7 +726,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
  * owner opened the session over, where connections keep their source page's address.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
+export function pageOwnerExtensions(app, /** @type {{ definition?: any, onJoined?: any, inviteEmail?: any, signIn?: any, names?: any, observations?: any, store?: any, verifier?: any, groups?: any }} */ { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);

@@ -29,7 +29,10 @@ export function ownerUrl(origin, value, publishedPageUrl) {
 
 /** Headless owner acts only on explicit, exact owner instructions, never model-generated scripts. */
 export class Owner {
-  constructor({ context, access, record = () => {}, authorize = authorizeReview }) { Object.assign(this, { context, access, record, authorize }); this.actions = []; this.pages = []; }
+  constructor(/** @type {{ context: any, access: any, record?: (entry: any) => void, authorize?: (context: any, access: any) => Promise<any> }} */ { context, access, record = () => {}, authorize = authorizeReview }) {
+    this.context = context; this.access = access; this.record = record; this.authorize = authorize;
+    this.page = /** @type {any} */ (undefined); this.actions = /** @type {any[]} */ ([]); this.pages = /** @type {any[]} */ ([]);
+  }
   async login() {
     this.page = await this.context.newPage();
     await this.page.goto(this.access.loginUrl);
@@ -38,7 +41,7 @@ export class Owner {
     await this.page.waitForURL(this.access.origin + '/dashboard');
     this.record({ action: 'login', at: new Date().toISOString() });
   }
-  async act(input, { publishedPageUrl } = {}) {
+  async act(input, /** @type {{ publishedPageUrl?: string }} */ { publishedPageUrl } = {}) {
     const page = this.page;
     if (!page) throw Error('Owner browser unavailable; use an external host adapter');
     const { action } = input;
@@ -90,7 +93,7 @@ export class Owner {
       fields: Object.fromEntries([...document.querySelectorAll('dt')].map(node => [node.textContent.trim(), node.nextElementSibling?.textContent.trim()])),
       links: [...document.querySelectorAll('a[href]')].map(node => ({ name: node.textContent.trim(), href: node.href })),
       inputs: [...document.querySelectorAll('input:not([type="hidden"]):not([type="password"]),textarea')].filter(node => node.name !== 'token').map(node => ({
-        id: node.id, name: node.name, label: [...node.labels ?? []].map(label => label.textContent.trim()).join(' '), value: node.value, disabled: node.disabled,
+        id: node.id, name: node.name, label: [.../** @type {any} */ (node).labels ?? []].map(label => label.textContent.trim()).join(' '), value: node.value, disabled: node.disabled,
       })),
       proposals: [...document.querySelectorAll('pre')].map(node => node.textContent),
     }));

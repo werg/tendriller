@@ -19,7 +19,7 @@ function releaseDownload(base, options = {}) {
 }
 
 /** `requireSea`: the release must carry the single-file executables (the published releases do; older fixtures may not). */
-export async function verifyPublishedRelease(expected, { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified, requireSea = false } = {}) {
+export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: typeof fetch, limits?: any, signal?: AbortSignal, onVerified?: (file: string, content: any) => unknown, requireSea?: boolean }} */ { fetcher = globalThis.fetch, limits = RELEASE_DOWNLOAD_LIMITS, signal, onVerified, requireSea = false } = {}) {
   if (!commit(expected.sourceCommit) || !sha256(expected.compositionId) || !sha256(expected.runtimeId) ||
       !sha256(expected.manifestSha256) || typeof expected.coreRelease !== 'string' || expected.coreRelease.length > 64 ||
       !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expected.coreRelease))

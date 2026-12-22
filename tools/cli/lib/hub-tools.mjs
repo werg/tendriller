@@ -126,7 +126,7 @@ export async function loadToolActions(tool) {
 }
 
 /** Execute one named host action from a tool's `actions.mjs` with full hub + CAS context. */
-export async function runToolAction(tool, actionName, { workspace, hub, session, repoRoot, machine, payload = {}, publishAssetTree, signal } = {}) {
+export async function runToolAction(tool, actionName, /** @type {{ workspace?: any, hub?: any, session?: any, repoRoot?: string, machine?: any, payload?: any, publishAssetTree?: any, signal?: AbortSignal }} */ { workspace, hub, session, repoRoot, machine, payload = {}, publishAssetTree, signal } = {}) {
   const actions = await loadToolActions(tool);
   const fn = Object.hasOwn(actions, actionName) ? actions[actionName] : null;
   if (typeof fn !== 'function') {
@@ -137,7 +137,7 @@ export async function runToolAction(tool, actionName, { workspace, hub, session,
     try { return await view.query(tool.topic, arg); }
     finally { await view.release?.(); }
   };
-  const submitTopic = async (input, { operationId } = {}) => {
+  const submitTopic = async (input, /** @type {{ operationId?: string }} */ { operationId } = {}) => {
     const op = await session.submit({
       updates: [{ topic: tool.topic, input }],
       ...(operationId ? { operationId } : {}),
@@ -170,7 +170,7 @@ export async function runToolAction(tool, actionName, { workspace, hub, session,
  * 3. Registers/updates the tool in `hub.tools` so every browser immediately gets `#/tools/<id>`.
  * 4. Optionally runs `rebuild_preview` if present and requested (or on first sync).
  */
-export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds = null, withPreview = false, publishAssetTree, signal } = {}) {
+export async function syncRepoTools(workspace, hub, session, /** @type {{ repoRoot?: string, toolIds?: string[] | null, withPreview?: boolean, publishAssetTree?: any, signal?: AbortSignal }} */ { repoRoot, toolIds = null, withPreview = false, publishAssetTree, signal } = {}) {
   const discovered = await discoverRepoTools(repoRoot);
   const selected = Array.isArray(toolIds) && toolIds.length
     ? discovered.filter(t => toolIds.includes(t.id))
@@ -261,7 +261,7 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
  * Start managed debounced file watchers for every repo tool that declares `watch` + `onWatchChange`.
  * Runs inside `tendril hub runner` so repos never need bespoke watcher daemons.
  */
-export async function startRepoToolWatchers(repoRoot, { onTrigger, signal } = {}) {
+export async function startRepoToolWatchers(repoRoot, /** @type {{ onTrigger?: (tool: any, actionName: string, info: any) => unknown, signal?: AbortSignal }} */ { onTrigger, signal } = {}) {
   const tools = (await discoverRepoTools(repoRoot)).filter(t => t.watchPaths.length > 0 && t.onWatchChange);
   const watchers = [];
   const timers = new Map();

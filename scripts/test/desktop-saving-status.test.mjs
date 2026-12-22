@@ -19,7 +19,7 @@ function fakeTimers() {
 test('a window shows nothing while the shared log confirms quickly, and "Saving…" only once it is slow', () => {
   const clock = fakeTimers();
   const changes = [];
-  const saving = slowConfirmation(shown => changes.push(shown), clock);
+  const saving = slowConfirmation(shown => changes.push(shown), /** @type {any} */ (clock));
 
   // Confirmed within the delay: nothing ever shows
   saving.update(true);

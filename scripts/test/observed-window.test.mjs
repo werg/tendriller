@@ -52,9 +52,9 @@ test('a game window\'s card says who plays and whether there is room, never seat
   assert.deepEqual(summary, ['Ada is playing · room for 3 more', '~14 MB app bundle · downloads only when you open it']);
   for (const text of [...lines, ...summary]) assert.doesNotMatch(text, /\bseats?\b|\bP\d+\b/iu, text);
   // Its button: join while there is room, watch once it is full
-  globalThis.document = fakeDocument();
+  globalThis.document = /** @type {any} */ (fakeDocument());
   try {
-    const body = document.createElement('div');
+    const /** @type {any} */ body = document.createElement('div');
     const view = mountObservedWindow(body, game, { live: () => ({}), isPart: () => false, open() {}, who });
     const action = () => body.children[0].children[0].children.find(c => c.dataset?.action === 'open-observed').textContent;
     assert.equal(action(), '▶ Join Game');
@@ -92,12 +92,12 @@ test('a window a viewer chose to open stays open for that viewer after a reload,
 });
 
 test('an observed window loads its app on Open or once the visitor is part of it, and not before', () => {
-  globalThis.document = fakeDocument();
+  globalThis.document = /** @type {any} */ (fakeDocument());
   try {
     let mounts = 0;
     const calls = [];
     const live = () => { mounts++; return { update: w => calls.push(['update', w.id]), visibility: v => calls.push(['visibility', v]), destroy: () => calls.push(['destroy']) }; };
-    const body = document.createElement('div');
+    const /** @type {any} */ body = document.createElement('div');
     const opened = new Set();
     const isPart = w => partOfWindow(w, { me: ['bob'], opened });
     const view = mountObservedWindow(body, win, { live, isPart, open: () => { opened.add(win.id); view.start(); } });
@@ -111,7 +111,7 @@ test('an observed window loads its app on Open or once the visitor is part of it
     assert.deepEqual(calls, [['visibility', false]], 'in the stage state it has now');
     view.update(win);
     assert.deepEqual(calls.at(-1), ['update', 'gui-1'], 'and the app takes the window from then on');
-    const seated = mountObservedWindow(document.createElement('div'), win, { live, isPart });
+    const seated = mountObservedWindow(document.createElement('div'), win, /** @type {any} */ ({ live, isPart }));
     seated.update({ ...win, seats: [{ author: 'bob' }] });
     assert.equal(mounts, 2, 'taking a seat makes the window live');
     view.destroy();
@@ -145,7 +145,7 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
   const doc = fakeDocument();
   const listeners = new Set();
   Object.assign(doc, { hidden: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) });
-  globalThis.document = doc;
+  globalThis.document = /** @type {any} */ (doc);
   const urls = [];
   const { createObjectURL, revokeObjectURL } = URL;
   URL.createObjectURL = () => { urls.push('blob:' + urls.length); return urls.at(-1); };
@@ -171,7 +171,7 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
     await settle();
     assert.deepEqual(reads, ['p1'], 'shown: one read');
     const [, figure] = body.children[0].children[0].children;
-    assert.equal(figure.hidden, false);
+    assert.equal(/** @type {any} */ (figure).hidden, false);
     assert.match(figure.children[1].textContent, /^Picture signed by ada with this step/u);
     view.update(win1);
     view.visibility(true);
@@ -183,7 +183,7 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
     assert.deepEqual(reads, ['p1', 'p2'], 'a new point with a picture: one more read');
     view.update({ ...win1, points: [...win1.points, { id: 'p2', author: 'ada', action: {} }] });
     await settle();
-    assert.equal(figure.hidden, true, 'a point without a picture shows none');
+    assert.equal(/** @type {any} */ (figure).hidden, true, 'a point without a picture shows none');
     assert.deepEqual(reads, ['p1', 'p2']);
     view.destroy();
     assert.equal(listeners.size, 0);

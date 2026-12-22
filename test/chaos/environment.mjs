@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium } from '@playwright/test';
@@ -164,7 +164,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
 
   await run('tar', ['-xzf', archives.engine, '-C', engine]);
   log('chaos setup: start isolated packed host');
-  const host = await startPackedHost({ root, engine, directory, kit, port });
+  const host = await startPackedHost(/** @type {any} */ ({ root, engine, directory, kit, port }));
   let agent, owner, setupFront;
   try {
     const SERVICE = host.service;
@@ -296,7 +296,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     }
 
     const events = [];
-    agent = startAgentProgram({ cwd: app, preload, cli, events });
+    agent = startAgentProgram(/** @type {any} */ ({ cwd: app, preload, cli, events }));
     await agent.waitFor(value => value.hub === 'connected', 'a hub connection');
     for (const page of Object.values(media)) {
       await agent.waitFor(value => value.page === page.id && value.canAuthor === true, `media page ${page.slug} agent admitted`, 90_000).catch(async error => {
@@ -393,10 +393,10 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   const repository = resolve(import.meta.dirname, '../..');
   // The shared front Worker (scripts/harness/front-worker.mjs) logs every request and
   // shapes traffic on demand; `rateLimit` raises the host's rate limits (stress runs).
-  const host = await startPackedHost({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
+  const host = await startPackedHost(/** @type {any} */ ({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
     engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }),
     // Hosted MCP actions (hosted preset) mint their own grant with the application scopes.
-    oauthScopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'] });
+    oauthScopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'] }));
   await seedAccounts(host.accounts);
   const agentPreload = await writeAgentPreload(join(directory, 'agent-preload.mjs'), preload);
   const lifetime = (event, detail = {}) => log(`chaos lifetime: ${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);

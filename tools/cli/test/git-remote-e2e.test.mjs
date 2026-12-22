@@ -4,7 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 const execFileAsync = promisify(execFile);
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -277,7 +277,7 @@ test('a pinned public source reads its log by ID and refuses a substituted genes
     const wrongFetch = (input, init) => new URL(input).pathname.endsWith('/genesisOf')
       ? new Response(encodeLogWire({ result: genesis }), { headers: { 'Content-Type': 'application/json' } })
       : fetch(input, init);
-    await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: wrongFetch }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
+    await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: /** @type {any} */ (wrongFetch) }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
   } finally {
     await reader?.close();
     await app.close();
@@ -315,7 +315,7 @@ test('checkout creates clean tracking repo and mirror handles --all and divergen
 
     await assert.rejects(
       () => mirrorSourceWithGitRemote(session, bare, { direction: 'both' }),
-      err => err.code === 'non_fast_forward',
+      (/** @type {any} */ err) => err.code === 'non_fast_forward',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

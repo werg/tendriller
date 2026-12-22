@@ -126,8 +126,8 @@ async function serveInWorkerd(t, name, source) {
     await rm(entry, { force: true });
   }
   await writeFile(join(out, 'wasm-assets.json'), JSON.stringify([...wasm].sort()));
-  const host = new Miniflare({ ...convertV4MiniflareOptions({ workers: [{ name, ...await packedEngineModules(out),
-    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }] }),
+  const host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} */ ({ workers: [{ name, ...await packedEngineModules(out),
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }] })),
   resourceTmpPath: join(directory, 'tmp'), enableDevRegistry: false, logRequests: false });
   t.after(() => host.dispose());
   return { host, out };
@@ -145,7 +145,7 @@ export default {
 `;
 
 test('workerd signs only after the Worker installs the ML-DSA-65 module', { timeout: 120_000 }, async t => {
-  const bare = await (await serveInWorkerd(t, 'mldsa-bare', SIGN_ONLY(false))).host.dispatchFetch('http://mldsa-bare/');
+  const /** @type {any} */ bare = await (await serveInWorkerd(t, 'mldsa-bare', SIGN_ONLY(false))).host.dispatchFetch('http://mldsa-bare/');
   assert.equal(bare.status, 500);
   assert.match((await bare.json()).error, /Wasm code generation disallowed/);
   const installed = await (await serveInWorkerd(t, 'mldsa-installed', SIGN_ONLY(true))).host.dispatchFetch('http://mldsa-installed/');
@@ -155,7 +155,7 @@ test('workerd signs only after the Worker installs the ML-DSA-65 module', { time
 test('a page-log SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
   const { host, out } = await serveInWorkerd(t, 'workerd-sql', ENTRY);
   const response = await host.dispatchFetch('http://workerd-sql/');
-  const body = await response.json();
+  const /** @type {any} */ body = await response.json();
   // The conditions that broke it: workerd reports Node, and a bundled module has no URL.
   assert.deepEqual({ url: body.environment.importMetaUrl, node: typeof body.environment.node }, { url: null, node: 'string' });
   assert.equal(response.status, 200, body.error);

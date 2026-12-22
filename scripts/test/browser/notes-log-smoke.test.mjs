@@ -84,7 +84,7 @@ const state = tab => tab.evaluate(() => ({
   ready: document.getElementById('connection-status')?.dataset.ready ?? '',
   count: document.getElementById('count')?.textContent ?? '',
   notes: [...document.querySelectorAll('#notes li')].map(li => li.textContent.trim().slice(0, 60)),
-  timeline: performance.getEntries().filter(e => e.name.startsWith('tendril:')).map(e => `${e.name.slice(8)}${e.detail?.error ? ' ! ' + e.detail.error : ''}`).slice(-25),
+  timeline: performance.getEntries().filter(e => e.name.startsWith('tendril:')).map((/** @type {any} */ e) => `${e.name.slice(8)}${e.detail?.error ? ' ! ' + e.detail.error : ''}`).slice(-25),
 }));
 
 test('the notes starter runs on the page log: save, reload, phone width', { timeout: 600_000 }, async () => {

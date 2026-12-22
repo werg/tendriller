@@ -160,7 +160,7 @@ function latestTarballIn(dir, prefix) {
   return withTime[0].path;
 }
 
-function fetchFromNpm(pkgKey, version, tempDir, { registry } = {}) {
+function fetchFromNpm(pkgKey, version, tempDir, /** @type {{ registry?: string }} */ { registry } = {}) {
   const spec = PACKAGE_SPECS[pkgKey];
   const args = ['pack', `${spec.npmName}@${version}`, '--pack-destination', tempDir];
   if (registry) args.push('--registry', registry);

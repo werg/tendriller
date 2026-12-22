@@ -1046,6 +1046,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * same session asks again.
  * @param {any} workspace
  * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ slug: any, id: any, page_url: any, template: any, session?: any, open_url?: string, bare_url?: string, resumed?: boolean, params?: Record<string, any>, [key: string]: any }>}
  */
 export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});

@@ -151,6 +151,7 @@ export function renderSummary(results, expected = Object.keys(VARIANTS), matrixR
 
 /** The environment a variant's run gets: no stray `DESKTOP_*` flag but its own (the test reads one), evidence under `out`. */
 export function runEnvironment(variant, out, base = process.env, spec = VARIANTS[variant]) {
+  /** @type {NodeJS.ProcessEnv} */
   const env = { GOMAXPROCS: '4', ...base };
   for (const key of Object.keys(env)) {
     if (key.startsWith('DESKTOP_') && !['DESKTOP_TEST_SESSION', 'DESKTOP_E2E_PORT'].includes(key)) delete env[key];
@@ -186,7 +187,7 @@ export async function runVariant(variant, out, { spec = variantOf(variant), base
   const started = Date.now();
   const log = createWriteStream(logFile);
   const child = spawn(process.execPath, args, { cwd: ROOT, env: runEnvironment(variant, out, base, spec), stdio: ['ignore', 'pipe', 'pipe'] });
-  for (const [stream, sink] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) stream.on('data', data => { if (echo) sink.write(data); log.write(data); });
+  for (const [stream, sink] of /** @type {[import('node:stream').Readable, NodeJS.WriteStream][]} */ ([[child.stdout, process.stdout], [child.stderr, process.stderr]])) stream.on('data', data => { if (echo) sink.write(data); log.write(data); });
   const [exit, signal] = await new Promise((resolveExit, reject) => child.on('error', reject).on('close', (code, sig) => resolveExit([code, sig])));
   await new Promise(resolveLog => log.end(resolveLog));
   const tap = existsSync(tapFile) ? parseTap(readFileSync(tapFile, 'utf8')) : null;

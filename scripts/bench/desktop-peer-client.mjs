@@ -85,7 +85,7 @@ export async function openDesktopPeer({
       }
       : fetchImpl;
     const opened = await openLogPage({
-      url: String(url),
+      base: String(url).replace(/\/?$/, '/'),
       definition,
       imports,
       topics,
@@ -95,13 +95,13 @@ export async function openDesktopPeer({
       derive: 'submitters',
       residentTopics,
       prefetch: [],
-      topicAffinity,
+      topicAffinity: /** @type {any} */ (topicAffinity),
       syncIntervalMs,
       ...(wrappedFetch ? { fetch: wrappedFetch } : {}),
-      ...(WebSocketImpl ? { WebSocket: WebSocketImpl } : {}),
+      ...(WebSocketImpl ? { signals: WebSocketImpl } : {}),
     });
     app = opened.app;
-    closePage = () => opened.close();
+    closePage = () => opened.app.close();
   } else {
     if (!genesis || !host) throw new Error('openDesktopPeer requires either { url } or { genesis, host }');
     const meteredHost = new Proxy(wrapRttHost(host, rttMs), {
@@ -128,7 +128,7 @@ export async function openDesktopPeer({
       residentTopics,
       prefetch: [],
       idlePrefetch: false,
-      topicAffinity,
+      topicAffinity: /** @type {any} */ (topicAffinity),
       syncIntervalMs,
       checkpoints: { publishEvery: 0 },
       now,

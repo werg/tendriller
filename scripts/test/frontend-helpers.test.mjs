@@ -15,6 +15,7 @@ const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, e
 function fixture() {
   const lifetime = new AbortController(), statuses = new Set(), changes = new Set(), streams = new Set();
   let status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0 }, closedSessions = 0;
+  /** @type {any} a fake session whose reads and operations each test replaces */
   const session = { applicationId: 'app', signal: lifetime.signal, get status() { return status; },
     readView: async () => ({ applicationId: 'app', revision: revision('initial'), query: () => ['initial'], release() {} }),
     operations: { get: async () => null, retry: async () => { throw Error('OPERATION_UNKNOWN'); } },
@@ -44,7 +45,7 @@ function fixture() {
 test('live views coalesce late-operation invalidations and paint each coherent captured read in order', async () => {
   const f = fixture(), reads = [], painted = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
-  const view = createLiveView(f.session, captured => captured.query()); view.subscribe(value => painted.push(value)); await tick();
+  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query()); view.subscribe(value => painted.push(value)); await tick();
   f.change(); f.change();
   reads[0].resolve({ revision: revision('obsolete'), query: () => ['obsolete'], release() {} }); await tick();
   assert.equal(reads.length, 2, 'two invalidations during one read coalesce into one rederivation');
@@ -56,8 +57,8 @@ test('live views coalesce late-operation invalidations and paint each coherent c
 test('schema/query failure retains the last successful domain snapshot and does not close the authoring session', async () => {
   const f = fixture(), failures = []; let missing = false;
   f.session.readView = async () => ({ revision: revision(missing ? 'schema-dropped' : 'schema-present'), query() { if (missing) throw Error('no such table'); return ['row']; }, release() {} });
-  const view = createLiveView(f.session, captured => captured.query(), { onError: error => failures.push(error.message) }); await tick(); const previous = view.snapshot;
-  missing = true; f.change(); await tick(); assert.equal(view.snapshot, previous); assert.match(view.error.message, /no such table/); assert.equal(f.session.status.canAuthor, true); assert.deepEqual(failures, ['no such table']); view.close();
+  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query(), { onError: (/** @type {any} */ error) => failures.push(error.message) }); await tick(); const previous = view.snapshot;
+  missing = true; f.change(); await tick(); assert.equal(view.snapshot, previous); assert.match(/** @type {any} */ (view.error).message, /no such table/); assert.equal(f.session.status.canAuthor, true); assert.deepEqual(failures, ['no such table']); view.close();
 });
 test('operation facts revise materialization without conflating authenticated retention or finality', async () => {
   const f = fixture(), retries = [], retained = deferred();
@@ -154,9 +155,9 @@ test('capture enforces its byte budget and JSON boundaries before analysis or co
 for (const reason of ['cancel', 'timeout', 'view-close']) test(`bounded initial observation ${reason} does not own or close the signing session`, async () => {
   const f = fixture(), stop = new AbortController();
   f.session.readView = async () => new Promise(() => {});
-  const view = createLiveView(f.session, captured => captured.query());
+  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query());
   const waiting = view.ready({ signal: stop.signal, timeoutMs: reason === 'timeout' ? 20 : 1000 });
-  const rejected = assert.rejects(waiting, error => reason === 'timeout' ? error.message === 'LIVE_VIEW_TIMEOUT' : reason === 'view-close' ? /closed/i.test(error.message) : error === stop.signal.reason);
+  const rejected = assert.rejects(waiting, (/** @type {any} */ error) => reason === 'timeout' ? error.message === 'LIVE_VIEW_TIMEOUT' : reason === 'view-close' ? /closed/i.test(error.message) : error === stop.signal.reason);
   if (reason === 'cancel') stop.abort(Error('caller cancelled'));
   if (reason === 'view-close') view.close();
   await rejected; view.close(); assert.equal(f.closedSessions, 0); assert.equal(f.observers, 0);
@@ -164,7 +165,7 @@ for (const reason of ['cancel', 'timeout', 'view-close']) test(`bounded initial 
 test('a late invalidation still rederives after the first coherent captured read satisfies initial observation', async () => {
   const f = fixture(), reads = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
-  const view = createLiveView(f.session, captured => captured.query());
+  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query());
   const ready = view.ready({ timeoutMs: 1000 });
   await tick(); f.change(); reads[0].resolve({ revision: revision('obsolete'), query: () => ['old'], release() {} });
   assert.deepEqual(await ready, { revision: revision('obsolete'), value: ['old'] });
@@ -174,7 +175,7 @@ test('a late invalidation still rederives after the first coherent captured read
 });
 for (const failure of [Error('query unavailable'), null, undefined, 0]) test(`exact query failure ${String(failure)} stays a view error, not an authoring failure`, async () => {
   const f = fixture(), errors = []; f.session.readView = async () => ({ revision: revision('schema-changed'), query() { throw failure; }, release() {} });
-  const view = createLiveView(f.session, captured => captured.query(), { onError: value => errors.push(value) });
+  const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query(), { onError: value => errors.push(value) });
   await assert.rejects(view.ready({ timeoutMs: 100 }), error => Object.is(error, failure)); assert.equal(view.snapshot, null); assert.equal(f.session.status.canAuthor, true); assert.ok(errors.some(error => Object.is(error, failure))); view.close();
 });
 

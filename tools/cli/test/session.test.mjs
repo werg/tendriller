@@ -30,7 +30,7 @@ test('default command acknowledges local storage without waiting for materializa
 test('an explicit materialization wait preserves original stored intent on uncertainty', async () => {
   const failure = Error('wait interrupted'), observation = facts('original'), operation = { inspect: async () => observation, materialized: async () => { throw failure; } };
   const session = { command: async () => operation, operations: { get: async () => operation } };
-  await assert.rejects(runSessionCommand({ session }, 'command', ['post', '{}'], { operation: 'original', wait: 'materialized' }), error => error === failure && error.operation === observation);
+  await assert.rejects(runSessionCommand({ session }, 'command', ['post', '{}'], { operation: 'original', wait: 'materialized' }), (/** @type {any} */ error) => error === failure && error.operation === observation);
 });
 test('retry calls only the existing operation journal, never a replacement command', async () => {
   const observation = facts('original'), ids = [], session = { operations: { retry: async id => { ids.push(id); return { inspect: async () => observation }; } } };
@@ -48,7 +48,7 @@ test('missing application setup reports the next step before issuing session wor
   await assert.rejects(withSession(undefined, () => { called = true; }), /page attachment/);
   await assert.rejects(withSession(async () => ({ session: {} }), () => { called = true; }), /detach/);
   assert.equal(called, false);
-  await assert.rejects(runSessionCommand({ session: {} }, 'reducers', ['inspect']), error => error.code === 'OWNER_UNREACHABLE');
+  await assert.rejects(runSessionCommand({ session: {} }, 'reducers', ['inspect']), (/** @type {any} */ error) => error.code === 'OWNER_UNREACHABLE');
 });
 
 test('events read the log\'s commands as they happen from a cursor, by topic and page', async () => {
@@ -99,7 +99,7 @@ test('an action that ignores cancellation is detached after the bounded grace, f
     owned => owned.session.query(), { signal: stop.signal, detachGraceMs: 40 });
   await new Promise(resolve => setTimeout(resolve, 5));
   stop.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' }));
-  await assert.rejects(started, error => error.code === 'invocation_timeout' && error.message === 'Invocation timed out' && error.cause?.message === 'APPLICATION_SESSION_CLOSED');
+  await assert.rejects(started, (/** @type {any} */ error) => error.code === 'invocation_timeout' && error.message === 'Invocation timed out' && error.cause?.message === 'APPLICATION_SESSION_CLOSED');
   assert.equal(detached, 1, 'detached exactly once');
 });
 
@@ -107,7 +107,7 @@ test('cleanup failure does not overwrite the original action or operation eviden
   const open = async () => ({ session: {}, async detach() { throw Object.assign(Error('cleanup failed'), { code: 'CLOSE_FAILED' }); } });
   const original = Object.assign(Error('publication verification failed'), { code: 'PUBLICATION_UNVERIFIED',
     publication: { operationId: 'original-release', outcome: 'committed', version: 1 } });
-  await assert.rejects(withSession(open, async () => { throw original; }), error =>
+  await assert.rejects(withSession(open, async () => { throw original; }), (/** @type {any} */ error) =>
     error === original && error.code === 'PUBLICATION_UNVERIFIED' && error.cleanupError.code === 'CLOSE_FAILED' && error.publication.operationId === 'original-release');
   await assert.rejects(withSession(open, async () => 'successful action'), { code: 'CLOSE_FAILED' });
 });
@@ -118,7 +118,7 @@ test('deadline remains the primary error when detaching rejects the pending acti
   await assert.rejects(withSession(open, async () => {
     controller.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' }));
     throw Object.assign(Error('APPLICATION_SESSION_CLOSED'), { publication: { operationId: 'release-1', outcome: 'unknown' } });
-  }, { signal: controller.signal }), error => error.code === 'invocation_timeout' && error.message === 'Invocation timed out'
+  }, { signal: controller.signal }), (/** @type {any} */ error) => error.code === 'invocation_timeout' && error.message === 'Invocation timed out'
     && error.cause.message === 'APPLICATION_SESSION_CLOSED' && error.publication.operationId === 'release-1'
     && error.cleanupError.message === 'secondary cleanup failure');
 });
@@ -126,7 +126,7 @@ test('deadline remains the primary error when detaching rejects the pending acti
 test('an unreachable agent program is reported and never replaced by a second signer', async () => {
   let opened = 0;
   await assert.rejects(withSession(async () => { opened++; throw Object.assign(Error('owner offline'), { code: 'OWNER_UNREACHABLE' }); }, () => {}),
-    error => error.code === 'OWNER_UNREACHABLE');
+    (/** @type {any} */ error) => error.code === 'OWNER_UNREACHABLE');
   assert.equal(opened, 1);
 });
 

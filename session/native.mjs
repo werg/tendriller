@@ -1,10 +1,9 @@
-import { lstat, mkdir, open, readFile } from 'node:fs/promises';
-import { resolve, join, dirname } from 'node:path';
+import { lstat, open, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { serialize } from 'node:v8';
 import { RESOURCE_LIMITS } from '../contract/limits.mjs';
 const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
-const identifier = value => { if (typeof value !== 'string' || !value.length || value.length > 512 || /[\u0000-\u001f]/u.test(value)) throw Error('INVALID_IDENTIFIER'); return value; };
 // Attached terminals speak the log owner protocol (`serveLogApplication` / `connectLogApplication`)
 const OWNER_PROTOCOL = 'chronolog/log-owner/v1';
 import { createNativeFrames as frames } from './native-transport.mjs';
@@ -67,7 +66,7 @@ async function ownerFence(root) {
   }
 }
 
-function checkedPolicy(value = {}) {
+function checkedPolicy(/** @type {any} */ value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw failure('SUPERVISOR_POLICY_INVALID');
   if (Object.keys(value).some(key => !['capabilities', 'commands', 'queries', 'context', 'contextEvidence', 'identity', 'maxRequests', 'maxViews', 'rawSubmit', 'rawSql', 'preserveOperationId'].includes(key)))
     throw failure('SUPERVISOR_POLICY_INVALID');
@@ -80,7 +79,7 @@ function checkedPolicy(value = {}) {
       value.preserveOperationId !== undefined && typeof value.preserveOperationId !== 'boolean' ||
       [value.rawSubmit, value.rawSql].some(flag => flag !== undefined && typeof flag !== 'boolean'))
     throw failure('SUPERVISOR_POLICY_INVALID');
-  for (const [field, keys] of [['context', ['viewId', 'documentPath', 'publicationId', 'runId']], ['identity', ['principalId', 'agentBindingId', 'deviceProfileId']]]) {
+  for (const [field, keys] of /** @type {[string, string[]][]} */ ([['context', ['viewId', 'documentPath', 'publicationId', 'runId']], ['identity', ['principalId', 'agentBindingId', 'deviceProfileId']]])) {
     const fields = value[field];
     if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.entries(fields).some(([key, item]) =>
       !keys.includes(key) || typeof item !== 'string' || !item.length || item.length > (key === 'documentPath' ? 1024 : 128) || /[\u0000-\u001f]/u.test(item))))
@@ -142,11 +141,11 @@ export async function createNativeSessionSupervisor(options = {}) {
 
 /** One local attach socket for every page an agent workspace owns. Clients name a
  * page in their handshake; each page keeps its own owner, device store and profile. */
-export async function createNativeWorkspaceSupervisor({ directory, workspaceId, ...options } = {}) {
+export async function createNativeWorkspaceSupervisor(/** @type {{ directory?: string, workspaceId?: string, [key: string]: any }} */ { directory, workspaceId, ...options } = {}) {
   return supervise({ ...options, directory, profileId: workspaceId }, true);
 }
 
-async function supervise({ directory: path, profileId, openOwner, bindings = [], maxClients = 64,
+async function supervise(/** @type {{ directory?: string, profileId?: string, openOwner?: any, bindings?: any, maxClients?: number, maxClientsPerBinding?: number, maxBindings?: number, handshakeTimeoutMs?: number, preferredTransport?: 'auto' | 'loopback-tcp', signal?: AbortSignal }} */ { directory: path, profileId, openOwner, bindings = [], maxClients = 64,
   maxClientsPerBinding = 32, maxBindings = 64, handshakeTimeoutMs = 3000, preferredTransport = 'auto', signal } = {}, multi) {
   signal?.throwIfAborted(); identity(profileId);
   // One workspace serves many concurrent coding sessions through its one `local-terminal` binding
@@ -440,7 +439,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
  * log owner protocol, opened with `connect(port, { applicationId, context })` (default
  * `connectPageOwner`: the page's session with its definition bound). No signing store is opened
  * and close/detach never shuts down the supervisor. */
-export async function attachNativeSession({ directory: path, token, connect = connectPageOwner, applicationId,
+export async function attachNativeSession(/** @type {{ directory?: string, token?: string, connect?: any, applicationId?: string, page?: any, context?: any, preserveOperationId?: boolean, timeoutMs?: number, signal?: AbortSignal }} */ { directory: path, token, connect = connectPageOwner, applicationId,
   page, context, preserveOperationId = false, timeoutMs = 5000, signal } = {}) {
   if (!KEY.test(token)) throw failure('SUPERVISOR_CREDENTIAL_INVALID');
   signal?.throwIfAborted();
@@ -527,7 +526,7 @@ export async function attachNativeSession({ directory: path, token, connect = co
   const abort = () => end(signal.reason);
   signal?.addEventListener('abort', abort, { once: true });
   try {
-    await new Promise((resolve, reject) => {
+    await new Promise((/** @type {(value?: any) => void} */ resolve, reject) => {
       const timer = setTimeout(() => { end(failure('OWNER_UNREACHABLE')); reject(failure('OWNER_UNREACHABLE')); }, timeoutMs);
       socket.once('connect', () => { clearTimeout(timer); resolve(); });
       socket.once('error', error => { clearTimeout(timer); reject(error); });
@@ -573,7 +572,7 @@ const sleep = (ms, signal) => new Promise((resolvePromise, reject) => {
  *   a trusted-local binding (preserving operationId verbatim), resolving concurrent startup races
  *   with bounded jitter backoff (50ms -> 500ms, max 5s). Never silently mints a new device identity.
  */
-export async function connectOrStartNativeSession({
+export async function connectOrStartNativeSession(/** @type {{ directory?: string, profileId?: string, openOwner?: any, connect?: any, applicationId?: string, bounded?: boolean, preferredTransport?: 'auto' | 'loopback-tcp', context?: any, timeoutMs?: number, signal?: AbortSignal }} */ {
   directory: path,
   profileId,
   openOwner,
@@ -704,11 +703,11 @@ export async function connectOrStartNativeSession({
  * client, as the page's session (`pageSession`), with the definition the owner serves bound so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
-export async function connectPageOwner(port, { applicationId, timeoutMs } = {}) {
+export async function connectPageOwner(port, /** @type {{ applicationId?: string, timeoutMs?: number }} */ { applicationId, timeoutMs } = {}) {
   const [{ connectLogApplication }, { bindApplicationSession }, { pageSession }] = await Promise.all([
     import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/browser'), import('./page-session.mjs')]);
   const remote = await connectLogApplication(port, timeoutMs === undefined ? {} : { timeoutMs });
-  const definition = await remote.extensions?.call?.('app.definition').catch(() => null);
+  const definition = /** @type {any} */ (await remote.extensions?.call?.('app.definition').catch(() => null));
   const session = pageSession(remote, { ...(applicationId ? { applicationId } : {}), definition });
   return definition ? bindApplicationSession(session, definition) : session;
 }

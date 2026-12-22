@@ -11,9 +11,12 @@ import { createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
-import { attachNativeSession, connectPageOwner, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
+import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
 import { openLogOwner, preparePage } from './native-fixture.mjs';
 import { tempDir } from '../../scripts/test/helpers/temp-dir.mjs';
+
+// native.d.mts does not declare the module's own connector
+const { connectPageOwner } = /** @type {any} */ (await import('../../session/native.mjs'));
 
 const nativeModule = new URL('../../session/native.mjs', import.meta.url).href;
 const fixtureModule = new URL('./native-fixture.mjs', import.meta.url).href;
@@ -25,7 +28,7 @@ async function fixture(t) {
   const { applicationId, publicKeyHex } = await preparePage(pageDir);
   let opened = 0;
   const openOwner = async () => { opened++; return openLogOwner(pageDir); };
-  const attach = (token, options = {}) => attachNativeSession({ directory: ownerDirectory, token, applicationId, connect: connectPageOwner, timeoutMs: 3000, ...options });
+  const attach = /** @type {(token: string, options?: {}) => Promise<any>} */ ((token, options = {}) => attachNativeSession({ directory: ownerDirectory, token, applicationId, connect: connectPageOwner, timeoutMs: 3000, ...options }));
   return { root, pageDir, ownerDirectory, deviceId: publicKeyHex, applicationId, openOwner, attach, opened: () => opened };
 }
 
@@ -39,7 +42,7 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.equal((await lstat(f.ownerDirectory)).mode & 0o777, 0o700);
   assert.equal((await lstat(supervisor.socketPath)).mode & 0o777, 0o600);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    error => error.code === 'OWNER_BUSY');
+    (/** @type {any} */ error) => error.code === 'OWNER_BUSY');
   assert.equal(f.opened(), 1, 'the profile fence precedes signer/store opening');
   assert.equal(supervisor.profile.publicKey, f.deviceId);
   const [first, second] = await Promise.all([f.attach(firstKey), f.attach(secondKey)]);
@@ -111,7 +114,7 @@ process.stdout.write(JSON.stringify({deviceId:supervisor.profile.publicKey})+'\\
   });
   assert.equal(previous.deviceId, f.deviceId);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    error => error.code === 'OWNER_BUSY');
+    (/** @type {any} */ error) => error.code === 'OWNER_BUSY');
   assert.equal(f.opened(), 0);
   const first = await f.attach(token); t.after(() => first.detach().catch(() => {}));
   const operation = await first.session.command('add', 'before process loss', { operationId: 'retained-across-crash' });
@@ -163,14 +166,15 @@ test('revocation and key rotation persist independently; malformed clients do no
 test('private directory and immutable profile identity are enforced before exposing a socket', async t => {
   const f = await fixture(t); await mkdir(f.ownerDirectory); await chmod(f.ownerDirectory, 0o755);
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    error => error.code === 'SUPERVISOR_PRIVATE_PATH_REQUIRED');
+    (/** @type {any} */ error) => error.code === 'SUPERVISOR_PRIVATE_PATH_REQUIRED');
   assert.equal(f.opened(), 0);
   await chmod(f.ownerDirectory, 0o700);
   await writeFile(join(f.ownerDirectory, 'profile.json'), JSON.stringify({ version: 1, profileId: 'retained-main', applicationId: f.applicationId, publicKey: 'ab'.repeat(32) }), { mode: 0o600 });
   await assert.rejects(createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner }),
-    error => error.code === 'SUPERVISOR_PROFILE_CHANGED');
+    (/** @type {any} */ error) => error.code === 'SUPERVISOR_PROFILE_CHANGED');
 });
 
+/** @type {(id: string, calls?: any[]) => any} */
 const fakePageOwner = (id, calls = []) => {
   const stop = new AbortController();
   return { attach() {},
@@ -224,7 +228,7 @@ test('one workspace socket attaches to pages that share one agent signer but kee
     assert.equal(profile.publicKey, identity.publicKeyHex);
   }
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
-  const attach = page => attachNativeSession({ directory, token, page, applicationId: pages[page].applicationId, connect: connectPageOwner, timeoutMs: 3000 });
+  const attach = /** @type {(page: string) => Promise<any>} */ (page => attachNativeSession({ directory, token, page, applicationId: pages[page].applicationId, connect: connectPageOwner, timeoutMs: 3000 }));
   const first = await attach('aaaaaaaaaaaa'), second = await attach('bbbbbbbbbbbb');
   await (await first.session.command('add', 'first page', { operationId: 'same' })).materialized();
   assert.equal((await notes(second.session)).length, 0, 'pages never share application history');

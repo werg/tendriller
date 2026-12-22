@@ -72,7 +72,7 @@ function parseArgs(argv) {
 }
 
 /** The context every lookup and new entry in this run shares. */
-export function runContext(settings, { at = root, head = git('rev-parse', 'HEAD'), tree = git('rev-parse', 'HEAD^{tree}'), nodeVersion } = {}) {
+export function runContext(settings, /** @type {{ at?: string, head?: string, tree?: string, nodeVersion?: string }} */ { at = root, head = git('rev-parse', 'HEAD'), tree = git('rev-parse', 'HEAD^{tree}'), nodeVersion } = {}) {
   const store = new ResultStore(settings.dir, { maxAgeDays: settings.maxAgeDays });
   if (settings.enabled) store.load();
   return { root: at, settings, store, head, run: runKey(at, { nodeVersion }), ctx: inputContext(at, { normalize: [head, tree] }) };
@@ -92,11 +92,11 @@ export function decide(context, unit, suite = suiteByName(unit.suite)) {
 
 const defaultReporter = () => process.stdout.isTTY || Number(process.versions.node.split('.')[0]) >= 23 ? 'spec' : 'tap';
 
-function run(command, args, { cwd, env, stdio = 'inherit' }) {
+function run(command, args, /** @type {{ cwd?: string, env?: NodeJS.ProcessEnv, stdio?: import('node:child_process').StdioOptions }} */ { cwd, env, stdio = 'inherit' }) {
   return new Promise(resolveRun => {
     const started = Date.now();
     const child = spawn(command, args, { cwd, env, stdio });
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => child.kill(signal));
+    for (const signal of /** @type {NodeJS.Signals[]} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) process.once(signal, () => child.kill(signal));
     child.once('error', error => { console.error(error.message); resolveRun({ code: 127, seconds: (Date.now() - started) / 1000 }); });
     child.once('exit', (code, signal) => resolveRun({ code: code ?? (signal ? 128 : 1), seconds: (Date.now() - started) / 1000 }));
   });

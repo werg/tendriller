@@ -4,7 +4,7 @@ import { watchApplicationSetup, validateSetupNotice } from '../setup-watch.mjs';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ready = { type: 'setup', version: 1, assistant: { proposalId: null, approved: false, revision: null } };
 function socket() {
-  const ws = new EventTarget(); ws.readyState = 0;
+  const ws = /** @type {any} */ (new EventTarget()); ws.readyState = 0;
   ws.close = (code = 1000) => {
     if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException('Invalid code', 'InvalidAccessError');
     ws.readyState = 3; ws.dispatchEvent(Object.assign(new Event('close'), { code }));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { validateSchema, schemas } from '../../contract/index.mjs';
-import { localProcessBranch, localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+import { localProcessBranch, localSandboxExtensions as localSandboxExtensionsImpl } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
@@ -25,6 +25,8 @@ import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
+// `names` is read only if present.
+const localSandboxExtensions = /** @type {(options: { app: any, trace?: any }) => ReturnType<typeof localSandboxExtensionsImpl>} */ (localSandboxExtensionsImpl);
 
 let loads = 0;
 
@@ -46,7 +48,7 @@ async function loadWm(mutate = source => source) {
 }
 
 const ctx = ({ admin = false, topics = {} } = {}) => ({
-  can: (cap, actor) => cap === 'administrator' ? admin : false,
+  can: cap => cap === 'administrator' ? admin : false,
   topic: name => topics[name],
 });
 
@@ -100,7 +102,8 @@ const newFixture = async (t, options = {}) => {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }))) });
+  /** @param {any} [policy] @returns {Promise<any>} a session, read as tests read query answers */
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
@@ -453,7 +456,7 @@ test('desktop state remix retains the native reducer of an empty public signed i
   const serve = createLogServiceHandler({
     call(method, args) {
       assert.equal(method, 'getContent');
-      return host.getContent(...args);
+      return /** @type {any} */ (host).getContent(...args);
     },
   }, {prefix:'/_tendril/log', methods:['getContent']});
   const seeded = await seedForkLog(copy, new MemoryBytesStore(), seed, { contentImports,
@@ -491,6 +494,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
 
   const hashA = 'a'.repeat(64);
   const hashB = 'b'.repeat(64);
+  /** @returns {any} */
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
@@ -512,14 +516,14 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
     topic: () => (attachment ? { file: { profile: 'authored-content-v1', hash: hashB } } : { treeRoot: `cas:sha256-${hashB}` }),
   });
 
-  const pubSeed = await captureForkSeed(fakeApp(), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: true });
+  const pubSeed = /** @type {any} */ (await captureForkSeed(fakeApp(), /** @type {any} */ ({ starter: 'state', parentUrl: 'https://demo.example/', publicWrite: true })));
   assert.equal(pubSeed.parentUrl, 'https://demo.example/');
   assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
   assert.equal(pubSeed.publicBindings.vfs.module, hashA);
   // Opened to readers, and anyone writes (and decides derivations) as a guest
   assert.deepEqual(pubSeed.publicAccess, { openRead: true, anyoneWrites: true });
 
-  const roSeed = await captureForkSeed(fakeApp(), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false });
+  const roSeed = /** @type {any} */ (await captureForkSeed(fakeApp(), /** @type {any} */ ({ starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false })));
   assert.equal(roSeed.publicAccess, undefined);
 
   await assert.rejects(
@@ -688,7 +692,7 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
 // log order on the seats as they are, so none is refused for coming second
 async function checkSeats(wm) {
   const build='d'.repeat(64);
-  for (const [appName,slots] of [['life',4],['chess',2]]) {
+  for (const [appName,slots] of /** @type {[string, number][]} */ ([['life',4],['chess',2]])) {
     const id='w-'+appName;
     let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName,build}),ctx()).state;
     // Everyone saw the window with every seat free (epoch 0) and asks for any seat at once
@@ -911,8 +915,8 @@ test('portable package loader rejects changed bytes before execution and undecla
 
 test('desktop GUI launchers use published assets and refuse external frame sources', async () => {
   const desktop = new URL('../../docs/tutorial/templates/desktop/', import.meta.url);
-  const { catalog } = await import(new URL('gui-catalog.mjs', desktop));
-  const { createAppFrame } = await import(new URL('app-frame.mjs', desktop));
+  const { catalog } = await import(new URL('gui-catalog.mjs', desktop).href);
+  const { createAppFrame } = await import(new URL('app-frame.mjs', desktop).href);
   const { gunzipSync } = await import('node:zlib');
   const desktopAssets = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
   const read = async name => {
@@ -926,12 +930,12 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
   // The Puzzles card opens the picker (not an app); the picker lists exactly the puzzle catalog,
   // and each of its cards launches that game, a catalog app with its own payload (checked below)
   assert.deepEqual([...html.matchAll(/data-picker="([^"]+)"/g)].map(([, id]) => id), ['puzzles']);
-  const { puzzles } = await import(new URL('puzzle-catalog.mjs', desktop));
-  const { puzzleGames } = await import(new URL('gui-catalog.mjs', desktop));
+  const { puzzles } = await import(new URL('puzzle-catalog.mjs', desktop).href);
+  const { puzzleGames } = await import(new URL('gui-catalog.mjs', desktop).href);
   assert.equal(puzzles.length, 40);
   assert.deepEqual(puzzleGames.map(game => game.title), puzzles.map(p => p.title));
   for (const game of puzzleGames) assert.ok(ids.has(game.id), game.id);
-  const { mountPuzzlePicker } = await import(new URL('puzzle-picker.mjs', desktop));
+  const { mountPuzzlePicker } = await import(new URL('puzzle-picker.mjs', desktop).href);
   const element = () => {
     const node = { dataset: {}, children: [], hidden: false, attributes: {}, listeners: {},
       append: (...kids) => node.children.push(...kids), setAttribute: (k, v) => { node.attributes[k] = v; },
@@ -940,7 +944,7 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
     return node;
   };
   const previous = globalThis.document;
-  globalThis.document = { createElement: element };
+  globalThis.document = /** @type {any} */ ({ createElement: element });
   try {
     const chosen = [];
     const body = { replaceChildren: root => { body.root = root; } };
@@ -1260,9 +1264,9 @@ test('a window picture rides on a public page\'s save to the fork family, and a 
   const win = { id: 'gui-picture', kind: 'gui', appName: 'fifteen', build: 'b'.repeat(64) };
   assert.equal((await result(owner, update('wm', 'openWindow', win))).outcome, 'accepted');
   const picture = new Uint8Array(900).map((_, i) => (i * 11 + 3) & 0xff);
-  const point = await writePoint({ os: { writeFiles: async () => assert.fail('one chunk rides in the save') }, session: owner, id: 'turn', win,
+  const point = await writePoint(/** @type {any} */ ({ os: { writeFiles: async () => assert.fail('one chunk rides in the save') }, session: owner, id: 'turn', win,
     branch: { head: null, entries: [] }, bytes: new Uint8Array([42]), label: 'Move', route: '/', action: { summary: 'Move' }, closed: () => false,
-    preview: { bytes: picture, mediaType: 'image/webp' } });
+    preview: { bytes: picture, mediaType: 'image/webp' } }));
   assert.equal(point.id, 'turn');
   await owner.sync();
   const save = owner.session.heldFacts('app').find(f => f.parts.some(p => p.kind === 'command' && p.topic === 'wm' && p.input?.command === 'saveGui'));
@@ -1314,11 +1318,11 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
     id: 'turn', win: { id: 'game', build: 'b' }, branch: { head: 'old', entries: [] },
     bytes: new Uint8Array([42]), closed: () => false,
   };
-  assert.equal((await writePoint(input)).id, 'turn');
+  assert.equal((await writePoint(/** @type {any} */ (input))).id, 'turn');
   assert.deepEqual(calls, ['content.put', 'wm']);
   calls.length = 0;
   input.session.submit = async () => { calls.push('submit'); throw Error('offline'); };
-  await assert.rejects(writePoint(input), /offline/);
+  await assert.rejects(writePoint(/** @type {any} */ (input)), /offline/);
   assert.deepEqual(calls, ['content.put', 'submit']);
 });
 
@@ -1336,6 +1340,7 @@ test('private process replies transfer changed rows and new scrubber frames with
   const frame = i => ({ step: i, stepId: 'batch', stdout: String(i % 10).repeat(8192), frame: { i } });
   const first = Array.from({ length: 64 }, (_, i) => frame(i));
   const idle = { step: 64, stepHistory: first, stdout: 'unchanged' };
+  /** @type {any} */
   let procs = { editor: idle, sibling: idle, exited: idle };
   const outcomes = [{ outcome: 'accepted' }];
   const effects = { driveOutput: { commands: [{ command: 'writeFile' }] }, staged: { topics: {} } };
@@ -1401,6 +1406,7 @@ test('private process replies transfer changed rows and new scrubber frames with
 
 test('private app submissions keep sibling writes in order and recover after an interrupted RPC', async () => {
   const started = [], release = Promise.withResolvers();
+  /** @type {any} */
   let procs = {};
   const branch = {
     submit: async ({ updates: [update] }) => {
@@ -1464,7 +1470,7 @@ test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts 
   const stop = new AbortController();
   const pending = client.submit({ updates: [{ topic: 'os/desktop', command: 'exec' }], signal: stop.signal });
   setTimeout(() => stop.abort(), 5);
-  await assert.rejects(pending, error => error.name === 'AbortError');
+  await assert.rejects(pending, (/** @type {any} */ error) => error.name === 'AbortError');
   assert.equal(receivedSignal?.aborted, true, 'worker branch signal is aborted via sandbox.abort');
 });
 
@@ -1500,10 +1506,10 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   // 100 KiB payload would previously have created 4 chunked vfs.writeFile facts.
   const payload = new Uint8Array(100 * 1024);
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
-  await writeChunked({
+  await writeChunked(/** @type {any} */ ({
     os, session, operationId: 'sim.snap.test', file: 'sim-test', blob: new Blob([payload]),
     wm: { command: 'simSnapshot', arguments: { id: 'w1', tick: 60, state: 'b'.repeat(64), point: { file: 'sim-test', size: payload.length, length: payload.length, digest: 'c'.repeat(64), gzip: false } } },
-  });
+  }));
   assert.equal(vfsWrites, 0, 'CAS-backed snapshots must never write chunked VFS log facts');
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].updates.length, 1);
@@ -1514,7 +1520,7 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   assert.deepEqual(roundTripped, payload);
   // Browser RPC session proxies omit `.genesis`: explicit visibility:'public' (and default on non-private pages) never throws CONTENT_KEY_MISSING.
   let seenVis = null;
-  await writeChunked({
+  await writeChunked(/** @type {any} */ ({
     os,
     session: {
       content: { unpublished: 0, async put(_b, opts) { seenVis = opts.visibility; return { visibility: opts.visibility, hash: 'd'.repeat(64) }; } },
@@ -1522,7 +1528,7 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
     },
     operationId: 'sim.snap.proxy', file: 'sim-proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
     wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'sim-proxy' } } },
-  });
+  }));
   assert.equal(seenVis, 'public');
   // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).
   await assert.rejects(readChunks({ file: 'legacy', size: 4 }, session), /missing CAS/);

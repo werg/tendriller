@@ -97,7 +97,7 @@ let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worke
  * here with byte progress (the tab shows it while a fold waits on it).
  */
 async function loadSqliteWasm(context) {
-  const href = new URL(sqliteWasmUrl, self.location.href).href;
+  const href = new URL(/** @type {any} */ (sqliteWasmUrl), self.location.href).href;
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   return span('worker:sqlite-fetch', () => fetchWasmModule(href, context));

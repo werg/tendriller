@@ -52,7 +52,7 @@ function linkKit() {
   symlinkSync(kit, join(scope, 'kit'), 'dir');
 }
 
-function main([command, archive]) {
+function main(/** @type {string[]} */ [command, archive]) {
   if (!archive) throw Error('usage: node scripts/build-output.mjs pack|unpack|compare <archive.tar>');
   archive = resolve(archive);
   if (command === 'pack') {

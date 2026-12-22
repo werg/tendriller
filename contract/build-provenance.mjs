@@ -54,7 +54,7 @@ function normalizeBuilderKeyHex(value) {
 
 async function sha256HexBytes(bytes) {
   const buf = bytes instanceof Uint8Array ? bytes : TEXT_ENCODER.encode(String(bytes ?? ''));
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', buf));
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', /** @type {any} */ (buf)));
   return bytesToHex(digest);
 }
 

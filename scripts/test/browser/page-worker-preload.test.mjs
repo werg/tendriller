@@ -7,7 +7,7 @@ import test from 'node:test';
 import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, join, extname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { BOOT_HINTS_FILE, buildPageDirectory } from '../../../tools/cli/lib/page-derivation.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';

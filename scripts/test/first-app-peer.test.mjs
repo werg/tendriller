@@ -58,7 +58,7 @@ async function fixture(t, { sources = [], failOpen = false, networkQualification
   const privateSockets = ownedTempDir('qsock-');
   // Unix socket paths are limited to ~107 bytes and a scratch TMPDIR can exceed that. Address the same private
   // directory through its open descriptor (Linux), which keeps the filesystem permissions and stays short.
-  const directoryFd = process.platform === 'linux' ? openSync(privateSockets) : null;
+  const directoryFd = process.platform === 'linux' ? openSync(privateSockets, 'r') : null;
   const sockets = directoryFd === null ? privateSockets : `/proc/self/fd/${directoryFd}`;
   for (const [path, text] of Object.entries(files)) {
     await mkdir(dirname(join(directory, path)), { recursive: true });
@@ -141,7 +141,7 @@ test('local readiness and diagnostics use local status only and report the log s
 
 test('inference admission is bounded by default and widened only for network qualification', async t => {
   for (const [networkQualification, expected] of [[false, 2], [true, 20]]) {
-    const f = await fixture(t, { networkQualification });
+    const f = await fixture(t, { networkQualification: /** @type {any} */ (networkQualification) });
     const owner = await f.module.openPage(f.context);
     t.after(() => owner.close());
     const peer = connectQualificationPeer(f.socket);
@@ -171,7 +171,7 @@ test('a failed open leaves no socket and no half-open owner', async t => {
 
 test('the harness request reports a closed participant instead of waiting', async t => {
   const directory = ownedTempDir('qsock-');
-  const directoryFd = process.platform === 'linux' ? openSync(directory) : null;
+  const directoryFd = process.platform === 'linux' ? openSync(directory, 'r') : null;
   t.after(async () => { if (directoryFd !== null) closeSync(directoryFd); await rm(directory, { recursive: true, force: true }); });
   const alias = directoryFd === null ? directory : `/proc/self/fd/${directoryFd}`;
   await assert.rejects(connectQualificationPeer(join(alias, 'missing.sock')).request('self', {}, 500), { code: 'ENOENT' });

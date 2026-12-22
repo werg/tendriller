@@ -15,7 +15,7 @@ test("a result's badge reads its own fact, never its topic's counts: a run that 
     attestation: async target => { asked.push(target); return topicCounts; },
     factAttestation: async id => (id === F ? { ...topicCounts, executed: 0, verified: 1, basis: 'verified', factId: F } : null),
   };
-  const trust = createDesktopTrust({ session: () => null, demand, doc: {} });
+  const trust = createDesktopTrust({ session: () => null, demand, doc: /** @type {any} */ ({}) });
   const plain = await trust.runBadge({ signer: 'Ada' });
   assert.deepEqual([plain.state, plain.text], ['signed', 'Signed by Ada · not checked'],
     "a run that names no fact is not marked by its topic's other steps");
@@ -24,7 +24,7 @@ test("a result's badge reads its own fact, never its topic's counts: a run that 
   assert.deepEqual([checked.state, checked.text], ['checked', 'Signed by Ada · checked in your browser'], "a run's own checked fact reads checked");
   const unfolded = await trust.runBadge({ signer: 'Ada', factId: E });
   assert.equal(unfolded.state, 'signed', 'a fact this session did not fold is signed, not checked');
-  const broken = createDesktopTrust({ session: () => null, doc: {}, demand: { ...demand, factAttestation: () => { throw new Error('gone'); } } });
+  const broken = createDesktopTrust({ session: () => null, doc: /** @type {any} */ ({}), demand: { ...demand, factAttestation: () => { throw new Error('gone'); } } });
   assert.equal((await broken.runBadge({ signer: 'Ada', factId: F })).state, 'signed', 'a failed read is no evidence');
   assert.equal((await trust.runBadge({ signer: 'Ada', mine: true })).state, 'ran-here', 'this tab ran its own run');
   assert.deepEqual(asked, []);
@@ -34,7 +34,7 @@ test("a cell's badge names the run's signer from its key and says whether the ou
   const { createDesktopTrust } = await import('../../docs/tutorial/templates/desktop/trust-ui.mjs');
   const ADA = 'a'.repeat(64);
   const demand = { factAttestation: async id => (id === F ? { executed: 0, claimed: 0, proven: 0, verified: 1, overturned: 0, pending: 0, claimers: [], basis: 'verified', factId: F } : null) };
-  const trust = createDesktopTrust({ session: () => null, demand, doc: {} });
+  const trust = createDesktopTrust({ session: () => null, demand, doc: /** @type {any} */ ({}) });
   const matches = await trust.runBadge({ signerKey: ADA, output: 'matches' });
   assert.match(matches.text, /^Signed by Nimble Tiger aa · output matches their run$/u, "the signer is named from the run's key");
   assert.equal(matches.state, 'signed');

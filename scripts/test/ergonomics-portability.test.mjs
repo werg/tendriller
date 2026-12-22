@@ -37,7 +37,7 @@ const definition = p.defineApplication({
   },
 });
 
-import { packTarGz, unpackTarGz, listTarGz, readTarGzFile } from '../../contract/archive.mjs';
+import { packTarGz, listTarGz, readTarGzFile } from '../../contract/archive.mjs';
 import { createReleaseDownloader, extractVerifiedTarGz } from '../../contract/release-verify.mjs';
 import { probeCapabilities, detectProxyEnvironment } from '../../contract/transport-probe.mjs';
 import { resolveUnixSocketPath, resolveWindowsPipePath } from '../../session/ipc.mjs';
@@ -71,7 +71,7 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
   const downloader = createReleaseDownloader('https://github.com/werg/tendriller/releases/download/source-' + 'a'.repeat(40), {
     fetcher: async url => {
       if (url.includes('github.com')) return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/kit.tgz' } });
-      return new Response(archive, { status: 200, headers: { 'content-length': String(archive.byteLength) } });
+      return new Response(/** @type {any} */ (archive), { status: 200, headers: { 'content-length': String(archive.byteLength) } });
     },
   });
   const verified = await downloader.download('kit.tgz', hash, archive.byteLength, true);
@@ -96,7 +96,7 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
 
 test('capability probe reports structured runtime, storage, IPC, proxy, and unknown network fields', async t => {
   const dir = tempDir(t, 'tendriller-probe-');
-  const report = await probeCapabilities({ projectPath: dir, checkNetwork: false });
+  const report = /** @type {any} */ (await probeCapabilities({ projectPath: dir, checkNetwork: false }));
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.runtime.wasm, true);
   assert.equal(report.storage.writableProjectPath, true);
@@ -134,12 +134,12 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   assert.equal(readFileSync(join(projectDir, '.tendriller/handle.json'), 'utf8'), '{"keep":true}');
 
   // A profile option no longer exists, and an unknown option is refused, never ignored.
-  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), error => error.status !== 0);
+  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), (/** @type {any} */ error) => error.status !== 0);
 
   // Tampered hash exits with semantic code 3 (INTEGRITY_FAILURE).
   assert.throws(() => execFileSync(process.execPath, [
     bootstrap, '--archive-file', kitPath, '--expected-sha256', '0'.repeat(64), '--project', projectDir,
-  ], { encoding: 'utf8' }), error => error.status === 3);
+  ], { encoding: 'utf8' }), (/** @type {any} */ error) => error.status === 3);
 });
 
 test('the bootstrapper (the npm kit route) refuses a Node older than 24 before touching the project', t => {
@@ -179,7 +179,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   // The page's log, and one identity every owner of this profile reopens (a fresh device store each)
   const log = await import('@chronolog/peer-session/log-service');
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
-  const { connectPageOwner } = await import('../../session/native.mjs');
+  const { connectPageOwner } = /** @type {any} */ (await import('../../session/native.mjs'));
   const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
   const identity = log.createLogIdentity();
   const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['values'] }] });
@@ -191,6 +191,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   assert.equal((await setup.bindTopic({ domain: 'values', topic: 'values', module, initialState: [] })).ok, true);
   const appId = genesis.logId;
   let opened = 0;
+  /** @type {any} a stand-in owner: the page session over an in-memory host */
   const openOwner = async () => {
     opened++;
     const app = await log.LogApplicationSession.open({ genesis, identity, host, store: new log.MemoryBytesStore(), syncIntervalMs: 0 });
@@ -216,7 +217,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
 
   // 2. Concurrent shared callers over loopback-tcp with verbatim operationId preservation
   const sharedDir = join(dir, 'shared');
-  const [first, second] = await Promise.all([
+  const [first, second] = /** @type {any[]} */ (await Promise.all([
     connectOrStartNativeSession({
       directory: sharedDir, profileId: 'p1', openOwner, connect,
       applicationId: appId, preferredTransport: 'loopback-tcp',
@@ -225,7 +226,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
       directory: sharedDir, profileId: 'p1', openOwner, connect,
       applicationId: appId, preferredTransport: 'loopback-tcp',
     }),
-  ]);
+  ]));
   assert.equal([first.startedSupervisor, second.startedSupervisor].filter(Boolean).length, 1);
   assert.equal(first.session.identity.publicKey,second.session.identity.publicKey);
   const operation=await first.session.command('add',{a:42},{operationId:'my-verbatim-op-42'});
@@ -284,7 +285,7 @@ test('ServerlessHostAdapter acknowledges stored operations with independent fact
   const adapter = createServerlessHostAdapter({
     applicationId: id, withLock: (_id, work) => work(), retainTask: () => {},
     storage: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, list: async () => [...kv.keys()] },
-    authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => ({ session: fakeSession }),
+    authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => ({ session: /** @type {any} */ (fakeSession) }),
   });
   const url = path => `https://worker.test/v1/apps/${id}${path}`, headers = { Authorization: 'Bearer ok', 'Content-Type': 'application/json' };
   assert.equal((await adapter.handleRequest(new Request(url('/health')))).status, 401);

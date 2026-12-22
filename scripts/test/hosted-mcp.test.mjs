@@ -4,10 +4,12 @@ import test from 'node:test';
 import { createWrapKeyPair } from '@chronolog/peer-session';
 import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
-  connectHostedMcpGrant,
+  connectHostedMcpGrant as connectHostedMcpGrantImpl,
   disconnectHostedMcpGrant,
   enableHostedMcp,
 } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
+// `capabilities` may be left out.
+const connectHostedMcpGrant = /** @type {(...args: any[]) => ReturnType<typeof connectHostedMcpGrantImpl>} */ (connectHostedMcpGrantImpl);
 
 function unbase64url(encoded) {
   const raw = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
@@ -16,6 +18,7 @@ function unbase64url(encoded) {
   return out;
 }
 
+/** @type {(refreshed?: { n: number }) => any} */
 const runtimeFor = (refreshed = { n: 0 }) => ({
   identity: { page: 'pg1234567890', base: 'https://page.example/p/' },
   // The runtime's application binding names its application under `selection` (contract/application.d.mts)
@@ -43,8 +46,8 @@ test('connectHostedMcpGrant seals a fresh identity to the grant key; the host ge
   assert.equal(refreshed.n, 1);
   // Only the grant's ML-KEM-768 key opens it, under its exact purpose and context
   const envelope = JSON.parse(new TextDecoder().decode(unbase64url(posted.wrappedKeysBase64)));
-  const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope,
-    'tendriller-mcp-keys/v1', 'pg1234567890:notes-app:og_test_grant');
+  const material = /** @type {any} */ (await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, envelope,
+    'tendriller-mcp-keys/v1', 'pg1234567890:notes-app:og_test_grant'));
   assert.equal(material.signingPublicKey, posted.publicKey);
   assert.match(material.signingSeedHex, /^[a-f0-9]{64}$/u);
   assert.equal(JSON.stringify(posted).includes(material.signingSeedHex), false, 'the seed never travels in the clear');

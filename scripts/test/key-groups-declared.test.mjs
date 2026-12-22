@@ -69,7 +69,7 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
 });
 
 test('closing the page again gives a declared role:writer group back to @signed-in', async () => {
-  const { declaredAudienceReaders } = await import('../../session/log-admission.mjs');
+  const { declaredAudienceReaders } = /** @type {any} */ (await import('../../session/log-admission.mjs'));
   const groups = { team: { members: ['role:writer'], topics: ['notes'] }, journal: { members: ['owner'], topics: ['journal'] } };
   const domains = [
     { domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['main'] },

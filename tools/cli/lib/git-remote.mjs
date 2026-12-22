@@ -75,7 +75,6 @@ try {
   let activeWorkspaceRoot = null;
   let activeSlug = null;
   await runGitRemoteHelper({
-    remoteName,
     remoteUrl,
     stdin: process.stdin,
     stdout: process.stdout,

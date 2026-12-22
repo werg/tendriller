@@ -27,7 +27,7 @@ test('the signed channel binds the exact deployment manifest, kit, pinned Chrono
   const verify = (bytes = manifest, stream = 'production', pin = log.source) =>
     verifyDeployment(bytes, stream, pin, { fetcher: log.fetch });
   await assert.rejects(verify(manifest, 'production', null), /pin/i);
-  await assert.rejects(verify(manifest, 'production', { ...log.source, authPolicy: 'observation' }), /quorum/i);
+  await assert.rejects(verify(manifest, 'production', /** @type {any} */ ({ ...log.source, authPolicy: 'observation' })), /quorum/i);
   await publish(entries.slice(1));
   await assert.rejects(verify(), /missing/i);
   await publish(entries, { revoked: true });

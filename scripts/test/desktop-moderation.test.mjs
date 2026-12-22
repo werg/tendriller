@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
-import { withdrawSince } from '../../session/log-admission.mjs';
+import * as admission from '../../session/log-admission.mjs';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
@@ -35,7 +35,9 @@ async function loadWm(mutate = source => source) {
 const ADMIN = 'a'.repeat(64), GUEST = 'b'.repeat(64), OTHER = 'c'.repeat(64), MEMBER = 'd'.repeat(64);
 const ctx = () => ({ can: (cap, who) => cap === 'administrator' && who === ADMIN, topic: () => undefined });
 // A guest fact carries tx.guest (account null: anonymous); a member's does not
-const tx = (author, command, args = {}, { guest = author !== ADMIN && author !== MEMBER, account = null, at = 10_000 } = {}) => ({
+// `log-admission.d.mts` does not declare it.
+const { withdrawSince } = /** @type {any} */ (admission);
+const tx = (author, command, args = {}, /** @type {any} */ { guest = author !== ADMIN && author !== MEMBER, account = null, at = 10_000 } = {}) => ({
   author, ...(account && !guest ? { account } : {}), authorTimestampMs: at, opId: 'op-' + command,
   ...(guest ? { guest: { account } } : {}), payload: { command, arguments: args },
 });
@@ -57,7 +59,7 @@ const checks = {
     assert.equal(wm.reduce(ordinary, tx(GUEST, 'closeWindow', { ...close, demoMode: true }), ctx()).code,
       'wm:not_window_owner', 'command arguments cannot opt a room into demo close');
     assert.equal(desktopInitialTopics({ demoMode: 'true' }), topics);
-    const state = open(desktopInitialTopics({ demoMode: true }).wm.initialState, args);
+    const state = open(/** @type {any} */ (desktopInitialTopics({ demoMode: true }).wm).initialState, args);
     const done = wm.reduce(state, tx(GUEST, 'closeWindow', close), ctx());
     assert.equal(done.ok, true, 'a guest can close an ordinary demo window');
     assert.deepEqual(done.state.windows, {});
@@ -227,7 +229,8 @@ async function fixture(t, bindings = topics) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: /** @type {any} */ (pageLogDomains(/** @type {any} */ ({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }))) });
+  /** @param {any} [policy] @returns {Promise<any>} a session, read as tests read query answers */
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });

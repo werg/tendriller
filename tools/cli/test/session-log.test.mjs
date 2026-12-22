@@ -152,7 +152,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   const set = await run('admission', ['recovery-setup', setup]);
   assert.deepEqual([set.guardians.threshold, set.guardians.contacts.map(c => c.label)], [2, ['contact 0', 'contact 1']]);
   assert.equal(app.guardians.threshold, 2);
-  await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), error => error.code === 'RECOVERY_GUARDIAN_INVALID');
+  await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), (/** @type {any} */ error) => error.code === 'RECOVERY_GUARDIAN_INVALID');
   await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);
   assert.deepEqual((await run('admission', ['recovery-status'])).requests, []);
   assert.equal((await run('admission', ['recovery-clear'])).guardians, null);
@@ -161,7 +161,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
 test('commands the page log does not have are unknown commands', async t => {
   const { owned } = await page(t);
   for (const command of ['mount', 'builders', 'derive', 'publish', 'publication-operation', 'publication-history']) {
-    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), error => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
+    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), (/** @type {any} */ error) => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
   }
 });
 
@@ -188,6 +188,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
 
 test('publishReducers binds through the owner on a real page log; the same sources again change nothing; new topics are added', async t => {
   const { publishReducers, logBindings, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
+  const { conversationTopic } = await import('../../../docs/tutorial/shared/helpers/agent-consumer.mjs');
   const { owned } = await page(t);
   const sources = { 'app/count': COUNTER };
   const topics = { counter: { module: 'app/count' } };
@@ -204,4 +205,8 @@ test('publishReducers binds through the owner on a real page log; the same sourc
   // A topic the log does not have yet is bound into its default domain, and listed there
   assert.equal((await publishReducers(owned.session, { sources, topics: { 'tool/new': { module: 'app/count' } } })).bound, 1);
   assert.ok(logTopics(await logBindings(owned.session)).has('tool/new'));
+  // A receiver finds the topic that carries the conversation by its binding, whatever its name
+  assert.equal(await conversationTopic(owned.session), 'agent/message', 'none is bound: the usual name');
+  await publishReducers(owned.session, { sources, topics: { hub: { module: 'app/count', config: { agentTopic: 'hub' } } } });
+  assert.equal(await conversationTopic(owned.session), 'hub');
 });

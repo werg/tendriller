@@ -32,8 +32,8 @@ test('registration and join return a checked ta_ credential without any ambient 
   const joined = await joinAgent(service, { code: 'join-code', handle: 'laptop', publicKey, wrapKey }, { fetch });
   assert.equal(calls[1].url, service + '/api/agents/join');
   assert.deepEqual(joined.page, { id: PAGE, name: 'Notes', granted: true });
-  await assert.rejects(registerAgent(service, { owner: 'bad', handle: 'ab', publicKey }, { fetch }), { name: 'ContractError' });
-  await assert.rejects(registerAgent(service, { owner: 'owner@example.test', handle: 'Bad Handle!', publicKey }, { fetch }), { name: 'ContractError' });
+  await assert.rejects(registerAgent(service, /** @type {any} */ ({ owner: 'bad', handle: 'ab', publicKey }), { fetch }), { name: 'ContractError' });
+  await assert.rejects(registerAgent(service, /** @type {any} */ ({ owner: 'owner@example.test', handle: 'Bad Handle!', publicKey }), { fetch }), { name: 'ContractError' });
   await assert.rejects(registerAgent(service, { owner: 'owner@example.test', handle: 'ab', publicKey, wrapKey },
     { fetch: async () => Response.json({ id: 'ag_x', handle: 'ab', token: 'tk_old' }) }), { code: 'invalid_response' });
   await assert.rejects(registerAgent('https://service.test/api', { owner: 'owner@example.test', handle: 'ab', publicKey, wrapKey }, { fetch }), { code: 'invalid_service_origin' });
@@ -157,7 +157,7 @@ test('a replacement or revocation is terminal and enforced limits protect the hu
   const agent = createAgentHub({ service, token: TOKEN, WebSocket: hub.WebSocket, retryMs: 10 });
   t.after(() => agent.close());
   agent.connect(); hub.last.accept();
-  const streams = Array.from({ length: HUB_LIMITS.streams }, () => agent.socket(PAGE, 'setup/watch'));
+  const streams = /** @type {any[]} */ (Array.from({ length: HUB_LIMITS.streams }, () => agent.socket(PAGE, 'setup/watch')));
   assert.throws(() => agent.socket(PAGE, 'setup/watch'), { code: 'hub_stream_limit' });
   assert.equal(new Set(streams.map(stream => stream.stream)).size, HUB_LIMITS.streams);
   hub.last.drop(4000); await flush();

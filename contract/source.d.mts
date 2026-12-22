@@ -12,7 +12,7 @@ export interface SourceSession {
     put(bytes: Uint8Array, options?: Record<string, unknown>): Promise<SourceContentRef>;
     get(ref: SourceContentRef): Promise<Uint8Array | null>;
   };
-  query(topic: string, input?: unknown): Promise<unknown>;
+  query(topic: string, input?: unknown): Promise<any>;
   submit(params: { readonly operationId?: string; readonly updates: readonly { readonly topic: string; readonly input: unknown }[] }): Promise<{
     readonly id: string;
     readonly operationId?: string;

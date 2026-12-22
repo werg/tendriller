@@ -119,7 +119,7 @@ export async function browserLocalMeasurement(owner, config, options = {}) {
     const backend = application.backend;
     if (backend.applicationId !== applicationId) return { mismatch: 'browser-backend-application' };
     if (!sql) return { missing: 'browser-domain-read-sql' };
-    const view = await backend.readView();
+    const view = /** @type {any} */ (await backend.readView());
     try {
       const result = await view.query(sql, parameters);
       const value = result.rows.map(row => Object.fromEntries(result.columns.map((column, index) => [column.name, row[index]])));
@@ -164,8 +164,9 @@ export async function browserLocalMeasurement(owner, config, options = {}) {
 
 /** Maintained evaluator; configuration describes existing app outputs, never new app code. */
 export class StarterObserver {
-  constructor({ configPath, runDirectory, project, origin, owner, native = nativeMeasurement, packages = importReviewPackages }) {
-    Object.assign(this, { configPath, runDirectory, project, origin, owner, native, packages });
+  constructor(/** @type {{ configPath: string, runDirectory: string, project: string, origin: string, owner?: any, native?: any, packages?: any }} */ { configPath, runDirectory, project, origin, owner, native = nativeMeasurement, packages = importReviewPackages }) {
+    this.configPath = configPath; this.runDirectory = runDirectory; this.project = project; this.origin = origin;
+    this.owner = owner; this.native = native; this.packages = packages;
     this.directory = join(runDirectory, 'observer'); mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     this.statePath = join(this.directory, 'state.json');
     this.state = existsSync(this.statePath) ? JSON.parse(readFileSync(this.statePath, 'utf8')) : { checkpoints: {} };
@@ -413,7 +414,7 @@ export class StarterObserver {
       const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, 'utf8')) : {};
       if (report.mode === 'mcp') {
         same(report.mcp?.origin, config.origin, 'mcp-discovery-configured-origin');
-        const catalogs = readFileSync(join(this.runDirectory, 'catalog.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+        const catalogs = readFileSync(join(this.runDirectory, 'catalog.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
         const deployment = need(report.deployment, 'mcp-discovery-deployment');
         return mcpDiscovery(items, { origin: config.origin, build: { coreRelease: deployment.sdkVersion, sourceCommit: deployment.sourceRevision,
           runtimeId: deployment.runtimeId, compositionId: deployment.compositionId }, catalog: catalogs[0]?.status });

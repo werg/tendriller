@@ -29,7 +29,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 function partitionableHost() {
   const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null;
   const offline = new Set();
   const makeFetch = tag => async (input, init = {}) => {
@@ -82,9 +82,9 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   assert.equal(roles.ok, true);
   await host.syncOnline();
 
-  const phone = await host.open({ tag: 'phone', account: 'acct:owner', role: 'owner' });
-  const carol = await host.open({ tag: 'carol', account: 'acct:carol', role: 'guest' });
-  const eve = await host.open({ tag: 'eve', account: 'acct:eve', role: 'guest' });
+  const /** @type {any} */ phone = await host.open({ tag: 'phone', account: 'acct:owner', role: 'owner' });
+  const /** @type {any} */ carol = await host.open({ tag: 'carol', account: 'acct:carol', role: 'guest' });
+  const /** @type {any} */ eve = await host.open({ tag: 'eve', account: 'acct:eve', role: 'guest' });
   await host.syncOnline();
 
   // Baseline note proves every device holds epoch 1 key

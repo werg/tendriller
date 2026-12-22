@@ -28,7 +28,7 @@ test('a baseline passes its own budgets; totals in ms are not counted', () => {
 test('per-kind byte sizes are not counted, while their call counts are', () => {
   // Chronolog counts a signed signal as `signal.sign:<topic>` and its size as `signal.bytes:<topic>`
   const budgets = budgetsFrom(result());
-  const rows = check(result({ 'vm.native.call': 18, 'cbor.encode': 464, 'signal.bytes:rtc': 11_390, 'signal.sign:rtc': 120 }), budgets);
+  const rows = check(result(/** @type {any} */ ({ 'vm.native.call': 18, 'cbor.encode': 464, 'signal.bytes:rtc': 11_390, 'signal.sign:rtc': 120 })), budgets);
   assert.equal(rows.some(row => row.metric === 'signal.bytes:rtc'), false);
   assert.deepEqual(rows.filter(row => !row.ok && row.enforced).map(row => `${row.scenario} ${row.metric}`),
     ['cold signal.sign:rtc', 'warm signal.sign:rtc', 'fresh-large signal.sign:rtc', 'cold-agent signal.sign:rtc', 'solo-join signal.sign:rtc']);
@@ -36,7 +36,7 @@ test('per-kind byte sizes are not counted, while their call counts are', () => {
 
 test('a new hot path fails at once, whatever the machine: the 70,835 view-bridge calls', () => {
   const budgets = budgetsFrom(result());
-  const failed = check(result({ 'vm.native.call': 18, 'cbor.encode': 464, 'vm.bridge.view': 70_835 }), budgets).filter(row => !row.ok && row.enforced);
+  const failed = check(result(/** @type {any} */ ({ 'vm.native.call': 18, 'cbor.encode': 464, 'vm.bridge.view': 70_835 })), budgets).filter(row => !row.ok && row.enforced);
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['cold vm.bridge.view', 'warm vm.bridge.view', 'fresh-large vm.bridge.view', 'cold-agent vm.bridge.view', 'solo-join vm.bridge.view']);
 });
 
@@ -44,8 +44,8 @@ test('a known counter fails past 1.35x its baseline worst run plus 15 slack', ()
   const budgets = budgetsFrom(result());
   const expected = Math.ceil(464 * 1.35 + 15);
   assert.equal(budgets.scenarios.cold.counters['cbor.encode'], expected);
-  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': expected }), budgets).every(row => row.ok));
-  assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': expected + 1 }), budgets).some(row => !row.ok && row.metric === 'cbor.encode'));
+  assert.ok(check(result(/** @type {any} */ ({ 'vm.native.call': 18, 'cbor.encode': expected })), budgets).every(row => row.ok));
+  assert.ok(check(result(/** @type {any} */ ({ 'vm.native.call': 18, 'cbor.encode': expected + 1 })), budgets).some(row => !row.ok && row.metric === 'cbor.encode'));
 });
 
 test('memory ceilings (jsHeapUsedMiB, the host heap and ArrayBuffers after a full collection) are always enforced; host RSS is only reported', () => {
@@ -61,7 +61,7 @@ test('memory ceilings (jsHeapUsedMiB, the host heap and ArrayBuffers after a ful
   Object.assign(busy.scenarios.cold.summary, { hostRssMiB: stat(1400, 1500, 1500), hostFrontFromHostMiB: stat(900, 950, 950) });
   const rows = check(busy, budgets);
   assert.ok(rows.every(row => row.ok));
-  assert.deepEqual(rows.filter(row => row.reported).map(row => `${row.scenario} ${row.metric} ${row.value}`),
+  assert.deepEqual(rows.filter((/** @type {any} */ row) => row.reported).map(row => `${row.scenario} ${row.metric} ${row.value}`),
     ['cold hostRssMiB 1500', 'cold hostFrontFromHostMiB 950']);
   // What the process still holds after a collection fails, as the page's heap does
   const leaked = structuredClone(base);
@@ -126,14 +126,14 @@ test('writing only the large-page budgets keeps every other budget', () => {
 test('reducer counters are budgeted by export, not module hash: a standard-module edit keeps its budget', () => {
   assert.equal(counterKey('reducer.metered.9ffe46c1:attestedAdmission.fuel'), 'reducer.metered.attestedAdmission.fuel');
   assert.equal(counterKey('cbor.encode'), 'cbor.encode');
-  const before = result({ 'cbor.encode': 464, 'reducer.metered.9ffe46c1:attestedAdmission.fuel': 312, 'reducer.metered.1111aaaa:default.calls': 4, 'reducer.metered.2222bbbb:default.calls': 6 });
+  const before = result(/** @type {any} */ ({ 'cbor.encode': 464, 'reducer.metered.9ffe46c1:attestedAdmission.fuel': 312, 'reducer.metered.1111aaaa:default.calls': 4, 'reducer.metered.2222bbbb:default.calls': 6 }));
   const budgets = budgetsFrom(before);
   assert.equal(budgets.scenarios.cold.counters['reducer.metered.attestedAdmission.fuel'], Math.ceil(312 * 1.35 + 15));
   assert.equal(budgets.scenarios.cold.counters['reducer.metered.default.calls'], Math.ceil(10 * 1.35 + 15));
   // The admission module re-hashed (53b32974): same budget, no new-counter allowance.
-  const after = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312, 'reducer.metered.3333cccc:default.calls': 10 });
+  const after = result(/** @type {any} */ ({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': 312, 'reducer.metered.3333cccc:default.calls': 10 }));
   assert.deepEqual(check(after, budgets).filter(row => !row.ok), []);
-  const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': Math.ceil(312 * 1.35 + 15) + 1, 'reducer.metered.3333cccc:default.calls': 10 });
+  const hot = result(/** @type {any} */ ({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': Math.ceil(312 * 1.35 + 15) + 1, 'reducer.metered.3333cccc:default.calls': 10 }));
   assert.deepEqual(check(hot, budgets).filter(row => !row.ok).map(row => row.metric), Array(5).fill('reducer.metered.attestedAdmission.fuel'));
 });
 
@@ -163,12 +163,12 @@ test('hostRoutes ceilings catch endpoint storms (e.g. redundant GET _tendril/for
 test('pinned counters hold whatever the baseline: a warm open that refolds an unchanged page fails', () => {
   // The 10-note page's warm reload ran its reducer 10 times while a device kept no fold below 32
   // facts; a baseline written from that run would have allowed it (10 x 1.35 + 15).
-  const refolding = result({ 'cbor.encode': 464, 'vm.reduce': 10, 'session.live-fold.refolded': 10 });
+  const refolding = result(/** @type {any} */ ({ 'cbor.encode': 464, 'vm.reduce': 10, 'session.live-fold.refolded': 10 }));
   const budgets = { ...budgetsFrom(refolding), pinnedCounters: { warm: { 'vm.reduce': 0, 'session.live-fold.refolded': 0 } } };
   const failed = check(refolding, budgets).filter(row => !row.ok && row.enforced);
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['warm vm.reduce', 'warm session.live-fold.refolded']);
   // Absent counters are 0: a warm open that restores its fold passes
-  assert.deepEqual(check(result({ 'cbor.encode': 464 }), budgets).filter(row => !row.ok), []);
+  assert.deepEqual(check(result(/** @type {any} */ ({ 'cbor.encode': 464 })), budgets).filter(row => !row.ok), []);
 });
 
 test('the committed budgets pin warm opens at no reducer call and fresh devices at the checkpoint tail', () => {
@@ -178,8 +178,8 @@ test('the committed budgets pin warm opens at no reducer call and fresh devices 
   // A fresh device on the 200-note page folds and checks no more than about one cadence step
   for (const metric of ['vm.reduce', 'session.live-fold.refolded', 'mldsa65.verify:chronolog/enc-fact-outer/v1'])
     assert.ok(committed.pinnedCounters['fresh-large'][metric] < 100, metric);
-  const replaying = result({ 'cbor.encode': 464, 'vm.reduce': 200, 'mldsa65.verify:chronolog/enc-fact-outer/v1': 200, 'mldsa65.verify:chronolog/fact/v1': 209 });
-  const failed = check(replaying, committed).filter(row => row.pinned && !row.ok).map(row => `${row.scenario} ${row.metric}`);
+  const replaying = result(/** @type {any} */ ({ 'cbor.encode': 464, 'vm.reduce': 200, 'mldsa65.verify:chronolog/enc-fact-outer/v1': 200, 'mldsa65.verify:chronolog/fact/v1': 209 }));
+  const failed = check(replaying, committed).filter((/** @type {any} */ row) => row.pinned && !row.ok).map(row => `${row.scenario} ${row.metric}`);
   for (const metric of ['vm.reduce', 'mldsa65.verify:chronolog/enc-fact-outer/v1', 'mldsa65.verify:chronolog/fact/v1'])
     assert.ok(failed.includes(`fresh-large ${metric}`), `fresh-large ${metric}`);
 });
@@ -207,15 +207,15 @@ test('a write of the device\'s own refused for good fails at once: on the seedin
   assert.ok(checkCheckpointCost(measured({ ownWritesRefused: 1 }), budgets).some(row => row.metric === 'ownWritesRefused' && !row.ok));
   assert.ok(checkCheckpointCost(measured({}), budgets).some(row => row.metric === 'ownWritesRefused' && !row.ok));
   // A visitor's own write refused (Chronolog's `session.ownWrite.refused:<code>`): budget 0, whatever a baseline saw
-  const baseline = budgetsFrom(result({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 2 }));
-  const failed = check(result({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 1 }), baseline).filter(row => !row.ok && row.enforced);
+  const baseline = budgetsFrom(result(/** @type {any} */ ({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 2 })));
+  const failed = check(result(/** @type {any} */ ({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 1 })), baseline).filter(row => !row.ok && row.enforced);
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric} ${row.budget}`), ['cold session.ownWrite.refused:late 0', 'warm session.ownWrite.refused:late 0', 'fresh-large session.ownWrite.refused:late 0', 'cold-agent session.ownWrite.refused:late 0', 'solo-join session.ownWrite.refused:late 0']);
 });
 
 test('solo-join: a lone device\'s page-log requests until it authors are pinned (always), its time to author warns', () => {
   const counters = { 'vm.native.call': 18, 'cbor.encode': 464 };
   // A baseline budgets its time to author, not the load milestones it was not measured to
-  assert.deepEqual(Object.keys(budgetsFrom(result(counters)).scenarios['solo-join'].times), ['canAuthor']);
+  assert.deepEqual(Object.keys(budgetsFrom(result(/** @type {any} */ (counters))).scenarios['solo-join'].times), ['canAuthor']);
   // The measured baseline includes work counters alongside the pinned request limit
   const committed = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
   assert.ok(committed.scenarios['solo-join'].counters['cbor.encode'] > 0);
@@ -234,5 +234,5 @@ test('solo-join: a lone device\'s page-log requests until it authors are pinned 
   assert.ok(check({ scenarios: { 'solo-join': stuck } }, budgets).some(row => row.metric === 'logRequestsUntilWritable' && !row.ok && row.enforced));
   assert.ok(check({ scenarios: {} }, budgets).some(row => row.scenario === 'solo-join' && row.metric === 'present' && !row.ok));
   // A rewrite keeps the pinned counts: they are decisions, not measurements
-  assert.deepEqual(mergeBudgets(committed, budgetsFrom(result(counters), { scenarios: ['solo-join'] })).pinnedCounts, committed.pinnedCounts);
+  assert.deepEqual(mergeBudgets(committed, budgetsFrom(result(/** @type {any} */ (counters)), { scenarios: ['solo-join'] })).pinnedCounts, committed.pinnedCounts);
 });

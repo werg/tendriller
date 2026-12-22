@@ -87,7 +87,7 @@ test('isolated host forwards WebSocket ownership and finishes the cold hibernata
           socket.once('end', () => { physical.eof = true; });
           socket.once('close', () => { physical.closed = true; });
         }
-        callback(error, socket);
+        /** @type {any} */ (callback)(error, socket);
       });
     } });
     agents.push(dispatcher);
@@ -245,8 +245,8 @@ test('page log operations remain opaque to path-only receipt classification', ()
   const activity = createFirstAppRequestActivity();
   for (const method of ['GET', 'PUT', 'POST', 'DELETE']) activity.record({
     method, url: 'https://private.invalid/api/agent/pages/private/_tendril/log/pullAfter',
-    get body() { assert.fail('must never inspect a log call body to classify it'); },
-    get headers() { assert.fail('must never inspect auth headers'); },
+    get body() { return assert.fail('must never inspect a log call body to classify it'); },
+    get headers() { return assert.fail('must never inspect auth headers'); },
   });
   assert.deepEqual(activity.snapshot().items.map(x => [x.method, x.category]),
     ['GET', 'PUT', 'POST', 'DELETE'].map(method => [method, 'page-log']));

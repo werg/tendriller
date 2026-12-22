@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
+// Globals of the page under test, named only inside page.evaluate callbacks.
+/** @type {any} */
+var controls, Example, release;
+
 // The documented multi-control wiring runs against the starter's actual submission state: eligibility follows
 // the local signer and storage, never peers, a successful read or finality, and an uncertain operation blocks only
 // its own retry/inspect controls, not independent saves.

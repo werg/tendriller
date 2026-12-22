@@ -27,7 +27,7 @@ try {
       const response = body
         ? await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) })
         : await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
-      const result = await post('/finish', { id, response: response.toJSON() });
+      const result = await post('/finish', { id, response: /** @type {any} */ (response).toJSON() });
       button.hidden = true;
       if (!body) {
         details.textContent = 'Pin only this public credential in the private configuration. The server key is for Home.\n' + JSON.stringify(result);

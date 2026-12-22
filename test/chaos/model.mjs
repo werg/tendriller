@@ -4,6 +4,11 @@
 // a seed always yields the same action sequence; execution results only refine
 // expectations (for example whether a browser save produced an operation).
 
+/**
+ * @param {{ pages?: string[], browsers?: number, maxTabsPerProfile?: number, network?: boolean, hostRestart?: boolean,
+ *   accounts?: boolean, shaping?: boolean, skew?: boolean, media?: string[], open?: string[] }} [options]
+ * @returns {any} the model; later actions add fields such as `forks` and `mcp`
+ */
 export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, network = false, hostRestart = true,
   accounts = false, shaping = false, skew = false, media = [], open = [] } = {}) {
   if (!Array.isArray(pages) || !pages.length) throw Error('The chaos model needs at least one page slug');
@@ -69,11 +74,11 @@ export function bump(model, kind, id) {
  * on that page. Unless it was already seen applied (`applied(note)`), such a
  * *parked* note is not required until a tab of its profile shows the page again.
  */
-export function requiredNotes(model, slug, applied = () => false) {
+export function requiredNotes(model, slug, /** @type {(note: any) => boolean} */ applied = () => false) {
   return model.notes[slug].filter(note => note.status === 'saved'
     && (note.origin !== 'browser' || applied(note) || hasLiveTab(model, note.profile, slug)));
 }
-export const parkedNotes = (model, slug, applied = () => false) => model.notes[slug].filter(note => note.status === 'saved'
+export const parkedNotes = (model, slug, /** @type {(note: any) => boolean} */ applied = () => false) => model.notes[slug].filter(note => note.status === 'saved'
   && note.origin === 'browser' && !applied(note) && !hasLiveTab(model, note.profile, slug));
 export const hasLiveTab = (model, profileId, slug) => liveTabs(model).some(({ profile, tab }) => profile.id === profileId && tab.slug === slug);
 export const allNotes = model => Object.entries(model.notes).flatMap(([slug, notes]) => notes.map(note => ({ ...note, slug })));

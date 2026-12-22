@@ -18,7 +18,7 @@ async function page(host, owner, origin) {
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
   // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
   const finality = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
-  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
+  const genesis = await createLog(host, { creator: owner, domains: /** @type {any} */ (DOMAINS), finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
   const module = `cas:sha256-${await app.cas.put(new TextEncoder().encode(BOARD), [], 'public')}`;
@@ -29,7 +29,7 @@ async function page(host, owner, origin) {
 
 /** A workspace of two pages whose participants are these sessions (as `tendril agent run` serves them). */
 function workspace(apps, privateFiles) {
-  const attach = async slug => {
+  const attach = async (slug, _options = undefined) => {
     const extensions = forkExtensions(apps[slug]);
     return { session: { extensions: { call: (method, args) => extensions.methods[method](...args) } }, detach() {} };
   };
@@ -47,7 +47,7 @@ test('page follow and page merge carry signed commands between a copy and its pa
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   // The agent's one signing key writes on both pages, so its commands pass on either
   const agent = createLogIdentity();
-  const notes = await page(host, agent);
+  const notes = /** @type {any} */ (await page(host, agent));
   await (await notes.write('board', 'post', { text: 'before' })).finalized();
   const copy = await page(host, agent, { parentLogId: notes.logId, parentHeight: 0, bootstrapDerivationHash: '00'.repeat(32), forkMode: 'clean-fork' });
   assert.equal(familyRootOf(copy.genesis), notes.logId);
@@ -84,7 +84,7 @@ test('page follow and page merge carry signed commands between a copy and its pa
   await (await copy.write('board', 'post', { text: 'copy B' })).finalized();
   const offered = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, dryRun: true });
   assert.equal(offered.operations.length, 3, 'the followed post and both of the copy\'s');
-  const chosen = copy.familyFacts().facts.find(f => f.fact.parts[0].input.text === 'copy B').factId;
+  const chosen = copy.familyFacts().facts.find((/** @type {any} */ f) => f.fact.parts[0].input.text === 'copy B').factId;
   const one = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: chosen });
   assert.deepEqual([one.imported, one.operations], [1, [chosen]]);
   await notes.sync();

@@ -10,7 +10,7 @@ import { tempDir } from './helpers/temp-dir.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 // Chronolog's compiler path: a string-literal dynamic import of Binaryen, as in compileWasmContinuation
 const stdin = { contents: "export const compile = () => import('binaryen');", resolveDir: root, loader: 'js' };
-const bundle = plugins => build({ stdin, bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', logLevel: 'silent', plugins });
+const bundle = plugins => build({ stdin: /** @type {any} */ (stdin), bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', logLevel: 'silent', plugins });
 
 test('a browser bundle that reaches the compiler bundles no Binaryen, and the compiler refuses there', async t => {
   const { outputFiles: [out] } = await bundle([noContinuationCompiler]);

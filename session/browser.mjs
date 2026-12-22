@@ -110,7 +110,7 @@ export function transientOpenError(error) {
 export function openRetryDelay(attempt, error, random = Math.random) {
   const base = Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt - 1));
   const jittered = Math.round(base * (0.5 + random() * 0.5));
-  const after = Number(error?.retryAfterMs ?? /Retry after (\d+) s/u.exec(errorText(error))?.[1] * 1000);
+  const after = Number(error?.retryAfterMs ?? Number(/Retry after (\d+) s/u.exec(errorText(error))?.[1]) * 1000);
   return Number.isFinite(after) && after > 0 ? Math.max(jittered, Math.min(after, 5 * 60_000)) : jittered;
 }
 
@@ -130,7 +130,7 @@ export function createOpenWatchdog({ silenceMs = OPEN_SILENCE_MS, onSilent }) {
 }
 
 function waitForRetry(ms, signal) {
-  return new Promise((resolve, reject) => {
+  return new Promise((/** @type {(value?: any) => void} */ resolve, reject) => {
     const done = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); signal?.removeEventListener('abort', aborted); resolve(); };
     const aborted = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); reject(signal.reason); };
     const timer = setTimeout(done, ms);

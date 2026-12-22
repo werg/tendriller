@@ -60,7 +60,7 @@ function network() {
         return { profile: 'authored-content-v1', applicationId, id, epoch: 0, bytes: bytes.length, mediaType };
       },
       // The one read path: verified bytes, or null when no source holds the content.
-      async get(reference, { signal } = {}) {
+      async get(reference, /** @type {any} */ { signal } = {}) {
         reads.push(reference); signal?.throwIfAborted();
         return content.get(reference.id)?.slice() ?? null;
       },
@@ -254,7 +254,7 @@ test('client bounds repeated local cache contention and never sends the photo on
 test('client refuses a combined request exceeding the signal payload budget before dispatch', async () => {
   const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
     prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
-  const evidence = await candidate(); evidence.context = { text: 'x'.repeat(4000) };
+  const evidence = await candidate(); evidence.context = /** @type {any} */ ({ text: 'x'.repeat(4000) });
   await assert.rejects(client.analyze({ candidate: evidence }), { code: 'invalid' });
   assert.equal(net.sent.length, 0); assert.equal(net.reads.length, 0); assert.deepEqual(net.commands, []);
   client.close();
@@ -276,7 +276,7 @@ test('OpenAI adapter uses the selected model, native credential and bounded sugg
   assert.equal(body.store, false); assert.equal(body.max_output_tokens, 600); assert.equal(body.tools, undefined);
   assert.equal(body.input[0].content[1].image_url, 'data:image/png;base64,AQI='); assert(!options.body.includes(secret));
   const failing = createInferenceProvider({ apiKey: secret, model: 'explicit-model', fetch: async () => new Response('private provider diagnostic', { status: 401 }) });
-  await assert.rejects(failing({ bytes: new Uint8Array([1]), mediaType: 'image/png', prompt: 'Describe.', signal }), error => /HTTP 401/.test(error.message) && !error.message.includes('private provider diagnostic'));
+  await assert.rejects(failing({ bytes: new Uint8Array([1]), mediaType: 'image/png', prompt: 'Describe.', signal }), (/** @type {any} */ error) => /HTTP 401/.test(error.message) && !error.message.includes('private provider diagnostic'));
 });
 
 
@@ -308,7 +308,7 @@ test('audio inference rejects oversized or unsupported media before transport an
   assert.equal(isEvidenceType('audio/ogg;codecs=opus\n'), false);
   const net = network();
   const client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Transcribe.', maxEvidenceBytes: 64 });
-  for (const [type, size] of [['audio/webm', 65], ['audio/mpeg', 2], ['video/webm', 2]]) {
+  for (const [type, size] of /** @type {[string, number][]} */ ([['audio/webm', 65], ['audio/mpeg', 2], ['video/webm', 2]])) {
     const blob = new Blob([new Uint8Array(size)], { type });
     await assert.rejects(client.analyze({ candidate: { id: crypto.randomUUID(), blob,
       sha256: await sha256(await blob.arrayBuffer()), context: null } }), { code: 'invalid' });

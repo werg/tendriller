@@ -91,7 +91,7 @@ export function buildProcExecutionTimeline(rawSnapshots = []) {
  * Interactive time-travel process debugger controller.
  * Drives both Desktop's execution scrubber UI and MCP `page_proc_debug` tool calls.
  */
-export function createProcDebugger({
+export function createProcDebugger(/** @type {{ pid?: any, snapshots?: any, onChange?: any, forkAndReplay?: any }} */ {
   pid,
   snapshots = [],
   onChange = () => {},
@@ -180,7 +180,7 @@ export function createProcDebugger({
  * opens an O(1) `session.branch()`, applies any VFS `patchFiles`, forks the process PID
  * into a replay PID, optionally delivers `stdin`, and steps up to `maxSteps` quanta.
  */
-export async function replayProcFromFrame(session, {
+export async function replayProcFromFrame(session, /** @type {{ domain?: any, procsTopic?: string, vfsTopic?: string, pid?: any, fromFrame?: any, patchFiles?: any, stdin?: any, maxSteps?: number }} */ {
   domain = null,
   procsTopic = 'procs',
   vfsTopic = 'vfs',

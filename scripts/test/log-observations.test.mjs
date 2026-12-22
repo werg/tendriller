@@ -38,7 +38,7 @@ const builtins = createBuiltinRuntime();
 function pageHost(base) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null;
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
@@ -55,6 +55,7 @@ function pageHost(base) {
   };
   return {
     base, fetchAs,
+    /** @returns {Promise<import('./helpers/log-page-host.mjs').TestPage>} */
     open: ({ store = new MemoryBytesStore(), privateLog = false } = {}) =>
       openLogPage({ base, store, imports, topics, privateLog, fetch: fetchAs('acct:owner'), signals: false, syncIntervalMs: 0, builtins }),
   };
@@ -85,18 +86,18 @@ test('a poll page delivers its verified tally to a board page through its own lo
   await vote(poll.app, 'no');
   await vote(poll.app, 'yes');
   const boardStore = new MemoryBytesStore();
-  const board = await boardHost.open({ store: boardStore, privateLog: true });
+  const /** @type {any} */ board = await boardHost.open({ store: boardStore, privateLog: true });
   // The poll page's declaration: an export of the tally for the board page, and an outbox (its
   // administrator installs it and writes the consent, signed, on the poll's log)
-  const source = pageOwnerExtensions(poll.app, { observations: { exports: [{ ...TALLY, to: board.app.logId }], outbox: true } });
+  const /** @type {any} */ source = pageOwnerExtensions(poll.app, { observations: { exports: [{ ...TALLY, to: board.app.logId }], outbox: true } });
   await source.observationsReady;
   assert.deepEqual((await source.methods['observations.consentOf']('tally')).to, [board.app.logId]);
   assert.deepEqual((await source.methods['observations.exports']()).map(e => [e.name, e.domain, e.projection.kind]), [['tally', 'app', 'query']]);
 
   // A packet as text: anyone verifies it with nothing else; a changed result is refused
-  const shared = await source.methods['observations.share']('tally');
+  const /** @type {any} */ shared = await source.methods['observations.share']('tally');
   assert.deepEqual(shared.result, { present: true, value: { yes: 2, no: 1 } });
-  const verdict = await source.methods['observations.verify'](shared.packet);
+  const /** @type {any} */ verdict = await source.methods['observations.verify'](shared.packet);
   assert.deepEqual([verdict.source, verdict.domain, verdict.evidence, verdict.result.value], [poll.app.logId, 'app', 'replay', { yes: 2, no: 1 }]);
   assert.deepEqual(verdict.consent.to, [board.app.logId]);
   // Only the pages the consent names keep it as evidence: the poll page itself is not one of them
@@ -110,15 +111,15 @@ test('a poll page delivers its verified tally to a board page through its own lo
   await assert.rejects(source.methods['outbox.send']('tally', board.app.logId), /NOT_CONSENTED/u);
   await source.methods['observations.consent']('tally', [board.app.logId]);
   await assert.rejects(source.methods['outbox.send']('tally', 'c'.repeat(64)), /NOT_CONSENTED/u);
-  const sent = await source.methods['outbox.send']('tally', board.app.logId);
+  await source.methods['outbox.send']('tally', board.app.logId);
   assert.deepEqual((await source.methods['outbox.deliveries'](board.app.logId)).map(d => d.name), ['tally']);
 
-  const target = observationExtensions(board.app, { store: boardStore, fetch: visitorFetch, followIntervalMs: 0 });
+  const /** @type {any} */ target = observationExtensions(board.app, { store: boardStore, fetch: visitorFetch, followIntervalMs: 0 });
   let changes = 0;
   target.subscribe(message => { if (message.topic === 'observations') changes++; });
-  const connection = await target.methods['observations.connect']({ name: 'poll', source: poll.app.logId, page: 'https://poll.test', topic: 'ballots', query: { kind: 'tally' } });
+  const /** @type {any} */ connection = await target.methods['observations.connect']({ name: 'poll', source: poll.app.logId, page: 'https://poll.test', topic: 'ballots', query: { kind: 'tally' } });
   assert.equal(connection.page, 'https://poll.test/');
-  const got = await target.methods['observations.get']('poll');
+  const /** @type {any} */ got = await target.methods['observations.get']('poll');
   assert.deepEqual([got.status, got.evidence, got.result.value, got.rejected], ['verified', 'replay', { yes: 2, no: 1 }, []]);
   assert.ok(changes > 0);
   assert.ok(seen.length > 0 && seen.every(c => c === 'omit'));
@@ -139,9 +140,9 @@ test('a poll page delivers its verified tally to a board page through its own lo
 
   // The board reopens: its evidence is verified again and it follows the poll page again
   const reopened = await boardHost.open({ store: boardStore, privateLog: true });
-  const again = observationExtensions(reopened.app, { store: boardStore, fetch: visitorFetch, followIntervalMs: 0 });
+  const /** @type {any} */ again = observationExtensions(reopened.app, { store: boardStore, fetch: visitorFetch, followIntervalMs: 0 });
   await again.ready;
-  const connections = await again.methods['observations.connections']();
+  const /** @type {any} */ connections = await again.methods['observations.connections']();
   assert.deepEqual(connections.map(c => [c.name, c.page, c.following]), [['poll', 'https://poll.test/', true], ['raw', null, false]]);
   assert.deepEqual((await again.methods['observations.get']('poll')).result.value, { yes: 2, no: 2 });
   await again.methods['observations.disconnect']('poll');
@@ -154,7 +155,7 @@ test('a poll page delivers its verified tally to a board page through its own lo
 test('the verified-poll template: ballots in a key group, the tally a proved export consented to anyone, never shared without a proof', { timeout: 300_000 }, async () => {
   const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
   const host = pageHost('https://template.test/');
-  const opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups, privateLog: false,
+  const /** @type {any} */ opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups, privateLog: false,
     fetch: host.fetchAs('acct:owner'), signals: false, syncIntervalMs: 0, builtins, definition: poll.definition });
   const write = async (topic, command, input) => (await (await opened.app.submit({ updates: [{ topic, command, input: { command, arguments: input } }] })).materialized()).outcome;
   assert.equal(await write('poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup', 'Pizza'] }), 'accepted');
@@ -166,13 +167,13 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   const ballots = opened.app.session.domainOfTopic('ballots');
   assert.notEqual(ballots, opened.app.session.domainOfTopic('poll'));
   assert.notEqual(opened.app.genesis.domains.find(d => d.domain === ballots).label, 'public');
-  const extensions = pageOwnerExtensions(opened.app, { observations: poll.observations });
+  const /** @type {any} */ extensions = pageOwnerExtensions(opened.app, { observations: poll.observations });
   await extensions.observationsReady;
   const [tally] = await extensions.methods['observations.exports']();
   assert.deepEqual([tally.name, tally.domain, tally.projection.kind, tally.evidence], ['tally', ballots, 'page-sequence', 'proof']);
   // The declaration installed the outbox in the public domain and consented to share the tally with anyone
   assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
-  const consent = await extensions.methods['observations.consentOf']('tally');
+  const /** @type {any} */ consent = await extensions.methods['observations.consentOf']('tally');
   assert.deepEqual([consent.to, consent.quorum], ['*', poll.TALLY_QUORUM]);
   assert.equal(extensions.access['observations.attest'], 'read');
   // A proved export over the ballots' key group is never shared by replay (it would hand over the
@@ -181,7 +182,7 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   await assert.rejects(extensions.methods['outbox.send']('tally', 'self', { evidence: 'replay' }), /PAGE_OUTBOX_PRIVATE_REPLAY/u);
   await assert.rejects(extensions.methods['observations.share']('tally'), /PAGE_OBSERVATION_PROOF_UNAVAILABLE/u);
   // The prover's input: both signed ballots of the group domain, for this log and label
-  const witnesses = await extensions.methods['observations.witnesses']('tally');
+  const /** @type {any} */ witnesses = await extensions.methods['observations.witnesses']('tally');
   assert.deepEqual([witnesses.source, witnesses.domain, witnesses.authenticate.batches[0].facts.length], [opened.app.logId, ballots, 2]);
   assert.deepEqual(witnesses.program, poll.TALLY_PROGRAM);
   await extensions.close();
@@ -190,8 +191,8 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
 
 // A poll page of the verified-poll template on its own log service: `groups` keeps the ballots in a
 // key group (the template's) or leaves them in the public domain (`{}`)
-const openPoll = (poll, host, { account = 'acct:owner', groups = poll.groups } = {}) => openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups,
-  privateLog: false, fetch: host.fetchAs(account), signals: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins, definition: poll.definition });
+const openPoll = (poll, host, { account = 'acct:owner', groups = poll.groups } = {}) => openLogPage(/** @type {any} */ ({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups,
+  privateLog: false, fetch: host.fetchAs(account), signals: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins, definition: poll.definition }));
 const writeAs = async (app, topic, command, input) => (await (await app.submit({ updates: [{ topic, command, input: { command, arguments: input } }] })).materialized()).outcome;
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 const tallyDeliveries = async app => (await app.outbox.deliveries(app.logId)).filter(d => d.name === 'tally');
@@ -210,11 +211,11 @@ async function until(what, devices, find, ms = 120_000) {
 test('the verified-poll tally is attested at once: one member short of the quorum delivers nothing; with the second member device the quorum holds and one device delivers it attested', { timeout: 300_000 }, async () => {
   const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
   const host = pageHost('https://attested.test/');
-  const first = await openPoll(poll, host);
+  const /** @type {any} */ first = await openPoll(poll, host);
   assert.equal(await writeAs(first.app, 'poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup'] }), 'accepted');
   assert.equal(await writeAs(first.app, 'ballots', 'vote', { choice: 'Pizza' }), 'accepted');
   await first.app.sync();
-  let a = pageOwnerExtensions(first.app, { observations: poll.observations });
+  let /** @type {any} */ a = pageOwnerExtensions(first.app, { observations: poll.observations });
   await a.observationsReady;
   // The log declares the quorum in its signed consent
   assert.equal((await a.methods['observations.consentOf']('tally')).quorum, poll.TALLY_QUORUM);
@@ -234,17 +235,17 @@ test('the verified-poll tally is attested at once: one member short of the quoru
   await second.app.sync();
   assert.equal(await writeAs(second.app, 'ballots', 'vote', { choice: 'Soup' }), 'accepted');
   a = pageOwnerExtensions(first.app, { observations: poll.observations });
-  const b = pageOwnerExtensions(second.app, { observations: poll.observations });
+  const /** @type {any} */ b = pageOwnerExtensions(second.app, { observations: poll.observations });
   await Promise.all([a.observationsReady, b.observationsReady]);
   // Neither device is asked to attest: each does after the change, and once both signed the same tally one delivers it
   await until('attested delivery', [first.app, second.app], async () => (await tallyDeliveries(first.app))[0]);
-  const shared = await a.methods['observations.share']('tally', { evidence: 'attested' });
-  const verdict = await b.methods['observations.verify'](shared.packet);
+  const /** @type {any} */ shared = await a.methods['observations.share']('tally', { evidence: 'attested' });
+  const /** @type {any} */ verdict = await b.methods['observations.verify'](shared.packet);
   assert.deepEqual([verdict.evidence, verdict.result.value, verdict.coverage.count, verdict.consent.quorum], ['attested', { Pizza: 1, Soup: 1 }, 2, poll.TALLY_QUORUM]);
   // The page follows its own outbox as a visitor does, verifies the delivery on this device and says how
   const follower = observationExtensions(first.app, { fetch: host.fetchAs(null), followIntervalMs: 0 });
   await follower.methods['observations.connect']({ name: 'verified-tally', source: first.app.logId, page: host.base, domain: null, projection: poll.TALLY_PROJECTION });
-  const seen = await follower.methods['observations.get']('verified-tally');
+  const /** @type {any} */ seen = await follower.methods['observations.get']('verified-tally');
   assert.deepEqual([seen.status, seen.evidence, seen.result.value], ['verified', 'attested', { Pizza: 1, Soup: 1 }]);
   assert.equal(observationStatusLabel(seen), 'Attested by 2 members');
   assert.equal(tallyLine(seen, poll.TALLY_QUORUM), 'Attested by 2 members: 2 ballots counted (2 signed ballots covered)');
@@ -263,11 +264,11 @@ test('a non-member\'s attestation does not count: a writer outside the ballots g
   const host = pageHost('https://non-member.test/');
   // The ballots group names the owner's account alone; a friend is a page writer, outside it
   const groups = { ballots: { members: ['account:owner'], topics: ['ballots'] } };
-  const first = await openPoll(poll, host, { groups });
+  const /** @type {any} */ first = await openPoll(poll, host, { groups });
   assert.equal(await writeAs(first.app, 'poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup'] }), 'accepted');
   assert.equal(await writeAs(first.app, 'ballots', 'vote', { choice: 'Pizza' }), 'accepted');
   await first.app.sync();
-  const a = observationExtensions(first.app, { declared: poll.observations, attestWindowMs: 50 });
+  const /** @type {any} */ a = observationExtensions(first.app, { declared: /** @type {any} */ (poll.observations), attestWindowMs: 50 });
   await a.ready;
   assert.equal((await first.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   const friend = await openPoll(poll, host, { account: 'acct:friend', groups });
@@ -277,8 +278,8 @@ test('a non-member\'s attestation does not count: a writer outside the ballots g
   // it can sign the statement once it is public and post that in the outbox, which accepts any
   // writer's attestation
   const { statement: digest } = await a.methods['observations.attest']('tally');
-  const packet = decodePageObservationPacket((await a.methods['observations.share']('tally', { evidence: 'attested' })).packet);
-  const outsider = observationExtensions(friend.app, { declared: poll.observations, attestWindowMs: 50 });
+  const /** @type {any} */ packet = decodePageObservationPacket((await a.methods['observations.share']('tally', { evidence: 'attested' })).packet);
+  const /** @type {any} */ outsider = observationExtensions(friend.app, { declared: /** @type {any} */ (poll.observations), attestWindowMs: 50 });
   await outsider.ready;
   await assert.rejects(outsider.methods['observations.attest']('tally'), /PAGE_OBSERVATION_PROOF_EMPTY/u);
   const statementRef = packet.certificate.page.statementRef;
@@ -290,9 +291,9 @@ test('a non-member\'s attestation does not count: a writer outside the ballots g
   await friend.app.sync(); await first.app.sync();
   // Two signatures of the one statement, one member's: the quorum of two is not reached
   assert.equal((await first.app.query('chronolog.outbox', { attestations: 'tally', statement: digest })).length, 2);
-  const shared = await a.methods['observations.share']('tally', { evidence: 'attested' });
+  const /** @type {any} */ shared = await a.methods['observations.share']('tally', { evidence: 'attested' });
   // The certificate leaves the outsider's signature out, so it can neither count nor spoil the members' set
-  const attested = decodePageObservationPacket(shared.packet);
+  const /** @type {any} */ attested = decodePageObservationPacket(shared.packet);
   const signers = Buffer.from(attested.nodes.find(node => `cas:sha256-${node.hash}` === attested.certificate.page.attestationsRef).bytes);
   assert.ok(signers.includes(Buffer.from(first.identity.publicKeyHex, 'hex')), 'the member signs');
   assert.ok(!signers.includes(Buffer.from(friend.identity.publicKeyHex, 'hex')), 'the non-member does not');
@@ -317,15 +318,15 @@ test('a public poll: ballots in the public domain, an export not declared proved
   assert.equal(proved, 'proof');
   const store = new MemoryBytesStore();
   const options = { declared: { ...poll.observations, exports: [declared] }, store, attestWindowMs: 50 };
-  const extensions = observationExtensions(opened.app, options);
+  const extensions = observationExtensions(opened.app, /** @type {any} */ (options));
   await extensions.ready;
   const delivered = await until('replay delivery', [opened.app], async () => (await tallyDeliveries(opened.app))[0]);
   // The outbox is in this very domain, so the delivery is a fact the replay covers: it calls for
   // no further delivery while nothing else changes
   await settle(600);
   assert.equal((await tallyDeliveries(opened.app)).at(-1).certificate, delivered.certificate);
-  const shared = await extensions.methods['observations.share']('tally', { evidence: 'replay' });
-  const verdict = await extensions.methods['observations.verify'](shared.packet);
+  const /** @type {any} */ shared = await extensions.methods['observations.share']('tally', { evidence: 'replay' });
+  const /** @type {any} */ verdict = await extensions.methods['observations.verify'](shared.packet);
   assert.deepEqual([verdict.evidence, verdict.result.value], ['replay', { Soup: 1 }]);
   assert.equal(observationStatusLabel({ status: 'verified', evidence: verdict.evidence }), 'Verified by replay');
   // A new ballot: a new replay is delivered
@@ -337,7 +338,7 @@ test('a public poll: ballots in the public domain, an export not declared proved
   assert.equal((await tallyDeliveries(opened.app)).at(-1).certificate, renewed);
   // The device opens the page again: what it delivered is not delivered twice
   await extensions.close();
-  const reopened = observationExtensions(opened.app, options);
+  const reopened = observationExtensions(opened.app, /** @type {any} */ (options));
   await reopened.ready;
   await settle(600);
   await reopened.close();
@@ -353,7 +354,7 @@ test('a public poll whose tally is declared a proved export is still refused as 
   assert.equal(await writeAs(opened.app, 'ballots', 'vote', { choice: 'Soup' }), 'accepted');
   await opened.app.sync();
   assert.equal(opened.app.genesis.domains.find(d => d.domain === opened.app.session.domainOfTopic('ballots')).privacy.content, 'public');
-  const extensions = observationExtensions(opened.app, { declared: poll.observations, attestWindowMs: 50 });
+  const /** @type {any} */ extensions = observationExtensions(opened.app, { declared: /** @type {any} */ (poll.observations), attestWindowMs: 50 });
   await extensions.ready;
   const [tally] = await extensions.methods['observations.exports']();
   assert.equal(tally.evidence, 'proof');

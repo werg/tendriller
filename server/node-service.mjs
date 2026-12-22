@@ -254,7 +254,7 @@ function serveSignalSockets(server, host) {
         if (entry.state !== null) {
           let relay;
           try {
-            const decoded = decodeLogWire(text);
+            const decoded = /** @type {any} */ (decodeLogWire(text));
             relay = decoded?.relay;
             if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
             const args = decoded.args;
@@ -273,7 +273,7 @@ function serveSignalSockets(server, host) {
         entry.authorizing = true;
         (async () => {
           try {
-            const request = decodeLogWire(text);
+            const request = /** @type {any} */ (decodeLogWire(text));
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
             entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
@@ -365,20 +365,20 @@ export async function createNodeLogServiceServer(options = {}) {
   const unused = new Set();
   server.on('connection', socket => { unused.add(socket); socket.once('close', () => unused.delete(socket)); });
   server.on('request', req => unused.delete(req.socket));
-  await new Promise((resolve, reject) => {
+  await new Promise((/** @type {(value?: unknown) => void} */ resolve, reject) => {
     const onError = err => { server.off('listening', onListen); reject(err); };
     const onListen = () => { server.off('error', onError); resolve(); };
     server.once('error', onError);
     server.once('listening', onListen);
     server.listen(options.port ?? 0, options.host ?? '127.0.0.1');
   });
-  const address = server.address();
+  const address = /** @type {import('node:net').AddressInfo} */ (server.address());
   return {
     url: `http://${address.address.includes(':') ? `[${address.address}]` : address.address}:${address.port}`,
     port: address.port,
     handler: service.handle,
     host: service.host,
-    close: () => new Promise(resolve => {
+    close: () => new Promise((/** @type {(value?: unknown) => void} */ resolve) => {
       signals.closeAll();
       server.close(() => { try { service.close(); } finally { resolve(); } });
       // After close(): no connection is taken after the ones ended here

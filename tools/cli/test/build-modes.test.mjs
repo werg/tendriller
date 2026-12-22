@@ -43,7 +43,7 @@ function makeWorkspace(t, slug, files) {
   };
   const workspace = {
     root,
-    async pageContext() { return context; },
+    async pageContext(..._slug) { return context; },
   };
   return { root, pageDir, workspace, context };
 }
@@ -136,13 +136,13 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   await assert.rejects(
     buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: noLogContext }),
     // The flag the agent supervisor reads, and the exit status the CLI maps it to (an object in `exit` was the flag misplaced)
-    err => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message)
+    (/** @type {any} */ err) => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message)
       && err.awaitingOwnerInit === true && err.exit === 1,
   );
   const hasLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: 'log_123' }) } };
   await assert.rejects(
     buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: hasLogContext, bootstrap: true }),
-    err => err?.code === 'bootstrap_not_needed',
+    (/** @type {any} */ err) => err?.code === 'bootstrap_not_needed',
   );
 });
 

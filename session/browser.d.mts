@@ -109,3 +109,5 @@ export declare const TAB_OWNER_PROTOCOL: 'tendriller/tab-owner';
 export declare function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment>;
 export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs'>): Promise<string>;
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile } from '@chronolog/peer-session/browser';
+/** Watches a Worker's open: `beat()` on every message; `onSilent()` once after `silenceMs` without one. */
+export declare function createOpenWatchdog(options: { readonly silenceMs?: number; readonly onSilent: () => void }): { beat(): void; stop(): void };

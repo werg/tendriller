@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { adminOrigin, adminRequest, generateCredentialFiles, parseAdminArgs, runAdmin } from '../admin.mjs';
+import { adminOrigin, adminRequest as serviceRequest, generateCredentialFiles, parseAdminArgs, runAdmin } from '../admin.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -20,6 +20,9 @@ function tokenFixture(t) {
   writeFileSync(result.tokenFile, TOKEN + '\n', { mode: 0o600 });
   return result;
 }
+// A read needs no body.
+const adminRequest = /** @type {(request: Partial<Parameters<typeof serviceRequest>[0]>, options?: Parameters<typeof serviceRequest>[1]) => ReturnType<typeof serviceRequest>} */ (serviceRequest);
+/** @returns {any} */
 function captured() {
   const out = [], err = [];
   return { out, err, stdout: text => out.push(text), stderr: text => err.push(text) };
@@ -194,7 +197,7 @@ test('redirects, network errors, oversized responses and timeouts fail without r
     async () => new Response('<html>Sign in</html>'),
   ]) {
     let calls = 0;
-    await assert.rejects(adminRequest(request, { fetchImpl: (...args) => { calls++; return fetchImpl(...args); } }), error => !error.message.includes(TOKEN));
+    await assert.rejects(adminRequest(request, { fetchImpl: (/** @type {any[]} */ ...args) => { calls++; return /** @type {any} */ (fetchImpl)(...args); } }), (/** @type {any} */ error) => !error.message.includes(TOKEN));
     assert.equal(calls, 1);
   }
   let signal;
@@ -236,6 +239,6 @@ test('the request deadline also bounds a stalled response body and aborts its re
     fetchImpl: async (_url, options) => new Response(new ReadableStream({ start(controller) {
       options.signal.addEventListener('abort', () => { aborted = true; controller.error(new Error(TOKEN)); }, { once: true });
     } })),
-  }), error => /timed out/.test(error.message) && !error.message.includes(TOKEN));
+  }), (/** @type {any} */ error) => /timed out/.test(error.message) && !error.message.includes(TOKEN));
   assert(aborted);
 });

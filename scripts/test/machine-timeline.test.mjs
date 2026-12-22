@@ -5,7 +5,7 @@ import {
 } from '../../docs/tutorial/templates/desktop/machine-timeline.mjs';
 
 const moment = (n, extra = {}) => ({ id: String(n).padStart(64, '0'), atMs: 1000 * n, label: 'Change ' + n, final: true, ...extra });
-const pages = list => async ({ cursor } = {}) => {
+const pages = list => async (/** @type {any} */ { cursor } = {}) => {
   const from = cursor ? Number(cursor) : 0;
   return { moments: list.slice(from, from + 2), next: String(Math.min(list.length, from + 2)), more: from + 2 < list.length };
 };

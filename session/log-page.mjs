@@ -46,7 +46,7 @@ export async function deviceLogIdentity(store) {
   const stored = await store.get(IDENTITY_KEY);
   if (stored) {
     // A device that kept an account with its keys (an earlier build) keeps only the keys
-    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = decodeLogWire(new TextDecoder().decode(stored));
+    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = /** @type {any} */ (decodeLogWire(new TextDecoder().decode(stored)));
     return { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
   }
   const identity = createLogIdentity();
@@ -152,7 +152,7 @@ async function readJson(response) {
  * Node), and `processProofs` checks process proofs (its `loadVerifier` is called when a proof is
  * first checked, never at open).
  */
-export function pageRunOptions(derive, { runLane, processProofs } = {}) {
+export function pageRunOptions(derive, /** @type {{ runLane?: any, processProofs?: any }} */ { runLane, processProofs } = {}) {
   if (!runLane && !processProofs) return derive;
   return { ...(derive ?? { policy: { mode: 'execute' } }), ...(runLane ? { runLane } : {}), ...(processProofs ? { processProofs } : {}) };
 }
@@ -165,7 +165,7 @@ export function pageDerive(derive) {
 }
 
 /** The page's log as its host knows it, and who the caller is to the page. */
-export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}) {
+export async function fetchPageLog(base, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: doFetch = fetch, signal } = {}) {
   return readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }));
 }
 
@@ -283,7 +283,7 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
  * current, so a second device that opens with the same build, or after the first one's rebind,
  * writes nothing.
  */
-export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null, superseded = knownSuperseded) {
+export function standardUpgrades(bindings, std, declared = /** @type {(topic: string) => boolean} */ (() => false), domainOf = /** @type {(topic: string) => string | null} */ (() => null), superseded = knownSuperseded) {
   const out = [];
   for (const [topic, have] of [...(bindings ?? new Map())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (declared(topic) || topic.startsWith('$') || !have?.module) continue;
@@ -560,7 +560,7 @@ export function lendSandbox(sandbox) {
  *   `restored` in the result). Any other device that kept it opens offline with `awaitingRestore`
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
-export async function openLogPage({
+export async function openLogPage(/** @type {{ base?: any, store?: any, imports?: any, topics?: any, privateLog?: boolean, builtins?: any, prefetch?: any, idlePrefetch?: any, residentTopics?: any, sandbox?: any, jetRegistry?: any, fetch?: typeof fetch, signal?: AbortSignal, syncIntervalMs?: any, settlement?: any, track?: any, identity?: any, pageInfo?: any, attest?: any, openLog?: any, signals?: any, definition?: any, stateDefinition?: any, inviteEmail?: any, homeSeal?: any, homeSource?: any, rosterSource?: any, groups?: any, forkSeed?: any, fetchName?: any, derive?: any, builders?: any, compute?: any, checkpoints?: any, deferInitialBindings?: boolean, deferHandover?: boolean, peers?: any, fetchIce?: any, presenceTtlMs?: any, topicAffinity?: any, now?: () => number, runLane?: any, processProofs?: any, casMaxCacheBytes?: any }} */ {
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
@@ -677,7 +677,7 @@ export async function openLogPage({
   } else if (page.logId) {
     if (typeof page.genesisWire === 'string' && page.genesisWire.length > 0) {
       try {
-        const inline = decodeLogWire(page.genesisWire);
+        const inline = /** @type {any} */ (decodeLogWire(page.genesisWire));
         if (inline && typeof inline === 'object' && inline.logId === page.logId) genesis = inline;
       } catch { /* fall back to genesisOf RPC */ }
     }
@@ -752,7 +752,7 @@ export async function openLogPage({
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
-    const opener = { info, openLog: openLog ?? (params => host.openLog(params)) };
+    const opener = /** @type {any} */ ({ info, openLog: openLog ?? (params => host.openLog(params)) });
     const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
     const initialPublicAccess = seed?.publicAccess
       ? publicAccessAssertions({

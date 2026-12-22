@@ -94,6 +94,9 @@ export declare function observationExtensions(app: LogApplicationSession, option
   readonly fetch?: typeof fetch;
   /** How often a follower polls its source page (default 60 000 ms; 0: only on `observations.follow`). */
   readonly followIntervalMs?: number;
+  /** Returns the pinned sequence verifier's bytes. */
+  readonly verifier?: (() => Promise<any>) | null;
+  readonly attestWindowMs?: number;
 }): ObservationExtensions;
 
 /** A page address as a follower reads it: `https://…/` (or loopback `http://`), without query or fragment. */

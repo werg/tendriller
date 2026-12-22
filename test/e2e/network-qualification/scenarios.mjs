@@ -15,6 +15,10 @@ function assertWork(proof) {
 // The maintained first-app adapter owns the real application assertions. No
 // synthetic protocol, test command handler or copied application implementation
 // is supplied here. All asynchronous adapter methods must honor their signal.
+/**
+ * @param {any} adapter
+ * @param {{ profile?: string, idleMs?: number, pauseMs?: number, signal?: AbortSignal, phaseMs?: number, timeline?: any, onProgress?: (value: any) => any }} [options]
+ */
 export async function runNetworkScenario(adapter, {
   profile, idleMs = 15_000, pauseMs = 2000, signal,
   phaseMs = 45_000, timeline = activityTimeline(),

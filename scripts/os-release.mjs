@@ -22,7 +22,7 @@ export function buildOSCatalog(directory, source) {
   return osCatalog(archives.sort((a, b) => osNames.indexOf(a.name) - osNames.indexOf(b.name)), source);
 }
 
-export async function verifyOS(archives, pin, { fetcher = fetch, signal } = {}) {
+export async function verifyOS(archives, pin, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher = fetch, signal } = {}) {
   if (!pin?.logId || !pin.logUrl) throw Error('Pin the independent Chronolog OS release log');
   const key = 'shell/chronolog-os/' + setId(normalize(archives));
   const snapshot = await readVerifiedReleaseChannel({ logId: pin.logId, logUrl: pin.logUrl,

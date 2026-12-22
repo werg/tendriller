@@ -5,6 +5,7 @@ import { writeFile, rename, chmod } from 'node:fs/promises';
 // Node timers can return before a fractional monotonic deadline. Re-arm only
 // for the remaining time; neither an early wake nor a UTC clock adjustment can
 // shorten the idle measurement. The injected clock/wait are local unit seams.
+/** @param {number} deadline @param {{ signal?: AbortSignal, now?: () => number, wait?: (ms: number, signal?: AbortSignal) => Promise<any> }} [options] */
 export async function waitForIdleDeadline(deadline, { signal,
   now = () => performance.now(), wait = (ms, signal) => sleep(ms, undefined, { signal }) } = {}) {
   for (;;) {
@@ -16,6 +17,7 @@ export async function waitForIdleDeadline(deadline, { signal,
 }
 
 // Progress is local observer liveness, never an application/network probe.
+/** @param {number} durationMs @param {{ signal?: AbortSignal, onProgress?: (value: any) => any, intervalMs?: number }} [options] */
 export async function observeIdleDuration(durationMs, { signal, onProgress, intervalMs = 60_000 } = {}) {
   signal?.throwIfAborted();
   const monotonicStarted = performance.now();

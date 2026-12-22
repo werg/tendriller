@@ -244,7 +244,7 @@ export function likelyMutatingShellCommand(cmd = null, argv = null) {
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  * Defaults to `preview: true` on an isolated ephemeral `session.branch({ domain })`.
  */
-export async function invokeLogTool(session, {
+export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: any, command?: string, cmd?: any, argv?: any, cwd?: any, stdin?: any, input?: any, writes?: any, drive?: string, preview?: boolean, ephemeral?: string, attest?: any, operationId?: string }} */ {
   topic,
   domain = null,
   command = 'run',
@@ -413,7 +413,7 @@ async function resolveOsTopic(session, topic) {
   return found;
 }
 
-export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
+export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, drive?: string, cmd?: string, argv?: any[], isBranch?: boolean, applyDrive?: boolean }} */ { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
   const opId = `build.${globalThis.crypto.randomUUID()}`;
   const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
   const updates = [
@@ -591,7 +591,7 @@ export async function runSandboxPageBuild(session, {
   incremental = undefined,
   preview = true,
   sourceFiles = null,
-} = {}, { prepareEntries, persistCas = null, readBranchRefs = null } = {}) {
+} = {}, /** @type {{ prepareEntries?: any, persistCas?: any, readBranchRefs?: any }} */ { prepareEntries, persistCas = null, readBranchRefs = null } = {}) {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
@@ -913,7 +913,6 @@ export function createIncrementalHmrSession(session, {
   outDir = '/mnt/shared/dist',
   importmapPath = DEFAULT_SDK_IMPORTMAP_PATH,
   minify = false,
-  lint = false,
 } = {}, callbacks = {}) {
   const cachedEntries = new Map(); // relPath -> { bytes, type, size }
   let buildSeq = 0;
@@ -1074,7 +1073,7 @@ async function readVfsTextAndStat(target, drive, vfsPath) {
  * Auto-discovers the bound `os/*` topic when `topic` is omitted; non-modifying commands run
  * ephemerally by default (`ephemeral: 'auto'`), while writes commit atomically to the shared drive.
  */
-export async function execOsSandbox(session, {
+export async function execOsSandbox(session, /** @type {{ topic?: any, domain?: any, cmd?: any, argv?: any, cwd?: any, stdin?: any, preview?: boolean, ephemeral?: string, attest?: any, operationId?: string }} */ {
   topic,
   domain = null,
   cmd,
@@ -1121,7 +1120,7 @@ export async function execOsSandbox(session, {
  * Exact search-and-replace edit on a shared VFS file with optimistic concurrency (`expectedVersion`).
  * Refuses missing files, unmatched text, ambiguous matches (unless `replaceAll: true`), and stale versions.
  */
-export async function editVfsFile(session, {
+export async function editVfsFile(session, /** @type {{ path?: string, oldText?: any, newText?: any, replaceAll?: boolean, drive?: string, domain?: any, operationId?: string }} */ {
   path,
   oldText,
   newText,
@@ -1194,7 +1193,7 @@ export async function editVfsFile(session, {
  *   - `symbols`: zero-commit AST/declaration symbol outline with 1-based line numbers
  *   - `search`: zero-commit ripgrep search across `/mnt`
  */
-export async function pageFsOp(session, {
+export async function pageFsOp(session, /** @type {{ op?: string, path?: string, content?: any, oldText?: any, newText?: any, replaceAll?: boolean, recursive?: boolean, pattern?: any, glob?: any, ignoreCase?: boolean, drive?: string, topic?: any, domain?: any, operationId?: string, expectedVersion?: any }} */ {
   op = 'read',
   path = '/',
   content,
@@ -1422,7 +1421,7 @@ export function extractCodeSymbols(source, path = '') {
 /**
  * Zero-commit code search (using `rg` inside an ephemeral preview) or symbol outline (direct VFS read).
  */
-export async function searchSandboxCode(session, {
+export async function searchSandboxCode(session, /** @type {{ pattern?: any, path?: string, glob?: any, ignoreCase?: boolean, symbolsPath?: any, topic?: any, domain?: any, drive?: string }} */ {
   pattern,
   path = '/mnt',
   glob,
@@ -1468,7 +1467,7 @@ export async function searchSandboxCode(session, {
  * VFS file diff in O(touched paths) (never crawling the entire VFS!), and optionally publish on
  * pass or save a reviewable proposal under `/shared/proposals/`.
  */
-export async function forkAndTestSandbox(session, {
+export async function forkAndTestSandbox(session, /** @type {{ cmd?: string, edits?: any, topic?: any, domain?: any, drive?: string, publishOnPass?: boolean, proposeTitle?: any, proposalPath?: any }} */ {
   cmd = '',
   edits = [],
   topic,
@@ -2552,7 +2551,7 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
  * `/pkg/cc`, `/pkg/wcc`, or `make`) — OR a versioned Wasm GUI app (`kind: 'gui'`) into
  * `wm.installPackage` (with CAS content upload and `preview: true` default).
  */
-export async function pagePackageInstall(session, {
+export async function pagePackageInstall(session, /** @type {{ kind?: string, name?: string, title?: any, description?: any, vfsPath?: any, wasmBase64?: any, packageBase64?: any, strip?: boolean, base?: any, remove?: boolean, topic?: any, wmTopic?: string, drive?: string, domain?: any, preview?: boolean, operationId?: string }} */ {
   kind = 'cli',
   name,
   title = null,

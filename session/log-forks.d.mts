@@ -42,6 +42,9 @@ export declare function seedForkLog(app: LogApplicationSession, store: unknown, 
   readonly contentImports: (cas: unknown, imports: Record<string, string>) => Promise<Record<string, string>>;
   readonly parentUrl?: string | null;
   readonly fetch?: typeof fetch;
+  /** Bind the parent's programs from the sources the seed carries (a device with no topics of its own). */
+  readonly bindLayout?: boolean;
+  readonly targetBindings?: readonly any[] | null;
 }): Promise<{ readonly seeded: readonly string[]; readonly finish?: () => Promise<void> }>;
 export declare function familyPlace(app: LogApplicationSession): FamilyPlace;
 /** The genesis `origin` of a copy made from `seed`: its parent and fork family. */
@@ -76,3 +79,8 @@ export declare function receiveForkSeed(options: {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<ForkSeed>;
+export declare function layoutDomains(layout: any, options: { readonly group: string; readonly newGroup: () => string; readonly privateLog?: boolean }): { readonly domains: any[]; readonly policies: { readonly group: string; readonly policy: any }[] };
+export declare function publicAccessAssertions(options?: {
+  readonly openRead?: boolean; readonly anyoneWrites?: boolean; readonly domains?: readonly any[];
+  readonly existingRoles?: readonly any[] | null; readonly existingGrants?: readonly any[] | null; readonly includeDeciderGrant?: boolean;
+}): any[];

@@ -59,7 +59,7 @@ test('the Worker heartbeat posts its elapsed time until stopped, and stops by it
 
 /** A prestarted Worker stand-in: answers `boot` with heartbeats for `aliveMs`, then goes silent; never opens. */
 function slowWorker({ beatMs, aliveMs }) {
-  const worker = new EventTarget();
+  const /** @type {any} */ worker = new EventTarget();
   worker.posted = [];
   worker.postMessage = message => {
     worker.posted.push(message?.type);
@@ -77,13 +77,13 @@ function slowWorker({ beatMs, aliveMs }) {
 }
 
 test('opening waits for a Worker that keeps answering past timeoutMs, and fails with BOOT_TIMEOUT only once it goes silent', async () => {
-  const worker = slowWorker({ beatMs: 40, aliveMs: 900 });
+  const /** @type {any} */ worker = slowWorker({ beatMs: 40, aliveMs: 900 });
   const progress = [];
   const started = Date.now();
   await assert.rejects(openBrowserOwner({
     workerUrl: 'https://page.example/worker.mjs', profileId: 'p', applicationId: 'a'.repeat(64), retry: false,
     timeoutMs: 200, runtime: { takeWorker: () => worker }, onProgress: value => progress.push(value.elapsedMs),
-  }), error => error?.code === 'BOOT_TIMEOUT');
+  }), (/** @type {any} */ error) => error?.code === 'BOOT_TIMEOUT');
   const elapsed = Date.now() - started;
   worker.stop?.();
   assert.ok(elapsed >= 900, `a Worker still answering was not cut off at timeoutMs (gave up after ${elapsed} ms)`);
@@ -94,7 +94,7 @@ test('opening waits for a Worker that keeps answering past timeoutMs, and fails 
 
 test('a tab without WebRTC tells its Worker so (`rtc: false`): the page session then opens no peer mesh', async () => {
   const boots = async options => {
-    const worker = slowWorker({ beatMs: 20, aliveMs: 0 });
+    const /** @type {any} */ worker = slowWorker({ beatMs: 20, aliveMs: 0 });
     const sent = [];
     const post = worker.postMessage;
     worker.postMessage = message => { if (message?.type === 'boot') sent.push(message); post(message); };

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import test from 'node:test';
 import {
   createLog,
@@ -59,7 +58,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     const b2 = await installSandboxBuilder(app, { topic: 'os/commons' });
     assert.equal(b2.alreadyPresent, true);
 
-    const sdk = await installTendrillerSdkPackage(app, {
+    const /** @type {any} */ sdk = await installTendrillerSdkPackage(app, {
       topic: 'os/commons',
       baseUrl: '/_runtime/v0.3',
     });
@@ -94,7 +93,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     };
 
     // 2. Preview build (isolated branch: shared VFS stays untouched, returns canonical chronolog-tree/v1 treeRoot!)
-    const built = await buildPageOnSandbox(app, {
+    const /** @type {any} */ built = await buildPageOnSandbox(app, {
       topic: 'os/commons',
       pageDir: '/mnt/demo',
       outDir: '/mnt/demo-dist',
@@ -131,7 +130,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.ok(!pageText.includes(': string'));
 
     // 3. Determinism lint catches forbidden Math.random() in domain.mjs before building
-    const badLint = await buildPageOnSandbox(app, {
+    const /** @type {any} */ badLint = await buildPageOnSandbox(app, {
       topic: 'os/commons',
       pageDir: '/mnt/bad',
       outDir: '/mnt/bad-dist',
@@ -157,7 +156,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.equal(committed.ok, true);
     assert.equal(committed.treeRoot, built.treeRoot, 'same inputs must derive byte-identical chronolog-tree/v1 treeRoot');
 
-    const ast = await inspectPageAst(app, { topic: 'os/commons', path: '/mnt/app/page.tsx' });
+    const /** @type {any} */ ast = await inspectPageAst(app, { topic: 'os/commons', path: '/mnt/app/page.tsx' });
     assert.equal(ast.ok, true);
     assert.ok(ast.ast.symbols.some(s => s.name === 'boot' && s.exported === true));
     assert.ok(ast.ast.imports.some(i => i.source === './helper.ts' || i === './helper.ts'));

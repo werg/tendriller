@@ -28,7 +28,7 @@ export async function terminalJob({ s, id, measure }, appName) {
       },
     });
   }
-  const launch = (args, expected) => send('launch', terminalJobUpdates({
+  const launch = (args, expected) => send('launch', terminalJobUpdates({ expectedPid: undefined,
     topic,procTopic,pid,argv:[appName,...args],cwd:'/mnt/shared',tty:{cols:100,rows:24},
     permissions,win:{id,title:'Terminal benchmark'},
   }), expected);

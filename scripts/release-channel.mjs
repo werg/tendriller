@@ -3,7 +3,7 @@ export { releaseEntries };
 import { parseReleaseChannelEntry } from '@chronolog/peer-session';
 import { readVerifiedReleaseChannel } from '../session/release-channel.mjs';
 
-export async function verifyDeployment(bytes, stream, pin, { fetcher, signal } = {}) {
+export async function verifyDeployment(bytes, stream, pin, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher, signal } = {}) {
   if (!['staging', 'production'].includes(stream)) throw Error('Choose staging or production');
   if (!pin?.logId || !pin.logUrl) throw Error('Pin the official release log ID and RPC URL before deployment');
   if (pin.authPolicy !== undefined && pin.authPolicy !== 'quorum') throw Error('Deployment requires quorum authentication');

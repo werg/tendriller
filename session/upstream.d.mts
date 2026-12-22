@@ -159,3 +159,4 @@ export declare function createUpstreamWatcher(session: ApplicationSession, optio
   readonly ensureHostWatch: () => Promise<boolean>;
   readonly stop: () => void;
 };
+export declare function previewThreeWayMerge(files?: { readonly base?: Record<string, any>; readonly ours?: Record<string, any>; readonly theirs?: Record<string, any> }): any;

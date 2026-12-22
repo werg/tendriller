@@ -25,7 +25,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { consumeNativeEvents, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
+import { consumeNativeEvents, conversationTopic, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
 import { announceAgentPresence, shouldAgentRespond, streamAgentReply } from '@tendriller/kit/helpers/agent-requests';
 import { createHealthAlertMonitor, sendAntigravityAlert } from '@tendriller/kit/helpers/daemon-health';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
@@ -1014,7 +1014,7 @@ export async function consumeAntigravityRequests({
 
   try {
     await consumeNativeEvents(session, {
-      topics: ['agent/message'],
+      topics: [await conversationTopic(session)],
       signal: loopSignal,
       loadCursor: () => state.cursor ?? undefined,
       async onCursorReset() { state = { ...state, cursor: null }; await save(); },

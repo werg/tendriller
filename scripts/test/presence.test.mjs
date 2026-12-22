@@ -25,7 +25,7 @@ test('pagePresence merges sections into one coalesced state, refuses unknown sec
   await presence.set('who', null);
   assert.equal(raw.sets.at(-1), null, 'no sections publish an empty state');
 
-  await assert.rejects(presence.set('mood', 'happy'), { code: 'PRESENCE_SECTION_UNKNOWN' });
+  await assert.rejects(presence.set(/** @type {any} */ ('mood'), 'happy'), { code: 'PRESENCE_SECTION_UNKNOWN' });
   const big = { label: 'x'.repeat(MAX_PRESENCE_STATE_BYTES) };
   assert.equal(presence.fits('who', big), false);
   assert.equal(presence.fits('who', { label: 'ok' }), true);

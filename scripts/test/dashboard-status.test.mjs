@@ -13,8 +13,8 @@ function installDom() {
     remove() {}
     querySelector() { return null; }
   }
-  globalThis.document = { createElement: tag => new Node_(tag), createElementNS: (_ns, tag) => new Node_(tag), getElementById: () => null,
-    head: new Node_('head'), body: new Node_('body') };
+  globalThis.document = /** @type {any} */ ({ createElement: tag => new Node_(tag), createElementNS: (_ns, tag) => new Node_(tag), getElementById: () => null,
+    head: new Node_('head'), body: new Node_('body') });
   return { Node_ };
 }
 const flatten = node => [node, ...node.children.flatMap(flatten)];

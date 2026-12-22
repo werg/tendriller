@@ -148,10 +148,10 @@ test('renderRoomText formats markdown (bold, italic, inline/fenced code, lists, 
     }
   }
   const prevDoc = globalThis.document;
-  globalThis.document = {
-    createElement: tag => new FakeEl(tag),
-    createTextNode: text => String(text),
-  };
+  globalThis.document = /** @type {any} */ ({
+    createElement: tag => /** @type {any} */ (new FakeEl(tag)),
+    createTextNode: text => /** @type {any} */ (String(text)),
+  });
   try {
     const container = new FakeEl('div');
     const md = [

@@ -8,13 +8,13 @@ import { ownedTempDir } from '../scripts/lib/owned-temp-dir.mjs';
 export function buildPlugin(root, output = join(root, 'dist/tendriller-chatgpt-plugin.zip')) {
   const staging = ownedTempDir('tendriller-plugin-');
   const timestamp = new Date('2000-01-01T00:00:00Z');
-  const files = new Map([
+  const files = new Map(/** @type {[string, string][]} */ ([
     ...REVIEW_FIXTURE_FILES.map(([file, source]) => ['review/' + file, join(root, source)]),
     ['plugin.json', join(root, 'plugin/plugin.json')],
     ['mcp.json', join(root, 'plugin/mcp.json')],
     ['assets/icon.png', join(root, 'docs/assets/tendriller-icon-180.png')],
     ['skills/connect-tendriller/SKILL.md', join(root, 'plugin/skills/connect-tendriller/SKILL.md')],
-  ]);
+  ]));
 
   try {
     for (const [name, source] of files) {

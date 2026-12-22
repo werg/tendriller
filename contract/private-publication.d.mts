@@ -37,6 +37,7 @@ export interface PublishPrivateReleaseOptions {
   readonly group?: string;
   readonly branch?: string;
   readonly timestampMs?: number;
+  readonly buildAttestation?: unknown;
   readonly signal?: AbortSignal;
 }
 
@@ -83,7 +84,7 @@ export declare function publishPrivateRelease(app: LogApplicationSession, option
 export declare function readPrivateReleases(app: LogApplicationSession): Record<string, PrivateReleasesState>;
 export declare function privateReleaseHistory(app: LogApplicationSession, options?: { readonly group?: string; readonly branch?: string }): (PrivateRelease & { readonly revision: number; readonly publishedAtMs: number })[];
 export declare function unpublishPrivateRelease(app: LogApplicationSession, options: { readonly group?: string; readonly branch: string }): Promise<{ readonly unpublished: boolean; readonly branch: string }>;
-export declare function openPrivateRelease(app: LogApplicationSession, release: PrivateRelease, options?: { readonly eagerBytes?: number }): Promise<OpenedPrivateRelease>;
+export declare function openPrivateRelease(app: LogApplicationSession, release: PrivateRelease, options?: { readonly eagerBytes?: number; readonly eagerTotalBytes?: number }): Promise<OpenedPrivateRelease>;
 export declare function isPrivatePage(app: LogApplicationSession): boolean;
 /** Seal a release record under its group's key in this device's local content store (pinned, never sent to the service); returns its reference. */
 export declare function sealRememberedRelease(app: LogApplicationSession, options: { readonly release: PrivateRelease; readonly group?: string }): Promise<unknown>;
@@ -92,3 +93,9 @@ export declare function openRememberedRelease(app: LogApplicationSession, option
 export declare function forgetRememberedRelease(app: LogApplicationSession, options: { readonly ref: unknown }): Promise<true>;
 export declare function prewarmPrivateRelease(app: LogApplicationSession): Promise<OpenedPrivateRelease> | null;
 export declare function privateReleaseExtensions(app: LogApplicationSession): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };
+/** Every private release this device can read, opened for a copy of the page. */
+export declare function capturePrivateReleases(app: LogApplicationSession, options?: { readonly maxBytes?: number; readonly pageOnly?: boolean }): Promise<{ readonly releases: any[]; readonly unreadable: string[]; readonly withheld: string[] }>;
+/** Seal a captured release again under this copy's key groups. */
+export declare function copyPrivateRelease(app: LogApplicationSession, copy: any): Promise<any>;
+/** Whether `topic` holds a domain's private releases. */
+export declare const isReleasesTopic: (topic: unknown) => boolean;

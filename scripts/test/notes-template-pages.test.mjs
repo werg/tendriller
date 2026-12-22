@@ -41,7 +41,7 @@ test('notes list skips counts and reuses pages across unrelated writes', async (
   // `topicStateRoot` is the notes topic's own state: an unrelated write moves `stateRoot` and not it
   const view = (stateRoot, last = 'op', topicRoot = 'notes-1') => ({
     stateRoot, bindingsRoot: 'b', authorityRoot: 'a', topics: ['notes'], topicLastOpId: () => last, topicStateRoot: () => topicRoot,
-    async query(topic, input) {
+    async query(_topic, input) {
       calls++;
       assert.equal(input.arguments.count, undefined);
       return [{ id: 'one' }];

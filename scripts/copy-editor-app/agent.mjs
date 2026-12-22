@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createLiveView } from '@chronolog/peer-session';
-import { openNativePage } from '@tendriller/kit/local';
+import { openNativePage } from '@tendriller/kit/native-page';
 import { definition, deriveCopyState, imports, topics } from './domain.mjs';
 
 export { definition };
@@ -80,4 +80,10 @@ async function attachInboxBridge({ session }) {
   return {};
 }
 
-export const openPage = (context) => openNativePage(context, { definition, imports, topics, assistant: attachInboxBridge });
+export const openPage = async (context) => {
+  const owner = await openNativePage(context, { definition, imports, topics });
+  // The inbox bridge is optional: the participant keeps running without it.
+  try { await attachInboxBridge({ session: owner.session }); }
+  catch (error) { context.report?.({ state: 'optional_assistant_unavailable', code: 'assistant_configuration_unavailable', participantRunning: true }); }
+  return owner;
+};

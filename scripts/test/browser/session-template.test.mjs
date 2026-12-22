@@ -123,7 +123,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '', init = null, initArg } = {}) {
+async function open(t, /** @type {{ viewport?: any, colorScheme?: any, hash?: string, init?: any, initArg?: any }} */ { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '', init = null, initArg } = {}) {
   const context = await browser.newContext({ viewport, colorScheme });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
@@ -131,9 +131,9 @@ async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = '
   page.on('pageerror', error => errors.push(error.message));
   if (init) await page.addInitScript(init, initArg);
   await page.addInitScript(() => {
-    window.tendril = { application: { install() {} }, signals: { install() {} }, transport: { install() {} }, on: () => () => {}, ready() { window.tendrilReady = true; },
+    window.tendril = /** @type {any} */ ({ application: { install() {} }, signals: { install() {} }, transport: { install() {} }, on: () => () => {}, ready() { window.tendrilReady = true; },
       // No voice module here: the page falls back to its text chat over the same request pipe.
-      loadVoice: async () => { throw Error('voice not available in this fixture'); } };
+      loadVoice: async () => { throw Error('voice not available in this fixture'); } });
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');

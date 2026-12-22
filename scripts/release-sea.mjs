@@ -1,7 +1,6 @@
 // Add the single-file executables to a prepared release: build one `sea-<platform>` asset per pinned platform from the release's own
 // verified archives (scripts/sea.mjs), append them to the manifest and SHA256SUMS, and record `manifest.sea`.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { buildSeaAssets, SEA_INPUT_PACKAGES } from './sea.mjs';
 

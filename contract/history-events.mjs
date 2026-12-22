@@ -64,7 +64,7 @@ export function encodeHistoryEventsCursor({ final, pending }) {
  * more }`. Each command is a history command with `final`, and `revised` or `refused` when it was
  * delivered before (see above). `more`: read again at once with `next`.
  */
-export async function readHistoryEvents(session, { cursor, topics, limit = 50, signal } = {}) {
+export async function readHistoryEvents(session, /** @type {{ cursor?: any, topics?: any, limit?: number, signal?: AbortSignal }} */ { cursor, topics, limit = 50, signal } = {}) {
   const max = Math.max(1, Math.min(PAGE, Math.floor(Number(limit)) || 1));
   const filter = topics?.length ? { topics } : {};
   const state = decodeHistoryEventsCursor(cursor);

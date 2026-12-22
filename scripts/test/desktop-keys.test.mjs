@@ -16,6 +16,7 @@ const press = (code, { ctrl = false, alt = false, shift = false, meta = false, k
   return event;
 };
 // An element that contains its descendants, like the DOM.
+/** @type {(parent?: any, options?: { editable?: boolean }) => any} */
 const node = (parent = null, { editable = false } = {}) => ({
   parent, isConnected: true,
   contains(other) { for (let n = other; n; n = n.parent) if (n === this) return true; return false; },
@@ -125,12 +126,14 @@ test('the Desktop map: every key distinct, registered without conflicts, labelle
 
 test('the Welcome guide: its key opens it with focus inside, and closing returns focus or falls back to its button', async () => {
   const { toggleWelcome, welcomeClosed } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  /** @returns {any} */
   const el = (id, extra = {}) => ({ id, isConnected: true, attrs: {}, focused: 0, hasAttribute(k) { return k in this.attrs; },
     setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused++; doc.activeElement = this; }, ...extra });
   const body = el('body');
   const terminal = el('terminal');
   const welcome = el('welcome', { hidden: true, contains: node => node === welcome });
   const tour = el('open-tour', { click: () => { welcome.hidden = !welcome.hidden; if (welcome.hidden && doc.activeElement === welcome) doc.activeElement = body; } });
+  /** @type {any} */
   const doc = { body, activeElement: terminal, getElementById: id => ({ welcome, 'open-tour': tour })[id] ?? null };
   assert.equal(toggleWelcome(doc), true);
   assert.equal(welcome.hidden, false);
@@ -151,7 +154,7 @@ test('the Welcome guide: its key opens it with focus inside, and closing returns
   doc.activeElement = terminal;
   welcomeClosed(doc);
   assert.equal(doc.activeElement, terminal);
-  assert.equal(toggleWelcome({ getElementById: () => null }), false, 'no guide on the page');
+  assert.equal(toggleWelcome(/** @type {any} */ ({ getElementById: () => null })), false, 'no guide on the page');
 });
 
 test('arrow keys move along a row or a column of items, wrapping, and other keys move nothing', async () => {
@@ -192,7 +195,8 @@ test('a status-bar popover sits under its trigger but never leaves a narrow view
 
 test('a status-bar popover: its triggers say open or closed, focus moves in on open and back on close', async () => {
   const { mountStatusPopovers } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  globalThis.CSS ??= { escape: text => String(text) };
+  /** @type {any} */ (globalThis).CSS ??= { escape: text => String(text) };
+  /** @type {any} */
   const doc = { body: { tag: 'body' }, activeElement: null };
   const element = (name, { inside = null, haspopup = false } = {}) => {
     const attrs = new Map(haspopup ? [['aria-haspopup', 'dialog']] : []);
@@ -265,6 +269,7 @@ test('a window closed from the keyboard hands focus on when the window manager r
   const body = { tag: 'body' };
   const run = async ({ asked = true, id = 'terminal', focus = body, askedAt = 0, removedAt = 1_000 }) => {
     let refocused = 0, removed = false;
+    /** @type {any} */
     const doc = { body, activeElement: body, documentElement: { dataset: { motion: 'reduce' } } };
     const el = { dataset: { winId: 'terminal' }, contains: () => false, remove: () => { removed = true; } };
     if (asked) refocusWhenGone(id, { now: askedAt });
@@ -291,7 +296,7 @@ test('reaching the taskbar on a phone focuses a button it shows, never an idle p
   // Welcome pin, which a phone layout hides (display: none), so focus went nowhere
   const { miniDocument } = await import('./helpers/mini-dom.mjs');
   const { focusTaskbar } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  const doc = miniDocument();
+  const doc = /** @type {any} */ (miniDocument());
   const bar = Object.assign(doc.createElement('div'), { id: 'window-tabs' });
   const pins = doc.createElement('div');
   const hiddenByCss = button => Object.assign(button, { getClientRects: () => [], focus() { /* display: none takes no focus */ } });

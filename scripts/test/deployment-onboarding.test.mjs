@@ -121,7 +121,7 @@ test('deployment smoke verifies the selected readiness and complete expected dep
 });
 
 test('deployment smoke fails for missing readiness or mismatched deployment identity', async t => {
-  for (const [name, change, error] of [
+  for (const [name, change, error] of /** @type {[string, (value: any) => void, RegExp][]} */ ([
     ['missing readiness', value => { value.readinessStatus = 404; }, /does not expose \/api\/readiness/],
     ['incomplete environment', value => { delete value.readiness.environment.kind; }, /incompatible readiness document/],
     ['missing observation time', value => { delete value.readiness.checkedAt; }, /incompatible readiness document/],
@@ -132,9 +132,9 @@ test('deployment smoke fails for missing readiness or mismatched deployment iden
     ['wrong source', value => { value.readiness.build.sourceCommit = 'e'.repeat(40); }, /Readiness does not match/],
     ['missing composition', value => { value.readiness.build.compositionId = null; }, /Readiness does not match/],
     ['wrong composition', value => { value.readiness.build.compositionId = 'f'.repeat(64); }, /Readiness does not match/],
-  ]) await t.test(name, () => {
+  ])) await t.test(name, () => {
     const value = fixture(); change(value);
-    assert.throws(() => runSmoke(value, { attested: true }), failure => {
+    assert.throws(() => runSmoke(value, { attested: true }), (/** @type {any} */ failure) => {
       assert.match(String(failure.stderr), error); return true;
     });
   });
@@ -145,7 +145,7 @@ test('assistant smoke uses the structured creation URL rather than incidental gu
   value.guide.text = `Install with curl -fsSL ${value.base}/install.sh | sh and follow the build guide for account-bound setup.`;
   runSmoke(value, { assistant: true, attested: true });
   value.guide.onboarding.interfaces.create_page.url = 'https://another.example/api/agent/pages';
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
     assert.match(String(failure.stderr), /app-building guidance/); return true;
   });
 });
@@ -153,7 +153,7 @@ test('assistant smoke uses the structured creation URL rather than incidental gu
 test('assistant smoke requires tendril_guide in tools/list even when an unadvertised call succeeds', () => {
   const value = fixture();
   value.tools = value.tools.filter(tool => tool.name !== 'tendril_guide');
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
     assert.match(String(failure.stderr), /tendril_guide must both appear in tools\/list/); return true;
   });
 });
@@ -161,21 +161,21 @@ test('assistant smoke requires tendril_guide in tools/list even when an unadvert
 test('assistant smoke rejects guidance from another deployment build', () => {
   const value = fixture();
   value.guide.build = { ...value.guide.build, compositionId: 'd'.repeat(64) };
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
     assert.match(String(failure.stderr), /Assistant guide does not match/); return true;
   });
 });
 
 test('deployment smoke rejects stale, incomplete or misleading capability discovery', async t => {
-  for (const [name, change, error] of [
+  for (const [name, change, error] of /** @type {[string, (value: any) => void, RegExp][]} */ ([
     ['navigation to another deployment', value => { value.onboarding.capabilities = 'https://tendriller.dev/.well-known/tendriller-capabilities.json'; }, /Onboarding navigation must target/],
     ['guide to another deployment', value => { value.catalog.capabilities[0].guide = 'https://tendriller.dev/docs/STATE_MODELS.md'; }, /guide must target this deployment/],
     ['missing reviewed-input capability', value => { value.catalog.capabilities = value.catalog.capabilities.filter(entry => entry.id !== 'reviewed-evidence'); }, /missing reviewed-evidence/],
     ['mismatched release', value => { value.catalog.core_release = 'old-release'; }, /Capability discovery must match/],
     ['discovery presented as a device probe', value => { value.catalog.device_permissions_probed = true; }, /without probing device permissions/],
-  ]) await t.test(name, () => {
+  ])) await t.test(name, () => {
     const value = fixture(); change(value);
-    assert.throws(() => runSmoke(value), failure => {
+    assert.throws(() => runSmoke(value), (/** @type {any} */ failure) => {
       assert.match(String(failure.stderr), error); return true;
     });
   });
@@ -192,7 +192,7 @@ test('assistant smoke requires the matching stop notice while creation is paused
   assert.match(runSmoke(value, { assistant: true, attested: true }).stdout, /Assistant discovery/);
   for (const text of [install, blocked + install, blocked.replace(base, 'https://other.example')]) {
     value.guide.text = text;
-    assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+    assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
       assert.match(String(failure.stderr), /app-building guidance/); return true;
     });
   }
@@ -201,7 +201,7 @@ test('assistant smoke requires the matching stop notice while creation is paused
 test('assistant smoke rejects a stale stop notice after opening creation', () => {
   const value = fixture();
   value.guide.text = 'New application setup is blocked: paused\n' + value.guide.text;
-  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), (/** @type {any} */ failure) => {
     assert.match(String(failure.stderr), /app-building guidance/); return true;
   });
 });

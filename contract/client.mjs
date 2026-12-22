@@ -30,11 +30,11 @@ const parse = async response => {
 };
 
 /** Unauthenticated agent registration. The owner claims the agent by signing in to a page it created. */
-export async function registerAgent(service, body, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+export async function registerAgent(service, body, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   return credential(service, '/api/agents', assertValid('agentRegistration', body), fetcher, signal);
 }
 /** Join the inviting account with a one-time dashboard code. */
-export async function joinAgent(service, body, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+export async function joinAgent(service, body, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   return credential(service, '/api/agents/join', assertValid('agentJoin', body), fetcher, signal);
 }
 /** The host answers {agent, token, page?}; callers keep the flat {id, handle, bio, token, account_state, page?}. */
@@ -64,7 +64,7 @@ async function credential(service, path, body, fetcher, signal) {
 export function createAgentClient({ service, token }, { fetch: fetcher = globalThis.fetch, WebSocket: Socket = globalThis.WebSocket, hub: hubOptions = {} } = {}) {
   const origin = requireServiceOrigin(service);
   if (typeof token !== 'string' || !AGENT_TOKEN.test(token)) throw new ApiError(400, { code: 'invalid_agent_token', message: 'Supply the retained ta_ agent token.' });
-  async function call(url, { method = "GET", body, signal, headers = {} } = {}, responseSchema) {
+  async function call(url, /** @type {{ method?: any, body?: any, signal?: AbortSignal, headers?: any }} */ { method = "GET", body, signal, headers = {} } = {}, responseSchema) {
     signal?.throwIfAborted();
     const response = await fetcher(url, {
       method, signal, redirect: 'error', headers: { ...headers, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
@@ -80,7 +80,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
   const getHub = () => hub ??= createAgentHub({ service: origin, token, WebSocket: Socket,
     probe: ({ signal }) => request('', { signal }), ...hubOptions });
   const pages = new Map();
-  function page(id, { applicationId } = {}) {
+  function page(id, /** @type {{ applicationId?: string }} */ { applicationId } = {}) {
     if (typeof id !== 'string' || !PAGE_ID.test(id)) throw new ApiError(400, { code: 'invalid_page', message: 'Expected a page identity.' });
     const key = id + ':' + (applicationId ?? '');
     if (pages.has(key)) return pages.get(key);
@@ -105,7 +105,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
       socket,
       info: () => pageRequest('', undefined, 'objectResponse'),
       setAgentProfile: (profile, options = {}) => pageRequest('/agent-profile', { method: 'PATCH', body: profile, ...options }, 'objectResponse'),
-      setSubdomain: (subdomain, { reassign, swap, ...options } = {}) => subdomain === null
+      setSubdomain: (subdomain, /** @type {{ reassign?: any, swap?: any, [key: string]: any }} */ { reassign, swap, ...options } = {}) => subdomain === null
         ? pageRequest('/subdomain', { method: 'DELETE', ...options }, 'objectResponse')
         : pageRequest('/subdomain', { method: 'PUT', body: { subdomain, ...(reassign ? { reassign: true } : {}), ...(swap ? { swap: true } : {}) }, ...options }, 'objectResponse'),
       service: () => pageRequest('/service', undefined, 'serviceDescriptor'),
@@ -121,24 +121,24 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     request,
     self: options => request('', options, 'objectResponse'),
     updateProfile: (body, options = {}) => request('', { method: 'PATCH', body: assertValid('agentProfileUpdate', body), ...options }, 'objectResponse'),
-    checkSubdomain: (name, { pageId, signal } = {}) => request('/subdomains/check?name=' + encodeURIComponent(name) + (pageId ? '&page_id=' + encodeURIComponent(pageId) : ''), { signal }, 'objectResponse'),
+    checkSubdomain: (name, /** @type {{ pageId?: any, signal?: AbortSignal }} */ { pageId, signal } = {}) => request('/subdomains/check?name=' + encodeURIComponent(name) + (pageId ? '&page_id=' + encodeURIComponent(pageId) : ''), { signal }, 'objectResponse'),
     home: Object.freeze({
       get: (options = {}) => request('/home', options, 'objectResponse'),
       set: ({ pageId, org }, options = {}) => request('/home', { method: 'PUT', body: { page_id: pageId, ...(org ? { org } : {}) }, ...options }, 'objectResponse'),
-      clear: ({ org } = {}, options = {}) => request('/home' + (org ? '?org=' + encodeURIComponent(org) : ''), { method: 'DELETE', ...options }, 'objectResponse'),
+      clear: (/** @type {{ org?: any }} */ { org } = {}, options = {}) => request('/home' + (org ? '?org=' + encodeURIComponent(org) : ''), { method: 'DELETE', ...options }, 'objectResponse'),
     }),
     reportVersions: (versions, options = {}) => request('/versions', { method: 'PUT', body: validateClientVersions(versions), ...options }, 'objectResponse'),
     broadcasts: (options = {}) => fetchBroadcasts(origin, { audience: 'agents', ...options, fetch: fetcher }),
     broadcastKeys: (options = {}) => fetchBroadcastKeys(origin, { ...options, fetch: fetcher }),
     changelog: (options = {}) => fetchChangelog(origin, { ...options, fetch: fetcher }),
     pages: Object.freeze({
-      list: ({ cursor, search, state, sort, limit, scope, signal } = {}) => {
+      list: (/** @type {{ cursor?: any, search?: any, state?: any, sort?: any, limit?: any, scope?: any, signal?: AbortSignal }} */ { cursor, search, state, sort, limit, scope, signal } = {}) => {
         const query = new URLSearchParams();
         for (const [key, value] of Object.entries({ cursor, search, state, sort, limit, scope })) if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
         const text = query.toString();
         return request('/pages' + (text ? '?' + text : ''), { signal }, 'agentPageList');
       },
-      async *all({ signal, ...filters } = {}) {
+      async *all(/** @type {{ signal?: AbortSignal, [key: string]: any }} */ { signal, ...filters } = {}) {
         let cursor;
         do {
           const result = await this.list({ ...filters, cursor, signal });
@@ -146,15 +146,15 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
           cursor = result.next_cursor;
         } while (cursor);
       },
-      create: (body = {}, { signal } = {}) => request('/pages', { method: 'POST', body: assertValid('agentPageCreate', body), signal }, 'agentPage'),
-      redeem: (code, { handle, bio, signal } = {}) => request('/pages/redeem', {
+      create: (body = {}, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) => request('/pages', { method: 'POST', body: assertValid('agentPageCreate', body), signal }, 'agentPage'),
+      redeem: (code, /** @type {{ handle?: any, bio?: any, signal?: AbortSignal }} */ { handle, bio, signal } = {}) => request('/pages/redeem', {
         method: 'POST',
         body: { code: String(code ?? '').trim(), ...(handle !== undefined ? { handle } : {}), ...(bio !== undefined ? { bio } : {}) },
         signal,
       }, 'objectResponse'),
     }),
     actions: Object.freeze({
-      run: (action, params = {}, { signal } = {}) => request('/actions', { method: 'POST', body: { action, params }, signal }, 'objectResponse'),
+      run: (action, params = {}, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) => request('/actions', { method: 'POST', body: { action, params }, signal }, 'objectResponse'),
     }),
     page,
     get hub() { return getHub(); },
@@ -163,7 +163,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
 }
 
 /** Check capabilities before a tool creates a page or writes application data. */
-export async function describeService(service, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+export async function describeService(service, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   const response = await fetcher(requireServiceOrigin(service) + "/api/service", { signal, redirect: 'error', cache: 'no-store' });
   let result;
   try { result = await response.json(); }
@@ -212,7 +212,7 @@ function checkedReadiness(value, origin, status) {
 }
 
 /** Anonymous operational preflight, separate from the strict service contract. */
-export async function describeReadiness(service, { fetch: fetcher = globalThis.fetch, signal } = {}) {
+export async function describeReadiness(service, /** @type {{ fetch?: typeof fetch, signal?: AbortSignal }} */ { fetch: fetcher = globalThis.fetch, signal } = {}) {
   const origin = requireServiceOrigin(service);
   let response;
   try { response = await fetcher(origin + '/api/readiness', { signal, redirect: 'error', cache: 'no-store' }); }

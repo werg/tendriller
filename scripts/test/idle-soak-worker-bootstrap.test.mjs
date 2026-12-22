@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeWorkerBootstraps } from '../idle-soak/worker-bootstrap.mjs';
+import { observeWorkerBootstraps as observeWorkerBootstrapsImpl } from '../idle-soak/worker-bootstrap.mjs';
+// `Socket` below is a fake with only what the observer calls.
+const observeWorkerBootstraps = /** @type {(...args: any[]) => ReturnType<typeof observeWorkerBootstrapsImpl>} */ (observeWorkerBootstrapsImpl);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 class Socket extends EventTarget {
  static latest;
+ /** @type {string|undefined} */ replyURL;
  constructor() { super(); Socket.latest = this; this.commands = []; queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
  emit(message) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
  send(text) { const m=JSON.parse(text); this.commands.push(m); queueMicrotask(()=>this.emit({id:m.id,result:m.method==='Runtime.evaluate'?{result:{value:{ready:true,url:this.replyURL??this.url}}}:{}})); }

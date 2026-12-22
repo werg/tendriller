@@ -49,7 +49,7 @@ function canonicalPath(path) {
 }
 
 /** A publication names the complete immutable graph; there is no merge overlay. */
-export function pack(target, { as, entry, maxBytes = 8 * 1024 * 1024 } = {}) {
+export function pack(target, /** @type {{ as?: string, entry?: string, maxBytes?: number }} */ { as, entry, maxBytes = 8 * 1024 * 1024 } = {}) {
   const st = lstatSync(target);
   if (st.isSymbolicLink()) throw new Error("Refusing publication source symlink");
   const files = [];

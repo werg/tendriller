@@ -17,7 +17,7 @@ export async function createBrowserNetworkControls(page) {
   let bindingRegistration, scriptRegistration, cdp;
   const installObserver = key => {
     if (window !== window.top) return;
-    const emit = event => { void window[key](event).catch(() => {}); };
+    const emit = event => { void /** @type {any} */ (window)[key](event).catch(() => {}); };
     const freeze = () => emit('freeze'), resume = () => emit('resume');
     document.addEventListener('freeze', freeze); document.addEventListener('resume', resume);
     window[`${key}Cleanup`] = () => { document.removeEventListener('freeze', freeze); document.removeEventListener('resume', resume); };
@@ -76,8 +76,8 @@ export async function createBrowserNetworkControls(page) {
         window.__networkLabChangeObserved = false;
         window.__networkLabChangeListener?.();
         const listener = () => { window.__networkLabChangeObserved = true; };
-        navigator.connection.addEventListener('change', listener, { once: true });
-        window.__networkLabChangeListener = () => navigator.connection.removeEventListener('change', listener);
+        /** @type {any} */ (navigator).connection.addEventListener('change', listener, { once: true });
+        window.__networkLabChangeListener = () => /** @type {any} */ (navigator).connection.removeEventListener('change', listener);
       });
       alternate = !alternate;
       changed = true;

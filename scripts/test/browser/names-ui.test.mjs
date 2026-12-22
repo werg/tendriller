@@ -97,6 +97,7 @@ const shot = async (page, file, locator = null) => {
   await (locator ?? page).screenshot({ path: `${SHOTS}/${file}.png`, ...(locator ? {} : { fullPage: false }) });
 };
 
+/** @type {[string, { width: number, height: number }, boolean, 'light' | 'dark'][]} */
 const VARIANTS = [
   ['desktop-light', { width: 1280, height: 800 }, false, 'light'],
   ['desktop-dark', { width: 1280, height: 800 }, false, 'dark'],

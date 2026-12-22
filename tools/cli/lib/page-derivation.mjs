@@ -758,6 +758,7 @@ export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params 
  * Build a page folder into `output` (`tendril page build`). `pageFiles` defaults to the folder's
  * files a commit would hold, so the result is byte-identical to `source publish` of that commit.
  * Fails closed: on any error no `output` remains.
+ * @param {{ workspaceRoot: string, pageDir: string, rootDir?: string, output: any, mode?: string, params: any, pageFiles?: any, sharedDir?: string, label?: string, engine?: string }} options
  */
 export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pageDir, output, mode = 'bundle', params, pageFiles, sharedDir, label = 'Page', engine = 'fast' }) {
   try {

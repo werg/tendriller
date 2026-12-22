@@ -261,9 +261,10 @@ export function branchExtensions(app, { base = null, request = null } = {}) {
       return { key, branch };
     },
     /** `{ branch, inviteId, restricted?, hidden? }`: route the invite to the branch, and restrict the branch's reads to it. */
-    'branches.inviteRoute': async ({ branch, inviteId, restricted = false, hidden = false } = {}) => {
+    'branches.inviteRoute': async (/** @type {{ branch?: string, inviteId?: any, restricted?: boolean, hidden?: boolean }} */ { branch, inviteId, restricted = false, hidden = false } = {}) => {
       if (typeof inviteId !== 'string' || !/^[0-9a-f]{32,64}$/u.test(inviteId)) throw branchFailure('invite_id_invalid');
       const token = `invite:${inviteId}`;
+      /** @type {any[]} */
       const assertions = [{ relation: 'route', key: token, branch: name(branch) }];
       if (restricted || hidden) {
         const current = (app.branchPolicies?.() ?? {})[branch]?.read ?? { mode: 'all' };

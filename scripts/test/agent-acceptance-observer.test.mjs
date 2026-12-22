@@ -182,7 +182,7 @@ test('coherent event evidence binds stable proposal, author and operation, relea
   const f = await fixture(t); f.loaded.query.operationId = null;
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.opId, author: f.root.publicKey });
   assert.equal(measured.events[0].opId, f.state.opId); assert.equal(f.stats.releases, 1);
-  f.session.readView = async () => ({ applicationId: f.state.applicationId, revision: { ...revision, digest: 'changed' }, release: () => { f.stats.releases++; } });
+  f.session.readView = /** @type {any} */ (async () => ({ applicationId: f.state.applicationId, revision: { ...revision, digest: 'changed' }, release: () => { f.stats.releases++; } }));
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /coherent-query-event-view/);
   assert.equal(f.stats.releases, 2);
 });
@@ -200,7 +200,7 @@ test('round trip requires a verified signed operation fact and coherent domain r
 test('lost response checkpoint preserves proposal, timestamp and exact signed-fact witness on retry', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const actions = [];
-  f.observer.native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
+  /** @type {any} */ (f.observer).native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'blocked');
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'submit-lost' } })).status, 'blocked');
   const passed = await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } });
@@ -208,7 +208,7 @@ test('lost response checkpoint preserves proposal, timestamp and exact signed-fa
   assert.equal(passed.evidence.opId, passed.evidence.retryOpId); assert.equal(passed.evidence.proofHash, passed.evidence.retryProofHash);
   assert.equal(actions.at(-1).expectedOpId, f.state.opId);
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
-  f.observer.native = async () => ({ ...clone(measured), operation: { ...clone(measured.operation), proofHash: '00'.repeat(32) } });
+  /** @type {any} */ (f.observer).native = async () => ({ ...clone(measured), operation: { ...clone(measured.operation), proofHash: '00'.repeat(32) } });
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'failed');
 });
 
@@ -380,7 +380,7 @@ test('browser callback actually consumes the installed backend and releases one 
   f.page.evaluate = async (fn, args) => {
     if (!args?.applicationId) return evaluate(fn, args);
     const previous = globalThis.window;
-    globalThis.window = { tendril: { application: { available: true, backend } } };
+    globalThis.window = /** @type {any} */ ({ tendril: { application: { available: true, backend } } });
     try { return await fn(args); } finally { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; }
   };
   const measured = await browserLocalMeasurement(f.owner, f.loaded, options);

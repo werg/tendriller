@@ -116,7 +116,7 @@ async function listen(page) {
       (async () => {
         try {
           for await (const signal of signals.subscribe({ topics: [topic], signal: mesh.abort.signal }))
-            mesh.signals.push({ at: Date.now(), payload: signal.payload, via: signal.via });
+            mesh.signals.push({ at: Date.now(), payload: signal.payload, via: /** @type {any} */ (signal).via });
         } catch (error) { mesh.signalError = String(error?.message ?? error).slice(0, 200); }
       })();
     }
@@ -185,7 +185,7 @@ try {
 
   for (const size of sizes) {
     log(`mesh: grow to ${size} members (load ${loadavg()[0].toFixed(1)}, free ${Math.round(freemem() / 2 ** 30)} GiB)`);
-    const entry = result.sizes[size] = { members: size };
+    const entry = result.sizes[size] = /** @type {any} */ ({ members: size });
     const joiners = [];
     while (members.length < size) {
       const batch = [];

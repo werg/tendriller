@@ -161,7 +161,7 @@ async function sendPresence(session, { phase, label = 'MCP Agent', summary = '',
   return true;
 }
 
-export async function runStudioTool(session, key, args, { signal } = {}) {
+export async function runStudioTool(session, key, args, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
   validate(key, args);
   signal?.throwIfAborted();
 

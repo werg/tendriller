@@ -63,7 +63,7 @@ function parseRetryAfterMs(headers, fallbackMs = null) {
  * Classify a structured host error payload or thrown Error into a normalized limit descriptor,
  * or `null` when the failure is not a quota/rate limit.
  */
-export function classifyLimitError(input, { status, headers } = {}) {
+export function classifyLimitError(input, /** @type {{ status?: any, headers?: any }} */ { status, headers } = {}) {
   if (!input && status !== 429 && status !== 402) return null;
   const nested = input?.error && typeof input.error === 'object' ? input.error : null;
   const source = nested ?? (input?.limit && typeof input.limit === 'object' ? input.limit : input) ?? {};

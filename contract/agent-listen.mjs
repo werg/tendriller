@@ -34,7 +34,7 @@ export function clampListenSeconds(value, defaultSeconds, maxSeconds) {
  * matching the proven reply-then-listen loop so agents never silently drop out
  * after saying hello or answering once.
  */
-export function shouldListenAfter({ listenAfter, channel = 'chat', expectReply = true } = {}) {
+export function shouldListenAfter(/** @type {{ listenAfter?: any, channel?: string, expectReply?: boolean }} */ { listenAfter, channel = 'chat', expectReply = true } = {}) {
   if (listenAfter === false) return false;
   if (listenAfter === true) return true;
   return channel !== 'agents' && expectReply !== false;
@@ -162,7 +162,7 @@ export function formatIncomingMessages(messages) {
  * `activity`, or `timeout`), always giving an unmistakable next instruction
  * so the agent stays in the conversation loop.
  */
-export function formatListenText({
+export function formatListenText(/** @type {{ status?: any, pageLabel?: string, targetArg?: string, messages?: any, after?: any, elapsedSeconds?: number, waitTool?: any, replyTool?: string }} */ {
   status,
   pageLabel = 'this page',
   targetArg = '',

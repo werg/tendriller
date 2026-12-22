@@ -16,7 +16,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  * always omitted), `store`, `sandbox`, `builtins`, `checkpoints` (as for `openPublicLog`).
  * Returns `{ logId, app, session, close() }`; `session` is a read-only source session.
  */
-export async function openPublicSource(pageUrl, { fetch: doFetch = globalThis.fetch, logId: pinnedLogId, ...options } = {}) {
+export async function openPublicSource(pageUrl, /** @type {{ fetch?: typeof fetch, logId?: string, [key: string]: any }} */ { fetch: doFetch = globalThis.fetch, logId: pinnedLogId, ...options } = {}) {
   let logId = pinnedLogId;
   if (logId === undefined) {
     const res = await doFetch(new URL('_tendril/log/page', pageUrl).href, {

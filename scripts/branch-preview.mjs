@@ -102,7 +102,7 @@ export function cloudflareClient({ accountId, token, fetcher = fetch }) {
   if (!/^[a-f0-9]{32}$/.test(accountId ?? "") || !token) {
     throw new Error("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the staging Actions environment");
   }
-  return async function api(path, { method = "GET", body, missingCodes = [] } = {}) {
+  return async function api(path, /** @type {{ method?: string, body?: any, missingCodes?: number[] }} */ { method = "GET", body, missingCodes = [] } = {}) {
     if (!path.startsWith("/accounts/") && !path.startsWith("/zones")) throw new Error("Invalid Cloudflare API path");
     const response = await fetcher(`https://api.cloudflare.com/client/v4${path}`, {
       method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -173,7 +173,7 @@ export async function provisionPreview(api, accountId, identity) {
 }
 
 function runWrangler(source, args, input) {
-  return new Promise((resolveRun, reject) => {
+  return new Promise((/** @type {(value?: unknown) => void} */ resolveRun, reject) => {
     const child = spawn(process.execPath, [resolve(source, "node_modules/wrangler/bin/wrangler.js"), ...args], {
       cwd: source, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" },
       stdio: [input === undefined ? "ignore" : "pipe", "inherit", "inherit"],
@@ -185,7 +185,7 @@ function runWrangler(source, args, input) {
 }
 
 function runSourceScript(source, script, args) {
-  return new Promise((resolveRun, reject) => {
+  return new Promise((/** @type {(value?: unknown) => void} */ resolveRun, reject) => {
     const child = spawn(process.execPath, [resolve(source, 'scripts', script), ...args], { cwd: source, stdio: 'inherit' });
     child.once('error', reject);
     child.once('exit', (code, signal) => code === 0 ? resolveRun() : reject(new Error(`${script} failed (${signal ?? code})`)));

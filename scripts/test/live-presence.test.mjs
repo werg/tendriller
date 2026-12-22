@@ -87,7 +87,7 @@ test('two tabs see each other\'s pointer and typing, throttled, and nothing is s
   const group = fakeGroup();
   let alone = true;
   const seenByB = [];
-  const a = attachLivePresence(group.member(A), { tab: 'ta', label: 'Calm Otter 3f', viewers: () => !alone, throttleMs: 10, heartbeatMs: 60_000 });
+  const a = attachLivePresence(group.member(A), { tab: 'ta', label: /** @type {any} */ ('Calm Otter 3f'), viewers: () => !alone, throttleMs: 10, heartbeatMs: 60_000 });
   const b = attachLivePresence(group.member(B), { tab: 'tb', label: () => 'Brave Fox 10', viewers: () => true, throttleMs: 10, heartbeatMs: 60_000,
     onChange: list => seenByB.push(list) });
   a.set({ at: [0.5, 0.5] });
@@ -119,8 +119,8 @@ test('two tabs see each other\'s pointer and typing, throttled, and nothing is s
 test('a cursor set while alone re-announces automatically on heartbeat once a viewer arrives without extra motion', async () => {
   const group = fakeGroup();
   let alone = true;
-  const a = attachLivePresence(group.member(A), { tab: 'ta', label: 'Ada', viewers: () => !alone, throttleMs: 10, heartbeatMs: 25 });
-  const b = attachLivePresence(group.member(B), { tab: 'tb', label: 'Bob', viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
+  const a = attachLivePresence(group.member(A), { tab: 'ta', label: /** @type {any} */ ('Ada'), viewers: () => !alone, throttleMs: 10, heartbeatMs: 25 });
+  const b = attachLivePresence(group.member(B), { tab: 'tb', label: /** @type {any} */ ('Bob'), viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
   a.set({ at: [0.25, 0.75] });
   await settle();
   assert.equal(group.sent.length, 0);
@@ -157,8 +157,8 @@ test('a peer signal arriving before presence updates still triggers reply with b
     },
   });
   // Ada's presence view still says alone (viewers() === false), yet Bob's live cursor frame arrives first.
-  const a = attachLivePresence(member(A), { tab: 'ta', label: 'Ada', viewers: () => false, throttleMs: 10, heartbeatMs: 60_000 });
-  const b = attachLivePresence(member(B), { tab: 'tb', label: 'Bob', viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
+  const a = attachLivePresence(member(A), { tab: 'ta', label: /** @type {any} */ ('Ada'), viewers: () => false, throttleMs: 10, heartbeatMs: 60_000 });
+  const b = attachLivePresence(member(B), { tab: 'tb', label: /** @type {any} */ ('Bob'), viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
   a.set({ at: [0.2, 0.3] });
   await settle();
   assert.equal(sent.filter(s => s.authorId === A).length, 0);

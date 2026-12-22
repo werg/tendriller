@@ -40,7 +40,7 @@ function checkIdentity(identity) {
 
 export function writeDeployConfig(
   configPath,
-  { runtimeId = builtRuntimeId(), expectedRuntimeId, identity = builtIdentity(undefined, runtimeId), expectedIdentity, channel } = {}
+  /** @type {{ runtimeId?: any, expectedRuntimeId?: any, identity?: any, expectedIdentity?: any, channel?: any }} */ { runtimeId = builtRuntimeId(), expectedRuntimeId, identity = builtIdentity(undefined, runtimeId), expectedIdentity, channel } = {}
 ) {
   configPath = resolve(configPath);
   if (expectedRuntimeId !== undefined && expectedRuntimeId !== runtimeId)

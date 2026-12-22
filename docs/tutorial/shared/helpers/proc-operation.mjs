@@ -55,7 +55,7 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
     if (!Array.isArray(entries) || entries.length > 64) throw Error('Invalid process journal.');
     const saved = new Map();
     for (const entry of entries) {
-      const task = operation(entry.task);
+      const task = /** @type {any} */ (operation(entry.task));
       if (task.scope !== scope || task.intent.pid !== pid || saved.has(task.id) || !task.writes.includes(topic) ||
           !['prepared', 'stored', 'blocked'].includes(entry.phase) ||
           (entry.phase !== 'stored' && !validProcSubmission(task, topic))) {

@@ -257,7 +257,7 @@ async function createBenchSession() {
     ...Object.entries(MULTI_FILE_C_PKG).map(([path, text]) => ({ path, text })),
   ];
   const dirs = new Set(['/shared', '/shared/app', '/shared/apps', '/shared/apps/wordstats-c', '/shared/builds', '/shared/src', '/shared/src/cstats']);
-  const op = await session.submit({
+  const op = await session.submit(/** @type {any} */ ({
     domain: 'os',
     operationId: `bench-seed.${crypto.randomUUID()}`,
     attest: true,
@@ -265,7 +265,7 @@ async function createBenchSession() {
       ...[...dirs].map(path => ({ topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path, parents: true } } })),
       ...seedUpdates.map(({ path, text }) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text } } })),
     ],
-  });
+  }));
   await op.materialized();
   await session.sync();
 
@@ -533,7 +533,7 @@ try {
         const stack = [parse(content, { ecmaVersion: 'latest', sourceType: 'module' })];
         checkedModules++;
         while (stack.length) {
-          const n = stack.pop();
+          const n = /** @type {any} */ (stack.pop());
           if (!n || typeof n !== 'object') continue;
           if ((n.type === 'ImportDeclaration' || n.type === 'ExportAllDeclaration' ||
                (n.type === 'ExportNamedDeclaration' && n.source) || n.type === 'ImportExpression') &&

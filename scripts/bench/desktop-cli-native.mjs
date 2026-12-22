@@ -12,7 +12,7 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
   const { commandJob } = await import('../../tools/cli/lib/terminal-job.mjs');
   const file = 'cli-' + crypto.randomUUID().slice(0,8) + '.txt', path = '/shared/' + file;
   const marker = 'sample' + run, text = marker + '\n';
-  const input = Object.assign(new PassThrough(), {isTTY:true,setRawMode(mode){this.isRaw=mode;}});
+  const input = Object.assign(new PassThrough(), {isTTY:true,setRawMode(mode){/** @type {any} */ (this).isRaw=mode;}});
   let screen = '';
   const out = Object.assign(new EventEmitter(), {isTTY:true,columns:100,rows:24,write(bytes){screen+=bytes;return true;}});
   const controller = new AbortController();

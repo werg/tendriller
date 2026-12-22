@@ -15,10 +15,12 @@ import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage as openPageLog } from '../../session/log-page.mjs';
 // These tests follow Home as each open keeps the page in step: wait for that housekeeping
 const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
-import { admissionExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions as admissionExtensionsImpl } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { homeFollowing } from '../../session/log-home-delegation.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+// The extension's methods answer `unknown`; these tests read their answers.
+const admissionExtensions = /** @type {(...args: any[]) => { methods: Record<string, (...args: any[]) => any> }} */ (admissionExtensionsImpl);
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcdefghijkl';
 
@@ -30,7 +32,7 @@ const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcd
 function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
-  const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const handler = createLogServiceHandler(/** @type {any} */ ({ service, call: (method, args) => service[method](...args) }), { prefix: '/_tendril/log' });
   let logId = null, central = null, homeInbox = null;
   const homeSeal = homeSealSlot();
   // The team's roster log: its only member is a keyring the host keeps; the host publishes its view
@@ -145,7 +147,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const status = await homeMethods['homeDelegation.status']();
   assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:friend', 'writer'], ['acct:owner', 'admin'], ['acct:partner', 'admin']]);
   // Nothing changed: no new cut
-  assert.equal((await homeMethods['homeDelegation.publish']()).published, false);
+  assert.equal(/** @type {any} */ (await homeMethods['homeDelegation.publish']()).published, false);
 
   // The owner's laptop creates a private page with central access; linking to Home follows Home's list
   pageHost.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);

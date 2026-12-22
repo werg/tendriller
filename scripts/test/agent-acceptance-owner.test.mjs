@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
-import { Owner, ownerUrl, mcpBridge } from '../agent-acceptance/owner.mjs';
+import { Owner, ownerUrl, mcpBridge as mcpBridgeImpl } from '../agent-acceptance/owner.mjs';
 import { browserMeasurement } from '../agent-acceptance/observer.mjs';
+// `freshToken` may be left out.
+const mcpBridge = /** @type {(...args: any[]) => ReturnType<typeof mcpBridgeImpl>} */ (mcpBridgeImpl);
 
 test('owner rejects credential-bearing and cross-origin navigation', () => {
   const origin = 'https://selected.example';
@@ -21,14 +23,14 @@ test('bounded local Chromium owner: login, exact review, checklist interaction, 
   <div id="list"></div><input id="measured-device" value="${'11'.repeat(1952)}"><ul id="measured-rows"><li><label><input data-item-id="row-1">Measured marker</label></li></ul>
   <details><summary>Owned recovery</summary><button>Explicit recovery action</button></details>
   <script>document.querySelector('#list').textContent=localStorage.item||'';window.tendril={identity:{page:'fixture',publication:'pub',version:1}}</script>`;
-  const server = createServer((req, res) => res.end(fixture));
+  const server = createServer((_req, res) => res.end(fixture));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
   t.after(() => browser.close());
   const context = await browser.newContext(); context.setDefaultTimeout(1000);
   const origin = `http://127.0.0.1:${server.address().port}`, records = [];
-  const owner = new Owner({ context, access: { origin, loginUrl: origin + '/auth/test', code: 'local-fixture-only' }, record: value => records.push(value) });
+  const owner = new Owner({ context, access: { origin, loginUrl: origin + '/auth/test', code: 'local-fixture-only' }, record: /** @type {any} */ (value => { records.push(value); }) });
   await owner.login();
   await owner.act({ action: 'open-details', name: 'Owned recovery' });
   await owner.act({ action: 'open-details', name: 'Owned recovery' });

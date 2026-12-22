@@ -88,7 +88,7 @@ test('uncertain command and secondary cleanup failure retain the original signed
   const error = JSON.parse(result.stderr); assert.equal(result.code, 1); assert.equal(result.stdout, '');
   assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
   assert.equal(error.operation.stored,true); assert.equal(error.operation.operationId,'stable-op'); assert.equal(error.operation.opId,'c'.repeat(64)); assert.equal(error.operation.materialized,null);
-  assert.deepEqual((await readFile(f.calls, 'utf8')).trim().split('\n').map(JSON.parse), [{ command: 'stable-op' }]);
+  assert.deepEqual((await readFile(f.calls, 'utf8')).trim().split('\n').map(/** @type {any} */ (JSON.parse)), [{ command: 'stable-op' }]);
   assert.equal(JSON.parse(await readFile(f.cleanup)).finished, true);
 });
 
@@ -104,7 +104,7 @@ test('caught errors normalize zero and invalid exit codes while preserving valid
     const result = await f.start(['command', 'addItem', '{}', '--operation', 'stable-op', '--wait', 'materialized'], {
       CLOSE_FAIL: '1', FIXTURE_ERROR_EXIT: JSON.stringify(exit),
     }).result();
-    assert.equal(result.code, Number.isInteger(exit) && exit >= 1 && exit <= 255 ? exit : 1);
+    assert.equal(result.code, Number.isInteger(exit) && /** @type {any} */ (exit) >= 1 && /** @type {any} */ (exit) <= 255 ? exit : 1);
     const error = JSON.parse(result.stderr);
     assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
     assert.equal(error.operation.operationId, 'stable-op'); assert.equal(error.operation.opId, 'c'.repeat(64)); assert.equal(error.operation.stored,true);
@@ -125,7 +125,7 @@ test('bounded flush preserves complete large stdout and primary stderr through t
   const f = await fixture(t);
   for (const [variables, stream] of [[{ LARGE_RESULT: '1' }, 'stdout'], [{ LARGE_ERROR: '1' }, 'stderr']]) {
     const invocation = f.start(['query', 'items', 'null'], variables, [stream]);
-    await delay(250); invocation.child[stream].resume(); const result = await invocation.result();
+    await delay(250); invocation.child[/** @type {any} */ (stream)].resume(); const result = await invocation.result();
     assert.equal(result.code, stream === 'stdout' ? 0 : 1);
     const value = JSON.parse(result[stream]);
     assert.equal(stream === 'stdout' ? value.value.length : value.error.message.length, 1024 * 1024);

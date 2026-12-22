@@ -78,13 +78,13 @@ test('public serverless storage captures byte predicates, mutations and durabili
   await f.backend.put('scope/revision', Uint8Array.of(4));
   const lockEntered = deferred(), release = deferred();
   const adapter = createServerlessHostAdapter({applicationId:'ab'.repeat(32), storage:f.backend,
-    withLock:mutex(), retainTask:() => {}, authorize:() => true, openSession:async () => ({session:{}})});
+    withLock:/** @type {any} */ (mutex()), retainTask:() => {}, authorize:() => true, openSession:async () => /** @type {any} */ (({session:{}}))});
   const holder = adapter.withActiveSession(undefined, async () => { lockEntered.resolve(); await release.promise; });
   await lockEntered.promise;
   const condition = {key:'scope/revision', expected:Uint8Array.of(4)};
   const changes = [{key:'scope/revision', value:Uint8Array.of(5)}, {key:'scope/data', value:Uint8Array.of(6)}];
   const options = {durability:'strict'};
-  const writing = adapter.store.conditionalBatch(condition, changes, options);
+  const writing = adapter.store.conditionalBatch(condition, changes, /** @type {any} */ (options));
   condition.expected[0] = 90; condition.key = 'other/revision';
   changes[0].value[0] = 91; changes[1].key = 'other/data'; changes.push({key:'injected', value:Uint8Array.of(92)});
   options.durability = 'relaxed';

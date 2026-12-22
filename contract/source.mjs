@@ -731,7 +731,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * a public release, or the branch's private release on a private page. Releases on the page log
    * name no derivation, so `source` and `drift` are null (`reason: 'no_derivation'`).
    */
-  async function publication({ ref, branch } = {}) {
+  async function publication(/** @type {{ ref?: any, branch?: string }} */ { ref, branch } = {}) {
     const { listed, privateReleases } = await logBranches();
     const resolvedBranch = branch ?? listed.defaultBranch ?? 'main';
     const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
@@ -781,7 +781,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
     /** `{ defaultBranch, refs: [{ name, sha, opId? }], cursor }`, 256 per page. */
-    refs: ({ prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
+    refs: (/** @type {{ prefix?: any, cursor?: any, limit?: any }} */ { prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
     resolve: async (ref, { peel = false } = {}) => (await query({ kind: 'resolve', ref: ref ?? null, ...(peel ? { peel: true } : {}) }))?.sha ?? null,
     getCommit: commitOf,
     getTag: tagOf,
@@ -823,13 +823,13 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     has: async shas => (await query({ kind: 'has', shas }))?.present ?? [],
 
     /** `{ head, commits, cursor }` newest first; at most 256 per page. */
-    async log({ ref, limit = 32, cursor } = {}) {
+    async log(/** @type {{ ref?: any, limit?: number, cursor?: any }} */ { ref, limit = 32, cursor } = {}) {
       const page = await query({ kind: 'log', ...(ref ? { ref } : {}), limit: Math.min(limit, MAX_SOURCE_PAGE), ...(cursor ? { cursor } : {}) });
       return { head: page?.head ?? null, commits: (page?.commits ?? []).map(decodeCommit), cursor: page?.cursor ?? null };
     },
 
     /** Files of `ref` in path order: `{ commitSha, treeSha, treeHash, files: [{ path, mode, sha, bytes }], cursor }`. */
-    async tree(ref, { cursor, limit = 1000 } = {}) {
+    async tree(ref, /** @type {{ cursor?: any, limit?: number }} */ { cursor, limit = 1000 } = {}) {
       const commit = await commitOf(ref);
       if (!commit) return { commitSha: null, treeSha: null, treeHash: null, files: [], cursor: null };
       const files = [];
@@ -852,7 +852,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     },
 
     /** Changed paths between two commits (`base` defaults to `head`'s first parent), paginated by path. */
-    async diff(base, head, { cursor, limit = 1000 } = {}) {
+    async diff(base, head, /** @type {{ cursor?: any, limit?: number }} */ { cursor, limit = 1000 } = {}) {
       const headCommit = await requireCommit(head);
       const baseCommit = base ? await requireCommit(base) : headCommit.parents[0] ? await requireCommit(headCommit.parents[0]) : null;
       const changes = [];
@@ -885,7 +885,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * Commit a patch (`{ path: string | bytes | null }`, null deletes) or a full `files` map on top
      * of `ref`. A retry with the same `operationId` returns the first outcome without rebuilding.
      */
-    async commit({ patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
+    async commit(/** @type {{ patch?: any, files?: any, fileModes?: any, ref?: any, message?: string, author?: any, committer?: any, expectedOldSha?: any, force?: boolean, allowUnignored?: boolean, skipIfUnchanged?: boolean, onProgress?: any, operationId?: string }} */ { patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
       expectedOldSha, force = false, allowUnignored = false, skipIfUnchanged = false, onProgress = null, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
       const recorded = await request(operationId);
       if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
@@ -983,7 +983,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * `write(type, sha, body)`, verifying every object. `skip(sha)` / `has(shas)` skip objects the
      * target already holds (commits, trees, blobs and annotated tags).
      */
-    async exportGit({ tips, exclude = [], write, skip = () => false, has }) {
+    async exportGit(/** @type {{ tips?: any, exclude?: any[], write?: (type: string, sha: string, body: Uint8Array) => any, skip?: (sha: string) => boolean, has?: (shas: string[]) => any }} */ { tips, exclude = [], write, skip = () => false, has }) {
       const checkHas = async shas => {
         const uniq = [...new Set(shas)].filter(s => !skip(s));
         if (!uniq.length || typeof has !== 'function') return new Set();
@@ -1054,7 +1054,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       await submit(operationId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
       return { ref, deleted: true };
     },
-    async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
+    async setDefaultBranch(branch, /** @type {{ operationId?: string }} */ { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
     /**
      * Set a published branch's read policy (who the host serves it to, e.g.
      * `{ read: { mode: 'restricted', groups: ['github-team:acme/eng'] } }`; an administrator).
@@ -1074,17 +1074,17 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
-    async setMirror({ url, lastSha, operationId } = {}) {
+    async setMirror(/** @type {{ url?: any, lastSha?: any, operationId?: string }} */ { url, lastSha, operationId } = {}) {
       await submit(operationId, { action: 'setMirror', url: url === null ? null : redactGitRemoteUrl(url), ...(lastSha ? { lastSha } : {}) });
     },
     /** Read upstream template/remote metadata from `tendril.json` and `refs/remotes/upstream/<branch>`. */
-    async upstream({ ref } = {}) {
+    async upstream(/** @type {{ ref?: any }} */ { ref } = {}) {
       if (!(await isBound())) return null;
       const head = await commitOf(ref ?? null);
       let manifest = null;
       if (head) {
         try {
-          const entry = await readTreePath(head.treeSha, head.treeRef, 'tendril.json');
+          const entry = await lookup(head, PAGE_MANIFEST_FILE);
           if (entry && entry.mode !== TREE_MODE) {
             manifest = JSON.parse(decoder.decode(await readBlob(entry.sha, entry.ref)));
           }

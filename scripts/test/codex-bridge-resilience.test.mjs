@@ -543,7 +543,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
   const parentDir = '/workspace/agent';
   const subWorkspace = '/workspace/agent/v2';
 
-  const makeRpc = ({ threadCwd = parentDir, snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn-1' }], steer } = {}) => {
+  const makeRpc = (/** @type {any} */ { threadCwd = parentDir, snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn-1' }], steer } = {}) => {
     let idx = -1;
     return {
       async request(method, params) {

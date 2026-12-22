@@ -17,7 +17,6 @@ export async function openPage(context) {
     call = followCall(owner.session, {
       rtc: owner.rtc,
       handle: context.agent?.handle ?? 'scribe',
-      bio: mode === 'audio' ? 'Listening to call audio & transcript' : 'Following per-person call transcript',
       mode,
       onUtterance(utterance) {
         context.report?.({

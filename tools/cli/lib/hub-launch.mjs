@@ -89,13 +89,13 @@ export async function launchHubHarness(payload, { cwd, workspaceRoot, slug, acti
   child.once('exit', (code, signal) => { exit = { code, signal, at: Date.now() }; });
   await new Promise((resolveSpawn, rejectSpawn) => {
     child.once('spawn', resolveSpawn);
-    child.once('error', err => rejectSpawn(error('spawn_failed', `Could not start ${executable}: ${err.code ?? err.message}.`)));
+    child.once('error', err => rejectSpawn(error('spawn_failed', `Could not start ${executable}: ${/** @type {NodeJS.ErrnoException} */ (err).code ?? err.message}.`)));
   });
   child.unref();
   return { pid: child.pid, exited: () => exit };
 }
 
-export async function waitForHubCheckIn(hub, actionId, child, { signal, timeoutMs = HUB_CHECK_IN_TIMEOUT_MS } = {}) {
+export async function waitForHubCheckIn(hub, actionId, child, /** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ { signal, timeoutMs = HUB_CHECK_IN_TIMEOUT_MS } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     signal?.throwIfAborted();

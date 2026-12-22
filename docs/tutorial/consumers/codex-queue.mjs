@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { consumeNativeEvents, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
+import { consumeNativeEvents, conversationTopic, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
 import { announceAgentPresence, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
 import { openCodexRpc } from '@tendriller/kit/helpers/codex-rpc';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
@@ -379,7 +379,7 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
     return feed = value;
   };
   await consumeNativeEvents(session, {
-    topics: ['agent/message'], signal,
+    topics: [await conversationTopic(session)], signal,
     loadCursor: () => state.cursor ?? undefined,
     // A stale cursor means the materialized projection changed; derive the events again
     // from the start. The delivered set and durable answers prevent repeat notices.

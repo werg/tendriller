@@ -24,7 +24,7 @@ test('readiness is anonymous, uncached, and bound to the selected service', asyn
 test('every non-open mode blocks creation without choosing a different origin', async () => {
   for (const mode of ['creation_paused', 'read_only', 'unavailable']) {
     const value = await describeReadiness(origin, { fetch: async () => Response.json(readiness(mode), { status: mode === 'unavailable' ? 503 : 200 }) });
-    assert.throws(() => requireCreationReady(value), error => error.status === 503 && error.code === value.creation.code && /do not change origins/.test(error.message));
+    assert.throws(() => requireCreationReady(value), (/** @type {any} */ error) => error.status === 503 && error.code === value.creation.code && /do not change origins/.test(error.message));
   }
   await assert.rejects(describeReadiness(origin, { fetch: async () => Response.json({ ...readiness('read_only'), creation: readiness().creation }) }), { code: 'readiness_invalid' });
 });
@@ -34,7 +34,7 @@ test('missing, malformed, failing, or redirected readiness never authorizes crea
   await assert.rejects(describeReadiness(origin, { fetch: async () => new Response('<html>sign in</html>') }), { code: 'readiness_invalid' });
   await assert.rejects(describeReadiness(origin, { fetch: async () => Response.json({ error: 'broken' }, { status: 500 }) }), { code: 'readiness_unavailable' });
   const failure = Error('redirect refused');
-  await assert.rejects(describeReadiness(origin, { fetch: async () => { throw failure; } }), error => error.code === 'readiness_unavailable' && error.cause === failure);
+  await assert.rejects(describeReadiness(origin, { fetch: async () => { throw failure; } }), (/** @type {any} */ error) => error.code === 'readiness_unavailable' && error.cause === failure);
   const stop = new AbortController(), reason = Error('cancelled'); stop.abort(reason);
   await assert.rejects(describeReadiness(origin, { signal: stop.signal, fetch: async () => { throw reason; } }), error => error === reason);
 });
@@ -63,6 +63,6 @@ test('service origin validation rejects credentials, paths and non-loopback HTTP
   assert.equal(requireServiceOrigin(origin + '/'), origin);
   assert.equal(requireServiceOrigin('http://127.0.0.1:3000'), 'http://127.0.0.1:3000');
   for (const value of ['https://user:private@example.test', origin + '/api/agent/pages/private', origin + '?token=private', 'http://example.test', 'not a URL']) {
-    assert.throws(() => requireServiceOrigin(value), error => error.code === 'invalid_service_origin' && !error.message.includes('private'));
+    assert.throws(() => requireServiceOrigin(value), (/** @type {any} */ error) => error.code === 'invalid_service_origin' && !error.message.includes('private'));
   }
 });

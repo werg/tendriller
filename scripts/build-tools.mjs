@@ -5,7 +5,7 @@ import { createBuildCache } from './lib/build-cache.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
-import { resolve, join, dirname, basename } from 'node:path';
+import { resolve, join, basename } from 'node:path';
 import { assets, manifest as runtimeManifest } from '../tools/preview/lib/preview-bundle.mjs';
 
 const root = resolve(import.meta.dirname, '..');

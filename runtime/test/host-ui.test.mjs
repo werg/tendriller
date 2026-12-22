@@ -69,7 +69,7 @@ test('status reports the attention dot once per change', () => {
 
 test('a page that asks for names itself gets no runtime name notice', async () => {
   const hadDocument = 'document' in globalThis;
-  globalThis.document ??= {};
+  globalThis.document ??= /** @type {any} */ ({});
   try {
     const { api, view } = mod.createHostUi();
     api.configure({ nameNotice: 'page' });
