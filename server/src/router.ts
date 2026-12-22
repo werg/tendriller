@@ -20,7 +20,7 @@ import { handleTeamsApiRoute, registerOfficialTemplate, routeDirectoryUrl, route
 import { accountLanding } from "./accounts/access";
 import { resolvePersonalHome } from "./steward";
 import { routeAccountPagesApi } from "./accounts/pages-api";
-import { allocateFork, appConfig, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
+import { allocateFork, appConfig, forkSourceName } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
@@ -629,9 +629,6 @@ async function routeInner(
     }
     if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
     const queryName = url.searchParams.get("name")?.trim() || undefined;
-    let lifetime: ForkLifetime;
-    try { lifetime = forkLifetime(url.searchParams.get("lifetime")); } catch (error) { return toErrorResponse(error); }
-    const ephemeral = lifetime === "ephemeral";
     // `mode=use`: a page that builds on this one ("Use this app"); any other link copies it
     const using = url.searchParams.get("mode") === "use";
     let config: string | undefined;
@@ -641,16 +638,13 @@ async function routeInner(
       try { sourceName = await forkSourceName(env, session.accountId, fromId); }
       catch (error) { return toErrorResponse(error); }
       const action = escapeHtml('/fork' + url.search);
-      const heading = using ? 'Use this app' : ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
+      const heading = using ? 'Use this app' : 'Create a Tendril copy';
       const lead = using
         ? `Open <strong>${escapeHtml(sourceName)}</strong> in a new private page in your account. Your page runs this app’s code and rules, and holds only what you change; you decide when to take new versions.`
-        : ephemeral
-        ? `Try <strong>${escapeHtml(sourceName)}</strong> in your own private Tendril for 24 hours. Keep it any time if you want it to stay.`
         : `Copy <strong>${escapeHtml(sourceName)}</strong> into a new private page in your account. Only the published app is copied — never anyone else’s private data.`;
       const body = `<section class="card stack-sm"><span class="eyebrow">${using ? 'App' : 'Fork'}</span><h1>${heading}</h1><p class="lead">${lead}</p>
         <form method="post" action="${action}" class="stack-sm">
           <div class="field"><label class="field-label" for="fork-name">Page name (optional)</label><input id="fork-name" name="name" maxlength="80" value="${escapeHtml(queryName ?? "")}" placeholder="${escapeHtml(using ? sourceName : `${sourceName} copy`)}"></div>
-          <label class="check-item"><input type="checkbox" name="lifetime" value="ephemeral"${ephemeral ? " checked" : ""}><span class="check-copy"><span class="check-title">Temporary 24-hour tryout</span><span class="check-desc">Automatically removed after 24 hours unless you click Keep.</span></span></label>
           <div class="actions"><button type="submit">${heading}</button><a class="button secondary" href="/dashboard">Cancel</a></div>
         </form></section>`;
       return servicePage(heading, body, "", 200, { formAction: authFormAction(env) });
@@ -658,16 +652,13 @@ async function routeInner(
     try {
       await requireWritesOpen(env);
       let name = queryName;
-      let effectiveLifetime = lifetime;
       const ct = req.headers.get("Content-Type") ?? "";
       if (ct.startsWith("application/x-www-form-urlencoded")) {
         const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
         const formName = form.get("name")?.trim();
         if (formName) name = formName;
-        if (form.has("lifetime")) effectiveLifetime = forkLifetime(form.get("lifetime"));
-        else if (form.has("name")) effectiveLifetime = "ad_hoc";
       }
-      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, lifetime: effectiveLifetime, ...(using ? { use: { ...(config !== undefined ? { config } : {}) } } : {}) });
+      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, ...(using ? { use: { ...(config !== undefined ? { config } : {}) } } : {}) });
       return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
     } catch (error) {
       return toErrorResponse(error);

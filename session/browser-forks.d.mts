@@ -7,7 +7,7 @@ export interface BrowserForkRequest {
   readonly mode: 'closed';
   readonly announce: boolean;
   readonly keepParentWriters: boolean;
-  /** `ephemeral`: a 24h tryout; default `ad_hoc`. */
+  /** `ephemeral`: a shared room no account owns, deleted after 24 hours. Default `ad_hoc`: an ordinary page. */
   readonly lifetime?: 'ephemeral' | 'ad_hoc';
   /** `state` copies the data this device can read; `clean` starts empty. */
   readonly starter?: 'clean' | 'state';
@@ -15,7 +15,7 @@ export interface BrowserForkRequest {
 export interface BrowserForkConfiguration {
   readonly applicationId: string;
   readonly page_url: string;
-  /** An ephemeral page's deletion time (its current lifetime: GET `_tendril/lifecycle`). */
+  /** A shared room's deletion time. */
   readonly expiresAt?: number | null;
   readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed'; readonly label: string; readonly keepParentWriters: boolean; readonly lifetime: 'ephemeral' | 'ad_hoc'; readonly starter: 'clean' | 'state' };
   readonly forkReceiverPresent?: boolean;

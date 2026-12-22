@@ -2,21 +2,18 @@ import { DAY } from './limits';
 import { HttpError } from './http';
 import { pageLogId } from './log-service';
 import { activeLimitError } from './page-lifecycle';
-import { addActivity } from './activity';
-import { accountActive } from './access';
 import type { Tendril } from './tendril';
 
 /**
- * A page's host lifetime. `ephemeral` is a tryout that the host deletes at its expiry,
- * archived or not. An account's `ad_hoc` and `resident` pages are both kept until deleted; one
- * without an owner is deleted a day after its creation or release.
- * Every lifetime change ends an ephemeral expiry. Changes between ad_hoc and resident are
- * durable intents (`lifetime_pending`); a page is created ephemeral and only leaves it.
+ * A page's host lifetime. Only a page without an owner expires: one an agent prepared and nobody has
+ * claimed, or that its owner released, goes after a day, and an `ephemeral` one (a shared room a
+ * visitor opened without an account) at its stated time. An account's page, `ad_hoc` or `resident`,
+ * is kept until its owner deletes it. Changes between the two are durable intents (`lifetime_pending`).
  */
 export type Lifetime = 'ephemeral' | 'ad_hoc' | 'resident';
 type Settled = Exclude<Lifetime, 'ephemeral'>;
 const PENDING = 'lifetime_pending';
-/** The ephemeral page's deletion time (meta). */
+/** The ephemeral room's deletion time (meta). */
 export const EXPIRES = 'lifetime_expires_at';
 export const EPHEMERAL_TTL = DAY;
 const recovery = new WeakMap<Tendril, Promise<void>>();
@@ -31,9 +28,10 @@ export function lifetimeChangePending(t: Pick<Tendril, 'db'>): boolean {
   return t.db.get<Settled | null>(PENDING, null) !== null;
 }
 
-/** The deletion time of an ephemeral page (null for any other lifetime). */
+/** The deletion time of an ephemeral room (null for any other page, and once an account owns it). */
 export function ephemeralExpiry(t: Pick<Tendril, 'db'>): number | null {
-  return t.db.get<Lifetime>('lifetime', 'ad_hoc') === 'ephemeral' ? t.db.get<number | null>(EXPIRES, null) : null;
+  return t.db.get<string | null>('owner_account', null) === null && t.db.get<Lifetime>('lifetime', 'ad_hoc') === 'ephemeral'
+    ? t.db.get<number | null>(EXPIRES, null) : null;
 }
 
 function validate(t: Tendril, target: Settled): void {
@@ -94,25 +92,4 @@ export async function changeLifetime(t: Tendril, target: Settled): Promise<void>
     t.scheduleAlarm();
   });
   await recoverLifetimeChange(t);
-}
-
-/**
- * The lifecycle `keep` action: an ephemeral page becomes resident in place. It keeps the
- * active slot it already holds, so a full active-page plan never blocks it and nothing else
- * is archived; only the resident limit applies (409 `quota_exceeded`, quota `residents`).
- * Idempotent for a page that is not ephemeral. Refused for a held page or suspended owner.
- */
-export async function keepLocal(t: Tendril, by: string): Promise<{ id: string; lifetime: Lifetime; kept: boolean }> {
-  if (t.db.get<boolean>('disabled', false)) throw new HttpError(409, 'held', 'A held page cannot be kept');
-  const owner = t.db.get<string | null>('owner_account', null);
-  if (!owner) throw new HttpError(409, 'unclaimed', 'Only an owned page can be kept');
-  if (!await accountActive(t, owner)) throw new HttpError(403, 'suspended', 'Account access is limited to notices and appeals');
-  const pending = t.db.get<Settled | null>(PENDING, null);
-  if (t.db.get<Lifetime>('lifetime', 'ad_hoc') !== 'ephemeral' && pending === null)
-    return { id: t.tid, lifetime: t.db.get<Lifetime>('lifetime', 'ad_hoc'), kept: false };
-  const expires = ephemeralExpiry(t);
-  if (pending === null && expires !== null && expires <= t.now()) throw new HttpError(410, 'page_expired', 'This temporary page has expired');
-  await changeLifetime(t, 'resident');
-  addActivity(t, { kind: 'updated', summary: 'Kept a temporary page', by });
-  return { id: t.tid, lifetime: 'resident', kept: true };
 }

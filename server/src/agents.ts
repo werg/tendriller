@@ -9,7 +9,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
 import { AGENT_JOIN_CODE_TTL, AGENT_PAGE_LIST_LIMIT, DAY } from './limits';
 import { checkCreationIp, requireCreationOpen, reserveCreationIp } from './service-state';
-import { archivePage, keepPage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, startOverPage, type PageIndexRow, type PageListQuery } from './page-lifecycle';
+import { archivePage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, startOverPage, type PageIndexRow, type PageListQuery } from './page-lifecycle';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broadcasts';
 import { publicBase } from './urls';
@@ -242,7 +242,7 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
  * `{ start_over: true }` gives up on a lost page log no device holds: the page starts over.
  */
 async function agentPageLifecycle(env: Env, req: Request, id: string, rest: string, agent: GrantedAgent): Promise<Response | null> {
-  if (rest !== 'archive' && rest !== 'restore' && rest !== 'keep' && rest !== 'pin') return null;
+  if (rest !== 'archive' && rest !== 'restore' && rest !== 'pin') return null;
   if (!agent.scopes?.includes('host:manage')) throw new HttpError(403, 'scope_required', 'This grant needs host:manage to change the page lifecycle');
   if (!agent.account_id) throw new HttpError(409, 'claim_required', 'The owner must claim this agent before its pages can be archived');
   const by = `agent:${agent.id}`;
@@ -252,8 +252,7 @@ async function agentPageLifecycle(env: Env, req: Request, id: string, rest: stri
     const body: { start_over?: unknown } = req.headers.get('content-type')?.includes('json') ? await readJson<{ start_over?: unknown }>(req, 1024) : {};
     return json(body.start_over === true ? await startOverPage(env, agent.account_id, id, by) : await restorePage(env, agent.account_id, id, by));
   }
-  if (rest === 'keep' && req.method === 'POST') return json(await keepPage(env, agent.account_id, id, by));
-  if (rest === 'pin' && (req.method === 'PUT' || req.method === 'DELETE')) return json(await setPinned(env, agent.account_id, id, req.method === 'PUT', by));
+  if (rest === 'pin' && (req.method === 'PUT' || req.method === 'DELETE')) return json(await setPinned(env, agent.account_id, id, req.method === 'PUT'));
   throw new HttpError(405, 'method_not_allowed');
 }
 

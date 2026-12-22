@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { create, inDO, ownerHeaders, req } from './helpers';
+import { advance, create, inDO, ownerHeaders, req, runAlarm } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import {
@@ -380,7 +380,7 @@ it('parallel anonymous room requests from one visitor cannot pass one remaining 
   await other.body?.cancel();
 });
 
-it('a released 24-hour tryout page is not a transitory room: no anonymous visitor opens its log as creator', async () => {
+it('a page its owner released is not a transitory room: no anonymous visitor opens its log as creator', async () => {
   const { isTransitoryRoom } = await import('../src/access');
   const h = await create();
   const seen = await inDO(h.id, t => {
@@ -388,7 +388,7 @@ it('a released 24-hour tryout page is not a transitory room: no anonymous visito
     t.db.del('unclaimed_since');
     t.db.set('lifetime', 'ephemeral');
     const room = isTransitoryRoom(t);
-    // What release (agent.ts `POST release`) leaves on an owned ephemeral page
+    // What release (agent.ts `POST release`) leaves on a page
     t.db.set('unclaimed_since', t.now());
     const released = isTransitoryRoom(t);
     t.db.del('unclaimed_since');
@@ -463,4 +463,49 @@ it('owner and trusted agent can purge all anonymous transitory child rooms on de
   expect(actionBody.state).toBe('completed');
   expect(actionBody.result.failed).toEqual([]);
   expect(actionBody.result.deleted).toEqual([thirdRoom.id]);
+});
+
+it('a deleted room leaves the list of its parent, whether it expired, its goodbye was lost, or a socket closed late', async () => {
+  const { syncForkStatusToParent } = await import('../src/log-service');
+  const parent = await publishPublicDemoPage();
+  const parentOrigin = new URL(parent.page_url).origin;
+  const createRoom = async (requestId: string) => {
+    const res = await req(`${parentOrigin}/_tendril/forks`, {
+      method: 'POST',
+      anonymous: true,
+      headers: { Origin: parentOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId, name: requestId, mode: 'closed', announce: true, keepParentWriters: false, transitory: true, visibility: 'open' }),
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return (await res.json<{ id: string }>()).id;
+  };
+  const listed = async () => (await (await req(`${parentOrigin}/_tendril/forks`, { anonymous: true })).json<{ forks: { id: string }[] }>()).forks.map(f => f.id);
+  const [expired, late, lost] = [await createRoom('room-expired'), await createRoom('room-late-close'), await createRoom('room-lost-goodbye')];
+  expect((await listed()).sort()).toEqual([expired, late, lost].sort());
+
+  await advance(expired, 25 * 3_600_000);
+  await runAlarm(expired);
+  expect(await inDO(expired, t => t.exists())).toBe(false);
+  expect((await listed()).sort()).toEqual([late, lost].sort());
+
+  // A visitor's socket closes while the room is being deleted, and reports the visitors left
+  await inDO(late, async t => {
+    const files = t.env.FILES;
+    t.env.FILES = new Proxy(files, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key !== 'list') return typeof value === 'function' ? value.bind(target) : value;
+        return async (options: R2ListOptions) => {
+          await syncForkStatusToParent(t, { participants: 0 });
+          return target.list(options);
+        };
+      },
+    });
+    try { await t.destroy(); } finally { t.env.FILES = files; }
+  });
+  expect(await listed()).toEqual([lost]);
+
+  // The room never told its parent: its expiry alone takes it off the list
+  await advance(parent.id, 25 * 3_600_000);
+  expect(await listed()).toEqual([]);
 });

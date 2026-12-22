@@ -40,7 +40,7 @@ reuses the allocated page. The panel's lineage line reads "Copy of …" on a cop
 (`forks.describe`, from its `forkHandoff`).
 
 The public starter bar (`@tendriller/kit/starter-bar`) uses the same provider for "Fork to my
-Tendriller", including 24 h tryouts (`lifetime: 'ephemeral'`). `GET /fork?from=<id>` and the
+Tendriller". `GET /fork?from=<id>` and the
 dashboard's fork action make clean copies with no data.
 
 ## Use an app without copying it

@@ -304,33 +304,6 @@ const pageSheet = mountSheet({
     }
     const stack = el('div.sheet-stack');
 
-    // Ephemeral 24h tryout warning & 1-click Keep
-    if (item.accountPage?.lifetime === 'ephemeral' && !item.isCurrentHome) {
-      const expText = item.accountPage.expires_at
-        ? `Expires ${new Date(item.accountPage.expires_at).toLocaleString()}`
-        : 'Expires after 24 hours unless kept';
-      const keepBtn = el('button.ds-btn.sm', {
-        type: 'button',
-        onclick: async () => {
-          keepBtn.disabled = true;
-          try {
-            await accountPost('./_tendril/account/pages/bulk', { action: 'keep', ids: [item.accountPage.id] });
-            toast(`Kept “${item.title}” permanently`);
-            await refreshAccountOverview();
-            pageSheet.close();
-          } catch (err) {
-            toast(err?.message || 'Could not keep page', { tone: 'danger' });
-            keepBtn.disabled = false;
-          }
-        },
-      }, icon('check'), el('span', 'Keep this page'));
-      stack.append(el('div.sheet-kv',
-        el('small', '24-hour tryout'),
-        el('p', { style: 'margin:0;font-size:.9rem' }, `${expText}. Keep it to make it permanent.`),
-        keepBtn,
-      ));
-    }
-
     // Host copy deleted and no device has given the page its log back: the owner may start over
     if (item.accountPage?.lifecycle === 'restoring' && !item.isCurrentHome) {
       const startOverBtn = el('button.ds-btn.secondary.sm', {
@@ -1183,7 +1156,6 @@ function pageCardBadge(item) {
   const s = item.accountPage?.summary;
   if (item.isCurrentHome) return { text: 'This Home', tone: 'accent' };
   if (s?.held) return { text: 'Held', tone: 'danger' };
-  if (item.accountPage?.lifetime === 'ephemeral') return { text: '24h Tryout', tone: 'warn' };
   if (s?.guests_waiting > 0) return { text: `${s.guests_waiting} waiting`, tone: 'warn' };
   if (item.log_id) return { text: 'Instant unlock', tone: 'ok' };
   if (item.accountPage && !s) return { text: 'Unavailable', tone: 'warn' };
@@ -1376,7 +1348,6 @@ const linksCollection = mountCollection(pagesWrap, {
     { id: 'pinned', label: 'Pinned', test: item => Boolean(item.accountPage?.pinned) },
     { id: 'updates', label: 'Updates', test: item => Boolean(item.accountPage?.summary?.upstream?.hasUpdate && !item.accountPage?.summary?.upstream?.paranoid) },
     { id: 'unlock', label: 'Instant unlock', test: item => Boolean(item.log_id) },
-    { id: 'tryouts', label: '24h Tryouts', test: item => item.accountPage?.lifetime === 'ephemeral' },
   ],
   search: { placeholder: 'Search pages, folders, or notes…', fields: item => [item.title, item.folder, item.notes, item.url, item.accountPage?.summary?.subdomain].filter(Boolean) },
   sorts: [
