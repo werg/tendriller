@@ -1775,6 +1775,7 @@ const boot = async () => {
     void live?.refresh().catch(reportError);
   };
   let renderPackages;
+  let drawerNoteShown = '';
   const syncScopeButtons = () => {
     renderPackages?.();
     const isShared = vmScope === 'shared';
@@ -1790,7 +1791,8 @@ const boot = async () => {
       const nextDrawerNote = isShared
         ? 'Apps open in this Shared VM. Right-click (or long-press) an app to open it privately in this browser.'
         : 'Private VM mode — apps and files stay in this browser. Launch a Shared VM to collaborate live.';
-      if (drawerNote.textContent !== nextDrawerNote) drawerNote.textContent = nextDrawerNote;
+      // Written when the scope changes only: local-apps.mjs reports results and errors in this line too
+      if (drawerNoteShown !== nextDrawerNote) drawerNote.textContent = drawerNoteShown = nextDrawerNote;
     }
     const ctxText = $('settings-context-text');
     if (ctxText) {
