@@ -6,13 +6,12 @@ import type { Env } from "../env";
 import { errorResponse, json } from "../http";
 import { safeEqual, sha256Hex } from "../ids";
 import { publicBase } from "../urls";
-import { validName } from "./names";
+import { isOAuthProvider, LOGIN_PROVIDERS, type ProviderProfile, type ProviderToken } from "./providers";
 import { routeTestAccess, testAccountEnabled } from './test-access';
 import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
-type Provider = "github" | "google";
 export interface AccountSession { accessMode: AccessMode | null; accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
 
 const OAUTH_STATE_COOKIE = "__Host-tendriller-oauth";
@@ -52,12 +51,6 @@ function redirect(to: string, cookie?: string): Response {
   const headers = new Headers({ Location: to, "Cache-Control": "no-store" });
   if (cookie) headers.set("Set-Cookie", cookie);
   return new Response(null, { status: 302, headers });
-}
-
-function client(env: Env, provider: Provider): { id: string; secret: string } | null {
-  const id = provider === "github" ? env.GITHUB_CLIENT_ID : env.GOOGLE_CLIENT_ID;
-  const secret = provider === "github" ? env.GITHUB_CLIENT_SECRET : env.GOOGLE_CLIENT_SECRET;
-  return id && secret ? { id, secret } : null;
 }
 
 function safeLogoutReturn(value: string | null): string {
@@ -139,14 +132,14 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     },
   });
   if (localResp) return localResp;
-  const begin = /^\/auth\/(link\/)?(github|google)$/.exec(path);
-  if (begin && req.method === "GET") {
-    const provider = begin[2] as Provider;
+  const begin = /^\/auth\/(link\/)?([a-z]+)$/.exec(path);
+  if (begin && isOAuthProvider(begin[2]) && req.method === "GET") {
+    const provider = begin[2];
     const linking = !!begin[1];
     const session = linking ? await serviceSession(req, env) : null;
     if (linking && !session) return errorResponse(401, "unauthorized", "Sign in before linking an account");
     if (linking && session?.accountId.startsWith('test_')) return errorResponse(403, 'test_account_only', 'Use sample data in the test account');
-    const c = client(env, provider);
+    const c = LOGIN_PROVIDERS[provider].client(env);
     if (!c) return errorResponse(503, "unavailable", `${provider} sign-in is not configured`);
     if (env.AUTH_RATE && !(await env.AUTH_RATE.limit({ key: req.headers.get("CF-Connecting-IP") ?? "unknown" })).success) {
       return errorResponse(429, "rate_limited", "Too many sign-in attempts");
@@ -158,30 +151,33 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     await db.prepare("INSERT INTO oauth_states (hash, provider, verifier, return_to, link_account, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(await sha256Hex(state), provider, verifier, safeReturn(url.searchParams.get("return_to")), session?.accountId ?? null, Date.now() + 10 * 60_000).run();
     const callback = `${publicBase(env)}/auth/callback/${provider}`;
-    const auth = new URL(provider === "github" ? "https://github.com/login/oauth/authorize" : "https://accounts.google.com/o/oauth2/v2/auth");
+    const endpoints = await LOGIN_PROVIDERS[provider].endpoints(env).catch(() => null);
+    if (!endpoints) return errorResponse(502, "oauth_failed", `${LOGIN_PROVIDERS[provider].label} could not be reached`);
+    const auth = new URL(endpoints.authorize);
     auth.searchParams.set("client_id", c.id);
     auth.searchParams.set("redirect_uri", callback);
     auth.searchParams.set("response_type", "code");
     auth.searchParams.set("state", state);
     auth.searchParams.set("code_challenge", challenge);
     auth.searchParams.set("code_challenge_method", "S256");
-    const orgSync = provider === "github" && url.searchParams.get("org_sync") === "1";
-    auth.searchParams.set("scope", provider === "github" ? (orgSync ? "read:user user:email read:org" : "read:user user:email") : "openid email profile");
+    auth.searchParams.set("scope", LOGIN_PROVIDERS[provider].scope(url));
     const states = [...readOAuthStates(req).filter(item => item !== state), state];
     return redirect(auth.toString(), oauthStateCookieHeader(states));
   }
 
-  const callback = /^\/auth\/callback\/(github|google)$/.exec(path);
-  if (callback && req.method === "GET") {
-    if (url.searchParams.get("state")?.startsWith("out_")) {
-      return handleOutboundCallback(req, env, url, callback[1]!);
+  const callback = /^\/auth\/callback\/([a-z]+)$/.exec(path);
+  if (callback && isOAuthProvider(callback[1]) && req.method === "GET") {
+    // GitHub's and Google's login apps also carry outbound connections (oauth-outbound).
+    if (callback[1] !== "namlu" && url.searchParams.get("state")?.startsWith("out_")) {
+      return handleOutboundCallback(req, env, url, callback[1]);
     }
     const started = performance.now();
     const phases: string[] = [];
     let previous = started;
     const mark = (name: string) => { const now = performance.now(); phases.push(`${name};dur=${(now - previous).toFixed(1)}`); previous = now; };
-    const provider = callback[1] as Provider;
-    const c = client(env, provider);
+    const provider = callback[1];
+    const login = LOGIN_PROVIDERS[provider];
+    const c = login.client(env);
     const state = url.searchParams.get("state");
     const oauthError = url.searchParams.get("error");
     const browserStates = readOAuthStates(req);
@@ -216,18 +212,18 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       return errorResponse(403, "forbidden", "Linking session changed or expired");
     }
     mark("state");
-    const tokenUrl = provider === "github" ? "https://github.com/login/oauth/access_token" : "https://oauth2.googleapis.com/token";
-    const tokenRes = await fetch(tokenUrl, {
+    const endpoints = await login.endpoints(env).catch(() => null);
+    if (!endpoints) return errorResponse(502, "oauth_failed", `${login.label} could not be reached`);
+    const tokenRes = await fetch(endpoints.token, {
       method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, code,
+      body: new URLSearchParams({ client_id: c.id, ...(c.secret ? { client_secret: c.secret } : {}), code,
         redirect_uri: `${publicBase(env)}/auth/callback/${provider}`, code_verifier: pending.verifier,
         grant_type: "authorization_code" }),
     });
     if (!tokenRes.ok) return errorResponse(502, "oauth_failed", "Token exchange failed");
-    const token = await tokenRes.json() as { access_token?: string; scope?: string };
-    if (!token.access_token) return errorResponse(502, "oauth_failed", "Provider did not issue a token");
+    const token = await tokenRes.json() as ProviderToken;
     mark("token");
-    const profile = await providerProfile(provider, token.access_token);
+    const profile: ProviderProfile | null = await login.profile(token, env);
     if (!profile) return errorResponse(502, "oauth_failed", "Could not verify provider identity");
     mark("profile");
     if (pending.link_account) {
@@ -268,7 +264,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     ]);
     if (provider === "google") {
       await recordGoogleWorkspaceDomain(env, profile.subject, accountId, profile.hostedDomain).catch(() => {});
-    } else if (provider === "github" && typeof token.scope === "string" && /\bread:org\b/.test(token.scope)) {
+    } else if (provider === "github" && token.access_token && typeof token.scope === "string" && /\bread:org\b/.test(token.scope)) {
       await syncGitHubOrgGroups(env, profile.subject, accountId, token.access_token).catch(() => {});
     }
     const session = randomUrlToken();
@@ -310,33 +306,4 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     return out;
   }
   return errorResponse(404, "not_found", "Unknown auth route");
-}
-
-async function providerProfile(provider: Provider, token: string): Promise<{ subject: string; login: string; name: string | null; email: string | null; emails: string[]; hostedDomain?: string | null } | null> {
-  const headers = { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": "Tendriller" };
-  if (provider === "github") {
-    const [userRes, emailRes] = await Promise.all([
-      fetch("https://api.github.com/user", { headers }),
-      fetch("https://api.github.com/user/emails", { headers }),
-    ]);
-    if (!userRes.ok || !emailRes.ok) return null;
-    const user = await userRes.json() as { id?: number; login?: string; name?: string | null };
-    const emails = await emailRes.json() as { email: string; verified: boolean; primary: boolean }[];
-    if (!Number.isSafeInteger(user.id) || !user.login || !Array.isArray(emails)) return null;
-    const verified = emails.filter((e) => e.verified && typeof e.email === "string").map((e) => e.email);
-    const email = emails.find((e) => e.verified && e.primary)?.email ?? verified[0] ?? null;
-    return { subject: String(user.id), login: user.login, name: profileName(user.name), email, emails: verified };
-  }
-  const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers });
-  if (!res.ok) return null;
-  const user = await res.json() as { sub?: string; email?: string; email_verified?: boolean; name?: string; hd?: string };
-  if (!user.sub) return null;
-  const email = user.email_verified ? user.email ?? null : null;
-  const hostedDomain = user.email_verified && typeof user.hd === "string" ? user.hd : null;
-  return { subject: user.sub, login: user.name ?? user.email ?? user.sub, name: profileName(user.name), email, emails: email ? [email] : [], hostedDomain };
-}
-
-/** A provider profile's name, as a page name may be (accounts/names.ts `validName`), else null. */
-function profileName(name: unknown): string | null {
-  return typeof name === "string" && validName(name.trim()) ? name.trim() : null;
 }

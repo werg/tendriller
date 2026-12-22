@@ -2,6 +2,8 @@ import type { Env } from "../env";
 import { errorResponse, readBody } from "../http";
 import { safeEqual } from "../ids";
 import { pageOriginForHost, publicBase } from "../urls";
+import { isOAuthProvider, LOGIN_PROVIDERS, OAUTH_PROVIDER_IDS, type OAuthProvider } from "./providers";
+export type { OAuthProvider };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
 const HASH_RE = /^pbkdf2_sha256\$([1-9][0-9]{4,6})\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/;
@@ -54,7 +56,6 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
  * with that provider at once: GitHub and Google return immediately for someone already
  * signed in there who has authorized Tendriller.
  */
-export type OAuthProvider = "github" | "google";
 export function lastProviderCookieHeader(provider: OAuthProvider | null, env: Env): string {
   const value = provider ?? "";
   const maxAge = provider ? 31_536_000 : 0;
@@ -65,7 +66,7 @@ export function readLastProvider(req: Request, env: Env): OAuthProvider | null {
   const header = req.headers.get("Cookie") ?? "";
   const name = usesPlainHttpLoopback(env) ? "tendriller_provider_local" : "__Host-tendriller-provider";
   const value = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(header)?.[1];
-  return value === "github" || value === "google" ? value : null;
+  return isOAuthProvider(value) ? value : null;
 }
 
 export function sessionCookieHeader(value: string, maxAgeSeconds: number, env: Env): string {
@@ -135,19 +136,16 @@ export function passwordAuthConfig(env: Env): { hash: string; email: string } | 
   return { hash, email };
 }
 
-export interface AuthProviders {
-  github: boolean;
-  google: boolean;
+export type AuthProviders = Record<OAuthProvider, boolean> & {
   password: { email: string } | null;
   localDev: { defaultEmail: string } | null;
-}
+};
 
 export function configuredAuthProviders(env: Env): AuthProviders {
   const pw = passwordAuthConfig(env);
   const defaultLocalEmail = (env.LOCAL_OWNER_EMAIL?.trim().toLowerCase() || "dev@local.dev");
   return {
-    github: Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET),
-    google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+    ...(Object.fromEntries(OAUTH_PROVIDER_IDS.map(id => [id, LOGIN_PROVIDERS[id].client(env) !== null])) as Record<OAuthProvider, boolean>),
     password: pw ? { email: pw.email } : null,
     localDev: localDevAuthEnabled(env)
       ? { defaultEmail: EMAIL_RE.test(defaultLocalEmail) ? defaultLocalEmail : "dev@local.dev" }
@@ -201,11 +199,12 @@ export function renderAuthControls(
   }
 
   // The expected account's provider, when the address shows it, goes first as the primary button.
-  const order: Array<"github" | "google"> = isGoogleMailAddress(options?.expectedEmail) ? ["google", "github"] : ["github", "google"];
+  const order: OAuthProvider[] = isGoogleMailAddress(options?.expectedEmail)
+    ? ["google", ...OAUTH_PROVIDER_IDS.filter(id => id !== "google")] : OAUTH_PROVIDER_IDS;
   const oauthButtons: string[] = [];
   for (const provider of order) {
     if (!providers[provider]) continue;
-    const label = provider === "github" ? "GitHub" : "Google";
+    const { label } = LOGIN_PROVIDERS[provider];
     oauthButtons.push(`<a class="button${oauthButtons.length ? " secondary" : ""}${options?.compact ? "" : " lg"}" href="/auth/${provider}?return_to=${back}">Continue with ${label}</a>`);
   }
   if (oauthButtons.length) {
@@ -242,7 +241,7 @@ export function renderAuthControls(
   }
 
   if (!oauthButtons.length && !providers.password && !providers.localDev) {
-    parts.push(`<div class="notice warn" style="margin-top:1rem"><div><strong>No sign-in method is configured on this host.</strong><br>Configure GitHub or Google OAuth credentials, set <code>LOCAL_PASSWORD_HASH</code> + <code>LOCAL_OWNER_EMAIL</code> for self-hosted password sign-in, or run <code>npm run dev</code> on localhost.</div></div>`);
+    parts.push(`<div class="notice warn" style="margin-top:1rem"><div><strong>No sign-in method is configured on this host.</strong><br>Configure GitHub or Google OAuth credentials or a Namlu issuer, set <code>LOCAL_PASSWORD_HASH</code> + <code>LOCAL_OWNER_EMAIL</code> for self-hosted password sign-in, or run <code>npm run dev</code> on localhost.</div></div>`);
   }
 
   return parts.join("");
