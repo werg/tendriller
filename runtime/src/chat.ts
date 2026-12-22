@@ -15,6 +15,11 @@ import type { TendrilConfig } from "./types";
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const ROOM_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
+/** How a mention writes a shown name: "Fern Otter" is `fern-otter`. Empty for a name without letters or digits. */
+export function mentionName(name: string): string {
+  return name.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "");
+}
+
 function sanitizeHandle(raw: string): string {
   const cleaned = String(raw ?? "").trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "").slice(0, 32);
   return HANDLE_RE.test(cleaned) ? cleaned : "you";
@@ -127,7 +132,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
       const byId = new Map(next.map(m => [m.id, m]));
       for (const id of pings) if (!byId.has(id)) pings.delete(id);
       const mine = new Set([people.find(p => p.is_self)?.handle ?? (userHandle === "you" ? "" : userHandle), ...selfNames]
-        .map(name => name.toLowerCase()));
+        .map(mentionName).filter(Boolean));
       let incoming = 0;
       for (const msg of next) {
         if (seenIds.has(msg.id)) continue;
@@ -135,7 +140,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
         if (!seeded || msg.isSelf || msg.role === "system") continue;
         const parent = msg.replyTo && byId.get(msg.replyTo);
         const prose = msg.text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "");
-        const mentioned = Array.from(prose.matchAll(/(?:^|[^\w@.+-])@([a-z0-9_-]+)(?![a-z0-9_-])/gi))
+        const mentioned = Array.from(prose.normalize("NFC").matchAll(/(?:^|[^\p{L}\p{M}\p{N}_@.+-])@([\p{L}\p{M}\p{N}_-]+)/gu))
           .some(match => mine.has(match[1]!.toLowerCase()));
         // A mention, a reply to me, or an open ask waits for me until I look at it
         if (mentioned || (parent && parent.isSelf) || (msg.ask && !msg.ask.decision && msg.ask.forMe)) pings.add(msg.id);
