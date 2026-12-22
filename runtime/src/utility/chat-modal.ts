@@ -391,6 +391,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     return localUserHandle;
   };
 
+  /** What other people's pages may call this reader: the page's name for them, their admitted name, or their key's. */
+  const selfNames = (): string[] => {
+    const key = currentSelfKey();
+    if (!key) return [];
+    const member = admissionMember(api.transport, key) as { displayName?: unknown } | null;
+    return [resolveAuthorLabel(key, true), resolveAuthorLabel(key, false), cleanAuthorLabel(member?.displayName), `anon-${key.slice(0, 4)}`]
+      .filter(name => name !== null);
+  };
+
   const currentTarget = () => chatSnap()?.targetId ?? localTarget;
   const setTarget = (next: string | null | "*") => {
     localTarget = next;
@@ -1483,7 +1492,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       sessionSeeded = true;
       sessionMessages = msgs;
       sessionActivity = acts;
-      view?.setMessages(msgs);
+      view?.setMessages(msgs, selfNames());
       view?.setActivity(acts);
       // Reconcile a send retained from before a reload or a closed endpoint.
       const retained = feedFor().pending;
