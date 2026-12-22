@@ -31,7 +31,6 @@ import {
   rotateGroupEpoch,
 } from '@chronolog/peer-session/log-service';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -75,7 +74,7 @@ async function benchNodeLogService() {
 
     const tCreate0 = performance.now();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, 'acct:bench-owner'),
+      creator: owner, creatorAccountId: 'acct:bench-owner',
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },

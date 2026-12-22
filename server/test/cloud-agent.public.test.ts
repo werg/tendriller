@@ -6,7 +6,6 @@ import { CLOUD_AGENT_MODEL, parseCloudAgentResult, reserveCloudAgentRequest } fr
 import { applyPlanToAccount } from '../src/billing/entitlements';
 import { sha256Hex } from '../src/ids';
 import { create, inDO, req } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const newId = () => crypto.randomUUID();
 const errorCode = async (response: Response) => (await response.json<{ error: { code: string } }>()).error.code;
@@ -62,7 +61,7 @@ describe('@cloud coding', () => {
     const cloud = `${base}_tendril/agents/cloud`;
     const host = connectLogService(`${base}_tendril/log`, { fetch: (input, init) => req(input, init) });
     const owner = createLogIdentity();
-    const genesis = await createLog(host, { ...creatorOptions(owner, h.account!),
+    const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'site', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
     });
     const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(),

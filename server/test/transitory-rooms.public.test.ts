@@ -13,7 +13,6 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { handleLogSignalMessage, closeLogSignalSocket, noteAuthorityMark, pushSignal } from '../src/log-service';
 import { sharedFileKey } from '../src/shared-files';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 async function publishPublicDemoPage() {
   const handle = await create();
@@ -23,7 +22,7 @@ async function publishPublicDemoPage() {
     { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), ...headers } },
   );
   const host = connectLogService(`${handle.page_url}_tendril/log`, { fetch: fetcher });
-  await createLog(host, { ...creatorOptions(createLogIdentity(), handle.account!) });
+  await createLog(host, { creator: createLogIdentity(), creatorAccountId: handle.account! });
   const files = [
     ['index.html', '<!doctype html><h1>Chronolog OS Demo</h1>', 'text/html'],
     ['alias.html', '<!doctype html><h1>Chronolog OS Demo</h1>', 'text/html'],

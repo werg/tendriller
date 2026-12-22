@@ -19,7 +19,6 @@ import {
   type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import { create, inDO, req, type Handle } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const notes = {
   hash: 'n'.repeat(64),
@@ -102,7 +101,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const api = client(h);
     const owner = createLogIdentity();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const booted = await api.boot({ logId: genesis.logId });
@@ -121,7 +120,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const bobP1 = createPseudonym();
 
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
