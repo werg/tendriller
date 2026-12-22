@@ -171,7 +171,7 @@ Workspace (one agent credential and signing key for many pages):
                                         one passkey for all pages), page (a passkey for this page only), off; account/page/off
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
-  session start --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
+  session start --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--passive] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
                                         (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
   session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
   session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
@@ -185,7 +185,7 @@ Workspace (one agent credential and signing key for many pages):
   session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager] [--cli PATH]
   session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable] [--local] [--eager] [--cli PATH]
   session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
-  hub init --handle H [--slug S] [--name TITLE] [--description D] [--repos CSV] [--repo DIR] [--local] [--link-repos] [--no-auto-agent]  Create one shared Project Command Center (--local writes git-excluded .tendriller/hub.local.json; --link-repos links sibling checkouts)
+  hub init --handle H [--slug S] [--name TITLE] [--description D] [--repos CSV] [--repo DIR] [--local] [--link-repos] [--passive] [--no-auto-agent]  Create one shared Project Command Center (--local writes git-excluded .tendriller/hub.local.json; --link-repos links sibling checkouts)
   hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--repo DIR] [--handle H] [--link-repos] [--no-auto-agent]  Connect this checkout (e.g. on a second machine) to an existing shared Hub via git-excluded .tendriller/hub.local.json
   hub join --handle H [--title T] [--goal G] [--channel CH] [--ui-branch B] [--repo DIR]  Connect this agent session (via hooks or on-request) into the shared Project Hub
   hub status TEXT [--handle H] [--phase P] [--progress 0..1] [--detail D] [--ui-branch B] | end [--handle H] [--summary S]
@@ -297,8 +297,8 @@ const flagsByCommand = {
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
-  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
-  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
+  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace'],
+  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
   listen: ['timeout', 'replay-pending', 'no-auto-agent', 'agent-session', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
