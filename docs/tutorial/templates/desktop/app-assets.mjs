@@ -58,17 +58,35 @@ async function readResponseBytes(response, progress) {
 }
 
 /**
+ * `download()`, tried again when the connection drops under it (a network change, a computer that
+ * slept): fetch and its body reject with a TypeError then. An answer from the host is final.
+ * @template T
+ * @param {() => Promise<T>} download
+ * @param {{ waits?: number[] }} [options]
+ * @returns {Promise<T>}
+ */
+export async function retryDropped(download, { waits = [300, 1500] } = {}) {
+  for (const wait of waits) {
+    try { return await download(); }
+    catch (error) { if (!(error instanceof TypeError)) throw error; }
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+  return download();
+}
+/**
  * @param {any} name
  * @param {(...args: any[]) => any} [progress]
  */
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
   const expected = externalDigest(file);
-  const response = await fetch(assetUrl(name));
-  if (!response.ok) {
-    throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${name} (${response.status})`);
-  }
-  const bytes = await readResponseBytes(response, progress);
+  const bytes = await retryDropped(async () => {
+    const response = await fetch(assetUrl(name));
+    if (!response.ok) {
+      throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${name} (${response.status})`);
+    }
+    return await readResponseBytes(response, progress);
+  });
   // The host's copy is checked against the digest this release names
   if (expected && (await fingerprint(bytes)) !== expected) throw Error('The bundled asset failed its integrity check.');
   return JSON.parse(new TextDecoder().decode(bytes));
