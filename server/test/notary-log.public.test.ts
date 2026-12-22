@@ -631,8 +631,9 @@ it('settles application writes on the page object\'s own alarm: a statement list
   expect((await host.submitEntry(logId, { domain: 'feed', publicFact: await fact(1) })).ok).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect((await host.submitEntries(logId, { domain: 'feed', items: [{ publicFact: await fact(2) }, { publicFact: await fact(3) }] })).every((r) => r.ok)).toBe(true);
-  const writtenAt = Date.now();
-  const written = (await host.pullAfter(logId, 'feed', '')).entries.map((e) => e.factId);
+  const entries = (await host.pullAfter(logId, 'feed', '')).entries, written = entries.map((e) => e.factId);
+  // The window runs from the time the last write bears, not from when it had arrived
+  const writtenAt = Math.max(...entries.map((e) => e.publicFact!.authorTime!));
   expect(written).toHaveLength(3);
   const statements = async () => (await host.anchorsAfter(logId, 'feed', '')).anchors;
   // The page object's duty (its alarm, or this run) lists every write, then closes the window behind the last
@@ -669,6 +670,43 @@ it('a device\'s writes on a private page the host anchors become final on the de
       await app.sync();
       expect((await op.inspect()).finalized, JSON.stringify(app.session.finality('app'))).toBe(true);
     }, { timeout: 30_000, interval: 500 });
+  } finally { await app.close(); }
+});
+
+it('a page written to without a pause as long as the window settles on its own alarm, and gets a checkpoint meanwhile', { timeout: 90_000 }, async () => {
+  const h = await create(),
+    owner = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
+  const { anchorKeyHex } = await host.info();
+  const slackMs = 3_000;
+  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['notes'] }];
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
+  await setup.bootFromHost();
+  const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
+  const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
+  expect((await setup.bindTopic({ domain: 'feed', topic: 'notes', module, initialState: [] })).ok).toBe(true);
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+  try {
+    await app.sync();
+    const final = () => app.session.finalCommands('feed', { limit: 1000 }).length;
+    // Nothing here runs the duty: only the page object's alarm does, as on a deployed page
+    let written = 0;
+    for (const until = Date.now() + 5 * slackMs; Date.now() < until;) {
+      const op = await app.write('notes', 'add', written++);
+      expect((await op.materialized()).outcome).toBe('accepted');
+      await app.sync();
+      await new Promise(resolve => setTimeout(resolve, slackMs / 5));
+    }
+    // Still being written to, and all but the last few windows are final and in a checkpoint
+    expect(final(), JSON.stringify(app.session.finality('feed'))).toBeGreaterThan(written / 3);
+    expect((await app.publishCheckpoint('feed')).length).toBeGreaterThan(0);
+    expect((await host.getLatestCheckpoint(genesis.logId, 'feed'))!.throughMs).toBeGreaterThan(Date.now() - 4 * slackMs);
+    // After the last write the alarm goes on by itself until all is final, and then stops
+    await vi.waitFor(async () => { await app.sync(); expect(final()).toBe(written); }, { timeout: 30_000, interval: 500 });
+    await vi.waitFor(async () => expect(await inDO(h.id, t => anchorDutyDue(t))).toBeNull(), { timeout: 10_000, interval: 250 });
   } finally { await app.close(); }
 });
 
@@ -887,6 +925,7 @@ it('a failed anchoring run stays owed and retries after an interval; a page with
   const failing = {
     genesisOf: async () => { throw Error('R2 unavailable'); },
     anchor: async () => [],
+    nextAnchorAt: async () => null,
   };
   const { before, after } = await inDO(h.id, async t => {
     noteAnchorDue(t);

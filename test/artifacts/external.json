@@ -1,15 +1,15 @@
 [
   {
     "name": "@chronolog/pack",
-    "file": "chronolog-pack-0.3.3.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.3.3.tgz",
-    "sha256": "1b2eda845a3ffae1a1985d40685035d6501d414e5f5bdbe04aca93820d1c9d84"
+    "file": "chronolog-pack-0.3.4.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.3.4.tgz",
+    "sha256": "1e72013e55e1acf29abab4fb6100882335b9a302f05f141c093e7b0fcd6b885e"
   },
   {
     "name": "@chronolog/peer-session",
-    "file": "chronolog-peer-session-0.3.3.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.3.3.tgz",
-    "sha256": "548a71005756c60b87c27c6498256c81771ae60221f4d1eadb36d28410f8309c"
+    "file": "chronolog-peer-session-0.3.4.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.3.4.tgz",
+    "sha256": "4d5a20fdf68a9fd594ba3e8b7c61956bb857035a8c84a97898d199c9115e80a7"
   },
   {
     "name": "@chronolog/wasm-os",
