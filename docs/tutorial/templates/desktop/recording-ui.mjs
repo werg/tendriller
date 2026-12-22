@@ -8,7 +8,7 @@ import { simulationData } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
 import { adoptRecording, recordMatch, recordedMatch, sealedFinals, simTape } from './sim-tape.mjs';
-import { releaseUrl } from './release-url.mjs';
+import { releaseWorkerUrl } from './release-url.mjs';
 import {
   MAX_RECORDING_BYTES, RECORDINGS_DIR, digestCheckText, readRecording, recordingClock, recordingTitle, workerPlayback,
 } from './sim-recording.mjs';
@@ -17,24 +17,30 @@ const profiles = Object.fromEntries(simulations.map(spec => [spec.id, simulation
 const SPEEDS = [0.5, 1, 2, 4];
 
 function simulationWorker() {
-  const worker = new Worker(releaseUrl('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
+  /** @type {Worker | null} */
+  let worker = null;
+  let closed = false;
   const calls = new Map();
   let next = 0;
   const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };
-  worker.onmessage = ({ data }) => {
-    const call = calls.get(data.id);
-    if (!call) return;
-    calls.delete(data.id);
-    if (data.error) call.reject(Error(data.error)); else call.resolve(data.result);
-  };
-  worker.onerror = event => failAll(Error(event.message || 'The player stopped'));
+  const started = releaseWorkerUrl('./sim/simulation-worker.mjs', import.meta.url).then(url => {
+    if (closed) return;
+    worker = new Worker(url, { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      const call = calls.get(data.id);
+      if (!call) return;
+      calls.delete(data.id);
+      if (data.error) call.reject(Error(data.error)); else call.resolve(data.result);
+    };
+    worker.onerror = event => failAll(Error(event.message || 'The player stopped'));
+  });
   return {
     call: (op, args = {}) => new Promise((resolve, reject) => {
       const id = ++next;
       calls.set(id, { resolve, reject });
-      worker.postMessage({ id, op, ...args });
+      started.then(() => worker?.postMessage({ id, op, ...args })).catch(reject);
     }),
-    close() { worker.terminate(); failAll(Error('Player closed')); },
+    close() { closed = true; worker?.terminate(); failAll(Error('Player closed')); },
   };
 }
 

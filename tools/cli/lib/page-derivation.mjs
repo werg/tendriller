@@ -25,7 +25,7 @@
 // Changing anything below that affects output requires a new PAGE_BUILD_PROTOCOL.
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
 import { isCompilerImport, NO_COMPILER_SOURCE } from './no-compiler.mjs';
@@ -614,6 +614,8 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
         } else {
           const found = await resolveOnce(build, args.path, args.kind, dirname(hostOf.get(args.importer)));
           if (found.errors.length) {
+            // Emscripten output names Node's own modules without `node:`
+            if (args.kind === 'dynamic-import' && isBuiltin(args.path)) { resolutions[key] = null; return { path: args.path, external: true }; }
             // A workspace without @chronolog/wasm-os takes it from the kit's copy
             abs = WASM_OS.test(args.path) ? await bundledWasmOsModule(args.path, root, sharedDir) : null;
             if (!abs) return { errors: found.errors };

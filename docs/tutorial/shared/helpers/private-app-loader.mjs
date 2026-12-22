@@ -41,14 +41,14 @@ async function ensureServiceWorkerController(timeoutMs = 350) {
   });
 }
 
-async function mountInServiceWorker(releaseId, filesMap, controller) {
+async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
   // Content can take longer than the bounded claim wait. Prefer a controller
   // that arrived meanwhile instead of needlessly choosing the Blob fallback.
   const sw = (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) || await controller;
   if (!sw) return false;
   const files = [...filesMap.entries()].map(([path, entry]) => ({
     path,
-    bytes: entry.bytes,
+    bytes: /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
     type: entry.type,
   }));
   return new Promise(resolve => {
@@ -65,6 +65,74 @@ async function mountInServiceWorker(releaseId, filesMap, controller) {
       resolve(false);
     }
   });
+}
+
+const STATIC_IMPORT = /(\b(?:from|import)\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"])/gu;
+// The page builder's minifier writes import(`./x.mjs`)
+const DYNAMIC_IMPORT = /(\bimport\s*\(\s*['"`])((?:\.\.?\/|\/)[^'"`$]+)(['"`]\s*\))/gu;
+const CSS_URL = /\burl\(\s*(['"]?)((?!\/|#|[a-z][a-z\d+.-]*:)[^'"()?#\s]+)\1\s*\)/giu;
+
+function resolveRelativePath(fromFile, spec) {
+  const baseParts = fromFile.split('/').slice(0, -1);
+  for (const seg of spec.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') baseParts.pop();
+    else baseParts.push(seg);
+  }
+  return baseParts.join('/');
+}
+
+/**
+ * The modules of a private release. It opens with its first small files only (2 MiB, see
+ * `openPrivateRelease`), while a module runs only once everything it imports is there: `read(path)`
+ * fetches what `path` still lacks, and a dynamic import of a module that is not here yet is
+ * rewritten to ask for it (`importModule`) at the time.
+ */
+export function releaseModules(opened) {
+  const { files } = opened;
+  const lazy = new Set((opened.lazy ?? []).map(f => f.path));
+  const imports = new Map();
+  const importsOf = (path, dynamic = false) => {
+    const key = `${path}${dynamic ? ' dynamic' : ''}`;
+    let found = imports.get(key);
+    if (!found) {
+      const text = /\.m?js$/u.test(path) ? new TextDecoder().decode(files.get(path).bytes) : '';
+      imports.set(key, found = [...text.matchAll(STATIC_IMPORT), ...(dynamic ? text.matchAll(DYNAMIC_IMPORT) : [])].filter(m => !m[2].startsWith('/')).map(m => resolveRelativePath(path, m[2])));
+    }
+    return found;
+  };
+  const complete = path => {
+    const seen = new Set([path]);
+    for (const p of seen) {
+      if (!files.has(p)) { if (lazy.has(p)) return false; continue; }
+      for (const next of importsOf(p)) seen.add(next);
+    }
+    return true;
+  };
+  return {
+    has: path => files.has(path) || lazy.has(path),
+    /** Whether anything had to be fetched. `dynamic`: also what it may import later. */
+    async read(path, { dynamic = false } = {}) {
+      let fetched = false;
+      const seen = new Set();
+      for (let level = [path]; level.length;) {
+        for (const p of level) seen.add(p);
+        await Promise.all(level.filter(p => !files.has(p) && lazy.has(p)).map(async p => {
+          const file = await opened.readFile(p);
+          if (!file) throw Object.assign(new Error(`${p} of this release could not be read`), { code: 'private_content_missing' });
+          files.set(p, file);
+          fetched = true;
+        }));
+        level = [...new Set(level.filter(p => files.has(p)).flatMap(p => importsOf(p, dynamic)))].filter(p => !seen.has(p));
+      }
+      return fetched;
+    },
+    /** `text` of module `path`, where dynamic imports wait for what is not here yet. */
+    patch: (path, text) => text.replace(DYNAMIC_IMPORT, (whole, _, spec) => {
+      const target = resolveRelativePath(path, spec);
+      return spec.startsWith('/') || complete(target) ? whole : `window.__TENDRIL_PRIVATE__.importModule(${JSON.stringify(target)})`;
+    }),
+  };
 }
 
 const LIST_CONTEXT = new WeakMap();
@@ -335,7 +403,28 @@ export function guardPrivateSwitch({ session, publication, group, branch, runnin
   };
 }
 
-async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
+/**
+ * Put `css` into `style`, with the images it names (relative to `cssPath`) from the release. The
+ * page does not wait for images it did not open with: they follow.
+ */
+async function fillStyle(style, css, cssPath, { files, has, assetUrl }) {
+  const urls = new Map();
+  const targetOf = spec => resolveRelativePath(cssPath, spec);
+  const write = () => {
+    style.textContent = css.replace(CSS_URL, (whole, _, spec) => {
+      const target = targetOf(spec);
+      return has(target) ? `url("${urls.get(target) ?? 'data:,'}")` : whole;
+    });
+  };
+  const read = async path => { const url = await assetUrl(path).catch(() => null); if (url) urls.set(path, url); };
+  const named = [...new Set([...css.matchAll(CSS_URL)].map(m => targetOf(m[2])))].filter(has);
+  await Promise.all(named.filter(p => files.has(p)).map(read));
+  write();
+  const later = named.filter(p => !files.has(p));
+  if (later.length) void Promise.all(later.map(read)).then(write);
+}
+
+async function hydrateEncryptedHtml(htmlText, { files, has, assetUrl, styleNodes }) {
   const parser = new DOMParser();
   const parsed = parser.parseFromString(htmlText, 'text/html');
   const title = parsed.title?.trim();
@@ -349,7 +438,7 @@ async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
     if (node.tagName === 'STYLE') {
       const style = document.createElement('style');
       style.dataset.tendrilPrivateHtmlStyle = '1';
-      style.textContent = node.textContent;
+      await fillStyle(style, node.textContent, 'index.html', { files, has, assetUrl });
       document.head.appendChild(style);
       styleNodes.push(style);
     } else if (node.tagName === 'LINK') {
@@ -359,7 +448,7 @@ async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
         const entry = files.get(cleanPath);
         const style = document.createElement('style');
         style.dataset.tendrilPrivateCss = cleanPath;
-        style.textContent = new TextDecoder().decode(entry.bytes);
+        await fillStyle(style, new TextDecoder().decode(entry.bytes), cleanPath, { files, has, assetUrl });
         document.head.appendChild(style);
         styleNodes.push(style);
       } else if (rawHref) {
@@ -383,17 +472,24 @@ async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
   for (const attr of [...parsed.body.attributes]) {
     if (attr.name !== 'class') document.body.setAttribute(attr.name, attr.value);
   }
-  document.body.innerHTML = parsed.body.innerHTML;
-
-  // Rewrite any <img src="./..."> pointing to encrypted files.
-  for (const img of [...document.body.querySelectorAll('img[src]')]) {
-    const rawSrc = img.getAttribute('src') || '';
-    const cleanPath = rawSrc.replace(/^\.\//u, '');
-    if (files.has(cleanPath)) {
-      const url = await assetUrl(cleanPath);
-      if (url) img.setAttribute('src', url);
-    }
+  // An <img src="./..."> of the release never asks the network for it: it is not published there.
+  for (const img of parsed.body.querySelectorAll('img[src]')) {
+    const cleanPath = (img.getAttribute('src') || '').replace(/^\.\//u, '');
+    if (!has(cleanPath)) continue;
+    img.removeAttribute('src');
+    img.dataset.tendrilPrivateSrc = cleanPath;
   }
+  document.body.innerHTML = parsed.body.innerHTML;
+  const show = async img => {
+    const path = img.dataset.tendrilPrivateSrc;
+    delete img.dataset.tendrilPrivateSrc;
+    const url = await assetUrl(path).catch(() => null);
+    if (url) img.setAttribute('src', url);
+  };
+  const images = [...document.body.querySelectorAll('img[data-tendril-private-src]')];
+  const later = images.filter(img => !files.has(img.dataset.tendrilPrivateSrc));
+  await Promise.all(images.filter(img => !later.includes(img)).map(show));
+  for (const img of later) void show(img);
 }
 
 /**
@@ -468,7 +564,9 @@ export async function bootPrivateApp({
     else window.addEventListener('online', fetchNewer, { once: true });
   }
 
-  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller);
+  const modules = releaseModules(opened);
+  await modules.read(opened.entry);
+  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, modules.patch);
   const blobUrls = new Map();
   const styleNodes = [];
 
@@ -491,6 +589,60 @@ export async function bootPrivateApp({
     return entry ? entry.bytes : null;
   };
 
+  // Support multi-file relative ESM trees (e.g. Oxc `tendril-build.wasm` output) even on cold
+  // visits before the Service Worker has claimed: recursively rewrite relative module imports
+  // inside `opened.files` to Blob URLs.
+  const moduleBaseUrl = typeof document !== 'undefined' ? document.baseURI : absBaseUrl;
+  const moduleUrls = new Map();
+  const buildBlobModule = (filePath, visiting = new Set(), built = moduleUrls) => {
+    if (built.has(filePath)) return built.get(filePath);
+    const file = opened.files.get(filePath);
+    if (!file) return null;
+    if (visiting.has(filePath)) return null;
+    visiting.add(filePath);
+    const raw = new TextDecoder().decode(file.bytes);
+    const rewriteSpec = spec => {
+      if (spec.startsWith('/')) {
+        try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
+      }
+      if (!spec.startsWith('./') && !spec.startsWith('../')) return spec;
+      const resolved = resolveRelativePath(filePath, spec);
+      if (!opened.files.has(resolved)) {
+        try { return new URL(resolved, absBaseUrl).href; } catch { return spec; }
+      }
+      return buildBlobModule(resolved, visiting, built) ?? spec;
+    };
+    const patched = modules.patch(filePath, raw)
+      .replaceAll('import.meta.url', JSON.stringify(moduleBaseUrl))
+      .replace(STATIC_IMPORT, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`)
+      .replace(DYNAMIC_IMPORT, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`);
+    visiting.delete(filePath);
+    const url = URL.createObjectURL(new Blob([patched], { type: 'text/javascript; charset=utf-8' }));
+    built.set(filePath, url);
+    blobUrls.set(`__mod__:${filePath}${built === moduleUrls ? '' : `:${url}`}`, url);
+    return url;
+  };
+  /** Where a module of the release can be imported from. */
+  const moduleUrl = async path => {
+    const clean = String(path).replace(/^\.\//u, '');
+    if (!modules.has(clean)) return null;
+    // The Service Worker serves what it was given: a module read since then has to go there too
+    if (await modules.read(clean) && swMounted) await mountInServiceWorker(opened.rootHash, opened.files, controller, modules.patch);
+    return swMounted ? assetUrl(clean) : buildBlobModule(clean);
+  };
+  /**
+   * Where a worker of the release can be started from. A worker cannot ask this page for modules, so
+   * everything it may import is read first; it needs no Service Worker.
+   */
+  const workerUrl = async path => {
+    const clean = String(path).replace(/^\.\//u, '');
+    if (!modules.has(clean)) return null;
+    await modules.read(clean, { dynamic: true });
+    // Built apart from the page's modules: those may ask the page for what was not here then
+    return buildBlobModule(clean, new Set(), new Map());
+  };
+  const importModule = async path => import(/* @vite-ignore */ await moduleUrl(path));
+
   const mergedConfiguration = configuration && typeof configuration === 'object'
     ? {
         ...configuration,
@@ -508,7 +660,6 @@ export async function bootPrivateApp({
     }
   };
 
-  const moduleBaseUrl = typeof document !== 'undefined' ? document.baseURI : absBaseUrl;
   const api = {
     branch,
     group,
@@ -522,6 +673,9 @@ export async function bootPrivateApp({
     sharedModules,
     readAsset,
     assetUrl,
+    moduleUrl,
+    importModule,
+    workerUrl,
     switchBranch,
     get definition() { return registeredDefinition; },
     registerDefinition(def) { registeredDefinition = def; },
@@ -560,6 +714,7 @@ export async function bootPrivateApp({
     if (appHtml) {
       await hydrateEncryptedHtml(new TextDecoder().decode(appHtml.bytes), {
         files: opened.files,
+        has: modules.has,
         assetUrl,
         styleNodes,
       });
@@ -571,7 +726,7 @@ export async function bootPrivateApp({
       if (!cssFile) continue;
       const style = document.createElement('style');
       style.dataset.tendrilPrivateCss = cssPath;
-      style.textContent = new TextDecoder().decode(cssFile.bytes);
+      await fillStyle(style, new TextDecoder().decode(cssFile.bytes), cssPath, { files: opened.files, has: modules.has, assetUrl });
       document.head.appendChild(style);
       styleNodes.push(style);
     }
@@ -581,47 +736,6 @@ export async function bootPrivateApp({
   if (swMounted) {
     entryUrl = new URL(`_tendril/private/${opened.rootHash}/${opened.entry}`, absBaseUrl).href;
   } else {
-    // Support multi-file relative ESM trees (e.g. Oxc `tendril-build.wasm` output) even on cold
-    // visits before the Service Worker has claimed: recursively rewrite relative module imports
-    // inside `opened.files` to Blob URLs.
-    const resolveRelativePath = (fromFile, spec) => {
-      const baseParts = fromFile.split('/').slice(0, -1);
-      for (const seg of spec.split('/')) {
-        if (!seg || seg === '.') continue;
-        if (seg === '..') baseParts.pop();
-        else baseParts.push(seg);
-      }
-      return baseParts.join('/');
-    };
-    const moduleUrls = new Map();
-    const buildBlobModule = (filePath, visiting = new Set()) => {
-      if (moduleUrls.has(filePath)) return moduleUrls.get(filePath);
-      const file = opened.files.get(filePath);
-      if (!file) return null;
-      if (visiting.has(filePath)) return null;
-      visiting.add(filePath);
-      const raw = new TextDecoder().decode(file.bytes);
-      const rewriteSpec = spec => {
-        if (spec.startsWith('/')) {
-          try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
-        }
-        if (!spec.startsWith('./') && !spec.startsWith('../')) return spec;
-        const resolved = resolveRelativePath(filePath, spec);
-        if (!opened.files.has(resolved)) {
-          try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
-        }
-        return buildBlobModule(resolved, visiting) ?? spec;
-      };
-      const patched = raw
-        .replaceAll('import.meta.url', 'window.__TENDRIL_PRIVATE__.moduleBaseUrl')
-        .replace(/(\b(?:from|import)\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"])/gu, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`)
-        .replace(/(\bimport\s*\(\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"]\s*\))/gu, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`);
-      visiting.delete(filePath);
-      const url = URL.createObjectURL(new Blob([patched], { type: 'text/javascript; charset=utf-8' }));
-      moduleUrls.set(filePath, url);
-      blobUrls.set(`__mod__:${filePath}`, url);
-      return url;
-    };
     entryUrl = buildBlobModule(opened.entry);
   }
   if (!entryUrl) {

@@ -37,14 +37,12 @@ export function readBoard(bytes) {
   return { width, height, seed }
 }
 
-/**
- * @param {{ board?: any, seats?: number }} [options]
- */
-export async function createEngine({ board, seats = 1 } = {}) {
+export async function createEngine(/** @type {{ board?: any, seats?: number }} */ { board, seats = 1 } = {}) {
   const { width, height, seed } = readBoard(board)
   integer(seats, 16, 'seats')
   compiled ??= WebAssembly.compile(decode(lifeWasm))
-  const exports = /** @type {Record<string, any>} */ ((await WebAssembly.instantiate(await compiled)).exports)
+  /** @type {any} the engine's exports, whose shape life-engine.wat fixes */
+  const exports = (await WebAssembly.instantiate(await compiled)).exports
   if (!exports.init(width, height)) throw new Error('Unsupported Life board')
   for (const op of seed) exports.apply(...op)
   exports.render()
@@ -57,10 +55,7 @@ export async function createEngine({ board, seats = 1 } = {}) {
   const op = (input, field, maximum) => integer(input[field] ?? 0, maximum, field)
   return {
     width, height,
-    /**
-     * @param {{ inputs?: any, render?: boolean }} [options]
-     */
-    tick({ inputs, render = true } = {}) {
+    tick(/** @type {{ inputs?: any, render?: boolean }} */ { inputs, render = true } = {}) {
       if (!Array.isArray(inputs) || inputs.length !== seats) throw new TypeError(`Each tick needs ${seats} inputs`)
       for (const input of inputs) {
         exports.apply(op(input, 'op', 11), op(input, 'x', width - 1), op(input, 'y', height - 1),

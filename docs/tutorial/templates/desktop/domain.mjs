@@ -7,6 +7,7 @@ import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulat
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
+import { browserImports, browserTopics } from './shared-browser-domain.mjs';
 
 /**
  * Chronolog Workspace:
@@ -1313,7 +1314,7 @@ export default {
     return q?.stream ? state?.find(s=>s.id===q.stream)?.rows ?? [] : state ?? [];
   }
 }`;
-export const imports = Object.freeze({ ...conversation.imports, 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource });
+export const imports = Object.freeze({ ...conversation.imports, 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource, ...browserImports });
 const desktopDrivePolicy = Object.freeze({
   accountsTopic: 'os/desktop',
   homePrefix: '/home',
@@ -1338,6 +1339,7 @@ export const topics = Object.freeze({
   vfs: Object.freeze({ module: 'chronolog/vfs', config: { policy: desktopDrivePolicy } }),
   db: Object.freeze({ module: 'chronolog/sql' }),
   ...conversation.topics,
+  ...browserTopics, // the Shared Browser window (shared-browser.mjs)
   mail: Object.freeze({ module: null }),
   sudo: Object.freeze({ module: null }),
 });

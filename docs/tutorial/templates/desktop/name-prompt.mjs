@@ -36,8 +36,10 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   /** @type {(HTMLDivElement & { timer?: any, escape?: (event: KeyboardEvent) => void }) | null} */
   let hint = null;
   let asked = false;
+  let closed = false;
   let state = null;
-  const changed = next => { state = next ?? state; render(); onChange(state); };
+  // An answer may arrive after the home is gone: nothing left to draw then
+  const changed = next => { if (closed) return; state = next ?? state; render(); onChange(state); };
   // The line reads the state this home already holds (every `update` and choice brings a fresh
   // one), so refreshing it asks the page owner nothing again
   const lineCall = (name, ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
@@ -136,6 +138,6 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
       asked = Boolean(hint);
     },
     get hint() { return hint; },
-    close() { closeHint(false); nameLine?.close(); nameLine = null; },
+    close() { closed = true; closeHint(false); nameLine?.close(); nameLine = null; },
   };
 }

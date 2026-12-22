@@ -76,7 +76,7 @@ export {
   topicCopyStorage,
   mountInlineCopy,
 } from './helpers/inline-copy.mjs';
-export { releaseUrl } from './helpers/release-url.mjs';
+export { fetchRelease, releaseUrl, releaseWorkerUrl } from './helpers/release-url.mjs';
 export {
   PREVIEW_BRIDGE_CHANNEL,
   PREVIEW_MIME_BY_EXT,

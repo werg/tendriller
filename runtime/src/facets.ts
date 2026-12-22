@@ -191,6 +191,8 @@ export async function mountFacets<T = Record<string, unknown>>(
   const manifestPath = typeof manifestInput === "string" ? manifestInput : null;
   const loadManifest = async (publication = manager.current): Promise<FacetsManifest> => {
     if (manifestPath === null) return parseFacetsManifest(manifestInput);
+    const own = await manager.readPrivate(manifestPath);
+    if (own) return parseFacetsManifest(JSON.parse(new TextDecoder().decode(own)));
     const url = manager.assetUrl(manifestPath, publication);
     const response = await fetcher(url, { cache: "no-store" });
     if (!response.ok) {

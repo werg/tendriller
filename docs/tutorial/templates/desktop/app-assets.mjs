@@ -2,7 +2,7 @@ import { fingerprint } from './app-saves.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { downloadProgress } from './download-progress.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
-import { releaseUrl } from './release-url.mjs';
+import { fetchRelease, releaseUrl } from './release-url.mjs';
 
 const loading = new Map();
 export const builtinIsReady = id => loading.get(id)?.done === true;
@@ -64,7 +64,7 @@ async function readResponseBytes(response, progress) {
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
   const expected = externalDigest(file);
-  const response = await fetch(assetUrl(name));
+  const response = await (expected ? fetch(assetUrl(name)) : fetchRelease(file, import.meta.url));
   if (!response.ok) {
     throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${name} (${response.status})`);
   }

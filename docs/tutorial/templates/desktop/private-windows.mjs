@@ -1,7 +1,7 @@
 // Persist and restore a visitor's Private OS open windows across browser reloads.
 // Keeps state tiny, validated, and strictly scoped to the current page path.
 
-const RESTORABLE_TOOL_KINDS = new Set(['terminal', 'file-explorer', 'live-preview', 'puzzles']);
+const RESTORABLE_TOOL_KINDS = new Set(['terminal', 'file-explorer', 'live-preview', 'shared-browser', 'puzzles']);
 const MAX_SAVED_WINDOWS = 6;
 
 export const privateWindowsKey = (pathname = globalThis.location?.pathname ?? '/') =>
