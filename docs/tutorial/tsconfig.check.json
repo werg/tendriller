@@ -1,5 +1,7 @@
 // Type-checks the kit (shared/), the starter templates and the consumers: browser and Node JS
 // checked with JSDoc types. scripts/typecheck.mjs runs it with the server, runtime and contract.
+// Not named tsconfig.json: esbuild reads that name from a bundled file's directory and would follow
+// `paths` below to the .d.mts declarations, which breaks page builds.
 {
   "compilerOptions": {
     "target": "es2023",
