@@ -37,7 +37,7 @@ import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
-import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
+import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
@@ -210,12 +210,11 @@ export class Tendril extends DurableObject<Env> {
     return this.tid !== "";
   }
 
-  /** Reserve a full idle window with at most one timestamp write per minute. */
+  /** When an ad hoc page was last used, with at most one timestamp write per minute. */
   recordAccess(): void {
     if (!this.db.get<string | null>("owner_account", null)
       || this.db.get<string>("lifetime", "ad_hoc") !== "ad_hoc") return;
-    // Round upward so eviction can never shorten the full inactivity window.
-    // last_access is its durable upper bound, with at most one minute of grace.
+    // Rounded up: a page never reads as idle for longer than it was.
     const through = (Math.floor(this.now() / ACCESS_WRITE_INTERVAL) + 1) * ACCESS_WRITE_INTERVAL;
     if (this.db.get<number>("last_access", 0) < through) this.db.set("last_access", through);
   }
@@ -1575,7 +1574,6 @@ export class Tendril extends DurableObject<Env> {
         this.db.set("active_reported_at", this.now());
         if (pageLogId(this) !== null) this.db.set('lifetime', 'resident');
       });
-      // Starting the claim also starts the inactivity window.
       this.recordAccess();
       const label = (identities as { login?: unknown }[]).find((i) => typeof i?.login === "string")?.login;
       if (typeof label === "string") this.db.set("owner_label", label.slice(0, 80));
@@ -1616,14 +1614,12 @@ export class Tendril extends DurableObject<Env> {
     // An ephemeral page is deleted at its expiry, archived or not (lifetime.ts).
     const ephemeral = ephemeralExpiry(this);
     if (ephemeral !== null) return ephemeral;
+    // An account's page is its owner's to delete, however long nobody opens it: an idle one is at
+    // most archived, which keeps its data (page-lifecycle.ts).
+    if (this.db.get<string | null>("owner_account", null)) return null;
     // Other archived pages keep their tombstone until the owner deletes them.
     if (isArchived(this)) return null;
-    if (!this.db.get<string | null>("owner_account", null)) {
-      return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
-    }
-    if (this.db.get<string>("lifetime", "ad_hoc") === "resident") return null;
-    const last = Math.max(this.db.get<number>("created_at", 0), this.db.get<number>("last_access", 0));
-    return last + AD_HOC_IDLE;
+    return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
   }
 
   features(): Features {
