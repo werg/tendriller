@@ -15,7 +15,6 @@ name: Desktop e2e matrix
 #
 # Each job's summary names the step it failed in; the last job lists every variant and fails if any
 # failed or never reported. Failing jobs keep their logs, TAP and screenshots for a week.
-# desktop-peers.yml runs the chess, notebook and layout scenarios too, on the changes it lists.
 on:
   schedule:
     - cron: '31 4 * * *'
@@ -34,8 +33,7 @@ permissions:
 
 concurrency:
   group: desktop-e2e-${{ github.ref }}
-  # A run on main is evidence for that commit: the next push queues behind it rather than cancelling it
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   e2e:
@@ -46,7 +44,7 @@ jobs:
       # Every variant is its own evidence: one failing never hides the others
       fail-fast: false
       matrix:
-        variant: [default, notebook, chess, moderation, anon, coop, a11y, mobile, canvas-layout]
+        variant: [default, notebook, chess, moderation, anon, coop, a11y, mobile, direct, shell, life, excalidraw, nethack, pi, startup, canvas-layout]
     env:
       OUT: test-results/desktop-e2e-${{ matrix.variant }}
     steps:

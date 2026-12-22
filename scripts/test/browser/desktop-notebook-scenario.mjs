@@ -8,7 +8,7 @@
 // Needs the `python-kernel` program registered in the machine's apps.
 // Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
-import { showWindow } from './desktop-windows.mjs';
+import { openObservedApp, showWindow } from './desktop-windows.mjs';
 import { checkNotebookPip } from './desktop-egress-scenario.mjs';
 
 export async function checkNotebook(a, b, { launch }) {
@@ -18,13 +18,6 @@ export async function checkNotebook(a, b, { launch }) {
   let winId;
   const original = page => windows(page).and(page.locator(`[data-win-id="${winId}"]`));
   const forked = page => page.locator(`.wm-window.shared[data-app-name="notebook"]:not([data-win-id="${winId}"])`).first();
-  const ensureOpen = async window => {
-    const openBtn = window.locator('[data-action="open-observed"]:visible');
-    const forkBtn = window.locator('.wm-titlebar [data-action=fork]:not([hidden]):enabled');
-    await openBtn.or(forkBtn).first().waitFor({ timeout: 60_000 });
-    if (await openBtn.isVisible().catch(() => false)) await openBtn.click();
-    await forkBtn.waitFor({ timeout: 60_000 });
-  };
   const book = window => window.frameLocator('iframe[title="Notebook"]:not([inert])').first();
   const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
   // The latest history entry, as the history slider announces it (the bar stays hidden until asked for)
@@ -51,7 +44,7 @@ export async function checkNotebook(a, b, { launch }) {
   winId = await windows(a).first().getAttribute('data-win-id');
   expect(winId).toBeTruthy();
   for (const page of [a, b]) {
-    await ensureOpen(original(page));
+    await openObservedApp(original(page));
     await expect(book(original(page)).locator('h1')).toHaveText('Explore the sales log', { timeout: 60_000 });
     await expect(book(original(page)).locator('#kernel')).toContainText('No kernel yet');
     await expect(book(original(page)).locator('#kernel')).not.toHaveAttribute('data-pid', /./);
@@ -150,7 +143,7 @@ export async function checkNotebook(a, b, { launch }) {
   // his taskbar with a notice while he works in the notebook (stage-arrivals.mjs); he looks at it from there
   await expect(windows(a)).toHaveCount(2, { timeout: 45_000 });
   await showWindow(b, await forked(a).getAttribute('data-win-id'), 'Notebook');
-  for (const page of [a, b]) await ensureOpen(forked(page));
+  for (const page of [a, b]) await openObservedApp(forked(page));
   await expect(output(forked(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
   await book(forked(a)).getByRole('button', { name: '+ Code' }).click();
   await book(forked(a)).locator('.cell.selected .cm-content').pressSequentially('drift = 0.4');

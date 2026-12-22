@@ -49,6 +49,18 @@ export async function withDialog(open, read, close = closeDialog) {
   return value;
 }
 
+/**
+ * Opens the app in a window on stage. Whoever is not part of a window sees its card, with Open App and
+ * no Fork, until they press Open App (observed-window.mjs); its opener has the app, and Fork, at once.
+ */
+export async function openObservedApp(win) {
+  const open = win.locator('[data-action="open-observed"]:visible');
+  const fork = win.locator('.wm-titlebar [data-action=fork]:not([hidden]):enabled');
+  await open.or(fork).first().waitFor({ timeout: 60_000 });
+  if (await open.isVisible().catch(() => false)) await open.click();
+  await fork.waitFor({ timeout: 60_000 });
+}
+
 async function closeDialog(dialog) {
   if (await dialog.count() === 0) return;
   const button = dialog.locator('.os-panel-foot .os-btn', { hasText: 'Close' });

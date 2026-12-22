@@ -21,7 +21,6 @@ test('every test file is run by a CI job: none is left out except the known ones
 
 test('the inventory counts a workflow\'s path filters as no run, and a file no runner names as unrun', () => {
   const { run } = testInventory(root);
-  // desktop-peers.yml names scripts/test/browser/desktop-*.test.mjs only in its `paths:` filter
-  assert.equal(run.has('scripts/test/browser/desktop-wm-e2e.test.mjs'), true, 'run by scripts/test-desktop-peers.mjs');
+  assert.equal(run.has('scripts/test/browser/desktop-wm-e2e.test.mjs'), true, 'run by scripts/desktop-e2e-ci.mjs');
   for (const file of KNOWN_UNRUN) assert.equal(run.has(file), false, file);
 });

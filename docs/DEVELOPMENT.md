@@ -8,7 +8,7 @@ Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too larg
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
 | `npm run build:sea` | Build the self-contained single-file executable for this platform from the verified `build:artifacts` output and the pinned Node (`dist/sea/tendriller-sea-<os>-<arch>-<version>.tgz` and the unpacked `tendril-<os>-<arch>`; multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` at runtime). Releases carry one per platform as the `sea-<os>-<arch>` role; see [tools artifacts](tools/ARTIFACTS.md) |
 | `npm run build:artifacts` | Build all public archives |
-| `npm run test:desktop-peers` | [Desktop browser peers](DESKTOP_PEERS.md) with a packed service, real direct channels and signed shared edits |
+| `node scripts/desktop-e2e-ci.mjs run --variant <name> --out <dir>` | One [Desktop browser scenario](DESKTOP_PEERS.md) with a packed service, real direct channels and signed shared edits |
 | `npm run bump:chronolog -- --from-npm <version> --prune` | Download published `@chronolog/{peer-session,authority,pack}@<version>` tarballs from npm, validate clean provenance and lockfile `sha512` via `scripts/session-pin.mjs`, and update `test/artifacts/`, `package.json`, and `package-lock.json` |
 | `npm run bump:chronolog -- --from-local ../chronolog --allow-dirty --prune` | Build and pin fresh local Chronolog tarballs for cross-repo dev iteration (never commit `-dirty` pins for release) |
 | `npm run dev` | Build assets and run the local account/page host |
