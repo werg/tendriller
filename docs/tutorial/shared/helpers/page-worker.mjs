@@ -353,7 +353,7 @@ export function servePageWorker({
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
             // referencing the host's shared OS image in the background (0 OS bytes uploaded).
-            let provisioned = Promise.resolve();
+            let provisioned = /** @type {Promise<unknown>} */ (Promise.resolve());
             if (opened.created && configuration.sandbox !== false && !effHome) {
               provisioned = import('./browser-os-setup.mjs')
                 .then(({ provisionBrowserOsFromHost }) => provisionBrowserOsFromHost(opened.app, { base }))
@@ -373,7 +373,7 @@ export function servePageWorker({
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             if (configuration.upstreamStart?.log && opened.app.can('admin')) {
               void provisioned.then(() => page.methods['upstreams.start']({ ...configuration.upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }))
-                .then(result => { if (result.started) mark('worker:upstream-started', { commitSha: result.commitSha }); })
+                .then((/** @type {any} */ result) => { if (result.started) mark('worker:upstream-started', { commitSha: result.commitSha }); })
                 .catch(error => mark('worker:upstream-start-failed', { error: error?.code ?? String(error?.message ?? error) }));
             }
             const local = typeof effLocalSandbox === 'function'

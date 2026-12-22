@@ -102,6 +102,9 @@ There is no client secret. The redirect address is `<service>/auth/callback/naml
 stable id and perhaps a handle, **not an email address**: a page prepared for an address, or an
 invitation restricted to one, needs a linked sign-in that has it.
 
+Set either group in the environment of `scripts/provision.mjs`
+([self-hosting](SELF_HOSTING.md)) and it goes into the deployment's config.
+
 **Branding** of the service's own pages (defaults are Tendriller's):
 
 | Variable | Meaning |
