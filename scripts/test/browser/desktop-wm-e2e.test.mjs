@@ -1820,7 +1820,7 @@ async function checkGuiReconciliation(a,b) {
   await expect(local(b).locator('.local-history output')).toHaveText('2 / 2');
   const diamond = await draw(b,'diamond',local(b));
   await expect(local(b).locator('.local-history output')).toHaveText('3 / 3');
-  await b.locator('#window-tabs').getByRole('button',{name:title,exact:true}).click();
+  await b.locator(`#window-tabs [data-tab-win-id="${await win(b).getAttribute('data-win-id')}"]`).click();
   await expect(win(b)).toBeVisible();
   await expect(shelf.locator('[data-resume]').filter({hasText:'recovered edit'})).toContainText('3 points');
   await merge.evaluate(button => button.click());
