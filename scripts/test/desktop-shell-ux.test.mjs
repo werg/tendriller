@@ -133,10 +133,14 @@ test('Page options lives in Settings: the row opens it and the gear carries its 
 });
 
 test('signed in, Tendriller\'s own dock has Chat and Page options; signed out, Settings has them', () => {
-  const layers = [], chat = [], root = { on: false, toggleAttribute(_name, on) { this.on = on; } }, row = fakeElement(), gearDot = fakeElement('span');
-  const hostUi = { status: () => ({ attention: true, tone: 'update', reason: 'New version available' }), onStatus: () => () => {}, openPageOptions() {},
-    configure(layer) { layers.push(layer); return () => { layers.splice(layers.indexOf(layer), 1); }; } };
-  const show = hostDock({ hostUi, chat: { configure: patch => chat.push(patch.hidden) }, root, options: { row, button: fakeElement('button'), gearDot } });
+  /** @type {{ pageOptions?: string }[]} */
+  const layers = [];
+  /** @type {(boolean | undefined)[]} */
+  const chat = [];
+  const root = { on: false, toggleAttribute(_name, on) { this.on = on; } }, row = fakeElement(), gearDot = fakeElement('span');
+  const hostUi = { status: () => ({ attention: true, tone: /** @type {const} */ ('update'), reason: 'New version available' }), onStatus: () => () => {}, openPageOptions() {},
+    configure(/** @type {{ pageOptions?: string }} */ layer) { layers.push(layer); return () => { layers.splice(layers.indexOf(layer), 1); }; } };
+  const show = hostDock(/** @type {typeof fake<Parameters<typeof hostDock>[0]>} */ (fake)({ hostUi, chat: { configure: patch => { chat.push(patch.hidden); return () => {}; } }, root, options: { row, button: fakeElement('button'), gearDot } }));
   const seen = () => ({ options: layers.map(layer => layer.pageOptions), hidden: chat.at(-1), row: !row.hidden, gearDot: !gearDot.hidden, dock: root.on });
   const signedOut = { options: ['page'], hidden: true, row: true, gearDot: true, dock: false };
   show(false); assert.deepEqual(seen(), signedOut);
