@@ -555,6 +555,13 @@ export function renderSelfHostBody(origin: string, editable = false): string {
     <div class="actions" style="margin-top:1rem"><a class="button" href="/docs/SELF_HOSTING.md">${icon("book")} <span${c("selfHost.hero.ctaDoc", s.hero.ctaDoc)}>${txt(s.hero.ctaDoc)}</span></a><a class="button secondary" href="/pricing"><span${c("selfHost.hero.ctaCompare", s.hero.ctaCompare)}>${txt(s.hero.ctaCompare)}</span></a></div></section>
 
   <section class="card stack-sm">
+    <h2${c("selfHost.machine.title", s.machine.title)}>${txt(s.machine.title)}</h2>
+    <p${c("selfHost.machine.body", s.machine.body)}>${txt(s.machine.body)}</p>
+    <pre style="${preStyle}">tendril host init --origin https://app.yourdomain.com --pages pages.yourdomain.com --email you@yourdomain.com &lt; password.txt
+tendril host run\ncaddy run --config ~/.local/share/tendriller/host/Caddyfile</pre>
+  </section>
+
+  <section class="card stack-sm">
     <h2${c("selfHost.costs.title", s.costs.title)}>${txt(s.costs.title)}</h2>
     <ul class="list">
       ${s.costs.items.map((item, i) => `<li class="list-item"><div class="list-item-main"><div class="list-item-title"${c(`selfHost.costs.items.${i}.title`, item.title)}>${txt(item.title)}</div><p class="list-item-sub"${c(`selfHost.costs.items.${i}.body`, item.body)}>${txt(item.body)}</p></div></li>`).join("\n      ")}

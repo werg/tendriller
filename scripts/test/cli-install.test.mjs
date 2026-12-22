@@ -74,11 +74,11 @@ async function releaseServer(t, /** @type {{ sums?: (file: string, asset: any) =
   return { releaseBase: `http://127.0.0.1:${server.address().port}/r`, executable };
 }
 
-async function install(t, releaseBase) {
+async function install(t, releaseBase, path = process.env.PATH) {
   const work = tempDir(t, 'tendril-install-');
   const script = join(work, 'install.sh'), bin = join(work, 'bin');
   writeFileSync(script, cliInstallShell({ releaseBase, version: '9.9.9', origin: 'https://service.example' }));
-  const result = await run('sh', [script], { env: { ...process.env, TENDRIL_INSTALL_DIR: bin, HOME: work } }).then(
+  const result = await run('sh', [script], { env: { ...process.env, PATH: path, TENDRIL_INSTALL_DIR: bin, HOME: work } }).then(
     value => ({ code: 0, ...value }), error => ({ code: error.code, stdout: error.stdout, stderr: error.stderr }));
   return { ...result, bin };
 }
@@ -93,6 +93,17 @@ test('install.sh installs the verified binary for this platform and links git-re
   assert.ok(lstatSync(join(bin, 'git-remote-tendril')).isSymbolicLink());
   assert.deepEqual(readdirSync(bin).sort(), ['git-remote-tendril', 'tendril'], 'no staged file is left behind');
   assert.equal(JSON.parse((await run(join(bin, 'tendril'), ['--version'])).stdout).tendril, '9.9.9');
+});
+
+test('install.sh warns when another tendril earlier on PATH hides the one it installed', { skip: !posix && `needs sh, curl, tar and sha256sum on a supported platform (${platform})` }, async t => {
+  const { releaseBase } = await releaseServer(t);
+  const npm = tempDir(t, 'tendril-npm-bin-');
+  writeFileSync(join(npm, 'tendril'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const shadowed = await install(t, releaseBase, `${npm}:/usr/local/bin:/usr/bin:/bin`);
+  assert.equal(shadowed.code, 0, shadowed.stderr);
+  assert.ok(shadowed.stderr.includes(`still runs ${join(npm, 'tendril')}`), shadowed.stderr);
+  const clear = await install(t, releaseBase, '/usr/bin:/bin');
+  assert.equal(clear.stderr, '', 'nothing hides it, nothing is warned about');
 });
 
 test('install.sh installs nothing when the asset does not match SHA256SUMS or is not listed', { skip: !posix && `needs sh, curl, tar and sha256sum on a supported platform (${platform})` }, async t => {

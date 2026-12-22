@@ -1226,9 +1226,8 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const {owner,open}=await newFixture(t);
   const source=`export default {reduce(state,tx){
     const command=tx.payload.command;
-    return {ok:true,state:{driveOutput:{opId:tx.opId,commands:[]},results:[
-      {operationId:tx.operationId,opId:tx.opId,factId:tx.factId,timeMs:tx.authorTimestampMs,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
-    ]}};
+    return {ok:true,state:{driveOutput:{opId:tx.opId,commands:[]}},
+      result:{opId:tx.opId,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}};
   },query(state){return state}};`;
   const hash=await owner.cas.put(new TextEncoder().encode(source),[],'public');
   assert.equal((await owner.session.bindTopic({domain:'app',topic:'os/desktop',module:'cas:sha256-'+hash})).ok,true);

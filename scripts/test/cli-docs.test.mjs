@@ -33,6 +33,8 @@ test('the lint finds npm and Node routes to the CLI, allows them in a marked Nod
   const rules = (text, file = 'docs/X.md') => lintCliDocument(file, text).map(item => item.rule.split(' (')[0]);
   assert.deepEqual(rules('Run `npx tendril status`.'), ['runs the CLI through npm or Node']);
   assert.deepEqual(rules('node node_modules/@tendriller/tools/bin/tendril.mjs agent run'), ['runs the CLI through npm or Node']);
+  assert.deepEqual(rules('export PATH="$PWD/node_modules/.bin:$PATH"'), ['runs the CLI through npm or Node']);
+  assert.deepEqual(rules('Add `node_modules/.bin` to your PATH.'), ['runs the CLI through npm or Node']);
   assert.deepEqual(rules('npm run init -- notes'), ['runs the CLI through npm or Node']);
   assert.deepEqual(rules('npm install ./packages/tendriller-tools-1.0.0.tgz'), ['runs the CLI through npm or Node']);
   assert.deepEqual(rules('Run `tendril page init notes`, then `npm run check` in the repository.'), []);

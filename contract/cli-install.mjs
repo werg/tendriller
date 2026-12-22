@@ -95,6 +95,11 @@ case ":$PATH:" in
   *":$dir:"*) ;;
   *) printf 'Add it to your PATH, for example: export PATH="%s:$PATH"\\n' "$dir" ;;
 esac
+found=$(command -v tendril 2>/dev/null || true)
+case "$found" in
+  ''|"$dir/tendril") ;;
+  *) printf 'Warning: "tendril" in this shell still runs %s, which comes before %s on your PATH. An npm copy there needs its own Node 24+; take that directory off your PATH, or put %s first.\\n' "$found" "$dir" "$dir" >&2 ;;
+esac
 `;
 }
 
@@ -144,6 +149,10 @@ try {
     Write-Output "Added $dir to your user PATH; open a new terminal to use tendril."
   }
   Write-Output "Installed tendril $version (SHA-256 verified) as $target"
+  $found = Get-Command tendril -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found -and $found.Source -and $found.Source -ne $target) {
+    Write-Warning "tendril in this shell still runs $($found.Source), which comes before $dir on your PATH. An npm copy there needs its own Node 24+; take that directory off your PATH, or put $dir first."
+  }
 } finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

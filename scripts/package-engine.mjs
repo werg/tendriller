@@ -5,9 +5,11 @@ import { resolve, join } from 'node:path';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../contract/index.mjs';
 import { fileURLToPath } from 'node:url';
 import { createBuildCache } from './lib/build-cache.mjs';
+import { build } from './lib/esbuild.mjs';
+import { deploymentConfig } from './provision.mjs';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { createHash } from 'node:crypto';
-import { requiredStorageSchema } from './storage-schema.mjs';
+import { DURABLE_OBJECT_CLASSES, requiredStorageSchema } from './storage-schema.mjs';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), engine = join(dist, 'engine');
@@ -45,6 +47,23 @@ rmSync(migrationDir, { recursive: true, force: true });
 mkdirSync(migrationDir, { recursive: true });
 const migrations = readdirSync(join(root, 'server/migrations')).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort();
 for (const migration of migrations) copyFileSync(join(root, 'server/migrations', migration), join(migrationDir, migration));
+// The entry `tendril host` runs on a self-hosted machine: the same Worker, plus the account migrations it applies itself.
+// Split here, with Wrangler's own splitter, so that a machine needs neither Wrangler nor a SQL parser.
+{
+  const { unstable_splitSqlQuery } = await import('wrangler');
+  const statements = migrations.map(name => ({ name, statements: unstable_splitSqlQuery(readFileSync(join(migrationDir, name), 'utf8')) }));
+  await build({ stdin: { sourcefile: 'self-host-entry.mjs', resolveDir: join(root, 'server/src'), contents: `import worker from './worker.mjs';
+import { selfHost } from './self-host';
+export { ${Object.values(DURABLE_OBJECT_CLASSES).join(', ')} } from './worker.mjs';
+export default selfHost(worker, ${JSON.stringify(statements)});` },
+  outfile: join(engine, 'self-host.mjs'), bundle: true, platform: 'neutral', format: 'esm', target: 'es2022', external: ['./worker.mjs'], logLevel: 'warning' });
+  // What the Worker needs from its host, as a freshly provisioned Cloudflare Worker gets it. `tendril host` adds the names and
+  // places of this machine's own storage, so no release can move them.
+  const { compatibility_date, compatibility_flags, assets, durable_objects, migrations: classes, triggers, ratelimits } =
+    deploymentConfig({ worker: 'self-host', service: 'localhost', pages: 'localhost', suffix: '', database: 'accounts', bucket: 'files' }, '', '');
+  writeFileSync(join(engine, 'self-host.json'), JSON.stringify({ format: 'tendriller-self-host/v1', main: 'self-host.mjs',
+    config: { compatibility_date, compatibility_flags, assets: { binding: assets.binding, run_worker_first: assets.run_worker_first }, durable_objects, migrations: classes, triggers, ratelimits } }, null, 2) + '\n');
+}
 // Independent workerd consumers must create the same host traffic bindings.
 const testRateLimits = JSON.parse(readFileSync(join(root, 'server/wrangler.public-test.jsonc'), 'utf8')).ratelimits;
 if (!Array.isArray(testRateLimits) || !['PAGE_RATE', 'ACCOUNT_RATE'].every(name => testRateLimits.some(limit => limit.name === name)))
@@ -75,13 +94,14 @@ writeFileSync(join(engine, 'package.json'), JSON.stringify({
     './stateless-notary-log-schema': './migrations/0032_stateless_notary_log.sql',
     './turn-metering-schema': './migrations/0033_turn_metering.sql',
     './relay-authority-mark-schema': './migrations/0034_relay_authority_mark.sql',
+    './self-host': './self-host.mjs',
     './testing': { types: './testing.d.mts', import: './testing.mjs' }, './testing-ratelimits': './testing-ratelimits.json', './provenance': './provenance.json',
     './session-provenance': './session-provenance.json' },
-  files: ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'session-provenance.json', 'session-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },
+  files: ['worker.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'session-provenance.json', 'session-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },
   dependencies: { '@cloudflare/workers-types': workersTypes },
   tendriller: { contract: CONTRACT_VERSION },
 }, null, 2) + '\n');
-const files = ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', ...migrations.map(name => `migrations/${name}`),
+const files = ['worker.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', ...migrations.map(name => `migrations/${name}`),
   'package.json', 'session-provenance.json', 'session-inputs.json'];
 writeFileSync(join(engine, 'provenance.json'), JSON.stringify({ ...identity, storageSchemaRevision,
   files: Object.fromEntries(files.map(name => [name, sha256(join(engine, name))])) }, null, 2) + '\n');

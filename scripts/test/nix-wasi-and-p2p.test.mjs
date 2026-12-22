@@ -6,7 +6,7 @@ import { addNixOrWasiPackage, scaffoldNixWasiPackage, validateWasmBinary, saniti
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
 import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
-import { releaseUrl } from '../../session/release-url.mjs';
+import { fetchRelease, releaseUrl } from '../../session/release-url.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
@@ -273,6 +273,19 @@ test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('fetchRelease reads an encrypted page\'s files from its opened release, and others over the network', async t => {
+  const network = globalThis.fetch;
+  t.after(() => { globalThis.fetch = network; delete globalThis.__TENDRIL_PRIVATE__; });
+  const asked = [];
+  globalThis.fetch = async url => { asked.push(String(url)); return new Response('"public"'); };
+  assert.equal(await (await fetchRelease('./a.json', 'https://example.test/chunks/x.mjs')).json(), 'public');
+  assert.deepEqual(asked, ['https://example.test/a.json']);
+  globalThis.__TENDRIL_PRIVATE__ = { readAsset: async path => (path.replace('./', '') === 'a.json' ? new TextEncoder().encode('"private"') : null) };
+  assert.equal(await (await fetchRelease('./a.json', 'https://example.test/x.mjs')).json(), 'private');
+  assert.equal(asked.length, 1);
+  assert.equal(await (await fetchRelease('./b.json', 'https://example.test/x.mjs')).json(), 'public');
 });
 
 test('releaseUrl works across root and split chunks', () => {

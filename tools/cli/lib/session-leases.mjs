@@ -14,7 +14,7 @@ import { connect as connectNet } from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { open as openFd } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * The agent program's recorded attach endpoint (`<owner>/endpoint.json`, as `listenLocalIpc`
@@ -278,7 +278,12 @@ export async function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}
   });
 }
 
-/** Resolve how to invoke `tendril` for spawning the background on-demand daemon. */
+/** Whether this process is the standalone binary, asked of Node itself: the binary's environment is inherited by any Node it starts. */
+export function isStandaloneBinary() {
+  try { return /** @type {any} */ (process).getBuiltinModule?.('node:sea')?.isSea?.() === true; }
+  catch { return false; }
+}
+
 /**
  * Node flags a daemon started with this same Node keeps: preloads (`--import`, `--require`),
  * `--use-system-ca`, `--conditions` and the like, so it reaches the hosts this process reaches
@@ -299,6 +304,7 @@ export function inheritedNodeFlags(execArgv = process.execArgv) {
 }
 
 /**
+ * How to start this same `tendril` again, on the runtime it is running on.
  * @param {any} workspace
  * @param {{ cli?: any, execArgv?: any }} [options]
  */
@@ -309,8 +315,7 @@ export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArg
       ? node(cli)
       : { command: cli, prefixArgs: [] };
   }
-  const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
-  if (isSea) return { command: process.execPath, prefixArgs: [] };
+  if (isStandaloneBinary()) return { command: process.execPath, prefixArgs: [] };
   // Prefer the current CLI script when invoked via `node .../tendril.mjs` (or symlink to it),
   // else the workspace's installed CLI.
   if (typeof process.argv[1] === 'string' && existsSync(process.argv[1])) {
@@ -321,6 +326,37 @@ export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArg
   const wsCli = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
   if (existsSync(wsCli)) return node(wsCli);
   return { command: 'tendril', prefixArgs: [] };
+}
+
+const shellWord = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+
+/**
+ * A directory for the front of a harness's PATH, holding `tendril` and `git-remote-tendril`
+ * launchers that start exactly this CLI on the runtime it is running on. The workspace's
+ * `node_modules/.bin` cannot stand in for it: those scripts run on whichever `node` the shell
+ * finds, which may be too old for the CLI, and they hide a standalone binary that needs none.
+ * Null when this process does not know its own CLI, so the shell's PATH stays as it is.
+ * @param {any} workspace
+ * @param {{ cli?: any, execArgv?: any }} [options]
+ */
+export async function writeCliLaunchers(workspace, options = {}) {
+  const { command, prefixArgs } = resolveTendrilSpawn(workspace, options);
+  if (command === 'tendril') return null;
+  const script = prefixArgs.at(-1);
+  const helper = script ? join(dirname(script), 'git-remote-tendril.mjs') : null;
+  /** @type {{ name: string, words: string[], environment: string }[]} */
+  const launchers = [{ name: 'tendril', words: [command, ...prefixArgs], environment: '' }];
+  if (!script) launchers.push({ name: 'git-remote-tendril', words: [command], environment: 'TENDRIL_SEA_ENTRY=git-remote-tendril ' });
+  else if (existsSync(helper)) launchers.push({ name: 'git-remote-tendril', words: [command, ...prefixArgs.slice(0, -1), helper], environment: '' });
+  const directory = join(workspace.root, '.tendriller', 'bin');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  for (const { name, words, environment } of launchers) {
+    // Replaced whole: another session may be starting this launcher now
+    const path = join(directory, name), next = `${path}.${process.pid}.${randomBytes(4).toString('hex')}`;
+    await writeFile(next, `#!/bin/sh\n${environment}exec ${words.map(shellWord).join(' ')} "$@"\n`, { mode: 0o755 });
+    await rename(next, path);
+  }
+  return directory;
 }
 
 /**

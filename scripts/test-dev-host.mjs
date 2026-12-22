@@ -6,14 +6,16 @@ import { readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { startDevHost } from './dev-host.mjs';
+import { devHostWorkerd, startDevHost } from './dev-host.mjs';
 import { chooseSeparateAccess } from './first-app-fixture.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
-const { values } = parseArgs({ options: { artifacts: { type: 'string' } } });
-if (!values.artifacts) throw Error('Usage: node scripts/test-dev-host.mjs --artifacts /absolute/release-assets');
+const { values } = parseArgs({ options: { artifacts: { type: 'string' }, seconds: { type: 'string', default: '120' } } });
+if (!values.artifacts) throw Error('Usage: node scripts/test-dev-host.mjs --artifacts /absolute/release-assets [--seconds 120]');
 const artifacts = resolve(values.artifacts), execute = promisify(execFile);
 const manifest = JSON.parse(await readFile(join(artifacts, 'manifest.json'), 'utf8'));
+// Downloaded at most once per machine, and not part of what the time limit measures
+await devHostWorkerd();
 const state = ownedTempDir('tendriller-dev-host-smoke-');
 const lifetime = new AbortController();
 let running, stage = 'start verified host', forcedExit;
@@ -23,7 +25,7 @@ const deadline = setTimeout(() => {
   console.error(`Local release host smoke timed out at ${stage}.`);
   void running?.close().catch(() => {});
   forcedExit = setTimeout(() => process.exit(1), 5000);
-}, 55_000);
+}, Number(values.seconds) * 1000);
 
 async function start() {
   // No OS image fill: it runs in the background and this smoke creates no Desktop; its hashing

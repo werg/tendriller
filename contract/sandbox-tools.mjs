@@ -305,9 +305,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
     try {
       const res = await branch.submit({ operationId: opId, updates });
       const topicState = res.states?.[topic] ?? await branch.query(topic, null).catch(() => null);
-      const latestResult = Array.isArray(topicState?.results)
-        ? topicState.results[topicState.results.length - 1]?.result ?? null
-        : null;
+      const latestResult = res.outcomes?.[0]?.result?.result ?? null;
       return {
         preview: true,
         ephemeral: true,
@@ -336,9 +334,7 @@ export async function invokeLogTool(session, /** @type {{ topic?: any, domain?: 
       (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
     );
     if (ephemeral === 'always' || !modified) {
-      const latestResult = Array.isArray(topicState?.results)
-        ? topicState.results[topicState.results.length - 1]?.result ?? null
-        : null;
+      const latestResult = sim.outcomes?.[0]?.result?.result ?? null;
       return {
         preview: false,
         ephemeral: true,
@@ -423,7 +419,7 @@ export async function execOsCmd(target, /** @type {{ topic?: any, domain?: any, 
   if (isBranch) {
     const res = await target.submit({ operationId: opId, updates });
     const topicState = res.states?.[topic] ?? await target.query(topic, null).catch(() => null);
-    const result = Array.isArray(topicState?.results) ? topicState.results[topicState.results.length - 1]?.result ?? null : null;
+    const result = res.outcomes?.[0]?.result?.result ?? null;
     const rejectionCode = res.accepted ? null : (res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'refused');
     return {
       accepted: res.accepted,

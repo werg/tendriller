@@ -3,7 +3,7 @@
 // sees an "OS update" button in the status bar whose popover says what updating does and how to
 // get it, and nobody else sees anything. os-image.json holds the shipped digest (`npm run
 // desktop:os-image` writes it); a page built without it never reports an update.
-import { releaseUrl } from './release-url.mjs';
+import { fetchRelease } from './release-url.mjs';
 
 const OS_TOPIC = 'os/desktop';
 /** What starts the device that installs the update. */
@@ -12,7 +12,7 @@ const LATER = 'chronolog-desktop.os-update-later';
 let shipped;
 
 export async function osUpdateAvailable(session) {
-  shipped ??= fetch(releaseUrl('./os-image.json', import.meta.url))
+  shipped ??= fetchRelease('./os-image.json', import.meta.url)
     .then(response => response.ok ? response.json() : null).catch(() => null);
   const image = (await shipped)?.image;
   if (typeof image !== 'string') return false;

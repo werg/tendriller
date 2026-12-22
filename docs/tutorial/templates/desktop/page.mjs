@@ -76,6 +76,7 @@ const loadTogether = lazyModule(() => import('./together.mjs'));
 const loadModeration = lazyModule(() => import('./moderation.mjs'));
 const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
+const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 
 function mountLazyController(body, loader, label = 'Loading…', activity = null) {
   let destroyed = false;
@@ -157,9 +158,13 @@ const boot = async () => {
   mountActivityHud(activity);
   const bootActivity = activity.start('Chronolog OS', { detail: 'Connecting to workspace…' });
   let session, os, configuration, signInUrl, processStorage;
+  /** @type {any} The page's direct links to other members, for the Shared Browser window. */
+  let directLinks = null;
   let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
+  let workspaceOpened = () => {};
+  const workspaceOpen = new Promise(resolve => { workspaceOpened = () => resolve(undefined); });
   // Launches asked for before the workspace opens: their controls pulse and a toast offers Cancel (launch-queue.mjs)
   const startup = createLaunchQueue({
     notify(_id, button, cancel) {
@@ -1372,7 +1377,7 @@ const boot = async () => {
         titleSpan.className = 'wm-title';
         titleSpan.textContent = displayTitle(win);
         // Workspace tools are local windows over the shared drive: no scope tag.
-        const tool = ['connect-agent', 'file-explorer', 'live-preview', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
+        const tool = ['connect-agent', 'file-explorer', 'live-preview', 'shared-browser', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
@@ -1658,6 +1663,15 @@ const boot = async () => {
             onPublishLive: administrator ? args => publishBranch({ ...args, branch: 'main' }) : null,
           });
         }, 'Loading Live Preview…', activity);
+        else if (win.kind === 'shared-browser') controller = mountLazyController(body, async () => {
+          // A window restored from last time, or opened early, is there before the session is
+          const [{ createSharedBrowser }] = await Promise.all([loadSharedBrowser(), workspaceOpen]);
+          return createSharedBrowser(body, {
+            session, links: directLinks, canWrite,
+            label: people.find(p => p.device === session.publicKeyHex)?.label ?? '',
+            nameOf: device => people.find(p => p.device === device)?.label ?? keyName(device, { me: session.publicKeyHex }),
+          });
+        }, 'Loading Shared Browser…', activity);
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
 
@@ -2705,6 +2719,7 @@ const boot = async () => {
     });
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
+    directLinks = attachment.rtc ?? null;
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
@@ -3082,6 +3097,7 @@ const boot = async () => {
         }
         if (!workspaceReady) {
           workspaceReady = true;
+          workspaceOpened();
           bootActivity.done();
           // Once per browser, a coach mark points at the trust shield (trust-ui.mjs); after the Welcome closes
           const coachTrust = () => { if ($('welcome').hidden) desktopTrust.coachTray(); else $('welcome').addEventListener('welcomechange', coachTrust, { once: true }); };

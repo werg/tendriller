@@ -1,17 +1,17 @@
 // End-to-end integration tests for the unified persistent Log Service (`@chronolog/peer-session/log-service`):
 // 1. Live Cloudflare Worker DO `/_tendril/log/*`:
-//    - `/capabilities` (tier: 'worker', hosting: 'persistent', fallback: 'node-service').
+//    - `/capabilities` (tier: 'worker', hosting: 'persistent').
 //    - Owner-only `createLog`, `/attest` sign-in attestation, real Chromium `LogSession` 1-RTT
 //      `bootFromHost()` unwrapping ML-KEM lockboxes, sealed-metadata (domain privacy) encrypted writes,
 //      `rotateGroupEpoch` + offline-writer auto-rewrap, and `proveGroupEpoch` verified in Chromium
 //      via pure-JS `verifyGroupEpochProof`.
-// 2. Live Standalone Node 24+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
+// 2. The in-process log service tests use (`createTestLogServiceServer` from `test/log-service.mjs`):
 //    - Identical `connectLogService` + `LogSession` + `proveGroupEpoch` + `verifyGroupEpochProof`
-//      parity over real HTTP (`tier: 'node-service'`, `hosting: 'persistent'`).
+//      parity over real HTTP (`tier: 'test'`, `hosting: 'persistent'`).
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import { build } from '../../scripts/lib/esbuild.mjs';
-import { createNodeLogServiceServer } from '../../server/node-service.mjs';
+import { createTestLogServiceServer } from '../log-service.mjs';
 import { claim, createPage, deletePage, openClaimed, OWNER, publishFiles, SERVICE, signInFixture } from './local-helpers';
 
 let cachedBundle: string | null = null;
@@ -191,10 +191,10 @@ test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 24+ Fallback
     }
   });
 
-  test('live standalone Node 24+ fallback server (server/node-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
+  test('the in-process log service (test/log-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
     test.setTimeout(90_000);
     const harnessJs = await buildBrowserLogBundle();
-    const nodeSrv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+    const nodeSrv = await createTestLogServiceServer({ port: 0, host: '127.0.0.1' });
     const appSrv = createServer(async (req, res) => {
       const u = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (u.pathname === '/' || u.pathname === '/index.html') {
@@ -232,7 +232,7 @@ test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 24+ Fallback
       const res = await page.evaluate(() =>
         (window as any).__runFullLogServiceFlow({ basePath: '/log', ownerAccountId: 'acct:node-owner', testAttest: false }),
       );
-      expect(res.tier).toBe('node-service');
+      expect(res.tier).toBe('test');
       expect(res.hosting).toBe('persistent');
       expect(res.aLockboxes).toBe(1);
       expect(res.bLockboxes).toBe(1);

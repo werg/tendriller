@@ -43,6 +43,7 @@ import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
+import { noteEventWrite } from './mcp-events';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
@@ -71,7 +72,6 @@ export function logServiceCapabilities() {
     tier: 'worker' as const,
     methods: [...LOG_SERVICE_METHODS],
     hosting: 'persistent' as const,
-    fallback: 'node-service' as const,
   };
 }
 
@@ -372,7 +372,7 @@ const PUSH_RECHECKS = 3;
 
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
-  if (signal.topic === '$log') notifyPageLogWrite(tendril);
+  if (signal.topic === '$log') { notifyPageLogWrite(tendril); noteEventWrite(tendril); }
   const room = signalRoom(tendril);
   const item = signal.topic === '$log' ? room.append(signal) : signal;
   let listeners: { ws: WebSocket; key: string }[] = [];
@@ -748,6 +748,21 @@ async function keyringSession(tendril: Tendril, logId: string, secretHex: string
   const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
   keyringSessions.set(tendril, { key, host, session, identity: keyring });
   return session;
+}
+
+/**
+ * The group keys a keyring whose secret the host keeps (central access) holds, for mcp-events.ts:
+ * one group epoch's key, or null when the keyring was not sealed it.
+ */
+export async function keyringGroupKeys(tendril: Tendril, logId: string, secretHex: string): Promise<(group: string, epoch: number) => Promise<Uint8Array | null>> {
+  const session = await keyringSession(tendril, logId, secretHex);
+  await session.bootFromHost();
+  let adopted = false;
+  return async (group, epoch) => {
+    const held = () => { const key = session.getGroupKey(group, epoch); return key?.epoch === epoch ? key.key : null; };
+    if (!held() && !adopted) { adopted = true; await session.adoptGroupKeys(session.identity); }
+    return held();
+  };
 }
 
 /** A group epoch's key sealed to one member (Chronolog's `GroupLockbox`). */
