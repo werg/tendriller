@@ -456,7 +456,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       message: isPaygCapped
         ? `Monthly pay-as-you-go spend cap reached on ${ent.plan}. Raise or disable your spend cap in billing settings, or use a local agent.`
         : `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls}/${cap} on ${ent.plan}).`,
-      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
+      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own machine or Cloudflare account.',
     });
   }
 

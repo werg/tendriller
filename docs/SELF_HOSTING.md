@@ -64,7 +64,7 @@ Back up the whole host directory while the host is stopped. `data/` holds every 
 - It is tested on Linux (x64). The pinned workerd also has builds for Linux on ARM, macOS and Windows; those are not tested yet.
 - One machine runs the service. There is no failover; a page's devices keep working offline and sync when it returns.
 - Every write waits for the disk. On a slow or busy disk, creating a page takes noticeably longer.
-- [Custom domains](OPERATIONS.md) and relayed calls (TURN, SFU) use Cloudflare's services and need those credentials. Without them, devices that cannot reach each other directly sync through the service.
+- Relayed calls (TURN, SFU) use Cloudflare's services and need those credentials. Without them, devices that cannot reach each other directly sync through the service.
 - The service can call only public internet addresses, not other machines on your network.
 
 ## On Cloudflare
