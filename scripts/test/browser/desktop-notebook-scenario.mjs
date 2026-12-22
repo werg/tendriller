@@ -99,15 +99,16 @@ export async function checkNotebook(a, b, { launch }) {
   await expect(output(original(b), 'walk')).toContainText('50 steps', { timeout: 120_000 });
   await expect(output(original(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
 
-  // Each run cell says who ran it; the window that ran it says so, a peer's badge says what it checked.
-  await expect(cell(original(a), 'walk').locator('.ran')).toContainText('Ran by', { timeout: 45_000 });
+  // Bob ran the cell last: Ada's badge comes from the run's signed record, which may reach her after his
+  // notebook does, and says her cell shows what his run printed.
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toContainText('output matches', { timeout: 45_000 });
   // The badge is the Desktop's (trustBadge): Bob's browser ran it; Ada's says who signed it and what it checked.
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', 'ran-here', { timeout: 45_000 });
   // Ran here is the ordinary case: a quiet mark whose tooltip and screen-reader text keep the words
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveClass(/\bquiet\b/);
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('title', /ran in your browser/i);
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toContainText(/ran in your browser/i);
-  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved|pending|unknown)$/, { timeout: 45_000 });
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved)$/, { timeout: 45_000 });
 
   // A library this OS does not have says so and names the command that would install it.
   // When the image ships matplotlib (DX12), this cell draws a plot instead: see the CHECK REQUEST.
