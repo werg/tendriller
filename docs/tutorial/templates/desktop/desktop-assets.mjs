@@ -18,9 +18,9 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "etag": "545ccdf98d762ec7160e0e58dd4490eb"
   },
   "excalidraw.json": {
-    "sha256": "51e7d076a5f196685e9f3ebe3fbba6ababc46705fa1d8e6f1f5f944860dc1f10",
-    "size": 3065351,
-    "etag": "89c3c11a4aed76a014c88dbed25b136b"
+    "sha256": "a075aa73237fcd312db957a06850d68610d488164fc090723b90e444a8c35b48",
+    "size": 3065511,
+    "etag": "e59a8c27089f61fce3200c04ae95ba6e"
   },
   "freedoom-0.json": {
     "sha256": "39f4d031dac31b76ff1492ba6cb1c66d3d50261880fc2e6395bc3801b4449be9",
