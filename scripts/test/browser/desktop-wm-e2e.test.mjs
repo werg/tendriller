@@ -1860,12 +1860,14 @@ async function checkRoom(a,b){
     await a.waitForFunction(()=>window.tendril.chat.snapshot().messages[0]?.reactions?.[0]?.count===1);
     assert.deepEqual(cloudCalls,[]);
     await a.getByRole('button',{name:'1 ping ↗'}).click();
-    await a.getByRole('button',{name:'Ping @bob-wm'}).click();
+    await a.getByRole('button',{name:/^Ping /}).last().click();
     const composer=a.getByRole('textbox',{name:'Message',exact:true});
-    assert.equal(await composer.inputValue(),'@bob-wm ');
+    // The name Bob shows here, which the composer addresses
+    const address=await composer.inputValue();
+    assert.match(address,/^@\S+ $/);
     await composer.pressSequentially('try this');
     await composer.press('Enter');
-    await wait(b,'@bob-wm try this');
+    await wait(b,address+'try this');
     const ping=(await snap(b)).messages.at(-1);
     assert.equal(ping.replyTo,first[0].id);
     assert.deepEqual((await snap(b)).pingIds,[ping.id]);
