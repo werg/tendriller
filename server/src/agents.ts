@@ -135,7 +135,7 @@ function safeDecode(value: string): string {
  */
 async function agentLogCall(env: Env, req: Request, page: string, method: string, agent: GrantedAgent, context?: CacheContext): Promise<Response | null> {
   if (!agent.scopes!.some(scope => scope === 'participants:connect' || scope === 'host:manage' || scope === 'publication:write'))
-    throw new HttpError(403, 'agent_scope_required', 'This agent grant requires participants:connect.');
+    throw new HttpError(403, 'agent_scope_required', 'This agent grant requires participants:connect, host:manage or publication:write.');
   const headers = internalHeaders(req);
   headers.delete('Authorization');
   headers.delete('Cookie');
