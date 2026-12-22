@@ -107,6 +107,18 @@ test('mentions, replies and open asks for me create one ping, ignoring history, 
   assert.deepEqual(api.snapshot().pingIds, []);
 });
 
+test('a mention may use any name the reader is shown under', () => {
+  const { api, view } = createChatStore({ id: 'names' });
+  view.setPeople([{ id: 'me', handle: 'ada-lovelace', is_self: true }]);
+  const names = ['Fern Otter', 'Zoë', 'anon-12ab'];
+  view.setMessages([], names);
+  view.setMessages([
+    { ...message, id: 'shown', text: '@fern-otter try this' }, { ...message, id: 'accent', text: 'hi @zoë!' }, { ...message, id: 'account', text: '@ada-lovelace hi' },
+    { ...message, id: 'key', text: '@anon-12ab hi' }, { ...message, id: 'other', text: '@bob hi @fern @zoë-2' },
+  ], names);
+  assert.deepEqual(api.snapshot().pingIds, ['shown', 'accent', 'account', 'key']);
+});
+
 test('switching rooms starts a fresh ping history', () => {
   const { api, view } = createChatStore({ id: 'rooms' });
   view.setPeople([{ id: 'me', handle: 'ada', is_self: true }]);

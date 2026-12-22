@@ -1841,7 +1841,13 @@ async function checkRoom(a,b){
   try{
     await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
     await b.waitForFunction(()=>window.fixtureReader());
-    for(const tab of [a,b])await tab.locator('#taskbar [data-launch="open-room-chat"]').click();
+    // Signed in, both have Tendriller's own dock in the taskbar's tray: Page options, and one Chat
+    for(const tab of [a,b]){
+      await tab.locator('tendril-utility [aria-controls="page-options"]').waitFor();
+      assert.equal(await tab.locator('#taskbar [data-launch="open-room-chat"]').isVisible(),false);
+      if(process.env.DESKTOP_DOCK_SCREENSHOT)await tab.screenshot({path:process.env.DESKTOP_DOCK_SCREENSHOT});
+      await tab.locator('tendril-utility .dock-talk').click();
+    }
     await send(a,'Who wants to try @cloud together?');
     await wait(b,'Who wants to try @cloud together?');
     await b.getByRole('button',{name:/Reply to @/}).first().click();
@@ -1854,12 +1860,14 @@ async function checkRoom(a,b){
     await a.waitForFunction(()=>window.tendril.chat.snapshot().messages[0]?.reactions?.[0]?.count===1);
     assert.deepEqual(cloudCalls,[]);
     await a.getByRole('button',{name:'1 ping ↗'}).click();
-    await a.getByRole('button',{name:'Ping @bob-wm'}).click();
+    await a.getByRole('button',{name:/^Ping /}).last().click();
     const composer=a.getByRole('textbox',{name:'Message',exact:true});
-    assert.equal(await composer.inputValue(),'@bob-wm ');
+    // The name Bob shows here, which the composer addresses
+    const address=await composer.inputValue();
+    assert.match(address,/^@\S+ $/);
     await composer.pressSequentially('try this');
     await composer.press('Enter');
-    await wait(b,'@bob-wm try this');
+    await wait(b,address+'try this');
     const ping=(await snap(b)).messages.at(-1);
     assert.equal(ping.replyTo,first[0].id);
     assert.deepEqual((await snap(b)).pingIds,[ping.id]);

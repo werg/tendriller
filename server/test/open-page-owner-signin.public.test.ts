@@ -32,7 +32,9 @@ it('recognizes a signed-in owner on their open-read page by its plain address, a
   const origin = new URL(base).origin;
   expect((await req(`${base}_tendril/mcp/grants`, { anonymous: true, headers: { Cookie: ownerCookie, Origin: origin } })).status).toBe(200);
   // With its page session the owner's next navigation is served directly.
-  expect((await req(base, { anonymous: true, redirect: 'manual', headers: { ...navigate, Cookie: ownerCookie } })).status).toBe(200);
+  const owned = await req(base, { anonymous: true, redirect: 'manual', headers: { ...navigate, Cookie: ownerCookie } });
+  expect(owned.status).toBe(200);
+  expect(await owned.text()).not.toContain('"signedOut":true');
 
   // An anonymous visitor: no prompt, back to the page marked as checked, then served as before.
   const anonymous = await req(check.pathname + check.search, { anonymous: true, redirect: 'manual' });
@@ -42,7 +44,9 @@ it('recognizes a signed-in owner on their open-read page by its plain address, a
   const marked = await req(back.href, { anonymous: true, redirect: 'manual', headers: navigate });
   expect(marked.status).toBe(303);
   expect(marked.headers.get('Location')).toBe(base);
-  const checked = marked.headers.get('Set-Cookie')!.split(';')[0]!;
+  const mark = marked.headers.get('Set-Cookie')!, checked = mark.split(';')[0]!;
+  // The mark only ends this redirect: someone who signs in a minute later is recognized on the next visit
+  expect(Number(/Max-Age=(\d+)/.exec(mark)![1])).toBeLessThanOrEqual(60);
   expect((await req(base, { anonymous: true, redirect: 'manual', headers: { ...navigate, Cookie: checked } })).status).toBe(200);
   expect((await req(`${base}_tendril/mcp/grants`, { anonymous: true, headers: { Cookie: checked, Origin: origin } })).status).toBe(403);
   // Subresource requests and private pages never take the detour.

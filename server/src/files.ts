@@ -914,6 +914,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,
+    signedOut: role === "guest" && !accountId,
     ...(linkView ? { defaultView: linkView } : {}),
     branding: { ...brand, appleIcon, rasterIcon },
     iconRaster: rasterReq,

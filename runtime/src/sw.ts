@@ -314,6 +314,19 @@ function navigationAccess(response: Response): "expired" | "gone" | null {
   return [403, 404, 410].includes(response.status) ? "gone" : null;
 }
 /**
+ * Whether a saved document was made for a visitor without an account (`signedOut`; a document from
+ * before that field, for any guest). That visitor may have signed in since, which only a navigation
+ * through the host finds out, so the network comes first; the copy still opens offline.
+ */
+async function savedForVisitor(saved: Response): Promise<boolean> {
+  const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(await saved.clone().text());
+  if (!config) return false;
+  try {
+    const { signedOut, viewerRole } = JSON.parse(config[1]);
+    return signedOut ?? viewerRole === "guest";
+  } catch { return false; }
+}
+/**
  * The document for a page this device has not saved yet while the host cannot be reached (or
  * keeps answering 502/503/504): a status line that retries by itself with backoff (1 s doubling
  * to 30 s, carried across its reloads), at once when the device comes back online, and reloads
@@ -418,15 +431,17 @@ async function navigate(event: FetchEvent): Promise<Response> {
     }
     catch { return retryingPage(); }
   }
-  if (refreshRequested) {
-    // An explicit refresh prefers the network, but a saved copy exists: never
+  const visitor = await savedForVisitor(saved);
+  if (refreshRequested || visitor) {
+    // An explicit refresh (or a visitor's copy) prefers the network, but a saved copy exists: never
     // hang the navigation on a stalled connection. After the deadline the saved
     // release opens and the late response only refreshes caches.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), REFRESH_NAVIGATION_DEADLINE_MS); });
     try {
       const response = await Promise.race([network, deadline]);
-      if (response) return selectNetwork(response);
+      // A visitor's page opens from its copy while the host is failing; an explicit refresh shows the failure
+      if (response && (refreshRequested || response.status < 500)) return selectNetwork(response);
     } catch { /* Offline: fall back to the saved release below. */ }
     finally { clearTimeout(timer); }
   }
@@ -444,6 +459,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
   event.waitUntil(network.then(async response => {
     const access = navigationAccess(response);
     if (access === "expired") {
+      if (visitor) return; // Nobody was signed in: no session expired
       if (bound) expiredClients.add(bound);
       const client = bound ? await sw.clients.get(bound) : undefined;
       client?.postMessage({ t: "session_expired" });

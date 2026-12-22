@@ -481,7 +481,7 @@ async function routeInner(
       return inline ?? sessionRedirect(redeemed.target, redeemed.cookie);
     }
     // The silent sign-in check found no signed-in account here (or one with no page access):
-    // remember the check, then show the page as to any visitor.
+    // mark it as just asked, then show the page as to any visitor.
     if (page.rest === "_tendril/auth/anonymous" && req.method === "GET") {
       return sessionRedirect(new URL(page.base, url).toString(), pageSignInCheckedCookieHeader(env));
     }

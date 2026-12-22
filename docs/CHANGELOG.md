@@ -26,6 +26,20 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-signed-in-on-public-pages"></a>
+
+### 2026-12-22 · [Feature] Public pages recognize you as soon as you sign in
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-signed-in-on-public-pages` · Changelog only
+
+A public page you had opened before signing in kept treating you as an anonymous visitor for up to 12 hours. It now asks again on every visit.
+
+The page's saved copy did the same, and could say that a sign-in had expired when nobody had been signed in. Both are fixed for every page, without publishing it again.
+
+The Chronolog OS desktop shows Chat, voice and Page options in its taskbar to everyone who is signed in, also outside a Shared VM. Visitors without an account find Page options in Settings.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-12-22-self-host-on-your-machine"></a>
 
 ### 2026-12-22 · [Feature] Run Tendriller on your own machine

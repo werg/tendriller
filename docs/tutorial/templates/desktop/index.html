@@ -131,6 +131,17 @@
       color: var(--muted); max-width: 52ch;
     }
     .tour-links { display: flex; flex-wrap: wrap; gap: .35rem 1.2rem; margin: 0; font-size: .95rem; }
+    .hero-projects { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr)); gap: .6rem; }
+    .hero-projects a {
+      display: flex; align-items: center; gap: .7rem; min-width: 0; padding: .7rem .9rem; border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); background: var(--green-soft); color: var(--ink); text-decoration: none;
+    }
+    .hero-projects a:hover { border-color: var(--green); background: var(--surface); }
+    .hero-projects a:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    .hero-projects svg { width: 26px; height: 26px; flex: none; color: var(--green); }
+    .hero-projects strong, .hero-projects small { display: block; }
+    .hero-projects strong { font-size: .95rem; font-weight: 720; }
+    .hero-projects small { color: var(--muted); font-size: .82rem; }
     .tour-actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .15rem; }
     .btn-hero-primary {
       display: inline-flex; align-items: center; gap: .5rem;
@@ -1001,6 +1012,10 @@
     #status:empty { display: none; }
     #status a { color: var(--accent); font-weight: 700; text-decoration: none; }
     #status a:hover { text-decoration: underline; }
+    .sb-project { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 7px; flex: none; color: var(--deck-ink); font-weight: 650; text-decoration: none; }
+    .sb-project[hidden] { display: none; }
+    .sb-project:hover, .sb-project:focus-visible { background: var(--hover); }
+    .sb-project svg { width: 16px; height: 16px; flex: none; }
     #topbar .sb-icon { padding: 0 7px; position: relative; color: var(--deck-muted); }
     #topbar .sb-icon:hover:not(:disabled) { color: var(--deck-ink); }
     .sb-icon svg { width: 16px; height: 16px; }
@@ -1310,6 +1325,7 @@
     #local-app-status { display: block; color: var(--deck-muted); font: 12px/1.45 var(--sans); overflow-wrap: anywhere; }
     #sidebar mark { background: var(--accent-soft); color: inherit; border-radius: 3px; }
 
+    @media (max-width: 1000px) { .sb-project span { display: none; } }
     @media (max-width: 1100px) {
       #topbar h1 { max-width: 24ch; }
       #taskbar #open-palette { width: auto; }
@@ -1348,7 +1364,7 @@
       .tb-tray { padding: 0 6px; }
     }
     @media (max-width: 520px) {
-      #status, #topbar h1, #sb-session .sb-chip-text { display: none; }
+      #status, #topbar h1, #sb-session .sb-chip-text, .sb-project { display: none; }
       /* Sign in stays reachable on a phone: the link alone, without its words around it */
       #status:has(a) { display: inline-flex; align-items: center; max-width: none; font-size: 0; margin-right: 2px; }
       #status:has(a) a { font-size: 13px; min-height: 40px; display: inline-flex; align-items: center; padding: 0 4px; }
@@ -1816,6 +1832,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
 /* Private/Shared mode visibility splits */
 :root[data-os-mode=private] [data-shared-only] { display: none !important; }
+/* Signed in, Tendriller's own dock in the tray has Chat */
+:root[data-host-dock] #taskbar [data-launch=open-room-chat] { display: none; }
 :root[data-os-mode=shared] [data-private-only] { display: none !important; }
 #settings-pop[data-panel=customize] [data-panel-only=settings] { display: none !important; }
 #settings-pop[data-panel=settings] [data-panel-only=customize] { display: none !important; }
@@ -2162,6 +2180,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <button type="button" id="open-tour" class="sb-brand" title="Welcome to Chronolog OS"><img class="deck-logo" src="./chronolog-icon.png" alt="" width="22" height="22" /><span>Chronolog OS</span></button>
         <h1 class="sb-workspace"><button type="button" id="sb-desktop-name" title="Name, description &amp; look of this desktop"><span id="title">Chronolog Workspace</span></button></h1>
         <div class="sb-tray">
+          <a class="sb-project" href="https://github.com/werg/chronolog-os" target="_blank" rel="noopener" title="Chronolog OS on GitHub" aria-label="Chronolog OS on GitHub" data-demo-only hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg><span>GitHub</span></a>
+          <a class="sb-project" href="https://tendriller.dev/" target="_blank" rel="noopener" title="tendriller.dev: build and share your own page" aria-label="tendriller.dev" data-demo-only hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 21V9M12 13c0-4 3-6 8-6 0 4-3 6-8 6zM12 10C12 6 9 4 4 4c0 4 3 6 8 6z"/></svg><span>tendriller.dev</span></a>
           <span id="status" role="status">Opening private desktop…</span>
           <button type="button" class="sb-chip" id="sb-session" popovertarget="people-pop" data-mode="private" aria-label="Private VM · Share · saved in this browser" title="Private VM · saved in this browser">
             <span class="sb-session-dot" aria-hidden="true"></span>
@@ -2459,11 +2479,15 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <h2 data-copy="welcome.hero.title">A shared UNIX sandbox for agents and the apps you build.</h2>
                     <p class="tour-lead"><span data-copy="welcome.hero.lead">Chronolog OS gives an agent a POSIX shell, files, Python, SQLite and Git without a cloud VM. It runs on WebAssembly in a browser tab or in Node. Its history is a signed log, so you can rewind it, fork a running program, or work in it together with other people and agents.</span></p>
                     <p class="tour-lead"><span data-copy="welcome.hero.demo">This desktop is a demo. It puts windows, games and a notebook on top of the sandbox so you can see for yourself what it can do.</span></p>
-                    <p class="tour-links"><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
                       <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter" data-private-only>Open the demo desktop</span><span data-copy="welcome.hero.cta.enter_shared" data-shared-only>Enter Shared Desktop</span></button>
                       <button type="button" id="hero-try-shared-vm" class="btn-hero-sec" data-private-only><span data-copy="welcome.hero.cta.shared_vm">Try a Shared VM</span></button>
                     </div>
+                    <div class="hero-projects">
+                      <a href="https://github.com/werg/chronolog-os" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg><span><strong>Chronolog OS on GitHub ↗</strong><small data-copy="welcome.hero.github">Source code and docs</small></span></a>
+                      <a href="https://tendriller.dev/" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 21V9M12 13c0-4 3-6 8-6 0 4-3 6-8 6zM12 10C12 6 9 4 4 4c0 4 3 6 8 6z"/></svg><span><strong>tendriller.dev ↗</strong><small data-copy="welcome.hero.tendriller">Build and share your own page</small></span></a>
+                    </div>
+                    <p class="tour-links"><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
                 </div>
