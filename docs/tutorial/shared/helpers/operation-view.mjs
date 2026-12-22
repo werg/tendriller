@@ -51,7 +51,7 @@ export function createOperationView(session, { operationId, onChange = () => {},
     return result;
   }
   async function waitFor(fact, options = {}) {
-    if (!['materialized', 'retained', 'finalized'].includes(fact)) throw TypeError('Choose one independent operation fact');
+    if (!['materialized', 'finalized'].includes(fact)) throw TypeError('Choose one independent operation fact');
     if (waitingFor !== null) throw Error('An explicit observation is already pending');
     const operation = await session.operations.get(operationId); if (!operation) throw Error('Original signed operation is not locally visible');
     waitingFor = fact; emit({ waitingFor });

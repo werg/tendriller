@@ -10,6 +10,7 @@ import { accessFeedback, inviteLinkHint } from './access-feedback.mjs';
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 import { mountNameLine } from './name-line.mjs';
+import { mountAgentAsks } from './agent-asks-view.mjs';
 import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 import { useStyle } from '../ui/foundation.mjs';
@@ -243,6 +244,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const waitingName = element('div', { className: 'dv-waiting-name', hidden: true });
   let waitingLine = null;
   const pendingSection = element('section', {}, element('h3', {}, icon('clock'), 'Waiting to join'), pending);
+  // Agents asking to publish and read a private area of the page (the owner answers)
+  const agentsHost = element('div');
+  const agentAsks = mountAgentAsks({ root: agentsHost, title: document.title || 'this page',
+    list: () => session.extensions.call('groups.asks', []),
+    answer: (ask, allow) => session.extensions.call('groups.answer', [ask.group, ask.member, { allow }]) });
+  let asksSeen = '';
   const summary = element('p', { className: 'admission-summary' });
 
   // Security settings: a switch and a choice, each with a sentence that says what it means.
@@ -299,7 +306,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const whoSection = element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members);
   root.classList.add('dv');
   root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
-    whoSection, pendingSection, adminTools, selfKeyDetails, status);
+    whoSection, agentsHost, pendingSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   let state, closed = false, pendingSeen = '';
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
@@ -387,11 +394,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         } catch { /* The action error is displayed by call(). */ }
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
-      const account = member.attested?.accountId;
+      const account = member.accountId;
       const removeAll = value.administrator && !member.self && member.subject === 'device' && account &&
-        !value.members.some(other => other.self && other.attested?.accountId === account)
+        !value.members.some(other => other.self && other.accountId === account)
         ? button('Remove all their devices', async () => {
-          const count = value.members.filter(other => other.attested?.accountId === account && other.subject === 'device').length;
+          const count = value.members.filter(other => other.accountId === account && other.subject === 'device').length;
           const who = member.email || member.label || 'this person';
           if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
@@ -411,6 +418,15 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     if (own && !nameLine) nameLine = mountNameLine(ownName, { call: (name, ...args) => session.extensions.call(name, args) });
     else if (nameLine && ownLogName !== lastOwnName) void nameLine.refresh();
     lastOwnName = ownLogName;
+    // `agentAsks` changes when a request arrives or is answered, here or in Home
+    const asksKey = value.administrator ? JSON.stringify(value.agentAsks ?? '') : '';
+    if (asksKey !== asksSeen) {
+      const before = asksSeen;
+      asksSeen = asksKey;
+      if (value.agentAsks?.waiting || value.agentAsks?.declined || before) void agentAsks.refresh().then(asks => {
+        if (!closed && asks?.some(ask => ask.answerable && !ask.declined)) attention();
+      });
+    }
     pendingSection.hidden = value.pending.length === 0;
     renderList(pending, value.pending, item => item.publicKey, item => {
       const deny = value.administrator ? button('Deny', async () => {
@@ -460,7 +476,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (await ask(revoke, { message: 'Revoke this invite? The link stops working.', yes: 'Revoke', action: 'revoke' })) void call('admission.revokeInvite', item.inviteId).catch(() => {});
       }, { className: 'ds-btn ghost sm', dataset: { action: 'revoke' } }) : null;
       return element('li', { dataset: { state: stateWord } }, icon(item.binding.kind === 'email' ? 'user' : 'link'),
-        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? (item.maxUses > 1 ? ' · anyone with the link can read' : ' · opens with nobody online') : ''}` })),
+        element('span', {}, who, element('small', { textContent: `${item.role === 'administrator' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? (item.maxUses > 1 ? ' · anyone with the link can read' : ' · opens with nobody online') : ''}` })),
         revoke);
     });
   }

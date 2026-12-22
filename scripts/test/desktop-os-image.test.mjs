@@ -13,6 +13,7 @@ import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@c
 import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
+import { exportFile } from '../lib/package-exports.mjs';
 
 // The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
 // session module of that name (what the SDK ships), else the built SDK's export
@@ -27,7 +28,7 @@ registerHooks({
     if (source !== null && existsSync(source)) return { url: pathToFileURL(source).href, shortCircuit: true };
     sdkExports ??= JSON.parse(readFileSync(join(SDK, 'package.json'), 'utf8')).exports;
     const target = sdkExports['.' + (sub[1] ?? '')];
-    const file = typeof target === 'string' ? target : target?.import;
+    const file = exportFile(target);
     return file ? { url: pathToFileURL(join(SDK, file)).href, shortCircuit: true } : next(specifier, context);
   },
 });
@@ -318,7 +319,7 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     await ensureProcTreeTopic(app, { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') });
     await app.caughtUp();
     const [, apply] = terminalJobUpdates(/** @type {any} */ ({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY }));
-    assert.equal(apply.input.arguments.protectFile, '/shared/file.txt');
+    assert.equal(/** @type {{ arguments: { protectFile?: string } }} */ (apply.input).arguments.protectFile, '/shared/file.txt');
     // Without a staged OS launch the reducer must refuse. A stale package
     // rejects the guard in schema validation before reaching the reducer.
     const op = await app.submit({ domain: 'os', updates: [apply] });

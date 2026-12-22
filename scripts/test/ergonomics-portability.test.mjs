@@ -256,7 +256,7 @@ test('source handoff blocks secrets and excludes device state', async t => {
 
 });
 
-test('local Stdio MCP batch acknowledges locally stored operations without conflating materialization or peer retention', { timeout: 30_000 }, async t => {
+test('local Stdio MCP batch acknowledges locally stored operations without conflating them with materialization', { timeout: 30_000 }, async t => {
   const host=pageLogHost();t.after(()=>host.close());
   const session=pageClient(await host.open({definition,...reducerOpts}),definition);
   const pages={list:async()=>[{slug:'notes'}],open:async page=>{assert.equal(page,'notes');return {session};}};
@@ -267,14 +267,14 @@ test('local Stdio MCP batch acknowledges locally stored operations without confl
       {command:'add',input:{a:1},operationId:'stdio-1'},{command:'add',input:{a:2},operationId:'stdio-2'},
     ]}}});
     assert.equal(batch.result.structuredContent.results.length,2);
-    for(const result of batch.result.structuredContent.results){assert.equal(result.stored,true);assert.equal(result.finalized,false);assert.deepEqual(result.retained,[]);}
+    for(const result of batch.result.structuredContent.results){assert.equal(result.stored,true);assert.equal(result.finalized,false);}
     for(const id of ['stdio-1','stdio-2'])assert.equal((await(await session.operations.get(id)).materialized()).outcome,'accepted');
     assert.equal((await session.query('list',null)).value.count,2);
   }
 });
 test('ServerlessHostAdapter acknowledges stored operations with independent facts and reads them back', async () => {
   const ops = new Map(), id = '33'.repeat(32);
-  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
+  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, finalized: false, excluded: false, input });
   const fakeSession = {
     applicationId: id, identity: { publicKey: '44'.repeat(1952) }, status: { canAuthor: true },
     async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },

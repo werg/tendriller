@@ -271,7 +271,7 @@ export class StarterObserver {
     const browserToken = config.query.operationId === null ? String(at(materialized[0], config.query.rowId)) : header.operationId;
     same(browserRows(browser, marker, browserToken).length, 1, 'browser-operation-row');
     if (check === 'browser-to-agent') same(header.author, browser.deviceId, 'browser-command-signer');
-    const evidence = { operationId: header.operationId, clientOperationId: opId, opId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, retained: header.retained, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
+    const evidence = { operationId: header.operationId, clientOperationId: opId, opId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
       marker, nativeObserved: true, browserObserved: true, native, browser };
     if (check === 'lost-command-response') {
       need(saved, 'lost-wait-checkpoint');

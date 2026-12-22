@@ -2,6 +2,7 @@ import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-config.mjs
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
+import { exportFile, resolvePackageExport } from "./lib/package-exports.mjs";
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
@@ -329,10 +330,9 @@ export async function buildPublicArtifacts() {
   // `@chronolog/wasm-os` installed separately in the consumer workspace.
   const wasmOsPkg = JSON.parse(readFileSync(join(kit, 'wasm-os/package.json'), 'utf8'));
   const wasmOsExports = Object.entries(wasmOsPkg.exports ?? {})
-    .filter(([, target]) => typeof target === 'string')
     .map(([subpath, target]) => [
       subpath === '.' ? '@chronolog/wasm-os' : `@chronolog/wasm-os/${subpath.slice(2)}`,
-      `../wasm-os/${target.slice(2)}`,
+      `../wasm-os/${/** @type {string} */ (exportFile(target)).slice(2)}`,
     ])
     .sort((a, b) => b[0].length - a[0].length);
   const kitHelpersDir = join(kit, 'helpers');
@@ -453,22 +453,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   mkdirSync(homeOut, { recursive: true });
   const sdkPkg = JSON.parse(readFileSync(join(sdkDir, "package.json"), "utf8"));
   const kitPkg = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8"));
-  const resolvePkgExport = (dir, pkg, subpath) => {
-    const key = subpath ? `./${subpath}` : ".";
-    const direct = pkg.exports?.[key];
-    const target = typeof direct === "string" ? direct : direct?.import;
-    if (target) return join(dir, target);
-    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
-      if (!pattern.includes("*")) continue;
-      const [prefix, suffix] = pattern.split("*");
-      if (key.startsWith(prefix) && key.endsWith(suffix)) {
-        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
-        const mapped = (typeof val === "string" ? val : val?.import)?.replace("*", match);
-        if (mapped) return join(dir, mapped);
-      }
-    }
-    return null;
-  };
   // Keep the browser's lazy routes and shared device session as publication files.
   // Other dependency-internal dynamic imports stay bundled (every file costs a host reservation).
   const homeModules = ["first-run", "dashboard", "connect-arrival", "home-session"];
@@ -511,7 +495,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
       builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
         const isCore = args.path.startsWith("@tendriller/core");
         const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");
-        const resolved = resolvePkgExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+        const resolved = resolvePackageExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
         return resolved ? { path: resolved } : undefined;
       });
     },
@@ -622,22 +606,6 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   mkdirSync(sdkOut, { recursive: true });
   const sdkPkg = JSON.parse(readFileSync(join(sdkDir, "package.json"), "utf8"));
   const kitPkg = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8"));
-  const resolvePkgExport = (dir, pkg, subpath) => {
-    const key = subpath ? `./${subpath}` : ".";
-    const direct = pkg.exports?.[key];
-    const target = typeof direct === "string" ? direct : direct?.import;
-    if (target) return join(dir, target);
-    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
-      if (!pattern.includes("*")) continue;
-      const [prefix, suffix] = pattern.split("*");
-      if (key.startsWith(prefix) && key.endsWith(suffix)) {
-        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
-        const mapped = (typeof val === "string" ? val : val?.import)?.replace("*", match);
-        if (mapped) return join(dir, mapped);
-      }
-    }
-    return null;
-  };
   const sharedRuntimePlugin = {
     name: "tendriller-shared-sdk",
     setup(builder) {
@@ -654,7 +622,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
         const isCore = args.path.startsWith("@tendriller/core");
         const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");
-        const resolved = resolvePkgExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+        const resolved = resolvePackageExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
         return resolved ? { path: resolved } : undefined;
       });
       // Browser-only bundle: stub optional guarded `node:*` imports (e.g. Chronolog's Node worker fallback).
@@ -669,9 +637,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   const wasmOsDir = join(root, "node_modules/@chronolog/wasm-os");
   const wasmOsPkg = JSON.parse(readFileSync(join(wasmOsDir, "package.json"), "utf8"));
   const entryMap = Object.fromEntries(SHARED_SDK_ENTRIES.map(([bundleName, , kind, subpath]) => {
-    const resolved = kind === "core" ? resolvePkgExport(sdkDir, sdkPkg, subpath)
-      : kind === "kit" ? resolvePkgExport(kitDir, kitPkg, subpath)
-      : kind === "wasm-os" ? resolvePkgExport(wasmOsDir, wasmOsPkg, subpath)
+    const resolved = kind === "core" ? resolvePackageExport(sdkDir, sdkPkg, /** @type {string} */ (subpath))
+      : kind === "kit" ? resolvePackageExport(kitDir, kitPkg, /** @type {string} */ (subpath))
+      : kind === "wasm-os" ? resolvePackageExport(wasmOsDir, wasmOsPkg, /** @type {string} */ (subpath))
       : join(peerSessionDir, /** @type {string} */ (subpath));
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];

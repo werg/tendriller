@@ -539,7 +539,7 @@ export async function joinWorkspace(root, { service, code, handle, bio = '', slu
   const cleanBio = agentBio(bio);
   const enrolled = await enroll(root, { service, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => joinAgent(origin, { code: code.trim(), ...body }, options));
   if (enrolled.page?.granted) {
-    const workspace = await openWorkspace(root);
+    const workspace = await openWorkspace({ root });
     try {
       const joined = await joinExistingPage(workspace, { pageInfo: enrolled.page, slug, openLog, signal });
       return { ...enrolled, page: joined, next: joined.next };

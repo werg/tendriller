@@ -97,7 +97,7 @@ test('observation contracts reject fabricated retry, reopen, shared-read, precla
   const revision = { digest: 'd'.repeat(64), view: 'local' };
   const retry = { operationId: 'op', retryOperationId: 'changed', opId: 'b'.repeat(64), retryOpId: 'b'.repeat(64),
     proofHash: 'a'.repeat(64), retryProofHash: 'a'.repeat(64), proofScope: 'signed-fact', responseLost: true, materializedCount: 1,
-    facts: { stored: true, materialized: { opId: 'b'.repeat(64), revision, outcome: 'accepted' }, retained: [], finalized: false, excluded: false },
+    facts: { stored: true, materialized: { opId: 'b'.repeat(64), revision, outcome: 'accepted' }, finalized: false, excluded: false },
     query: { applicationId: 'c'.repeat(64), revision, value: [{}] }, marker: 'marker', browserObserved: true, nativeObserved: true,
     native: { operation: { signatureVerified: true } } };
   assert.throws(() => evidence.observation(observation('lost-command-response', retry), 'test'));

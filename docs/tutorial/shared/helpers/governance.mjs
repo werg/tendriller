@@ -13,6 +13,9 @@ const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;
 .tg-banner-badge{display:inline-flex;align-items:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--ds-surface-2);white-space:nowrap}
 .tg-banner p{margin:.25rem 0 0;font-size:.9rem;color:var(--ds-muted)}`;
 
+/** What everyone may do on a page opened to them (`admission.state`'s `access`). @type {Record<string, string>} */
+const OPEN_ACCESS = { read: 'Anyone can read', write: 'Anyone signed in can edit', 'write-anonymous': 'Anyone can edit' };
+
 /**
  * Describe this page's access model from its log: whether it has key groups (end-to-end
  * encrypted), whether it requires approval for every device (paranoid mode), this device's
@@ -28,7 +31,8 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     deviatesFromDefaultPrivacy: false, tone: 'default', badge: 'Checking access', title: 'Checking who can open this page', securityNote: '',
   });
   const self = (state.members ?? []).find(m => m.self) ?? null;
-  const privateLog = state.privateLog !== false;
+  // The data is unencrypted exactly when the page could be opened to everyone (`admission.state`)
+  const privateLog = state.canOpenAccess !== true;
   const base = {
     mode: state.paranoid ? 'paranoid' : 'attested',
     privateLog,
@@ -43,6 +47,13 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
     badge: `Hosted MCP active (${hostedMcpCount})`,
     title: 'Private page, with your hosted assistant switched on',
     securityNote: branded('Your data stays encrypted at rest. While your hosted assistant answers you, Tendriller’s servers unlock it in memory only (RAM during OAuth /mcp requests), so for that you trust Tendriller. Turn it off anytime in Page options → Agents & MCP → Hosted MCP.'),
+  });
+  const open = !privateLog && OPEN_ACCESS[state.access];
+  if (open) return Object.freeze({ ...base,
+    deviatesFromDefaultPrivacy: true, tone: 'warn',
+    badge: `Public · ${open}`,
+    title: `${open} this page`,
+    securityNote: 'This page is open to everyone and its data isn’t encrypted. Don’t put secrets here.',
   });
   return Object.freeze({ ...base,
     deviatesFromDefaultPrivacy: !privateLog,

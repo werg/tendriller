@@ -642,7 +642,7 @@ export async function publishCompiledRoomApp({
   let repaired = 0;
   for (const task of steps) {
     signal?.throwIfAborted();
-    if (task.intent.kind === 'stage') {
+    if (/** @type {{ kind: string }} */ (task.intent).kind === 'stage') {
       onProgress('Checking '+chunks.length+' package chunks…');
       repaired = await stageOutputs(os, chunks,signal);
       continue;

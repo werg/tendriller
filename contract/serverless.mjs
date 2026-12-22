@@ -118,7 +118,7 @@ const rawBytesStore=operations=>Object.freeze(Object.fromEntries(Object.entries(
 /** Raw byte-store wrapper. Its caller holds the owner lock for the entire operation.
  * Atomic methods exist only when the backend implements them; a lock is not a transaction. */
 export function createTransactionalBytesStore(backend){return rawBytesStore(storageOperations(backend));}
-const FACTS = Object.freeze(['stored', 'materialized', 'retained', 'finalized']);
+const FACTS = Object.freeze(['stored', 'materialized', 'finalized']);
 const WAIT_CODES = new Set(['serverless_deadline', 'OPERATION_WAIT_TIMEOUT']);
 const text = value => typeof value === 'string' ? value : null;
 /** Explicit plain-data projection. A session handle, session or owner is never serialized. */
@@ -131,7 +131,6 @@ function project(inspection) {
     stored: inspection.stored === true, pending: text(inspection.pending),
     materialized: done ? {outcome: text(done.outcome), rejectionCode: text(done.rejectionCode),
       revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), evidence: text(done.revision.evidence)} : null} : null,
-    retained: Array.isArray(inspection.retained) ? inspection.retained.map(item => ({peer: text(item?.payload?.peer), storageId: text(item?.payload?.storageId)})) : [],
     finalized: inspection.finalized === true, excluded: inspection.excluded === true,
   };
 }
@@ -143,7 +142,6 @@ const waitValid = wait => wait === undefined || FACTS.includes(wait);
 /** Waits for one independent fact. `stored` (the default) performs no network or materialization wait. */
 async function observe(handle, wait, signal, timeoutMs) {
   if (wait === 'materialized') await handle.materialized({signal, timeoutMs});
-  else if (wait === 'retained') await handle.retained({signal, timeoutMs});
   else if (wait === 'finalized') await handle.finalized({signal, timeoutMs});
   return project(await handle.inspect());
 }
@@ -152,7 +150,7 @@ const commandInput = item => {
   if(!item || typeof item!=='object' || Array.isArray(item) || !Object.hasOwn(item,'input') || typeof item.command!=='string' || !item.command.length || item.command.length>128 ||
     !operationIdValid(item.operationId) ||
     !waitValid(item.wait) || Object.keys(item).some(key=>!['command','input','operationId','wait'].includes(key)))
-    throw fail('invalid_command','Supply command, input, original operationId and an optional wait of stored, materialized, retained or finalized. No other fields are accepted.',400);
+    throw fail('invalid_command','Supply command, input, original operationId and an optional wait of stored, materialized or finalized. No other fields are accepted.',400);
   return item;
 };
 async function readJson(request, signal, maximum) {
@@ -269,7 +267,7 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
         let operationId;try{operationId=decodeURIComponent(rest.slice('/operations/'.length));}catch{throw fail('invalid_operation','Invalid operation ID.',400);}
         if(!operationIdValid(operationId))throw fail('invalid_operation','Invalid operation ID.',400);
         const wait=url.searchParams.get('wait')??undefined;
-        if(!waitValid(wait))throw fail('invalid_wait','The wait must be stored, materialized, retained or finalized.',400);
+        if(!waitValid(wait))throw fail('invalid_wait','The wait must be stored, materialized or finalized.',400);
         const operation=await active(scope.signal,async({session},signal)=>{
           const handle=await session.operations.get(operationId);
           if(handle===null||handle===undefined)throw fail('operation_not_found','This device has no such operation.',404);

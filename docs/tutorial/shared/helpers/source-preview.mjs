@@ -364,8 +364,8 @@ export async function readBuiltVfsFiles(os, outDir) {
 export async function currentSourceHeadSha(os, session = null, srcDir = '/src') {
   if (typeof session?.query === 'function') {
     try {
-      const refs = await session.query('source', { query: 'refs', arguments: {} });
-      const head = refs?.head ?? refs?.refs?.['refs/heads/main'] ?? null;
+      // The source program reads `kind`; its summary names the default branch's head
+      const head = (await session.query('source', { kind: 'summary' }))?.head ?? null;
       if (typeof head === 'string' && head) return head;
     } catch { /* fall through */ }
   }

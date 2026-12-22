@@ -106,7 +106,7 @@ const capabilities = [
     guide: '/docs/NAMLU.md', example: 'shared/helpers/namlu.mjs',
     boundary: 'Online only: offline calls reject and nothing is queued. Namlu reads Space data; the page host does not. Code on the page can do in a connected Space what its user can.' },
   { id: 'operation-state', title: 'Independent operation facts and exact original retry',
-    keywords: ['loading', 'stored', 'materialized', 'retained', 'finalized', 'excluded', 'retry'],
+    keywords: ['loading', 'stored', 'materialized', 'finalized', 'excluded', 'retry'],
     owner: 'Chronolog operation journal plus starter view helper', availability: 'provided-with-example',
     imports: ['@chronolog/peer-session', '@tendriller/kit/helpers/submission-state'], api: ['session.operations.get', 'session.operations.retry', 'session.operations.subscribe', 'operation.inspect'],
     guide: '/docs/APP_PATTERNS.md', example: 'shared/helpers/submission-state.mjs; pages/<slug>/page.mjs; sql/page.mjs',

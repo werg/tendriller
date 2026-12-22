@@ -422,7 +422,7 @@ export function createLivePreview(container, {
     if (!autoRebuild || loading || buildBtn.disabled) return;
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     if (rawDir === '/src') {
-      const sig = `src:${await currentSourceHeadSha()}`;
+      const sig = `src:${await currentSourceHeadSha(os, session, '/src')}`;
       if (lastWatchedSourceSig && sig !== lastWatchedSourceSig) {
         lastWatchedSourceSig = sig;
         void runBuildAndReload();

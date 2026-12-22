@@ -12,6 +12,7 @@ export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from '
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
+import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
@@ -375,6 +376,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       role: VIEW_ROLE[r.role ?? accountRole] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
     }; }) : [],
+    /** Agents waiting to be let into a private area of the page, and those declined (`groups.asks` lists them). */
+    agentAsks: agentAskCounts(app),
     // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
     stuck: null,
     denied: false,
@@ -856,7 +859,7 @@ export function groupExtensions(app) {
     if (!found) throw refused('GROUP_UNKNOWN', `This page has no group ${label}; key groups are fixed when its log is created.`);
     return found;
   };
-  return {
+  const own = {
     methods: {
       'groups.status': () => list(),
       /** Who reads a topic: everyone on the page, or a declared group's members (and whether this device does). */
@@ -921,4 +924,7 @@ export function groupExtensions(app) {
     },
     access: { 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write', 'groups.member': 'write' },
   };
+  // An agent's request to be let into a group, and the owner's answer (`groups.asks|ask|answer`)
+  const asking = groupAskExtensions(app, { admit: (group, member) => own.methods['groups.member'](group, member) });
+  return { methods: { ...own.methods, ...asking.methods }, access: { ...own.access, ...asking.access } };
 }

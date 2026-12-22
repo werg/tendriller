@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
-  messageInstructions, readSessionRecord, sessionIdFrom,
+  messageInstructions, readSessionRecord, sessionIdFrom, tellPeople,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace } from '../lib/workspace.mjs';
@@ -20,6 +20,15 @@ async function workspace(t) {
   await copyStarterTemplates(join(root, 'templates'));
   return { root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } };
 }
+
+test('an ask notifies the page of a session ref, which names only the slug', async t => {
+  const calls = [];
+  const ws = { ...await workspace(t), page: async ref => ({ id: 'id-of-' + ref }),
+    client: async () => ({ page: id => ({ request: async (path, options) => { calls.push([id, path, options.method]); return { notified: 2 }; } }) }) };
+  assert.deepEqual(await tellPeople(ws, { slug: 'notes' }), { notified: 2 });
+  assert.deepEqual(calls, [['id-of-notes', '/attention', 'POST']]);
+  assert.deepEqual(await tellPeople({ ...ws, page: async () => { throw Error('gone'); } }, { slug: 'notes' }), { notified: 0 });
+});
 
 test('the session id comes from --agent-session, then harness variables (Claude, Codex, Antigravity), then TENDRIL_SESSION', () => {
   assert.equal(sessionIdFrom({ 'agent-session': 'x1' }, { CLAUDE_CODE_SESSION_ID: 'c1' }), 'x1');

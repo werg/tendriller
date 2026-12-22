@@ -63,6 +63,8 @@ async function buildMockedHomeBundle() {
               return window.inboxGate;
             }
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            // Agents asking to be let into a private area (session/log-group-asks.mjs): none
+            if (name === 'homePages.asks' || name === 'groups.asks') return [];
             // Trusted contacts (session/log-home-guardians.mjs): none yet
             if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
             if (name === 'name.state') return { mode: 'member', signedIn: true, name: 'Ada Lovelace', suggested: 'Ada Lovelace', confirmed: 'Ada Lovelace', choice: 'account', acknowledged: true, alias: 'aaaa', guestWrites: false, onLog: 'Ada Lovelace' };
