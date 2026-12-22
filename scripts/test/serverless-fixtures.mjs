@@ -7,7 +7,7 @@ export const inspection = (applicationId, operationId, extra = {}) => ({
   stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false, ...extra,
 });
 export const accepted = {outcome: 'accepted', rejectionCode: null, failingStatementIndex: null,
-  revision: {digest: 'd'.repeat(64), stateRoot: 'e'.repeat(64), basis: {state: 'settled'}}};
+  revision: {digest: 'd'.repeat(64), stateRoot: 'e'.repeat(64), evidence: 'f'.repeat(32)}};
 export const handleFor = (applicationId, operationId, over = {}) => {
   let done = false;
   return {

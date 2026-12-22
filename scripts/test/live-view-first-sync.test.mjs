@@ -27,8 +27,8 @@ const definition = p.defineApplication({ id: 'live-view-first-sync', version: '1
   commands: { addObligation: command('obligation'), addThread: command('thread'), addFixture: command('fixture') },
   queries: {} });
 
-// A readable revision is its digest and its basis (provisional until the service settles it).
-const sameRevision = (a, b) => a?.digest === b.digest && a?.basis?.state === b.basis?.state;
+// A readable revision is its digest and its evidence (a digest of what each domain's state rests on).
+const sameRevision = (a, b) => a?.digest === b.digest && a?.evidence === b.evidence;
 test('a fresh device\'s live views converge after first sync from an agent, with an async multi-topic derive and watchTopics (#166)', {
   timeout: 60_000 }, async t => {
   const host = pageLogHost();

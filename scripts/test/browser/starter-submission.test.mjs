@@ -55,7 +55,7 @@ async function bundles() {
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); for (const fn of [...factListeners]) fn(); };
-          const revision = () => ({ digest: store.version.toString(16).padStart(64, '0'), basis: { state: 'settled' } });
+          const revision = () => ({ digest: store.version.toString(16).padStart(64, '0'), evidence: 'e'.repeat(32) });
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,

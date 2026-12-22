@@ -130,7 +130,7 @@ function project(inspection) {
     opId: text(inspection.opId), operationId: text(inspection.operationId),
     stored: inspection.stored === true, pending: text(inspection.pending),
     materialized: done ? {outcome: text(done.outcome), rejectionCode: text(done.rejectionCode),
-      revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), basis: text(done.revision.basis?.state)} : null} : null,
+      revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), evidence: text(done.revision.evidence)} : null} : null,
     retained: Array.isArray(inspection.retained) ? inspection.retained.map(item => ({peer: text(item?.payload?.peer), storageId: text(item?.payload?.storageId)})) : [],
     finalized: inspection.finalized === true, excluded: inspection.excluded === true,
   };

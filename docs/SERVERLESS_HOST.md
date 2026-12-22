@@ -83,8 +83,8 @@ Each command result is `{operationId, command, submission, wait, operation}`.
 reply was not observed) or `stored`. `operation` is an explicit plain-data
 projection of the session's operation inspection: `applicationId`, `author`,
 `authorTimestampMs`, `opId`, `operationId`, `stored`, `pending`,
-`materialized` (`outcome`, `rejectionCode`, `failingStatementIndex` and revision
-digests), `retained` (`peer`, `storageId`), `finalized` and `excluded`. The
+`materialized` (`outcome`, `rejectionCode`, `failingStatementIndex` and the revision's
+`digest`, `stateRoot` and `evidence`, the digest of what each domain's state rests on), `retained` (`peer`, `storageId`), `finalized` and `excluded`. The
 session, its operation handle, private owner state and signed evidence bytes are
 never serialized.
 

@@ -11,7 +11,7 @@ const deferred = () => {
   const promise = new Promise((a, b) => { resolve = a; reject = b; });
   return { promise, resolve, reject };
 };
-const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, basis: { state: 'settled' } });
+const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, evidence: 'e'.repeat(32) });
 function fixture() {
   const lifetime = new AbortController(), statuses = new Set(), changes = new Set(), streams = new Set();
   let status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0 }, closedSessions = 0;

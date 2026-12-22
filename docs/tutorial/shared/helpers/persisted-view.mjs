@@ -51,7 +51,7 @@ export async function persistedSnapshot(key, profileId) {
     const raw = await liveViewStorage(profileId).getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string' || parsed.revision?.basis?.state === 'provisional') return null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
 }
@@ -59,26 +59,40 @@ export async function persistedSnapshot(key, profileId) {
 /**
  * A live-view source with a read barrier for zero-record states. A read that started before
  * history became current can finish afterwards; its coherent value may still be painted, but it
- * cannot establish that the page is empty, and neither can a provisional read while local writes
- * wait to settle. Pass this object to `createLiveView`, call `updateHistory` on
- * status changes, and use `historyFor(snapshot)` with `zeroRecordState`. On a transition to
- * current, `refresh(live)` obtains a read begun after the transition. Its completion only
- * changes readiness: callers keep rendering the live view's latest snapshot.
+ * cannot establish that the page is empty, and neither can a read taken while this device's own
+ * writes wait for the service (`status.pendingOperations`). Taking the last of them changes no
+ * revision, so once `refresh(live)` has named the live view, the source reads it again then if it
+ * shows a read taken while they waited.
+ * Pass this object to `createLiveView`, call `updateHistory` on status changes, and use
+ * `historyFor(snapshot)` with `zeroRecordState`. On a transition to current, `refresh(live)`
+ * obtains a read begun after the transition. Its completion only changes readiness: callers keep
+ * rendering the live view's latest snapshot.
  */
 export function currentSnapshotReads(session) {
-  const generations = new WeakMap();
-  let history = session.status?.extensions?.history ?? null, generation = 0;
-  const covers = snapshot => snapshot?.stale !== true && snapshot?.revision?.basis?.state !== 'provisional'
+  const generations = new WeakMap(), whileUnsent = new WeakSet();
+  let history = session.status?.extensions?.history ?? null, generation = 0, followed = null;
+  const unsent = () => (session.status?.pendingOperations ?? 0) > 0;
+  const covers = snapshot => snapshot?.stale !== true && !whileUnsent.has(snapshot?.revision)
     && generations.get(snapshot?.revision) === generation;
   return Object.freeze({
     async readView(options = {}) {
-      const started = generation;
+      const started = generation, before = unsent();
       const view = await session.readView(options);
       generations.set(view.revision, started);
+      // A write waiting when the read began or when it ended may be in what it saw
+      if (before || unsent()) whileUnsent.add(view.revision);
       return view;
     },
     onChange: listener => session.onChange(listener),
-    onStatus: listener => session.onStatus(listener),
+    onStatus(listener) {
+      let waiting = unsent();
+      return session.onStatus(status => {
+        listener(status);
+        const taken = waiting && !unsent();
+        waiting = unsent();
+        if (taken && whileUnsent.has(followed?.snapshot?.revision)) void followed.refresh().catch(() => {});
+      });
+    },
     updateHistory(next) {
       if (next === history) return false;
       history = next; generation++;
@@ -87,12 +101,13 @@ export function currentSnapshotReads(session) {
     historyFor(snapshot) { return history === 'current' && !covers(snapshot) ? 'catching-up' : history; },
     async refresh(live) {
       const requested = generation;
+      followed = live;
       // Let the first coherent read paint while catching up. Explicit refresh
       // supersedes any read in progress, even at the same log revision.
       let snapshot = live.snapshot === null ? await live.ready() : await live.refresh();
       if (requested !== generation) return;
-      // A pre-transition or provisional read cannot certify emptiness. Start
-      // a fresh read even if the underlying revision has not changed.
+      // A pre-transition read, or one taken while writes waited, cannot certify emptiness.
+      // Start a fresh read even if the underlying revision has not changed.
       if (!covers(snapshot)) snapshot = await live.refresh();
       if (requested !== generation || !covers(snapshot)) return;
       return snapshot;

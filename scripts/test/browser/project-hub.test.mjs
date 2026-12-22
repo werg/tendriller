@@ -214,9 +214,8 @@ p{margin:0;color:#4f5954;font-size:17px}
               const delayedSearch = new Map(), finishedSearches = [];
               let nextMessageFailure;
               let version = 0;
-              let basisState = 'settled';
-              const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
-              const revision = () => ({ digest: 'rev-' + version, basis: { state: basisState } });
+              const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, pendingOperations: 0, extensions: { history: 'current' } };
+              const revision = () => ({ digest: 'rev-' + version, evidence: 'e'.repeat(32) });
               const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
               const buildFeed = () => {
                 const rooms = {};
@@ -410,7 +409,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                 calls,
                 raw,
                 changed,
-                setBasisState(next) { basisState = next; changed(); },
+                setPendingOperations(count) { status.pendingOperations = count; for (const fn of [...statusListeners]) fn({ ...status }); changed(); },
                 failMessage(mode) { nextMessageFailure = mode; },
                 delaySearch(query, ms) { delayedSearch.set(query.toLowerCase(), ms); },
                 finishedSearches,
@@ -763,8 +762,8 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   assert.equal((await headline.textContent()).trim(), 'A face for your agent');
 
   // 3. Click-to-edit inline inside the iframe and blur -> records durable `putEdit` on `tool/copy-editor`.
-  // Simulate a real LogApplicationSession where pending local writes transiently flip `basis.state` to 'provisional'.
-  await page.evaluate(() => window.fixture.setBasisState('provisional'));
+  // Simulate a real LogApplicationSession where a local write waits for the service (`status.pendingOperations`).
+  await page.evaluate(() => window.fixture.setPendingOperations(1));
   await headline.click();
   await headline.evaluate(el => {
     el.textContent = 'A **live** command center for `agents`';
@@ -772,15 +771,15 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
     el.blur();
   });
   await page.waitForSelector('.ce-edit-row');
-  assert.equal(await page.locator('.tool-error-card').count(), 0, 'provisional write must never unmount an already-verified tool');
-  assert.equal(await page.locator('.ce-frame').count(), 1, 'copy-editor iframe stays mounted across provisional write');
+  assert.equal(await page.locator('.tool-error-card').count(), 0, 'an unsent write must never unmount an already-verified tool');
+  assert.equal(await page.locator('.ce-frame').count(), 1, 'copy-editor iframe stays mounted across an unsent write');
   assert.equal(await headline.locator('strong').textContent(), 'live', 'blur renders **bold** as <strong> in preview');
   assert.equal(await headline.locator('code').textContent(), 'agents', 'blur renders `code` as <code> in preview');
   await headline.focus();
   assert.equal(await headline.textContent(), 'A **live** command center for `agents`');
   await headline.blur();
   assert.equal(await headline.locator('strong').textContent(), 'live');
-  await page.evaluate(() => window.fixture.setBasisState('settled'));
+  await page.evaluate(() => window.fixture.setPendingOperations(0));
   assert.match(await page.locator('.ce-tray').textContent(), /home\.hero\.title/);
   assert.match(await page.locator('.ce-tray').textContent(), /A \*\*live\*\* command center for `agents`/);
 

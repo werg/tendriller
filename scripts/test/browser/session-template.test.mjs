@@ -57,7 +57,7 @@ async function bundles() {
           const held = [];
           // \`window.fixtureStatus\` replaces the status (a first visit still catching up); \`fixture.setStatus\` changes it.
           let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
-          const revision = () => ({ digest: 'revision-' + version, basis: { state: 'settled' } });
+          const revision = () => ({ digest: 'revision-' + version, evidence: 'e'.repeat(32) });
           const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
           // Asks for people live in the conversation: each \`raw.decisions\` row is an agent's ask with its decision, if any.
           const asks = () => (raw.decisions ?? []).map(([id, kind, title, detail, options, author, atMs, decision, note, decidedBy, decidedAt]) => ({
