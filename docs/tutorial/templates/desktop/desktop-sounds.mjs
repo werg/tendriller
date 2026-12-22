@@ -17,6 +17,7 @@ export const SCHEME = Object.freeze({
 /**
  * The player. `storage` remembers the choice; `audio()` makes the AudioContext (only when a
  * sound is first played with sounds on). Returns `{ enabled, setEnabled(on), play(name) }`.
+ * @param {{ storage?: any, audio?: (...args: any[]) => any }} [options]
  */
 export function createSounds({ storage = globalThis.localStorage, audio = () => new globalThis.AudioContext() } = {}) {
   let enabled = false;

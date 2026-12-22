@@ -17,6 +17,9 @@ import {
 } from '@tendriller/kit/helpers/provisional-proc';
 import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 
+/**
+ * @param {{ allowOrdered?: any, previewUntilDone?: (...args: any[]) => any, getDraftReads?: any, draftCache?: any, session?: any, pageId?: any, tabId?: any, shortWho?: any, canWrite?: any, isFocused?: any, procOf?: any, jobFor?: any, refreshFor?: any, scrubberFor?: any, previewProvisional?: any, resolveConflict?: any, simulateSubmission?: any, processStorage?: any, activity?: any }} options
+ */
 export function desktopProcessViews({
   allowOrdered,
   previewUntilDone = () => false, getDraftReads, draftCache,
@@ -39,6 +42,11 @@ export function desktopProcessViews({
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
   const stagedFor = win => !win.isLocal && previewUntilDone();
+  /**
+   * @param {any} win
+   * @param {any} group
+   * @param {{ rebaseLineMode?: boolean | (() => boolean), [key: string]: any }} options
+   */
   const makeProvisional = (win, group, {
     staged = false,
     controls = null,
@@ -143,6 +151,10 @@ export function desktopProcessViews({
       rebaseLineMode,
       allowOrdered,
       holdForBarrier,
+      /**
+       * @param {{ operationId?: any, [key: string]: any }} options
+       * @param {{ signal?: AbortSignal, onProgress?: any }} [options2]
+       */
       prepareOperation: async ({ operationId: id, ...attempt }, { signal, onProgress } = {}) => {
         const checked = attempt.updates[0]?.command === 'interact';
         const stopDownloads = watchCommitDownloads(onProgress);
@@ -558,6 +570,9 @@ export function desktopProcessViews({
       return op.deferPreview ? op.data : null;
     };
     let flushing=false;
+    /**
+     * @param {{ cols?: any, rows?: any, force?: boolean, fromShell?: boolean }} [options]
+     */
     const queueResize = ({ cols, rows, force = false, fromShell = false } = {}) => {
       if (destroyed || scrubber?.historical || (!win.isLocal && (!canWrite() || (!thisTabInteracted && !fromShell)))) return;
       if (staged || sharedNano || flushing || !cols || !rows) return;
@@ -720,6 +735,7 @@ export function desktopProcessViews({
           async stepProc(pid, curProc, signal) {
             if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
             const topic = win.procTopic;
+            /** @type {Array<{ topic: string, command: string, input: unknown }>} */
             const updates = [{
               topic,
               command: 'step',
@@ -831,10 +847,10 @@ export function desktopProcessViews({
       staged, controls:staged ? draftControls(body) : null,
       debounceMs: 170,
       maxWaitMs: 900,
-      onDisplayProc: (proc, meta) => {
+      onDisplayProc: proc => {
         latestDisplayProc = proc;
         if (!scrubber?.historical && proc) {
-          view.update(proc.frame, proc, meta);
+          view.update(proc.frame, proc);
         }
       },
       onStatus: st => onSyncStatus?.(st),

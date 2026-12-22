@@ -11,7 +11,7 @@ const { tapeText, indexNode } = simulationLedger({}, null);
 const int = Number.isSafeInteger;
 
 /** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
-export function simTape(os, S, session = null) {
+export function simTape(_os, S, session = null) {
   const files = new Map();
   /** A tape file's parsed contents, checked against its record's digest and range. */
   function readFile(record) {

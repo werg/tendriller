@@ -21,6 +21,9 @@ const mergedNotice = merged => merged.decision === 'kept'
 
 // The WM orders edits. Small checkpoints and their parent check are one log
 // operation. Larger immutable data is staged before the head becomes visible.
+/**
+ * @param {{ os?: any, session?: any, tabId?: any, canWrite?: any, refresh?: any, setSeat?: any, open?: any, focus?: any, page?: any, resumeRecovery?: any, processStorage?: any, allowOrdered?: (...args: any[]) => any, previewUntilDone?: (...args: any[]) => any, loadApp?: any, mountTimeline?: any, kernelFor?: any, subscribeKernelStatus?: any, windowOf?: (id: string) => any, pictures?: boolean, contentVisibility?: any, activity?: any }} options
+ */
 export function sharedGui({
   os,
   session,
@@ -73,6 +76,13 @@ export function sharedGui({
       throw error;
     }
   }
+  /**
+   * @param {any} body
+   * @param {any} win
+   * @param {any} status
+   * @param {(...args: any[]) => any} [setFork]
+   * @param {{ visible?: boolean, demand?: any, link?: any }} [options]
+   */
   function mount(body, win, status, setFork = () => {}, { visible = true, demand = null, link = null } = {}) {
     // A window keeps the sharing mode it opened with. Simulations, packages
     // and turn-based games have their own operation boundaries.
@@ -167,7 +177,17 @@ export function sharedGui({
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => trackGui('Loading checkpoint…', () =>
-        (win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point, session))),
+        (win.pkg ? readStep(session,branch,point) : readPoint(win.build, branch, point, session))),
+      /**
+       * @param {any} branch
+       * @param {any} bytes
+       * @param {any} label
+       * @param {any} parent
+       * @param {any} route
+       * @param {any} action
+       * @param {boolean} [inverse]
+       * @param {{ preview?: any, stage?: boolean, done?: boolean, beforeRecovery?: any }} [options]
+       */
       async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null, stage = false, done = false, beforeRecovery } = {}) {
         const saveActivity = (!stage && activity) ? activity.start(winLabel(), { detail: inverse ? 'Undoing edit…' : 'Saving…' }) : null;
         writing = true;
@@ -181,7 +201,7 @@ export function sharedGui({
         let held, heldPromise = null, captured, failure, format, submittedOp = null;
         const recoverable = Boolean(app && app.runtime !== 'fixed' && !win.pkg);
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
-          os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
+          session, win, branch:record, bytes:payload, label:title, parent:ancestor,
           route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview: pictures ? preview : null,
           visibility: contentVisibility,
           onSubmitted: (op) => { submittedOp = op; },
@@ -509,7 +529,7 @@ export function sharedGui({
             adopt: recording => launch(app, null, null, { recording }),
             windowOf,
             visible: shown,
-            visibility: contentVisibility,
+            contentVisibility,
           });
           controller = simulation;
         } else simulation.update(latest);

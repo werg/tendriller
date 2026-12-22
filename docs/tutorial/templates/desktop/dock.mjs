@@ -5,18 +5,22 @@ import { keyLabel } from './desktop-keys.mjs';
 /** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
 export const FULLSCREEN_UNAVAILABLE = 'This browser shows only videos full screen. On an iPhone, Share → Add to Home Screen opens the Desktop without Safari\'s bars.';
 
-const $ = id => document.getElementById(id);
+/** @param {string} id @returns {PageElement} */
+const $ = id => /** @type {PageElement} */ (document.getElementById(id));
 
 export function closeDesktopDock() {
   $('sidebar').classList.remove('dock-open');
   $('dock-toggle').setAttribute('aria-expanded', 'false');
 }
 
-export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
-  wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
+/**
+ * @param {{ getOs?: any, launchProcApp?: any, launchDemoWorkspace?: any, openLocalWorkspaceApp?: any, openFileInWorkspace?: any, focusAnyWindow?: any, reportError?: (...args: any[]) => any, openConnectAgent?: (...args: any[]) => any, openTerminal?: any, openPrivately?: (...args: any[]) => any, openCustomize?: any, openSharedRooms?: any, toggleTheme?: any, showDesktop?: any, commands?: (...args: any[]) => any, setTour?: any, getWindows?: any, onFullscreenToggle?: (...args: any[]) => any, toggleLayout?: any, toggleFollow?: any }} options
+ */
+export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
+  openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError = () => {},
   openConnectAgent = () => {}, openTerminal, openPrivately = () => null,
   openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
-  getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
+  setTour, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   // "New Terminal" always opens a fresh terminal in the active scope (private or shared).
   $('open-local-shell').onclick = () => {
     setTour(false);
@@ -35,7 +39,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   if ($('open-connect-agent')) $('open-connect-agent').onclick = () => openConnectAgent();
   if ($('open-connect-agent-side')) $('open-connect-agent-side').onclick = () => openConnectAgent();
   $('sidebar').addEventListener('click', event => {
-    if (event.target.closest('button[id^="open-"]')) closeDesktopDock();
+    if (/** @type {HTMLElement} */ (event.target).closest('button[id^="open-"]')) closeDesktopDock();
   });
   $('dock-toggle').onclick = () => {
     const open = $('sidebar').classList.toggle('dock-open');

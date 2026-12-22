@@ -26,6 +26,7 @@ const defaultIdle = run => {
 /**
  * A warmer for one scene: `{ whenIdle(), now(), settled(), state }`. `state` is `cold`,
  * `scheduled` (waiting for idle), `warming` or `done` (warmed, or failed and not retried).
+ * @param {{ warm?: any, ready?: (...args: any[]) => any, savesData?: (...args: any[]) => any, isHidden?: (...args: any[]) => any, idle?: any, waitMs?: number, quietMs?: number, clock?: (...args: any[]) => any, later?: (...args: any[]) => any, onError?: (...args: any[]) => any }} options
  */
 export function createSceneWarm({ warm, ready = () => true, savesData = () => false, isHidden = () => false,
   idle = defaultIdle, waitMs = 15_000, quietMs = 10_000, clock = () => performance.now(), later = (run, ms) => setTimeout(run, ms),

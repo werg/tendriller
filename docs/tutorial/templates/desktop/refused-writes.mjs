@@ -21,7 +21,11 @@ const SERVICE_REFUSALS = Object.freeze({
   quota: ['Too many changes this minute.', 'Wait a moment and try again.'],
 });
 
-/** Plain words for refusal `code`: the OS's (`explain`, friendlyError), the service's, or a plain fallback. */
+/**
+ * Plain words for refusal `code`: the OS's (`explain`, friendlyError), the service's, or a plain fallback.
+ * @param {any} code
+ * @param {(...args: any[]) => any} [explain]
+ */
 export function refusalWords(code, explain = () => null) {
   const text = String(code ?? 'refused');
   const os = explain(text);
@@ -100,6 +104,8 @@ export function alreadyTold(error) {
  * device had shown the write. A caller that handles some refusals itself (it tries something
  * else) says which, `submit(submission, { expected: code => … })`, and those are not told. Reads
  * and everything else pass through.
+ * @param {any} session
+ * @param {{ onRefused?: any, explain?: any }} [options]
  */
 export function followRefusals(session, { onRefused, explain } = {}) {
   const report = (op, submission, outcome, late) => {
@@ -130,7 +136,10 @@ export function followRefusals(session, { onRefused, explain } = {}) {
   });
 }
 
-/** The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one. */
+/**
+ * The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one.
+ * @param {{ limit?: number, now?: (...args: any[]) => any }} [options]
+ */
 export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {
   const entries = [];
   const listeners = new Set();

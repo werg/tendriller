@@ -10,6 +10,9 @@
 
 export const OFFLINE_GRACE_MS = 8000;
 
+/**
+ * @param {{ graceMs?: any, now?: (...args: any[]) => any, schedule?: (...args: any[]) => any, cancel?: (...args: any[]) => any }} [options]
+ */
 export function createOfflineGrace({ graceMs = OFFLINE_GRACE_MS, now = () => Date.now(),
   schedule = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id) } = {}) {
   let since = null; // when the page went offline

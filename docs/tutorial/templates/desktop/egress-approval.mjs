@@ -27,7 +27,11 @@ const SAFE_METHODS = new Set(['GET', 'HEAD']);
 
 const parse = text => { try { return JSON.parse(text); } catch { return null; } };
 
-/** The sites this profile always allows, in `storage` (a Web Storage-shaped object). */
+/**
+ * The sites this profile always allows, in `storage` (a Web Storage-shaped object).
+ * @param {any} storage
+ * @param {{ now?: (...args: any[]) => any }} [options]
+ */
 export function approvalMemory(storage, { now = () => Date.now() } = {}) {
   const read = () => {
     const rows = parse(storage?.getItem(MEMORY_KEY) ?? 'null');
@@ -58,10 +62,12 @@ export function approvalMemory(storage, { now = () => Date.now() } = {}) {
  * otherwise `ask(request)` resolves to 'once', 'always' or 'deny'. One question at a time, so a
  * burst of requests (pip's index page, then its files) never stacks dialogs; a site allowed
  * always while others waited answers them too.
+ * @param {{ memory: any, ask: (request: any) => Promise<string> }} options
  */
 export function createApprover({ memory, ask }) {
+  /** @type {Promise<unknown>} */
   let queue = Promise.resolve();
-  return function approve({ origin, method = 'GET', program = null, pid = null, url = null } = {}) {
+  return /** @param {{ origin?: string, method?: string, program?: any, pid?: any, url?: any }} [request] */ function approve({ origin, method = 'GET', program = null, pid = null, url = null } = {}) {
     const verb = String(method || 'GET').toUpperCase();
     const download = SAFE_METHODS.has(verb);
     const turn = queue.then(async () => {
@@ -118,6 +124,8 @@ export function egressApp(session, { simulate }) {
  * The gateway's journal in page storage: a dispatch mark before a request leaves and its receipt
  * after, so a reload neither fetches a write twice nor forgets a response. Keeps the newest
  * `keep` rows.
+ * @param {any} storage
+ * @param {{ keep?: number, now?: (...args: any[]) => any }} [options]
  */
 export function storageJournal(storage, { keep = 128, now = () => Date.now() } = {}) {
   const keyOf = key => JOURNAL_PREFIX + key;
@@ -149,6 +157,7 @@ export function storageJournal(storage, { keep = 128, now = () => Date.now() } =
  * (the account id the process tree records, or this device's key without an account) starts it,
  * and starts a new one when the owner changes; `stop()` ends it. `createEgressGateway` is
  * passed in so this module loads without the OS package.
+ * @param {{ session?: any, simulate?: any, storage?: any, createEgressGateway?: any, ask?: any, procTopic?: string, deviceKey?: any, onError?: any, onReceipt?: any, gatewayOptions?: Record<string, any> }} options
  */
 export function mountEgress({ session, simulate, storage, createEgressGateway, ask, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {} }) {
   const memory = approvalMemory(storage);

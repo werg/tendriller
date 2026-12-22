@@ -6,7 +6,11 @@ import { previewOfWrite, showPreview } from '@tendriller/kit/helpers/previews';
 
 const shortId = who => (typeof who === 'string' && who.length > 16 ? who.slice(0, 8) + '…' : String(who ?? 'someone'));
 
-/** Whether this visitor is part of `win`: it opened it, holds a seat in it, chose to open it here, or it is a lightweight inline app. */
+/**
+ * Whether this visitor is part of `win`: it opened it, holds a seat in it, chose to open it here, or it is a lightweight inline app.
+ * @param {any} win
+ * @param {{ me?: any[], opened?: { has(id: any): boolean }, inlineApps?: any }} [options]
+ */
 export function partOfWindow(win, { me = [], opened = new Set(), inlineApps = null } = {}) {
   if (!win || win.isLocal || win.kind !== 'gui' || win.pkg) return true;
   if (inlineApps?.has?.(win.appName)) return true;

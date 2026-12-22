@@ -81,6 +81,13 @@ export async function readStep(session, branch, point) {
 
 // Only a definitive stale refusal permits a new proposal. A lost response
 // or second race must not cause another execution.
+/**
+ * @param {any} session
+ * @param {any} win
+ * @param {any} client
+ * @param {any} args
+ * @param {{ allowOrdered?: (...args: any[]) => any, compare?: (...args: any[]) => any, live?: (...args: any[]) => any, profile?: (...args: any[]) => any }} [options]
+ */
 export async function submitStep(session, win, client, args, {
   allowOrdered = () => false,
   compare = input => session.extensions.call('compute.compare', [input]),

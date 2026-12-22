@@ -49,6 +49,7 @@ const EXTRA_CODES = Object.freeze({
 });
 
 // Messages the Desktop itself throws (os-bridge, page.mjs), with the OS's words where one applies.
+/** @type {Array<[RegExp, (match: RegExpExecArray) => string]>} */
 const PAGE_CODES = [
   [/^vfs_write_rejected:(.+)$/u, match => match[1]],
   [/^wm_refused$/u, () => 'wm:refused'],
