@@ -20,7 +20,7 @@ const projects = [
   { name: 'server', config: 'server/tsconfig.json', cached: true },
   { name: 'runtime', config: 'runtime/tsconfig.json', cached: true },
   { name: 'contract', config: 'contract/tsconfig.json', cached: true },
-  { name: 'tutorial', config: 'docs/tutorial/tsconfig.json', cached: false },
+  { name: 'tutorial', config: 'docs/tutorial/tsconfig.check.json', cached: false },
 ];
 for (const { name, config, cached } of projects) {
   const args = [tsc, '-p', config, '--noEmit',
