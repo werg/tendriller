@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeBlobDagHash } from '@chronolog/peer-session/kernel';
-import { createSourceRepo } from '../source.mjs';
+import { createSourceRepo } from '../../contract/source.mjs';
 
 test('upstream() reads the remote a committed tendril.json names', async () => {
   const store = new Map();
