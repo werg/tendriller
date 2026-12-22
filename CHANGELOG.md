@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: a hosted page becomes final while people keep writing to it.** Nothing on a page turned
+  final as long as writes came less than 5 minutes apart, so it published no checkpoint either. No
+  data was lost. With Chronolog 0.3.4 the host signs behind each write, and the page's object wakes
+  when Chronolog says the next signature is owed.
+
 - **Breaking: a revision no longer has `basis`.** For Chronolog 0.2.10, the application contract's
   revision carries `evidence` (a digest of what each domain's state rests on), and so does a
   serverless operation's `materialized.revision`. Whether this device's own writes still wait for

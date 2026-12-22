@@ -56,15 +56,15 @@ goes with Chronolog's `docs/FINALITY.md` (pinned at the `chronolog-batch3` merge
 
 - **Cloudflare Worker.** Each RPC runs on a fresh service, so `autoAnchor` is off. A write to a
   log the host signs for asks the page's Durable Object to run `LogService.anchor(logId)` on its
-  alarm (`server/src/log-anchors.ts`). Each isolate asks at most once per `intervalMs`. After a
-  run that listed facts, the object runs once more an interval later (for writes an isolate did
-  not report inside its debounce) and once when the window behind the last listed fact passes (its
-  author time plus `slackMs`), which signs the closing statement. Then it schedules nothing until
-  the next write.
-- **Chronolog's own limits.** It signs only when the log changed, at most once per `intervalMs`
-  per domain. After `slackMs` it signs one closing statement.
-- **The numbers.** About one statement every 5 s while a page is busy, one closing statement 5
-  minutes after the last write, and nothing while idle.
+  alarm (`server/src/log-anchors.ts`). Each isolate asks at most once per `intervalMs`. The object
+  runs once more an interval later, for writes an isolate did not report inside its debounce, and
+  whenever `LogService.nextAnchorAt(logId)` says the next statement is owed. The alarm is stored, so
+  a restart or a deploy loses none. When nothing is owed it schedules nothing until the next write.
+- **Chronolog's own limits.** It lists new entries at most once per `intervalMs` per domain. It
+  seals every domain the host signs once the window behind a write has passed, also while writes go
+  on: a quiet domain, such as the authority domain, takes about eight statements per `slackMs` then.
+- **The numbers.** About one statement every 5 s while a page is busy, one closing statement per
+  domain 5 minutes after the last write, and nothing while idle.
 - **Node service.** It uses Chronolog's own timers, with the same rules.
 
 ### Why 5 minutes

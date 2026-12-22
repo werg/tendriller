@@ -1,6 +1,6 @@
 import { NotarySignalRoom } from './notary-signals';
 import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
-import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
+import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
 import { createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
@@ -1311,7 +1311,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     host = openStatelessLogHost(tendril.env, tendril.tid, {
       now: () => tendril.now(),
       // A write through the object to a log the host anchors (host finality): its duty is due
-      onAnchorDue: genesis => { if (hostAnchorsLog(genesis, serviceKeys(tendril).anchorKeyHex)) noteAnchorDue(tendril, hostInterval(genesis)); },
+      onAnchorDue: genesis => { const { anchorKeyHex } = serviceKeys(tendril); if (hostAnchorsLog(genesis, anchorKeyHex)) noteAnchorDue(tendril, hostInterval(genesis, anchorKeyHex)); },
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
@@ -1763,12 +1763,6 @@ function settlementWindows(tendril: Tendril): { settlementWindows?: { slackMs: n
   return windows ? { settlementWindows: windows } : {};
 }
 
-/** The anchor interval of the host's policy in a genesis (Chronolog's default when it names none). */
-function hostInterval(genesis: Pick<DomainLogGenesis, 'authorityFinality'>): number {
-  const p = genesis.authorityFinality.policy as { intervalMs?: number } | 'none';
-  return typeof p === 'object' && p !== null && typeof p.intervalMs === 'number' ? p.intervalMs : 60_000;
-}
-
 /**
  * The host's anchoring duty for the page log, on the object's alarm (log-anchors.ts): only on a page
  * whose log names the service key, and only when a write made it due.
@@ -1981,7 +1975,8 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     const logId = pageLogId(t);
     if (logId !== null) {
       const genesis = await cachedGenesis(logServiceHost(t).service, logId);
-      if (hostAnchorsLog(genesis, serviceKeys(t).anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis));
+      const { anchorKeyHex } = serviceKeys(t);
+      if (hostAnchorsLog(genesis, anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis, anchorKeyHex));
     }
     return json({ok:true});
   }
