@@ -6,7 +6,6 @@ import { sha256Hex } from '../src/ids';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, announceFork, announcedForks, handlePageForks } from '../src/page-forks';
 import { sharedFileKey } from '../src/shared-files';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
@@ -20,7 +19,7 @@ async function openPageLog(handle: { page_url: string; account?: string | null }
   const fetcher = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
     { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), ...headers } });
   const host = connectLogService(`${handle.page_url}_tendril/log`, { fetch: fetcher });
-  return (await createLog(host, { ...creatorOptions(createLogIdentity(), handle.account!) })).logId;
+  return (await createLog(host, { creator: createLogIdentity(), creatorAccountId: handle.account! })).logId;
 }
 
 it('retains one owner allocation across retries, copies public UI only and refuses changed or cross-origin requests', async () => {
@@ -221,7 +220,7 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   const parentFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
     { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), ...parentHdrs } });
   const parentSvc = connectLogService(`${handle.page_url}_tendril/log`, { fetch: parentFetch, signals: false });
-  const parentGenesis = await createLog(parentSvc, { ...creatorOptions(parentIdentity, handle.account!), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
+  const parentGenesis = await createLog(parentSvc, { creator: parentIdentity, creatorAccountId: handle.account!, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
   const parentCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const leafHash = await parentCas.put(new TextEncoder().encode('warm-python-heap-page'), [], 'public');
   const rootHash = await parentCas.put(new TextEncoder().encode('warm-python-ckpt'), [leafHash], 'public');

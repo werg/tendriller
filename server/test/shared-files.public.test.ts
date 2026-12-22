@@ -14,7 +14,6 @@ import { preparePublication } from '../../session/publication.mjs';
 import { deleteUnreferencedContent, servedVersion, storeContent, storeContents } from '../src/files';
 import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFiles } from '../src/shared-files';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 type Prepared = Awaited<ReturnType<typeof preparePublication>>;
 
@@ -22,7 +21,7 @@ type Prepared = Awaited<ReturnType<typeof preparePublication>>;
 async function openPageLog(h: Handle, { open = false } = {}) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   if (open) expect(await host.submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(),
     assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }))).toMatchObject({ ok: true });
   return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,

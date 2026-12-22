@@ -14,7 +14,6 @@ import { bytesToHex, createAuthorityFact } from '@chronolog/peer-session';
 import { sha256Hex } from '../src/ids';
 import { provisionHomeWithSteward } from '../src/steward';
 import { inDO, req } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 async function accountWithHome(email: string) {
   const accountId = crypto.randomUUID();
@@ -104,7 +103,7 @@ describe('trusted contacts between Personal Homes', () => {
     // The owner's Home log
     const logHost = connectLogService(`${owner.origin}/_tendril/log`, { fetch: owner.fetcher });
     const ownerDevice = createLogIdentity();
-    const genesis = await createLog(logHost, { ...creatorOptions(ownerDevice, owner.accountId) });
+    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId });
     const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
     const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
 

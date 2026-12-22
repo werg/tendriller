@@ -28,8 +28,6 @@ const contractCodecImports = new Map([
   ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
-  ['contract/log-creator.mjs', new Set(['@chronolog/peer-session/log-service'])],
-  ['contract/log-creator.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   ['contract/private-publication.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],

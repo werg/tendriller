@@ -49,7 +49,6 @@ import { followHomeDelegation, homeDelegationGrants, watchHomeDelegation } from 
 import { homeRoster } from '../../session/log-home.mjs';
 import { homeGuardianExtensions } from '../../session/log-home-guardians.mjs';
 import { homeSealSlot } from '../test/helpers/home-seal.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({
@@ -92,7 +91,7 @@ async function ownedLog(service, { accountId = 'acct:owner', domain = 'home' } =
   const owner = createLogIdentity();
   const genesis = await createLog(service, {
     // Signed-in accounts write by default (createLog's default grants)
-    ...creatorOptions(owner, accountId), domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
+    creator: owner, creatorAccountId: accountId, domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
@@ -176,7 +175,7 @@ async function pageOpen() {
   const { app: homeApp } = await ownedLog(home.api);
   await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
   const rosterKeyring = createLogIdentity();
-  const rosterLogId = (await createLog(home.api, { ...creatorOptions(rosterKeyring, 'host:team-roster'), domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
+  const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, creatorAccountId: 'host:team-roster', domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
   const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
   await roster.bootFromHost();
   await roster.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'roster', domain: 'roster' });
@@ -245,7 +244,7 @@ async function guardians(k) {
     const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const owner = createLogIdentity();
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-    const genesis = await createLog(service, { ...creatorOptions(owner, `owner-${i}`), domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
+    const genesis = await createLog(service, { creator: owner, creatorAccountId: `owner-${i}`, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
     services.set(homeId, createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
     homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });
