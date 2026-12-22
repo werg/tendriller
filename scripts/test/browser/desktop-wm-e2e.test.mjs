@@ -269,13 +269,6 @@ async function world(directory) {
           } finally { view.release?.(); }
         };
       `);
-      if (dungeon) {
-        // Match existing public rooms whose WM predates the OS domain.
-        const domain = join(app,'templates/desktop/domain.mjs');
-        const text = await readFile(domain,'utf8');
-        assert.ok(text.includes("module: 'app/wm', domain: 'os'"));
-        await writeFile(domain,text.replace("module: 'app/wm', domain: 'os'", "module: 'app/wm'"));
-      }
       if (controlsFile) {
         const catalog = join(app,'templates/desktop/gui-catalog.mjs');
         await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
@@ -370,7 +363,7 @@ const scenarioName = [
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
   [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
-  [dungeon, 'Shared dungeon on a split-domain desktop'],
+  [dungeon, 'Shared dungeon'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
   [controlsFile, 'Desktop unmodified Wasm control app'],

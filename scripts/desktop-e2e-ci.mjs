@@ -39,7 +39,7 @@ export const VARIANTS = Object.freeze({
   shell: { file: WM, env: { DESKTOP_SHELL: '1' }, build: true, scenario: 'Shared shell across two browsers' },
   life: { file: WM, env: { DESKTOP_LIFE: '1' }, build: true, scenario: 'Life reconnect and writer handoff' },
   excalidraw: { file: WM, env: { DESKTOP_GUI_RECONCILE: '1' }, build: true, scenario: 'Desktop GUI reconciliation and durable conflict recovery' },
-  nethack: { file: WM, env: { DESKTOP_DUNGEON: '1' }, build: true, scenario: 'Shared dungeon on a split-domain desktop' },
+  nethack: { file: WM, env: { DESKTOP_DUNGEON: '1' }, build: true, scenario: 'Shared dungeon' },
   pi: { file: WM, env: { DESKTOP_PI: '1' }, build: true, scenario: 'Desktop agent connection and shared Pi terminal' },
   startup: { file: WM, env: { DESKTOP_STARTUP: '1' }, build: true, scenario: 'Desktop private startup, verified handoff and unavailable workspace' },
   'canvas-layout': { file: CANVAS, env: {}, build: false, scenario: null },
