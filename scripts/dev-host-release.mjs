@@ -48,6 +48,8 @@ export async function prepareDevHostRelease(/** @type {{ release?: any, director
     const content = files.get('dist/engine/' + path);
     if (!content || digest(content) !== sha256) throw Error(`The packed engine failed verification: ${path}`);
   }
+  if (!files.has('dist/engine/self-host.json') || !files.has('dist/engine/self-host.mjs'))
+    throw Error('This release predates the self-hosted runtime that dev-host runs. Select a newer release, or run dev-host from a checkout of this one.');
   for (const path of ['dist/engine/worker.mjs', 'dist/engine/testing-ratelimits.json', 'dist/engine/migrations/0001_accounts.sql', 'dist/engine/migrations/0002_agents.sql', 'dist/engine/migrations/0003_broadcasts.sql', 'dist/engine/migrations/0004_account_limits.sql', 'dist/engine/migrations/0005_billing_and_tiers.sql', 'dist/engine/migrations/0006_oauth_connections_and_groups.sql', 'dist/engine/migrations/0007_custom_domains.sql', 'dist/engine/migrations/0008_custom_subdomains.sql', 'dist/engine/migrations/0009_premium_grants.sql', 'dist/engine/migrations/0010_operational_analytics.sql', 'dist/engine/migrations/0011_page_lifecycle.sql',
     'dist/engine/migrations/0031_do_quotas_and_d1_offload.sql', 'dist/engine/migrations/0032_stateless_notary_log.sql', 'dist/engine/migrations/0033_turn_metering.sql', 'dist/engine/migrations/0034_relay_authority_mark.sql', 'server/public/llms.txt'])
     if (!files.has(path)) throw Error(`The sealed deployment is missing ${path}.`);

@@ -70,7 +70,6 @@ export function logServiceCapabilities() {
     tier: 'worker' as const,
     methods: [...LOG_SERVICE_METHODS],
     hosting: 'persistent' as const,
-    fallback: 'node-service' as const,
   };
 }
 

@@ -568,6 +568,13 @@ export function renderSelfHostBody(origin: string, editable = false): string {
   </section>
 
   <section class="card stack-sm">
+    <h2${c("selfHost.machine.title", s.machine.title)}>${txt(s.machine.title)}</h2>
+    <p${c("selfHost.machine.body", s.machine.body)}>${txt(s.machine.body)}</p>
+    <pre style="${preStyle}">tendril host init --origin https://app.yourdomain.com --pages pages.yourdomain.com --email you@yourdomain.com &lt; password.txt
+tendril host run</pre>
+  </section>
+
+  <section class="card stack-sm">
     <h2${c("selfHost.comparison.title", s.comparison.title)}>${txt(s.comparison.title)}</h2>
     <ul class="list">
       ${s.comparison.items.map((item, i) => `<li class="list-item"><div class="list-item-main"><div class="list-item-title"${c(`selfHost.comparison.items.${i}.title`, item.title)}>${txt(item.title)}</div><p class="list-item-sub"${c(`selfHost.comparison.items.${i}.body`, item.body)}>${txt(item.body)}</p></div></li>`).join("\n      ")}

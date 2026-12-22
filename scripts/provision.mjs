@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assetRouting, observability } from './deployment-defaults.mjs';
+import { DURABLE_OBJECT_CLASSES } from './storage-schema.mjs';
 
 export function deploymentPlan(stage, /** @type {{ name?: string, fresh?: boolean }} */ { name, fresh = false } = {}, env = process.env, current = {}) {
   if (stage !== 'production' && stage !== 'staging') throw Error('Pass production or staging');
@@ -68,8 +69,8 @@ export function deploymentConfig(plan, databaseId, account) {
     $schema: '../node_modules/wrangler/config-schema.json', name: plan.worker,
     main: '../dist/engine/worker.mjs', compatibility_date: '2026-11-01', compatibility_flags: ['nodejs_compat'],
     assets: { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting() },
-    durable_objects: { bindings: [{ name: 'TENDRIL', class_name: 'TendrilS23' }, { name: 'AGENT_HUB', class_name: 'AgentHubS23' }] },
-    migrations: [{ tag: 'storage-23', new_sqlite_classes: ['TendrilS23', 'AgentHubS23'] }],
+    durable_objects: { bindings: Object.entries(DURABLE_OBJECT_CLASSES).map(([name, class_name]) => ({ name, class_name })) },
+    migrations: [{ tag: 'storage-23', new_sqlite_classes: Object.values(DURABLE_OBJECT_CLASSES) }],
     d1_databases: [{ binding: 'ACCOUNTS', database_name: plan.database, database_id: databaseId, migrations_dir: 'migrations' }],
     r2_buckets: [{ binding: 'FILES', bucket_name: plan.bucket }], triggers: { crons: ['*/15 * * * *'] },
     ratelimits: [
