@@ -15,17 +15,18 @@ type Host = { env: Env; ctx: Pick<DurableObjectState, 'waitUntil'> };
 interface Batch { pending: Map<string, Delta>; cancelTimer?: () => void; flushing?: Promise<void> }
 const batches = new WeakMap<Host, Batch>();
 /**
- * How long an object's usage waits for more before its row is written, and the row sizes that write
- * it sooner (the home-scale bench holds both over the operation it measures).
- */
-/**
  * Purely in-memory ephemeral WebSocket relay frames (zero SQLite reads/writes) are amortized at
  * Cloudflare Durable Objects' own 20:1 WebSocket hibernation billing ratio, so high-frequency live
  * cursors/signals cannot exhaust a page's durable daily request quota.
  */
 export const EPHEMERAL_WS_BILLING_RATIO = 20;
 
-export const doUsageDebounce = { ms: 15_000, requests: 25, rowsRead: 1000, rowsWritten: 100 };
+/**
+ * How long an object's usage waits for more before its row is written, and the row sizes that write
+ * it sooner (the home-scale bench holds both over the operation it measures). The object cannot
+ * hibernate meanwhile: a second of that costs about as much as the row it may save.
+ */
+export const doUsageDebounce = { ms: 1_000, requests: 25, rowsRead: 1000, rowsWritten: 100 };
 const globalCaps = (env: Env) => [env.DO_GLOBAL_DAILY_REQUESTS, env.DO_GLOBAL_DAILY_ROWS_READ, env.DO_GLOBAL_DAILY_ROWS_WRITTEN]
   .map(raw => raw === undefined || raw === '' ? null : Number(raw));
 function merge(batch: Batch, delta: Delta): Delta {
@@ -73,7 +74,7 @@ export function recordHandedUsage(host: Host, res: Response): void {
 }
 
 /**
- * Charge `usage` to its owner's daily row, written with this object's next row (its 15 s timer, or
+ * Charge `usage` to its owner's daily row, written with this object's next row (its one-second timer, or
  * sooner once a row grows large). `deferred`: the caller writes the rows itself (`flushDoUsageNow`)
  * once it charged a round of requests, so a large row does not write early.
  */

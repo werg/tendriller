@@ -1,4 +1,4 @@
-import { INLINE_BYTES, PAGE_READ_PARALLEL, STAGE_WRITE_PARALLEL, transact, lastNotaryKey, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
+import { INLINE_BYTES, PAGE_READ_PARALLEL, STAGE_WRITE_PARALLEL, transact, lastNotaryKeys, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
 import { invalidateLogBoot, readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
@@ -881,7 +881,7 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
     for (const {key, value} of rows) known.set(key, value);
   }
   const last = 'jobs/059';
-  expect(await lastNotaryKey(env, tid, 'jobs/')).toBe(last);
+  expect(await lastNotaryKeys(env, tid, ['jobs/', 'nothing/'])).toEqual([last, null]);
   expect(await db.compareAndSwap!(last, Uint8Array.of(9), Uint8Array.of(8))).toBe(false);
   await db.delete!(last);
   known.delete(last);
@@ -893,7 +893,7 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   const cold = { ...env, FILES: files } as Env;
   const reader = createPureR2LogStore(cold, tid);
   const keys = [...known.keys()].sort();
-  expect(await lastNotaryKey(cold,tid,'jobs/')).toBe(keys.at(-1));
+  expect(await lastNotaryKeys(cold,tid,['jobs/'])).toEqual([keys.at(-1)]);
   expect(await reader.keys!('jobs/')).toEqual(keys);
   expect(await reader.getMany!(keys)).toEqual(keys.map(k=>known.get(k)));
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));

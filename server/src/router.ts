@@ -57,6 +57,7 @@ import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { handleStatelessLogRoute, invalidateNotaryPage, relayAuthorityMark } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
+import { holdGuestWait } from "./mcp-wait-hold";
 import { TtlCache } from "./isolate-cache";
 
 function stub(env: Env, id: string): DurableObjectStub {
@@ -606,14 +607,17 @@ async function routeInner(
       return new Response(null, { status: 302, headers: { Location: `${publicBase(env)}/auth/page?${query}&silent=1`,
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
-    const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
+    const toPage = (request: Request, extra: Record<string, string> = {}) => forward(env, page.id, "page", request, url, {
       "x-tendril-key": page.key,
       ...(page.bare ? { "x-tendril-bare": "1" } : {}),
       "x-tendril-origin": url.origin,
       "x-tendril-base": page.base,
       "x-tendril-rest": encodeURIComponent(rest),
       "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
-    }));
+      ...extra,
+    });
+    let response = await timing.time("do", () => toPage(req));
+    if (rest === "_tendril/mcp") response = await holdGuestWait(env, req, response, toPage);
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();

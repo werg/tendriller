@@ -42,7 +42,7 @@ import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
-import { notifyPageLogWrite } from './mcp-wait';
+import { notifyPageLogWrite, openWaits } from './mcp-wait-hold';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
@@ -347,16 +347,23 @@ function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState |
 export const SIGNAL_LEASE_MS = 30 * 60_000;
 const SIGNAL_LEASE_RENEW_MS = 10 * 60_000;
 
-/** Keep the page's listener lease (one D1 write per `SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS` at most). */
+const SIGNAL_LEASE_KEY = 'signal_lease_until';
+
+/**
+ * Keep the page's listener lease (one D1 write per `SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS` at most:
+ * the object stores when it ends, so one that slept between two listeners does not write it again).
+ */
 export async function holdSignalLease(tendril: Tendril): Promise<void> {
-  const room = signalRoom(tendril), now = Date.now();
-  if (room.leaseUntil >= now + SIGNAL_LEASE_RENEW_MS) return;
-  room.leaseUntil = now + SIGNAL_LEASE_MS;
-  await setSignalLease(tendril.env, tendril.tid, room.leaseUntil);
+  const now = Date.now();
+  if (tendril.db.get<number>(SIGNAL_LEASE_KEY, 0) > now + SIGNAL_LEASE_RENEW_MS) return;
+  const until = now + SIGNAL_LEASE_MS;
+  await setSignalLease(tendril.env, tendril.tid, until);
+  tendril.db.set(SIGNAL_LEASE_KEY, until);
 }
 
 /** When the object next renews its listener lease while sockets are open. */
-export const signalLeaseRenewAt = (now: number): number => now + SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS;
+export const signalLeaseRenewAt = (tendril: Tendril, now: number): number =>
+  Math.max(now + 60_000, tendril.db.get<number>(SIGNAL_LEASE_KEY, 0) - SIGNAL_LEASE_RENEW_MS);
 
 type SignalReader = Pick<LogServiceHost['service'], 'signalForMany'>;
 
@@ -487,9 +494,8 @@ export async function syncForkStatusToParent(
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
   const prev = signalSocketState(tendril, ws);
   ws.serializeAttachment(null);
-  const room = signalRoom(tendril);
-  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) {
-    room.leaseUntil = 0;
+  if (!openWaits(tendril) && !tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) {
+    tendril.db.del(SIGNAL_LEASE_KEY);
     tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
   }
   if (prev?.signerId && tendril.db.get<string | null>('parent_id', null)) {
