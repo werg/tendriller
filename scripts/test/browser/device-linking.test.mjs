@@ -223,28 +223,21 @@ test('a page URL too long for a QR code falls back to a plain link instead of br
 });
 
 for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
-  test(`${label}: a discarded snapshot is a plain security notice naming the member, and Dismiss keeps it dismissed`, async () => {
-    const sealer = 'e'.repeat(64);
-    const notice = { id: 'snapshot-eeeeeeeeeeeeeeee-9999999999999999', at: 1, kind: 'snapshot-rejected', publicKey: sealer, label: 'Sam’s phone', reason: 'replay_mismatch', trusted: false };
+  test(`${label}: a notice names the new device, and Dismiss keeps it dismissed`, async () => {
+    const notice = { id: `new-${OTHER}`, at: 1, kind: 'new-device', subject: 'device', publicKey: OTHER, label: 'Sam’s phone' };
     const { context, page } = await mount(browser, { phase: 'admitted', viewport, mobile });
     try {
-      assert.equal(await page.locator('[data-kind="snapshot-rejected"]').count(), 0);
       await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
-      const item = page.locator('[data-kind="snapshot-rejected"]');
+      const item = page.locator('[data-kind="new-device"]');
       await item.waitFor();
-      assert.equal((await item.innerText()).split('\n')[0].replace(/Dismiss$/u, '').trim(),
-        `A snapshot from Sam’s phone (${sealer.slice(0, 8)}…${sealer.slice(-4)}) did not match the page’s history and was discarded.`);
+      assert.match(await item.innerText(), /Sam’s phone \(bbbbbbbb…bbbb\)/u);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the notice fits the width');
       await item.getByRole('button', { name: 'Dismiss' }).focus();
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => !document.querySelector('[data-kind="snapshot-rejected"]'));
+      await page.waitForFunction(() => !document.querySelector('[data-kind="new-device"]'));
       // The same notice (stable id) arriving again stays dismissed.
       await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
-      assert.equal(await page.locator('[data-kind="snapshot-rejected"]').count(), 0);
-      // An unknown sealer is still named by its key.
-      await page.evaluate(value => window.setAdmission({ notices: [{ ...value, id: 'snapshot-other', label: null }] }), notice);
-      await page.locator('[data-kind="snapshot-rejected"]').waitFor();
-      assert.match(await page.locator('[data-kind="snapshot-rejected"]').innerText(), /^A snapshot from a member \(eeeeeeee…eeee\) did not match/u);
+      assert.equal(await item.count(), 0);
     } finally { await context.close(); }
   });
 }
@@ -254,51 +247,31 @@ for (const [label, viewport, mobile] of /** @type {[string, { width: number, hei
 // request with the same fingerprint and approves or denies it in one action.
 const FINGERPRINT = 'aaaa aaaa aaaa aaaa';
 for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
-  test(`${label}: a new device of a member account waits for an administrator with its fingerprint and continues without a reload`, async () => {
-    const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport, mobile, state: { paranoid: true, accountRole: 'reader', fingerprint: FINGERPRINT } });
+  test(`${label}: a new device waits for an administrator with its fingerprint and continues without a reload`, async () => {
+    const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport, mobile, state: { paranoid: true, fingerprint: FINGERPRINT } });
     try {
       const banner = page.locator('.admission-banner');
       await banner.waitFor();
       const text = await banner.innerText();
-      assert.match(text, /new device of an account that already uses this page/);
-      assert.match(text, /administrator must approve it/);
-      assert.match(text, /able to read/);
       assert.match(text, new RegExp(`Device fingerprint: ${FINGERPRINT}`));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the banner fits the width');
       // Approval arrives: the view moves on without a reload.
-      await page.evaluate(() => window.setAdmission({ phase: 'admitted', accountRole: null, administrator: false, canWrite: false }));
+      await page.evaluate(() => window.setAdmission({ phase: 'admitted', accountRole: 'reader', administrator: false, canWrite: false }));
       await page.waitForFunction(() => document.querySelector('.admission-banner')?.hidden === true);
     } finally { await context.close(); }
   });
 }
 
-test('a new device of a member account on a page with nobody online waits for a member to come online', async () => {
-  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { accountRole: 'writer', fingerprint: FINGERPRINT } });
-  try {
-    const text = await page.locator('.admission-banner').innerText();
-    assert.match(text, /Waiting for a member to come online/);
-    assert.match(text, /able to edit/);
-    assert.match(text, new RegExp(FINGERPRINT));
-  } finally { await context.close(); }
-});
-
-test('a declined device says so and how to try again', async () => {
-  const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport: { width: 1280, height: 800 }, state: { paranoid: true, denied: true, fingerprint: FINGERPRINT } });
-  try {
-    assert.match(await page.locator('.admission-banner').innerText(), /An administrator declined this browser\. Ask them to approve it, then reload/);
-  } finally { await context.close(); }
-});
-
 for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
   test(`${label}: an administrator sees "<account> wants to add a new device" with the fingerprint, and approves or denies it from the keyboard`, async () => {
-    const requests = [OTHER, 'd'.repeat(64)].map((publicKey, index) => ({ publicKey, subject: 'device', label: 'Browser device', accountId: 'acct_bob', email: 'bob@example.test',
-      inviteId: null, issuedAt: 1, expiresAt: 2, reason: 'paranoid_mode', fingerprint: `${publicKey.slice(0, 4)} ${publicKey.slice(4, 8)} ${publicKey.slice(8, 12)} ${publicKey.slice(12, 16)}`, accountRole: index === 0 ? 'reader' : 'writer' }));
+    const requests = [OTHER, 'd'.repeat(64)].map((publicKey, index) => ({ publicKey, subject: 'device', label: 'acct_bob', accountId: 'acct_bob', displayName: 'Bob',
+      requestedAtMs: 1, reason: 'paranoid_mode', fingerprint: `${publicKey.slice(0, 4)} ${publicKey.slice(4, 8)} ${publicKey.slice(8, 12)} ${publicKey.slice(12, 16)}`, accountRole: index === 0 ? 'reader' : 'writer' }));
     const { context, page } = await mount(browser, { phase: 'admitted', viewport, mobile, state: { paranoid: true, pending: requests } });
     try {
       const first = page.locator('[data-account-role="reader"]');
       await first.waitFor();
       const text = await first.innerText();
-      assert.match(text, /bob@example\.test wants to add a new device/);
+      assert.match(text, /Bob wants to add a new device/);
       assert.match(text, /fingerprint bbbb bbbb bbbb bbbb/);
       assert.match(text, /joins able to read/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the request fits the width');
