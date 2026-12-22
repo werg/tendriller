@@ -9,192 +9,70 @@ independent operator credentials are configured through the optional
 tokens do not authorize it. Keep the scheduled handler enabled for inventory
 snapshots and 90-day analytics retention.
 
-## Fresh storage baseline
+## Storage upgrades
 
-Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 23** (a fresh start on Chronolog's development line and its grant authority, with no page or account carried over from revision 21; revision 22 never deployed; consolidated page metadata; the reserved, unused `log_store` table; branch-aware release versions `versions`/`branch_versions` with their stored files; agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. Any schema change bumps the revision, and a release with a new revision deploys to a fresh Durable Object namespace. Storage of any other revision is rejected before mutation: it is never read, converted or upgraded.
+An upgrade keeps every page, account and file, on Cloudflare and on a self-hosted machine alike. A deployment
+keeps its Worker name, Durable Object classes, accounts database and file bucket for good; a release changes what is
+inside them.
 
-This pre-release target uses fresh matching storage only — there are no legacy migration paths or compatibility readers:
-1. Initialize fresh D1 `ACCOUNTS` using Wrangler `d1 migrations apply ACCOUNTS --remote --config <selected-config>` and all ordered migrations in `server/migrations/`: `0001_accounts.sql` through `0008_custom_subdomains.sql` establish accounts, agents, broadcasts, limits, billing, OAuth/groups, and domain routing; `0009_premium_grants.sql` adds complimentary grants, mandatory audit triggers, billing exemptions and effective quota guards; `0010_operational_analytics.sql` adds aggregate usage and inventory. Apply every subsequent migration through `0034_relay_authority_mark.sql` in order. Verify all entries in `d1_migrations`; applying raw SQL alone leaves the journal empty.
-   - `0031_do_quotas_and_d1_offload.sql` adds the D1 `anonymous_creations` gate, `account_daily_do_usage` and cached page summary columns. It seeds creation pressure from existing pages; anonymous allocations no longer call the `Admission` DO. Keep the revision-21 class export and binding.
-   - `0032_stateless_notary_log.sql` adds `tendrils.signal_listeners_until`, the live room lease. Neither D1 migration changes the DO schema revision. Both SQL files ship in the engine's `migrations/` directory and as `@tendriller/engine/do-quotas-and-d1-offload-schema` and `@tendriller/engine/stateless-notary-log-schema`.
-   - `0034_relay_authority_mark.sql` adds `tendrils.authority_mark`, the page log's authority version as the Worker last committed it. The router sends it with each relay call to the page object, which reloads its memory copy of the log's head when it changed. It does not change the DO schema revision and ships as `@tendriller/engine/relay-authority-mark-schema`.
-   - `0033_turn_metering.sql` adds `turn_credentials` (every TURN credential the host issued, by its random Cloudflare `customIdentifier`, against the account that owned the page) and `turn_usage_reconciled` (the TURN analytics watermark). It does not change the DO schema revision and ships as `@tendriller/engine/turn-metering-schema`.
-   - Public deployments serving hosted MCP (QuickJS-NG + `sqlite-cas.wasm`) should run on **Cloudflare Workers Paid ($5/mo)** so invocations are not bounded by the Free plan’s 10 ms CPU cap.
-   - Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
-   - Optional Cloudflare Realtime secrets: TURN (`CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`), served to every direct link by `peers/ice`, and the call SFU (`CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`), which call rooms move to once a call outgrows its direct mesh. TURN is metered from Cloudflare's TURN analytics by the cron (`billing/turn-usage.ts`), which needs `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_API_TOKEN` (an API token with Account Analytics read). Without them, `peers/ice` hands out TURN only to owners whose media allowance is unlimited and answers everyone else STUN only (`turnUnavailable.reason: "turn_unmetered"`). See [How media is metered](PRICING.md#how-media-is-metered). Leave them unset on private/self-hosted hosts if unused: without SFU credentials, calls stay a direct mesh and participants past the video cap join audio-only. See [Self-hosting](SELF_HOSTING.md) and [WebRTC media](WEBRTC_MEDIA.md).
-   - Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
-2. Provision fresh `Tendril` and `AgentHub` Durable Object namespaces (`TendrilS23`, `AgentHubS23` matching revision 23; `AgentHub` is one object per agent, holding its single control-traffic connection).
-3. Missing or mismatched storage fails closed without mutating existing records.
-
-`scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
-
-The service-wide creation gate counts anonymous creations in D1 (`anonymous_creations`). Its former `Admission` Durable Object class is gone: revision 23 creates no `AdmissionS23`, and `AdmissionS21` is retired with the other revision 21 classes (exported as `RetiredStorage` until `storage-23-drop-old` deletes it with its stored rows, which held only creation counts that D1 already replaces).
-
-### Storage revision cutover procedure (existing `s11` Workers)
-
-A new revision keeps the `tendriller-{staging,production}-s11` Worker scripts, public routes and `FILES` buckets while binding a fresh D1 accounts database and fresh Durable Object classes named for the revision (`TendrilS<rev>`, `AgentHubS<rev>`; revision 23: migration tag `storage-23`, databases `tendriller-{staging,production}-s22-accounts`, created for revision 22, which never deployed, and unused until revision 23). The previous revision's classes stay alive until the new revision is live, then a later release deletes them (step 5). Existing records are not converted, and no page or account moves to the new revision: its owners create them again. Revision 23 is cut over this way, by owner decision, with seven production pages and two accounts:
-
-1. Create fresh D1 databases: `npx wrangler d1 create tendriller-staging-s<rev>-accounts` and `npx wrangler d1 create tendriller-production-s<rev>-accounts`.
-2. Update `server/wrangler.{staging,production}.jsonc` with the new `database_name` / `database_id`, the DO bindings (`TendrilS<rev>`, `AgentHubS<rev>`), and the migration `{ "tag": "storage-<rev>", "new_sqlite_classes": ["TendrilS<rev>", "AgentHubS<rev>"] }`. Export the same two classes under the new names from `server/src/index.ts`, and export each previous revision class as the unbound, inert `RetiredStorage` (Cloudflare deletes no class the live version binds, error 10061, and refuses a version that keeps a migrated class alive without exporting it; step 5 deletes them in the next deploy). Declare the new classes in the engine package's types (`contract/engine.d.mts`); the local dev host (`scripts/dev-host.mjs`) and branch previews (`scripts/branch-preview.mjs`, from the staging config) bind them by the revision. Local development (`server/wrangler.jsonc`), the public test fixture (`server/wrangler.public-test.jsonc`) and freshly provisioned Workers (`scripts/provision.mjs`) have no deployed objects to keep: move them to the new names at once, with the single migration `storage-<rev>`, so every config binds the classes the Worker exports.
-3. Set GitHub Actions repository variables `STAGING_STORAGE_SCHEMA` and `PRODUCTION_STORAGE_SCHEMA` to `<rev>` (CI gates deploy until they match `node scripts/storage-schema.mjs`). The deploy job applies all D1 migrations to the new database (`npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.<env>.jsonc`).
-4. Deploy through `.github/workflows/service.yml`, then verify `/api/readiness`, `/api/service`, and a page's `/_tendril/log/capabilities`.
-   Record the deployed commit and its Chronolog pin as `deployed` in `scripts/compat/production.json`. A later deploy that keeps the storage revision must open the pages that commit writes: `scripts/test/production-log-compat.test.mjs` makes a page log with that commit's Chronolog tarball and opens it with the new code. A deploy that starts a new revision instead records the owner decision under `freshStarts`.
-5. Once the new revision is live and verified on both Workers, delete the previous revision in a later release. Cloudflare rejects a deploy that drops a migrated class without a `deleted_classes` migration, and that migration permanently deletes every Durable Object of those classes with its stored data. Add `{ "tag": "storage-<rev>-drop-old", "deleted_classes": [...] }` after the `storage-<rev>` step in both configs, listing every `Tendril`, `Admission` and `AgentHub` class that an applied migration created and a `deleted_classes` migration has not yet removed (compare each file's migrations list; staging and production can differ). Remove the matching `export` lines from `server/src/index.ts`: Cloudflare also rejects a `deleted_classes` migration for a class the Worker still exports, so `server/src/index.ts` exports only the current revision's classes. A migration step no deployment has applied (check `resources.script.migration_tag` in `npx wrangler versions view <version-id> --name tendriller-<env>-s11 --json`) is deleted from the config rather than created and deleted in one deploy; never list a class that no applied migration created. `scripts/test/deploy-config.test.mjs` pins, for all four Wrangler configs and the provisioned one, that every bound class is created and not deleted, and that the classes the migrations keep alive are exactly the classes `server/src/index.ts` exports. After the deploy, delete the previous revision's accounts databases (`npx wrangler d1 list`, then `npx wrangler d1 delete tendriller-{staging,production}-s<old>-accounts -y`; never the current revision's database or one that does not belong to Tendriller).
-
-## Required s10 → fresh s11 cutover precondition
-
-Changing the configured Worker name to `tendriller-staging-s11` or
-`tendriller-production-s11` does **not** transfer existing public routes.
-Wrangler rejects a wildcard route assigned to another Worker. Noninteractive
-custom-domain replacement does not resolve that wildcard conflict. Keep normal
-deployment held until a qualified engine has been uploaded to the selected new
-Worker and the existing route owners have been reassigned and verified.
-
-This cutover retains the service origins, not the old application/account data.
-Use fresh s11 D1, `Tendril`/`Admission` namespaces and R2 bindings. There is no
-migration, export/conversion, compatibility reader, or old-namespace attachment.
-A namespace bootstrap must not invoke the older engine or initialize schema10
-objects: inspect the new namespace object inventories before deployment. Leave
-the fresh service in `creation_paused` while preparing it. Reuse privately held
-provider registrations/signing secrets as appropriate for the same origins, but
-validate OAuth configuration against the current strict schema and create new
-review/test accounts in the fresh D1. Never log agent tokens, join codes or other credentials.
-
-### Hold automatic deployment before merging/publishing
-
-Read and retain previous values, then set these **repository Actions variables**
-(they are deployment gates, separate from the D1 service mode):
-
-| Variable | During cutover preparation |
-| --- | --- |
-| `STAGING_READY` | `false` |
-| `PRODUCTION_READY` | `false` |
-| `STAGING_STORAGE_SCHEMA` | `11` |
-| `PRODUCTION_STORAGE_SCHEMA` | `11` |
-
-For each READY variable, use the repository variable API and verify readback:
-
-```sh
-gh api repos/werg/tendriller/actions/variables/STAGING_READY
-gh api --method PATCH repos/werg/tendriller/actions/variables/STAGING_READY \
-  -f name=STAGING_READY -f value=false
-```
-
-Repeat for `PRODUCTION_READY`; inspect staging/production environment variables
-for overrides as well. Do not change the schema gates to bypass qualification.
-The hold allows immutable main publication while preventing a conflicting
-canonical deploy. A passing PR graph is not the published main graph. Keep
-both READY values false until qualified-publication GO and the environment's
-preparation below; never race an external route change against automatic deploy.
-
-### Upload qualified bytes before replacing any binding
-
-Perform staging first. Keep production's READY gate false and its routes on s10
-until remote staging acceptance and MCP qualification pass for the selected
-source and manifest.
-
-1. Verify the exact final main source, public source-tagged manifest/hash,
-   complete artifact hashes and restored sealed deployment graph as described in
-   [release composition](RELEASE_COMPOSITION.md). Run the existing public-release
-   and deployment-artifact checks with the artifact job's exact expectations.
-   Deployments consume those bytes with `--no-bundle`; do not rebuild or relabel
-   a PR/candidate graph as main. Abort if current main differs from the
-   qualified source.
-2. Check fresh D1's baseline journal and namespace inventories. Publish the
-   verified immutable runtime/resources to that environment's new FILES bucket
-   using `scripts/publish-runtime.mjs` and its selected canonical config.
-3. Derive a temporary route-free config **outside the clean source checkout**
-   from that final canonical config. Retain its exact s11 DO/D1/R2 bindings,
-   secrets and other runtime settings. Use absolute paths to the verified engine
-   and restored static assets, `routes: []`, `workers_dev: false`,
-   `preview_urls: false`, and `triggers: { crons: [] }`. Upload the actual engine
-   with Wrangler `deploy --no-bundle --durable-objects-code-update-mode immediate`
-   and the qualified `SERVICE_SOURCE_COMMIT`/`SERVICE_COMPOSITION_ID` values.
-   This upload must have no public routing targets.
-4. Record the successful deployment/version and verify the uploaded current main
-   module's bytes against the sealed engine SHA-256, plus its source/composition
-   settings and target s11 bindings. A temporary 503 namespace bootstrap is
-   **never** an eligible route target. Merely creating the Worker is insufficient.
-5. Refresh the existing routes/custom-domain inventory. Require each exact
-   pattern to belong to the expected old-s10 Worker (or the already-verified new
-   s11 Worker for an idempotent retry); an unknown owner is a stop condition.
-   After qualified upload, conditionally open only the selected fresh D1 as
-   described below and verify its mode. Do not overwrite `read_only` or mutate
-   old D1.
-6. Replace each existing route by its ID using the Cloudflare
-   [route replacement API](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/update/):
-   `PUT /zones/{zone_id}/workers/routes/{route_id}` with the unchanged `pattern`
-   and the selected new `script`. Read back ID, pattern, owner and fail-open
-   setting. For production's service domain, the generic account-domain attachment
-   API can return HTTP 409 while the old Worker owns the hostname. After the
-   wildcard route points at the verified new Worker, use Wrangler's custom-domain
-   replacement from the exact restored graph and canonical production config,
-   keeping crons empty in the temporary config. Noninteractive Wrangler overrides
-   the existing origin through its domain changeset/records operation; inventory
-   and restrict the targets to `tendriller.dev` first. Pass the same source and
-   composition variables with `--no-bundle`, then verify domain ownership and
-   the current module bytes again. No domain deletion is needed.
-   **Do not delete/unassign routes first**, move the domain to the bootstrap,
-   or alter unrelated/shared bindings.
-
-| Environment | Existing binding | Required new owner |
+| What | Where it lives | How a release changes it |
 | --- | --- | --- |
-| Staging | `staging.tendriller.dev/*` | `tendriller-staging-s11` |
-| Staging | `*--p-9a9a9a9a9a9a.tendriller.dev/*` | `tendriller-staging-s11` |
-| Production | `*.tendriller.site/*` | `tendriller-production-s11` |
-| Production | custom domain `tendriller.dev` | `tendriller-production-s11` |
+| A page's own database | Durable Object class `TendrilS23` | Steps in `server/src/storage-migrations.ts`, taken in one transaction when the page next opens |
+| Accounts, agents, teams, billing | the accounts database (`ACCOUNTS`) | SQL files in `server/migrations/`, applied in order before the new code runs |
+| Page logs, releases, files | the file bucket (`FILES`) | Chronolog's own formats, which stay readable |
+| An agent's live connections | Durable Object class `AgentHubS23` | Rebuilt when the agent reconnects |
 
-Each binding replacement points directly at the uploaded qualified engine.
-Cloudflare has no atomic transaction spanning all four bindings; record partial
-progress and observe propagation. If a step fails, stop further changes and
-reconcile the exact observed owners against the same graph. Do not create an
-unassigned-route/placeholder interval or claim an unsuccessful CI run passed.
+`node scripts/storage-schema.mjs` prints the page database revision of this checkout. The class names end in 23 because
+they were once named for the revision. They never change again: stored pages belong to the class name.
 
-### Restore gates and run normal same-source qualification
+### Change a page's database
 
-After staging's uploaded engine and route ownership are verified, restore
-`STAGING_READY=true` (its recorded normal value), keeping
-`PRODUCTION_READY=false`. Dispatch `.github/workflows/service.yml`:
+1. Add a step to the end of `STORAGE_MIGRATIONS` with the next `revision`, and set `STORAGE_SCHEMA_REVISION` to it.
+   Leave `SCHEMA` alone: it is the baseline every page started from, and a fresh page takes the same steps as an old one.
+2. Put schema changes in `sql` and row changes in `backfill`. Keep a backfill small, since it runs while the page opens.
+   Do larger work later, in the page's alarm.
+3. Set `readableFrom` to the oldest revision whose release still works afterwards. Prefer steps that only add (a new
+   table, or a column whose default is right for rows an older release writes): then you can roll the release back, and
+   two versions can run side by side during a rollout. A release refuses storage that a newer one made unreadable to
+   it, and changes nothing.
 
-```sh
-gh api repos/werg/tendriller/commits/main --jq .sha
-# Require that full SHA to equal the qualified, published source before dispatch.
-gh api --method POST repos/werg/tendriller/actions/workflows/service.yml/dispatches \
-  -f ref=main
-```
+A step that fails rolls back completely, and the page stays at the revision it had. Never edit, reorder or remove a step
+that any deployment has run.
 
-The workflow has no dispatch inputs and its deployment condition requires
-`refs/heads/main`; dispatching a bare SHA does not satisfy that gate. Verify
-the new run's `head_sha` and exact manifest/artifact identities rather than
-assuming it selected the intended source. A newer main needs its own qualified
-publication. Normal deployment must restore the sealed graph without rebuilding
-its bytes and find all selected routes already owned by s11.
+### Change the accounts database
 
-Require staging smoke, remote staging acceptance and MCP qualification green.
-Only then repeat qualified upload/verified takeover for production and restore
-`PRODUCTION_READY=true`. When the completed same-source run already has all
-release, publication and staging gates green, rerun its production job by its
-actual job ID (`POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun`). Verify
-that this creates a real production deployment with the original manifest and
-successful predecessors; a skipped job is not success. If the job cannot be
-rerun, dispatch the normal workflow again on unchanged main. Its own staging
-acceptance and MCP gates still precede production. Verify production readiness
-source/runtime/composition, creation availability and the post-deployment MCP
-qualification; a READY flag alone proves none of them. All restored artifact
-bytes must match the immutable public graph; stop on any mismatch.
+Add the next numbered file to `server/migrations/` and record its SHA-256 in `scripts/compat/account-migrations.json`.
+The release that is still running uses the database while the new one is deployed, so a migration adds. Take a table or
+column away only after the deployed release has stopped using it, and say so under `dropped` in the same file.
 
-For each environment, once its verified new engine owns all its public bindings
-and smoke checks pass, retire that environment's **old-s10** cron before normal
-deployment installs the new cron. This ordering frees the old slot when the
-account is at its free-plan cron limit; do not remove a still-active production
-schedule while preparing staging. Remove only the retired Worker's triggers with the
-[schedules API](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/schedules/methods/update/)
-(`PUT /accounts/{account_id}/workers/scripts/{old_script}/schedules`, body `[]`)
-and verify its old schedule is empty. After both cutovers, verify no public routes, custom domains,
-workers.dev or preview endpoints remain attached to those exact retired Workers.
-Only remove known obsolete bindings still owned by them; never detach s11 or
-unknown shared resources. Old stored resources may remain inert; this requires
-no data export, namespace transfer, resource deletion or local process restart.
+### What checks it
+
+- `scripts/test/storage-upgrade.test.mjs` builds the page and accounts databases with the code production runs, fills every
+  table, upgrades them with this checkout and compares every row.
+- `scripts/test/production-log-compat.test.mjs` opens page logs written by production's Chronolog.
+- Both read the deployed commit from `scripts/compat/production.json`. Update `deployed` there after each production
+  deploy. There is no setting that skips them or starts a deployment empty.
+
+### Before and after an upgrade
+
+Take a backup first when a step is not readable from the release you run now. On Cloudflare, D1
+[Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) restores the accounts database to an earlier
+minute. Afterwards check `/api/readiness`, `/api/service` and one existing page.
+
+A page that reports `storage_schema_mismatch` holds storage this release cannot open. Its data was not changed: deploy
+the release the message names.
+
+## Provision a new host
+
+`scripts/provision.mjs` plans and provisions the Worker, D1, R2 and domain resources of a new host and writes a complete
+Wrangler config. Review resource names and page-domain isolation before deploying. Apply the account migrations with
+`npx wrangler d1 migrations apply ACCOUNTS --remote --config <selected-config>`, not as raw SQL: Wrangler keeps the
+journal that later upgrades continue from.
+
+- Public deployments serving hosted MCP (QuickJS-NG + `sqlite-cas.wasm`) should run on **Cloudflare Workers Paid ($5/mo)** so invocations are not bounded by the Free plan’s 10 ms CPU cap.
+- Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
+- Optional Cloudflare Realtime secrets: TURN (`CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`), served to every direct link by `peers/ice`, and the call SFU (`CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`), which call rooms move to once a call outgrows its direct mesh. TURN is metered from Cloudflare's TURN analytics by the cron (`billing/turn-usage.ts`), which needs `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_API_TOKEN` (an API token with Account Analytics read). Without them, `peers/ice` hands out TURN only to owners whose media allowance is unlimited and answers everyone else STUN only (`turnUnavailable.reason: "turn_unmetered"`). See [How media is metered](PRICING.md#how-media-is-metered). Leave them unset on private/self-hosted hosts if unused: without SFU credentials, calls stay a direct mesh and participants past the video cap join audio-only. See [Self-hosting](SELF_HOSTING.md) and [WebRTC media](WEBRTC_MEDIA.md).
+- Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
 
 ## Configuration and secrets
 

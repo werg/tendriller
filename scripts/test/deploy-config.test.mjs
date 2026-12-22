@@ -6,7 +6,7 @@ import { releasePins } from '../release-pins.mjs';
 import { deployConfigPath, builtIdentity, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
 import { deploymentConfig } from '../provision.mjs';
-import { durableObjectClasses, requiredStorageSchema } from '../storage-schema.mjs';
+import { DURABLE_OBJECT_CLASSES } from '../storage-schema.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 test('checked-in Wrangler configs carry no runtime ID; the generated deploy config routes the built one statically', t => {
@@ -49,9 +49,11 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
   assert.doesNotMatch(entry, /RetiredStorage|AdmissionS21|TendrilS21|AgentHubS21/);
-  // The Worker exports the classes named for its storage revision, and the engine package declares them
+  // The Worker exports the permanent classes, and the engine package declares them
   // (the local dev host and branch previews bind the same names)
-  assert.deepEqual([...current].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
+  assert.deepEqual([...current].sort(), Object.values(DURABLE_OBJECT_CLASSES).sort());
+  // Stored pages belong to these names: another name would start every page empty
+  assert.deepEqual(DURABLE_OBJECT_CLASSES, { TENDRIL: 'TendrilS23', AGENT_HUB: 'AgentHubS23' });
   const declared = readFileSync(new URL('../../contract/engine.d.mts', import.meta.url), 'utf8');
   assert.deepEqual([...declared.matchAll(/^export declare const (\w+): typeof CloudflareWorkersModule\.DurableObject;/gm)].map(match => match[1]).sort(), [...current].sort());
   const configs = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
@@ -78,6 +80,19 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   }
 });
 
+const EXPECTED_STORAGE = {
+  staging: ['tendriller-staging-s11', 'FILES=tendriller-staging-s11-files'],
+  production: ['tendriller-production-s11', 'FILES=tendriller-production-s11-files'],
+};
+test('deployed Workers keep their accounts database and file bucket: an upgrade migrates them, never replaces them', () => {
+  const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+  for (const stage of ['staging', 'production']) {
+    const config = read(`wrangler.${stage}.jsonc`);
+    assert.deepEqual(config.d1_databases.map(({ binding, database_name }) => [binding, database_name]), [['ACCOUNTS', `tendriller-${stage}-s22-accounts`]]);
+    assert.deepEqual([config.name, ...config.r2_buckets.map(({ binding, bucket_name }) => `${binding}=${bucket_name}`)], EXPECTED_STORAGE[stage]);
+  }
+});
+
 test('the creation gate has no Durable Object: revision 23 uses D1', async () => {
   const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
@@ -89,7 +104,7 @@ test('the creation gate has no Durable Object: revision 23 uses D1', async () =>
     const step = config.migrations.find(m => m.tag === 'storage-23');
     assert.deepEqual(step.new_sqlite_classes, ['TendrilS23', 'AgentHubS23']);
   }
-  assert.equal('ADMISSION' in durableObjectClasses(await requiredStorageSchema()), false);
+  assert.equal('ADMISSION' in DURABLE_OBJECT_CLASSES, false);
 });
 
 test('deployed hosts keep the default page-log windows: no deployment config names the test windows, and none is a loopback origin', () => {

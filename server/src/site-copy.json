@@ -676,6 +676,10 @@
       "ctaDoc": "Full self-hosting doc",
       "ctaCompare": "Compare with hosted Pro"
     },
+    "machine": {
+      "title": "Or run it on your own machine",
+      "body": "One command runs the whole service on a computer you own, without a Cloudflare account. Every page and account stays in one folder, and upgrades keep them."
+    },
     "costs": {
       "title": "What it costs on your own Cloudflare account",
       "items": [

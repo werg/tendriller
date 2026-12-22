@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-self-host-on-your-machine"></a>
+
+### 2026-12-22 · [Feature] Run Tendriller on your own machine
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-self-host-on-your-machine` · Changelog only
+
+tendril host runs the whole service on one computer, without a Cloudflare account. Upgrades keep every page and account.
+
+`tendril host init`, `run` and `upgrade` install a verified release on a pinned workerd and write a Caddyfile for TLS. Upgrades copy the data first and go back if the new release does not start. It replaces the Node log service (server/node-service.mjs and its container and systemd templates), which is removed: that hosted page logs only, not pages or accounts.
+
+Reference: [/docs/SELF_HOSTING.md](https://tendriller.dev/docs/SELF_HOSTING.md)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home

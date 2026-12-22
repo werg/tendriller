@@ -246,11 +246,13 @@ creation, owner claim, public assets and host/browser restart persistence. The
 separate exact-kit first-app tests qualify signed publication and real native /
 browser admission/key wrapping and application state exchange.
 
-This runner supports the schema-11 source-release format. Its emulator is pinned
-by the runner checkout's lockfile; it is a local compatibility test, not a claim
-that the Cloudflare production runtime is identical. The packed host and public
-assets run unchanged. The existing test-only WebSocket forwarding Worker wraps
-the local emulator to avoid its known hibernating-socket TCP-close issue.
+This runner needs a release that supports [self-hosting](SELF_HOSTING.md) and the
+`openssl` command, which makes its local certificate. It runs the packed Worker and
+public assets unchanged on the standalone workerd that `tendril host` pins,
+downloaded once to `~/.cache/tendriller`. It is a local compatibility test, not a
+claim that Cloudflare's production runtime is identical. A state directory made by
+an earlier version of this runner (it has a `storage` folder) continues only with
+that version.
 Authentication is synthetic. Live OAuth, account-linked ChatGPT MCP, Internet
 NAT traversal and physical devices require their separate qualification routes.
 The optional model/voice providers are not configured by this command.

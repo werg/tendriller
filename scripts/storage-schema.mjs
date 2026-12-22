@@ -1,4 +1,4 @@
-// Deployment gates use the same storage revision that the Durable Object checks.
+// The storage revision a page's database has after this checkout opens it, and the classes that hold it.
 import { build } from './lib/esbuild.mjs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,12 +12,10 @@ export async function requiredStorageSchema() {
 }
 
 /**
- * The Durable Object classes a Worker of storage revision `revision` binds and exports, by binding:
- * each revision names its classes (docs/OPERATIONS.md, storage revision cutover).
+ * The Durable Object classes every Worker binds and exports, by binding. The names are permanent:
+ * Cloudflare and workerd find a page's stored data by its class name, so a new name starts every
+ * page empty. (They end in 23 because classes were once named for the storage revision.)
  */
-export function durableObjectClasses(revision) {
-  if (!Number.isSafeInteger(revision) || revision < 1) throw Error('A storage revision is a positive integer.');
-  return { TENDRIL: `TendrilS${revision}`, AGENT_HUB: `AgentHubS${revision}` };
-}
+export const DURABLE_OBJECT_CLASSES = Object.freeze({ TENDRIL: 'TendrilS23', AGENT_HUB: 'AgentHubS23' });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) console.log(await requiredStorageSchema());

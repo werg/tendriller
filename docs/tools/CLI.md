@@ -115,6 +115,10 @@ When `tendril agent run` is active, it also runs a best-effort pre-upgrade data 
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 
+## Run the whole service yourself (`tendril host`)
+
+`tendril host init|run|upgrade|status|set|caddyfile` runs a complete Tendriller service on one machine, without a Cloudflare account or Node: a verified release on a pinned workerd, with every page and account in one directory. Upgrades copy that directory first and go back if the new release does not start. See [self-hosting](../SELF_HOSTING.md#on-your-own-machine).
+
 ## Join a room or page (zero-ceremony)
 
 ```sh

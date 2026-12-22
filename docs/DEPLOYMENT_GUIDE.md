@@ -1,4 +1,4 @@
-# Deploy the agent program and Node fallback service
+# Deploy the agent program
 
 Choose a host that can keep the workspace's one long-running program,
 `tendril agent run`, and its private `.tendriller/` folder (agent credential,
@@ -16,7 +16,6 @@ from its other participant before reporting it available.
 | Linux systemd or macOS launchd (standalone `tendril` binary) | While the machine and configured service/user session run | Service-user-owned workspace `.tendriller/` |
 | Windows logon task | While the registered user is logged on and the task runs | That user's private workspace `.tendriller/` |
 | Container (`deploy/Dockerfile`, the npm kit on Node 24) | While its orchestrator runs it | Volume mounted at `/app/.tendriller` |
-| Node 24+ Fallback Log Service (`deploy/Dockerfile.node-service` or `deploy/tendriller-node-service.service`) | While the container or systemd unit runs | Persistent data volume at `/var/lib/tendriller-node-service` |
 
 A remote MCP client still needs a running authorized agent program, unless the owner
 connects the page to the [hosted MCP participant](CLOUDFLARE_ASSISTANT.md), which runs
@@ -135,40 +134,7 @@ retain this starter's actual stores. No inbound port is required by this templat
 an explicit host budget, not a memory or Internet-connectivity qualification.
 <!-- /npm-route -->
 
-## Node 24+ self-hosted Log Service (`server/node-service.mjs`)
-
-The stateless Worker hosts every page's Chronolog `LogService` (`@chronolog/peer-session/log-service`) over an R2 log and R2 CAS: each call's writes commit together through a conditional R2 manifest, and normal log calls wake no Durable Object (the page object holds only live signal rooms and owner operations). `server/node-service.mjs` hosts the same service on Node 24+ (built-in `node:sqlite`) and speaks the same wire at `/log/<method>`, so a page's `connectLogService` client works against either. Use it for a self-hosted log service that does not depend on Cloudflare.
-
-The service takes only public data and signed facts and requests; application reducers, Datalog rulesets and crypto suites run on the participants, so the two tiers enforce identical rules and neither refuses a log the other accepts. Anyone who can reach the Node service may open logs on it: expose it only where that is intended. A restart goes on from the store at once.
-
-A page's facts are signed by their authors and finality comes from its log's anchor statements ([time and finality](TIME_AND_FINALITY.md)), so the service orders nothing a client must trust; it stores, serves and relays. A device that holds a log's history can give it back to a page whose host lost it (Chronolog `restoreLog`, offered through `restoreLogId` in `log/page`).
-
-### Container (`deploy/Dockerfile.node-service`)
-
-Build from the Tendriller repository root and mount a dedicated host data directory (owned by UID/GID 1000, mode `0700`) at `/var/lib/tendriller-node-service`:
-
-```sh
-docker build -f deploy/Dockerfile.node-service -t tendriller-node-service .
-docker run --name tendriller-node-service --memory=2g --memory-swap=2g --cpus=2 \
-  -p 127.0.0.1:8788:8788 \
-  --mount type=bind,src=/srv/tendriller-node-service,dst=/var/lib/tendriller-node-service \
-  --stop-timeout=15 tendriller-node-service
-```
-
-Key environment variables:
-- `TENDRILLER_NODE_SERVICE_HOST` (default `0.0.0.0` in container, `127.0.0.1` in systemd) and `TENDRILLER_NODE_SERVICE_PORT` (default `8788`),
-- `TENDRILLER_NODE_SERVICE_DATA_DIR` (default `/var/lib/tendriller-node-service`; stores `log-service.sqlite` in WAL mode; in-memory when unset).
-
-Terminate TLS in front of the service (reverse proxy or tunnel) and keep the data volume out of the Docker build context.
-
-### Linux systemd (`deploy/tendriller-node-service.service`)
-
-1. Install the repository at `/srv/tendriller` with Node 24+ (`npm ci --ignore-scripts`).
-2. Create the dedicated `tendriller` service user (`StateDirectory=tendriller-node-service` creates `/var/lib/tendriller-node-service` with mode `0700` automatically).
-3. Put any optional overrides (`TENDRILLER_NODE_SERVICE_HOST`, `TENDRILLER_NODE_SERVICE_PORT`, `TENDRILLER_NODE_SERVICE_DATA_DIR`) in `/etc/tendriller/node-service.env` (mode `0600`, readable only by `tendriller`).
-4. Install and start `deploy/tendriller-node-service.service` (hardened with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, `UMask=0077`, and write access restricted strictly to `/var/lib/tendriller-node-service`).
-
-See [Self-hosting](SELF_HOSTING.md) and [Operations](OPERATIONS.md) for Cloudflare Worker deployment and full host verification.
+To run the service itself, rather than the agent program, see [self-hosting](SELF_HOSTING.md).
 
 ## Verify the deployment and retain evidence
 

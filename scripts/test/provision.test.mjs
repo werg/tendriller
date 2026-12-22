@@ -39,7 +39,7 @@ test('fresh deployment uses distinct Worker, storage, service and page identitie
   assert.equal(config.vars.PAGE_HOST_SUFFIX,'--p-aaaaaaaaaaaa');
   assert.ok(config.routes.some(route=>route.pattern==='*--p-aaaaaaaaaaaa.tendriller.dev/*'));
   assert.ok(config.routes.some(route=>route.pattern==='candidate.tendriller.dev/*'));
-  assert.ok(config.durable_objects.bindings.every(binding=>!binding.script_name));
+  assert.ok(config.durable_objects.bindings.every(binding=>!/** @type {any} */ (binding).script_name));
   assert.ok(!JSON.stringify(config).includes('tendriller-staging'));
 });
 
@@ -104,6 +104,6 @@ test('fresh provisioning creates only the selected named storage after preflight
   assert.deepEqual(calls.filter(args=>args.includes('create')),[['d1','create',plan.database],['r2','bucket','create',plan.bucket]]);
 });
 
-test('deployment gate derives its revision from the server storage identity',async()=>{
+test('the storage revision tooling reports is the one the server upgrades pages to',async()=>{
   assert.equal(await requiredStorageSchema(),23);
 });
