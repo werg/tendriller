@@ -54,7 +54,7 @@ export interface NamluExtras {
   get<T = any>(collection: string, key: string, options?: { owner?: string }): Promise<T | undefined>;
   list<T = any>(collection: string): Promise<NamluExtra<T>[]>;
   remove(collection: string, key: string): Promise<void>;
-  /** `person` is their id in this Space (an `nml_owner` value). Resolves to the grant id. */
+  /** `person` is that person's id in this Space: their alias id, as in `nml_owner`, not their principal. Resolves to the grant id. */
   share(collection: string, key: string, person: string, options?: { edit?: boolean }): Promise<string>;
 }
 

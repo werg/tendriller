@@ -690,23 +690,23 @@ export function createNamlu(options) {
       async get(collection, name, { owner } = {}) {
         const rows = await run([owner
           ? statement`select value from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = ${owner}`
-          : statement`select value from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.principal()`], true);
+          : statement`select value from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], true);
         return rows.results[0].rows[0]?.value;
       },
       /** Yours and those shared with you. */
       async list(collection) {
-        const answer = await run([statement`select key, value, nml_owner as owner, nml_owner = namlu.principal() as mine
+        const answer = await run([statement`select key, value, nml_owner as owner, nml_owner = namlu.owner_self() as mine
           from namlu.extras where app = ${appName()} and collection = ${collection} order by key, nml_owner`], true);
         return answer.results[0].rows;
       },
       async remove(collection, name) {
-        await run([statement`delete from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.principal()`], false);
+        await run([statement`delete from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], false);
       },
       /** Lets `person` (their id in this Space) read your entry, or with `edit` also change it. */
       async share(collection, name, person, { edit = false } = {}) {
         const answer = await run([statement`select namlu.grant_to(${person}::uuid, ${edit ? 'editor' : 'viewer'},
           jsonb_build_object('table', 'namlu.extras', 'pk', extra_id::text), ${JSON.stringify(edit ? { select: true, update: true } : { select: true })}::text::jsonb) as grant_id
-          from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.principal()`], false);
+          from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], false);
         const grant = answer.results[0].rows[0]?.grant_id;
         if (!grant) throw new NamluError('not_found', 'You have no such entry to share.');
         return grant;

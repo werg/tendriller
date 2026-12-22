@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNamlu, NamluError } from '../../docs/tutorial/shared/helpers/namlu.mjs';
-import { GATEWAY, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until } from './helpers/fake-namlu.mjs';
+import { GATEWAY, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
 
 /**
  * A server, a browser and one tab's client; `t` closes every client it opens.
@@ -288,20 +288,22 @@ test('pending rules are listed and approved on Namlu\'s screen', async t => {
   assert.deepEqual(await rules.open(), { status: 'approved', pending: [] });
 });
 
-test('extras are your own rows unless shared, and sharing is a grant', async t => {
+test('extras are your own rows, owned under your id in the Space, and sharing is a grant', async t => {
   const { server, namlu } = setup(t);
   await namlu.connect({ app: 'trips' });
   const extras = namlu.space('Trips').extras;
+  server.extras.push({ id: 'theirs', owner: 'ben', app: 'trips', collection: 'rating', key: 'trip-1', value: { stars: 1 } });
+  assert.equal(await extras.get('rating', 'trip-1'), undefined);
   await extras.set('rating', 'trip-1', { stars: 5 });
   assert.deepEqual(server.log.at(-1).body.statements[0].params, ['trips', 'rating', 'trip-1', '{"stars":5}']);
-  server.answer = () => [{ value: { stars: 5 } }];
   assert.deepEqual(await extras.get('rating', 'trip-1'), { stars: 5 });
-  assert.match(server.log.at(-1).body.statements[0].sql, /nml_owner = namlu\.principal\(\)/);
-  server.answer = () => [{ grant_id: 'g' }];
-  assert.equal(await extras.share('rating', 'trip-1', 'ben'), 'g');
-  assert.match(server.log.at(-1).body.statements[0].sql, /namlu\.grant_to/);
-  server.answer = () => [];
+  assert.deepEqual(await extras.get('rating', 'trip-1', { owner: 'ben' }), { stars: 1 });
+  assert.deepEqual((await extras.list('rating')).map(row => [row.owner, row.mine]), [['ben', false], [OWNER, true]]);
+  assert.match(await extras.share('rating', 'trip-1', 'ben'), /^g-/);
+  assert.deepEqual(server.grants.map(grant => grant.person), ['ben']);
   await assert.rejects(extras.share('rating', 'none', 'ben'), code('not_found'));
+  await extras.remove('rating', 'trip-1');
+  assert.deepEqual(server.extras.map(row => row.owner), ['ben']);
 });
 
 test('disconnect tells Namlu and forgets the tokens', async t => {

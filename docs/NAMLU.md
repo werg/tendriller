@@ -32,13 +32,18 @@ may use; what they can read or write there is decided by the Space, not by the p
 - **Connecting again** passes straight through. `connect({ choose: true })` shows the Space picker.
 - **Phones and blocked windows** go to Namlu and back instead; `await namlu.ready` says what happened.
 - **Extra values** that need no table: `trips.extras.set('notes', key, value)`, `.get`, `.list`,
-  `.remove` and `.share(collection, key, person)`.
+  `.remove` and `.share(collection, key, person)`, where `person` is their id in that Space (the alias id
+  a row's `nml_owner` holds).
 - **Payments:** `await namlu.pay({ to: { account }, amount: 3, memo })` resolves to `paid`,
   `declined` or `expired`. Call it from a click: Namlu asks the person only when the amount is not
   within what they already allowed.
 - **Sharing rules** an app declares wait for the person: `const rules = await namlu.rules('Trips')`,
   then `rules.open()` from a click when `rules.pending` is not empty.
 - `await namlu.disconnect()` forgets the connection.
+
+Namlu limits what a page asks: a statement gets 15 seconds and may not `BEGIN`, `COMMIT`,
+`ROLLBACK` or set `statement_timeout` (use `transaction([...])`), a connection has at most 16
+requests at a time, and a person at most 32 change streams (`too_many_requests`).
 
 The page's tokens stay in this origin's local storage. Namlu returns to
 `<page origin>/_tendril/namlu/callback`, which every page host serves; nothing needs configuring in

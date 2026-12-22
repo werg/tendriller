@@ -9,6 +9,9 @@ export const SERVICE = 'https://namlu.test';
 export const GATEWAY = 'https://spaces.namlu.test';
 export const TRIPS = '11111111-1111-4111-8111-111111111111';
 export const HOME = '22222222-2222-4222-8222-222222222222';
+/** In a Space a member owns rows under a per-Space alias, which is not their principal. */
+export const OWNER = '33333333-3333-4333-8333-333333333333';
+export const PRINCIPAL = '44444444-4444-4444-8444-444444444444';
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -16,7 +19,7 @@ export function fakeNamlu() {
   const server = {
     spaces: [{ id: TRIPS, name: 'Trips' }, { id: HOME, name: 'Home' }],
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
-    log: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
+    log: [], extras: [], grants: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
     allowance: 0, ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
@@ -57,7 +60,7 @@ export function fakeNamlu() {
         }
         if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
         return json(200, {
-          results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? server.rows[id] })),
+          results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? (statement.sql.includes('namlu.extras') ? server.extraRows(statement) : server.rows[id]) })),
           ...(body.readOnly ? { tables: server.tables } : {}),
         });
       }
@@ -73,6 +76,27 @@ export function fakeNamlu() {
       if (payment) { const found = server.payments.get(payment[1]); return found ? json(200, { id: found.id, status: found.status }) : json(404, { error: 'not_found' }); }
       if (url.pathname === '/page/rules') return json(200, { pending: server.rules, approveUrl: `${SERVICE}/approve/r_${url.searchParams.get('space')}` });
       return json(404, { error: 'not_found' });
+    },
+
+    /** The statements `extras` sends, against rows owned under `OWNER`. */
+    extraRows({ sql, params }) {
+      const self = sql.includes('namlu.owner_self()') ? OWNER : sql.includes('namlu.principal()') ? PRINCIPAL : null;
+      if (/^\s*insert into namlu\.extras/.test(sql)) {
+        const [app, collection, key, value] = params;
+        const row = server.extras.find(item => item.owner === OWNER && item.app === app && item.collection === collection && item.key === key);
+        if (row) row.value = JSON.parse(value);
+        else server.extras.push({ id: randomUUID(), owner: OWNER, app, collection, key, value: JSON.parse(value) });
+        return [];
+      }
+      // `share` puts the grantee, role and capabilities before the row's address.
+      const [app, collection, key, owner] = sql.includes('namlu.grant_to') ? params.slice(-3) : params;
+      const found = server.extras.filter(item => item.app === app && item.collection === collection
+        && (key === undefined || item.key === key)
+        && (!/nml_owner = (\$|namlu\.)/.test(sql.split(' where ')[1] ?? '') || item.owner === (self ?? owner)));
+      if (sql.includes('namlu.grant_to')) return found.map(item => { server.grants.push({ row: item.id, person: params[0] }); return { grant_id: `g-${item.id}` }; });
+      if (/^\s*delete/.test(sql)) { server.extras = server.extras.filter(item => !found.includes(item)); return []; }
+      if (sql.includes(' as mine')) return found.map(item => ({ key: item.key, value: item.value, owner: item.owner, mine: item.owner === self }));
+      return found.map(item => ({ value: item.value }));
     },
 
     token(body) {
