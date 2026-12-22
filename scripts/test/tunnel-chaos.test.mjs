@@ -256,14 +256,20 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
     tunnelId: 'overload',
     port,
     maxResponseBytes: 64 * 1024, // 64 KiB cap for fast test
-    requestTimeoutMs: 3_000,
     announceIntervalMs: 60_000,
     WebSocketImpl: /** @type {typeof WebSocket} a stand-in with the members the tunnel uses */ (MockChaosWebSocket),
   });
   t.after(() => tunnel.close());
 
-  const client = createTunnelClient(clientSess, { tunnelId: 'overload', peer: hostKey, timeoutMs: 8_000 });
+  const client = createTunnelClient(clientSess, { tunnelId: 'overload', peer: hostKey });
   t.after(() => client.close());
+
+  // The hanging request gets a tunnel of its own: its short timeout must not also expire the
+  // requests held at capacity below while a slow machine sheds the overflow.
+  const hanging = serveLocalTunnel(hostSess, { tunnelId: 'hang', port, requestTimeoutMs: 200, announceIntervalMs: 60_000 });
+  t.after(() => hanging.close());
+  const hangClient = createTunnelClient(clientSess, { tunnelId: 'hang', peer: hostKey });
+  t.after(() => hangClient.close());
 
   // 1. Fire 48 concurrent slow requests (exceeds MAX_CONCURRENT_REQUESTS = 32) -> clean 200 + 503 shedding!
   const occupied = Promise.all(Array.from({ length: 32 }, () => client.fetch({ path: '/slow' })));
@@ -280,7 +286,7 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
 
   // 2. Hanging endpoint returns 504 cleanly; oversized response (>64KiB) returns 502 cleanly.
   const [hung, huge] = await Promise.all([
-    client.fetch({ path: '/hang' }),
+    hangClient.fetch({ path: '/hang' }),
     client.fetch({ path: '/huge' }),
   ]);
   assert.equal(hung.status, 504);
@@ -297,7 +303,8 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
       onClose: info => wsCloses.push(info),
     }));
   }
-  for (let waited = 0; waited < 1500 && (wsOpens.length < 16 || wsCloses.length < 4); waited += 20) {
+  // Every socket is either opened or closed once the host has answered it.
+  while (wsOpens.length + wsCloses.length < 20 && !t.signal.aborted) {
     await new Promise(r => setTimeout(r, 20));
   }
   assert.equal(wsOpens.length, 16, 'capped strictly at 16 concurrent WebSockets');

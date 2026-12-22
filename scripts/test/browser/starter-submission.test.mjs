@@ -584,8 +584,12 @@ for (const both of [false, true]) {
     const [a, b] = await Promise.all([first, second].map(({ page }) => page.waitForFunction(() => window.removalTimes.wipe && window.removalTimes).then(handle => handle.jsonValue())));
     // Every live tab closed before any tab deleted anything.
     assert.ok(b.closed < a.wipe && a.closed < b.wipe, JSON.stringify({ a, b }));
-    // Neither waited out CLOSE_ACK_MAX_MS (1 s) for an ack that never came.
-    assert.ok(a.wipe - a.closed < 1_000 && b.wipe - b.closed < 1_000, JSON.stringify({ a, b }));
+    // Neither waited out CLOSE_ACK_MAX_MS for an ack that never came. The runtime records how its
+    // ack window ended; the wipes' own start times would also count whatever ran before them.
+    for (const { page } of [first, second]) {
+      const ack = await page.evaluate(() => /** @type {any} */ (performance.getEntriesByName('tendril:local:ack-window')[0]).detail);
+      assert.ok(ack.capped === false && ack.live === 1 && ack.acked === 1 && ack.unacked === 0, JSON.stringify(ack));
+    }
     assert.deepEqual([...first.errors, ...second.errors], []);
   });
 }

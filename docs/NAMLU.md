@@ -102,19 +102,21 @@ There is no client secret. The redirect address is `<service>/auth/callback/naml
 stable id and perhaps a handle, **not an email address**: a page prepared for an address, or an
 invitation restricted to one, needs a linked sign-in that has it.
 
-Set either group in the environment of `scripts/provision.mjs`
-([self-hosting](SELF_HOSTING.md)) and it goes into the deployment's config.
+Both groups are settings of the service. On Cloudflare, set them in the environment of
+`scripts/provision.mjs` and they go into the deployment's config; on your own machine, use
+`tendril host set NAME --value …` ([self-hosting](SELF_HOSTING.md)).
 
 **Branding** of the service's own pages, and of the text the kit and Home write inside pages (defaults are Tendriller's):
 
 | Variable | Meaning |
 |---|---|
-| `BRAND_NAME` | The product name (letters, digits, spaces, `. _ -`). |
-| `BRAND_PAGE_WORD` | What people call a page, one word (`dub`). Unset: Tendril. |
+| `BRAND_NAME` | The product name (up to 40 letters, digits, spaces, `. _ -`). |
+| `BRAND_PAGE_WORD` | What people call a page, one word of 2 to 24 letters (`dub`). Unset: Tendril. |
 | `BRAND_ASSET_BASE` | An `https` folder with `icon-64.png`, `icon-180.png`, `icon-192.png`, `icon-512.png`, `logo.png` and `logo.webp`. |
 | `BRAND_SUPPORT_URL` | An `https:` or `mailto:` support link in the footer. |
 | `BRAND_TERMS_URL`, `BRAND_PRIVACY_URL` | Your own documents; `/terms` and `/privacy` redirect to them. |
 
-The service's address is `PUBLIC_BASE`. Package names, the `tendril` command, documentation,
+A value that does not fit is ignored, and the default applies. The service's address is
+`PUBLIC_BASE`. Package names, the `tendril` command, documentation,
 routes and protocol identifiers keep their names, and the other legal pages in
 `server/public/legal` are yours to replace.
