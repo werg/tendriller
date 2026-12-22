@@ -178,7 +178,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
   unlimited: {
     id: "unlimited",
     name: "Self-Hosted",
-    tagline: "Unlimited quotas running on your own Cloudflare account.",
+    tagline: "Unlimited quotas on your own machine or Cloudflare account.",
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {

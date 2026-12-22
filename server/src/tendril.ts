@@ -1737,7 +1737,7 @@ export class Tendril extends DurableObject<Env> {
           limit: ent.quotas.guestsPerPage,
           resetsAt: null,
           message: `This page has reached its guest limit (${ent.quotas.guestsPerPage} guests on ${ent.plan}).`,
-          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host on Cloudflare.",
+          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host.",
         });
       }
     }
