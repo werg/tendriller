@@ -203,7 +203,7 @@ async function connectArrivalModule() {
     name: 'stub-imports',
     setup(b) {
       b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.mjs$)/ }, args => ({ path: args.path, namespace: 'stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const answerHomeLink = () => {}, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, accountGet = () => {}, openHome = () => {};', loader: 'js' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, accountGet = () => {}, openHome = () => {};', loader: 'js' }));
     },
   }] });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
