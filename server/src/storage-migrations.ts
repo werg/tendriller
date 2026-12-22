@@ -29,7 +29,19 @@ export interface StorageMigration {
 }
 
 /** Append only: a step that any deployment has run is never edited, reordered or removed. */
-export const STORAGE_MIGRATIONS: readonly StorageMigration[] = Object.freeze([]);
+export const STORAGE_MIGRATIONS: readonly StorageMigration[] = Object.freeze([
+  {
+    revision: 24,
+    summary: 'MCP Events subscriptions (mcp-events.ts)',
+    readableFrom: 23,
+    sql: `CREATE TABLE mcp_event_subscriptions(
+      id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, account_id TEXT NOT NULL, client_id TEXT NOT NULL, final INTEGER NOT NULL,
+      url TEXT NOT NULL, secret TEXT NOT NULL, previous_secret TEXT, rotate_until INTEGER, expires_at INTEGER NOT NULL,
+      event_id TEXT, message_id TEXT, event_kind TEXT, event_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER,
+      window_at INTEGER NOT NULL DEFAULT 0, window_count INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX mcp_event_subscriptions_due ON mcp_event_subscriptions(due);`,
+  },
+]);
 
 const IDENTIFIER = '["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?';
 const TABLE_CHANGE = new RegExp([

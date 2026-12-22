@@ -45,4 +45,4 @@ Publishing UI code is a signed `release` fact on the page log, naming `entry` an
 
 ## Storage and lifecycle
 
-Host storage (DO schema revision 23) holds account access, each page's `log_store` records for Chronolog's `LogService` (signed facts, statements and content), release files and versions, agent grants and hosted MCP connections, and bounded audit metadata. Devices fold their own application state and hold epoch keys.
+Host storage (DO schema revision 24) holds account access, each page's `log_store` records for Chronolog's `LogService` (signed facts, statements and content), release files and versions, agent grants, hosted MCP connections and their event subscriptions, and bounded audit metadata. Devices fold their own application state and hold epoch keys.

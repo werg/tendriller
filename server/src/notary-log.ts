@@ -569,10 +569,11 @@ export async function handleStatelessLogRoute(
     // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
     if (notify !== null) {
       const deliverNotice = async () => {
-        const row = await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
+        const row = await env.ACCOUNTS.prepare('SELECT signal_listeners_until,event_watch_until,authority_mark FROM tendrils WHERE id=?')
           .bind(tid)
-          .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
-        if ((row?.signal_listeners_until ?? 0) <= Date.now()) return;
+          .first<{ signal_listeners_until: number | null; event_watch_until: number | null; authority_mark: string | null }>();
+        // Someone has the page open, or an assistant waits to hear of messages (mcp-events.ts)
+        if (Math.max(row?.signal_listeners_until ?? 0, row?.event_watch_until ?? 0) <= Date.now()) return;
         const mark = authorityMark ?? row?.authority_mark ?? null;
         await room(env, tid, 'push-signal', {
           method: 'POST',

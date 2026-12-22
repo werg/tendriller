@@ -38,6 +38,18 @@ tendril host runs the whole service on one computer, without a Cloudflare accoun
 
 Reference: [/docs/SELF_HOSTING.md](https://tendriller.dev/docs/SELF_HOSTING.md)
 
+<a id="2026-12-22-mcp-events"></a>
+
+### 2026-12-22 · [Feature] Messages on a page can wake ChatGPT
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-mcp-events` · Changelog only
+
+A connected assistant that supports MCP Events webhooks can subscribe to page messages and is woken when a person writes to it.
+
+Hosted MCP offers `events/list`, `events/subscribe` and `events/unsubscribe` for one event, `page.message`, on services where the operator sets `MCP_EVENT_CALLBACK_ORIGINS`. The event carries no page content: read the page with `agent_feed` and answer with `agent_message`. While an assistant subscribes, the server opens new messages with its central access key to see whether they are for it; with central access off, any write by a person wakes it. New OAuth connections last until they are disconnected, unless the operator sets `grantTtlSeconds`; before, they ended after 7 days.
+
+Reference: [/docs/CHATGPT_INTEGRATION.md](https://tendriller.dev/docs/CHATGPT_INTEGRATION.md)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home
