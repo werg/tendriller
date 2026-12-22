@@ -9,7 +9,6 @@ import { isPrivateOrForbiddenHost } from './upstream-hints';
 import { parsePageHostLabel, publicBase } from './urls';
 
 export async function withHostedUpstreams<T>(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }, run: (context: UpstreamContext) => Promise<T>): Promise<T> {
-  const sandbox = hostedReducerSandbox();
   const service = new URL(publicBase(env));
   const reach = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -23,5 +22,5 @@ export async function withHostedUpstreams<T>(env: Env, ctx: { waitUntil(promise:
     if (response.status >= 300 && response.status < 400) throw new HttpError(409, 'upstream_unreachable', `${url.host} redirects. Use the page's own address.`);
     return response;
   };
-  try { return await run({ fetch: reach, sandbox }); } finally { sandbox.dispose(); }
+  return run({ fetch: reach, sandbox: hostedReducerSandbox });
 }

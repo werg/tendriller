@@ -70,7 +70,7 @@ describe('"Use this app" (/fork?mode=use)', () => {
 
   it('has an address on the app\'s own page, and keeps the config through sign-in', async () => {
     const h = await app();
-    const link = await req(`${h.bare_url ?? h.page_url}_tendril/use?config=space%3D42`, { anonymous: true, redirect: 'manual' });
+    const link = await req(`${await inDO(h.id, t => t.barePageUrl())}_tendril/use?config=space%3D42`, { anonymous: true, redirect: 'manual' });
     expect(link.status).toBe(302);
     const target = new URL(link.headers.get('Location')!);
     expect(target.origin).toBe(new URL(publicBase(env)).origin);

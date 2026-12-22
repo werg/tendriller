@@ -9,7 +9,7 @@ import { sourceExtensions } from './log-source.mjs';
 const TOOLS = { 'upstreams.list': 'source_upstreams', 'upstreams.files': 'source_upstream_files', 'upstreams.add': 'source_upstream_add', 'upstreams.update': 'source_upstream_update', 'upstreams.remove': 'source_upstream_remove' };
 const READS = new Set(['upstreams.list', 'upstreams.files']);
 
-/** `sandbox`, `builtins`: what this device runs programs in (default: the runtime's own); `fetch`: how it reaches other pages. */
+/** `sandbox()` makes the sandbox each upstream's log runs in, over `builtins` (default: the runtime's own); `fetch`: how it reaches other pages. */
 export function upstreamExtensions(app, { sandbox, builtins, fetch: reach } = /** @type {any} */ ({})) {
   const source = sourceExtensions(app).methods;
   const context = { ...(sandbox ? { sandbox } : {}), ...(builtins ? { builtins } : {}), ...(reach ? { fetch: reach } : {}) };
