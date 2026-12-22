@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-22-build-on-pages"></a>
+
+### 2026-12-22 · [Feature] Build a page on other public pages
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-build-on-pages` · Changelog only
+
+A page's source can hold only its own changes and build on public pages it lists in tendril.json. "Use this app" starts a private page that way.
+
+Run `tendril source upstreams` to add, check, update and remove them, or use the `source_upstream*` tools. Files you did not change follow a new version, and files you changed merge three ways. Pinned versions are verified and kept in your page, so it builds after the upstream is gone.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
 <a id="2026-12-16-team-release-setup"></a>
 
 ### 2026-12-16 · [Feature] Manage releases in Team Home
