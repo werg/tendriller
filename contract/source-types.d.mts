@@ -114,7 +114,7 @@ export interface PageManifest {
   readonly starter?: object;
   readonly upstreamUrl?: string;
   /** A list: the public pages this one builds on (source-upstreams.mjs). An object: a template it follows. */
-  readonly upstream?: readonly import('./source-layers-types.mjs').UpstreamEntry[] | TemplateUpstream;
+  readonly upstream?: readonly import('./source-upstreams-types.mjs').UpstreamEntry[] | TemplateUpstream;
 }
 /** As written: only its being an object is checked here; `SourceRepo.upstream` checks each field it reads. */
 export interface TemplateUpstream {

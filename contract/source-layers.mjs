@@ -17,14 +17,14 @@
 // updates the pinned copies.
 import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath } from './source.mjs';
 
-/** @typedef {import('./source-layers-types.mjs').SourceFile} SourceFile */
-/** @typedef {import('./source-layers-types.mjs').SourceFiles} SourceFiles */
-/** @typedef {import('./source-layers-types.mjs').UpstreamManifest} UpstreamManifest */
-/** @typedef {import('./source-layers-types.mjs').UpstreamEntry} UpstreamEntry */
-/** @typedef {import('./source-layers-types.mjs').ComposedLayer} ComposedLayer */
-/** @typedef {import('./source-layers-types.mjs').Composed} Composed */
-/** @typedef {import('./source-layers-types.mjs').MergeConflict} MergeConflict */
-/** @typedef {import('./source-layers-types.mjs').LoadLayer} LoadLayer */
+/** @typedef {import('./source-upstreams-types.mjs').SourceFile} SourceFile */
+/** @typedef {import('./source-upstreams-types.mjs').SourceFiles} SourceFiles */
+/** @typedef {import('./source-upstreams-types.mjs').UpstreamManifest} UpstreamManifest */
+/** @typedef {import('./source-upstreams-types.mjs').UpstreamEntry} UpstreamEntry */
+/** @typedef {import('./source-upstreams-types.mjs').ComposedLayer} ComposedLayer */
+/** @typedef {import('./source-upstreams-types.mjs').Composed} Composed */
+/** @typedef {import('./source-upstreams-types.mjs').MergeConflict} MergeConflict */
+/** @typedef {import('./source-upstreams-types.mjs').LoadLayer} LoadLayer */
 /** A library's folder to its name and the folder of the layer that named it. @typedef {Map<string, { name: string, scope: string }>} Mounts */
 /** A changed line range: `[aStart, aEnd, bStart, bEnd]`. @typedef {[number, number, number, number]} Hunk */
 
