@@ -5,7 +5,7 @@
     "target": "es2023",
     "module": "es2022",
     "moduleResolution": "bundler",
-    "lib": ["es2023", "dom", "dom.iterable", "webworker"],
+    "lib": ["esnext", "dom", "dom.iterable", "webworker"],
     // Node globals for the native helpers and consumers; reducer-env declares the chronolog:* and
     // chronolog/* modules reducer programs import.
     "types": ["node", "@chronolog/peer-session/reducer-env"],
