@@ -1,21 +1,21 @@
 [
   {
     "name": "@chronolog/pack",
-    "file": "chronolog-pack-0.2.9.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.2.9.tgz",
-    "sha256": "9f5e2a6c5a92cca0961fead0c1030034acb538ad74b7f5567a9cfdc4674f745b"
+    "file": "chronolog-pack-0.2.10.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.2.10.tgz",
+    "sha256": "4e5487092ee7c06e4ca9776757ae52e8aa4a116c9156e51fb0e67c99b9a506d6"
   },
   {
     "name": "@chronolog/peer-session",
-    "file": "chronolog-peer-session-0.2.9.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.2.9.tgz",
-    "sha256": "fce09e40d46763a4cb636398e67a192fb4c9a6f4d87aa558b6bd60620345f17d"
+    "file": "chronolog-peer-session-0.2.10.tgz",
+    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.2.10.tgz",
+    "sha256": "4f3544cd3ebff9836e1e79e5232dec37873ba8b3df73e66c4d86a429c6134dd0"
   },
   {
     "name": "@chronolog/wasm-os",
-    "file": "chronolog-wasm-os-0.8.6.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/wasm-os/-/wasm-os-0.8.6.tgz",
-    "sha256": "78dc08c801d0a738239a460e6600944f9b6fcd74c04895308f9c4a48cd3e78a0"
+    "file": "chronolog-wasm-os-0.8.7.tgz",
+    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-694d5955aa78d081ce4afbe442aaad6c1b9a9a984b5e89dc321212bfdd641687/chronolog-wasm-os-0.8.7.tgz",
+    "sha256": "810ed6a06d713e1aa22e2efa1e3b03ae568051b62feb4992a36ae6afa5f39b1d"
   },
   {
     "name": "@chronolog/wasm-os-apps",
@@ -26,7 +26,7 @@
   {
     "name": "@chronolog/wasm-os-nixpkgs",
     "file": "chronolog-wasm-os-nixpkgs-0.1.0.tgz",
-    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-f9038384115ed76f5849c1edc116429fc4d4873dfbab83d97fcaa124d72649bc/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
+    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-694d5955aa78d081ce4afbe442aaad6c1b9a9a984b5e89dc321212bfdd641687/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
     "sha256": "728d53c214fb53e9959a95a2ecfbeb9e17f223c56e98bd74995b032a7e76fc70"
   },
   {
