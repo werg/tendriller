@@ -369,7 +369,8 @@ export async function holdSignalLease(tendril: Tendril): Promise<void> {
 /** A notice found nobody listening: writers stop sending them until someone listens again. */
 async function endSignalLease(tendril: Tendril): Promise<void> {
   if (openWaits(tendril) || tendril.ctx.getWebSockets(SIGNAL_TAG).length) return;
-  const until = tendril.db.get<number>(SIGNAL_LEASE_KEY, 0) || Date.now() + SIGNAL_LEASE_MS - 1;
+  const until = tendril.db.get<number>(SIGNAL_LEASE_KEY, 0);
+  if (!until) return; // no lease: a push to a page nobody listens to costs D1 nothing
   tendril.db.del(SIGNAL_LEASE_KEY);
   // Only the lease seen here: one a new listener takes meanwhile ends later
   await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=NULL WHERE id=? AND signal_listeners_until<=?').bind(tendril.tid, until).run();

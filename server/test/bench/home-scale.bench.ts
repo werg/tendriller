@@ -24,6 +24,10 @@ import {
 import { create, createPage, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import type { Tendril } from '../../src/tendril';
+import { usageSample } from '../../src/do-quotas';
+
+// No usage row by chance: the counts are the operations' own
+usageSample.random = () => 1;
 
 declare module 'vitest' {
   interface ProvidedContext { benchScenarios: string }
@@ -160,13 +164,8 @@ const serviceCalls = (id: string) => inDO(id, () => {
 const settle = (id: string) => inDO(id, async t => {
   await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
 });
-/**
- * Hold what would split an operation's count by timing or chance: objects' sampled usage rows, and
- * Home's first retry of a page whose push was lost (the durable phase's), however long it runs on a
- * slow machine.
- */
+/** Hold Home's first retry of a page whose push was lost (the durable phase's), however long the announce runs. */
 const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
-  (await import('../../src/do-quotas')).usageSample.random = hold ? () => 1 : Math.random;
   (await import('../../src/home-delegation')).followerRetry.ms = hold ? 3_600_000 : 15_000;
 });
 
