@@ -133,3 +133,17 @@ it('schedules, replaces, cancels and consumes a single opaque proc deadline per 
     expect(await t.ctx.storage.getAlarm()).toBeGreaterThan(Date.now());
   });
 });
+
+it('cleans a page in use daily and one nobody uses monthly, until it is used again', async () => {
+  const page = await create({ listener: false });
+  const next = () => inDO(page.id, t => t.db.get<number>('next_cleanup', 0) - t.now());
+  expect((await api(page, 'GET', '')).status).toBe(200);
+  await inDO(page.id, t => t.cleanup());
+  expect(await next()).toBeLessThanOrEqual(DAY);
+  await advance(page.id, 3 * DAY);
+  await inDO(page.id, t => t.cleanup());
+  expect(await next()).toBeGreaterThan(20 * DAY);
+  expect((await api(page, 'GET', '')).status).toBe(200);
+  expect(await next()).toBeLessThanOrEqual(DAY);
+  await inDO(page.id, async t => { expect(await t.ctx.storage.getAlarm()).toBeLessThanOrEqual(Date.now() + DAY); });
+});

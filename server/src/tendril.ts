@@ -1,6 +1,6 @@
 import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
-import { DO_USAGE_HEADER, EPHEMERAL_WS_BILLING_RATIO, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
+import { WS_FRAME_REQUESTS, recordDoUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -58,7 +58,7 @@ import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, a
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
-import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, noteActivity } from './page-archive';
+import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, lastActiveAt, noteActivity } from './page-archive';
 import type { Role } from '../../contract/index.mjs';
 export type { Role } from '../../contract/index.mjs';
 
@@ -161,6 +161,9 @@ async function readForkConfiguration(t: Tendril, sourceId: string, file: ForkFil
 /** When this isolate loaded the Worker module (first page object constructed here is the isolate's cold start). */
 const isolateLoadedAt = Date.now();
 let isolatePages = 0;
+
+/** How long after its last cleanup a page nobody used in between is cleaned again. */
+const IDLE_CLEANUP = 30 * DAY, CLEANUP_RESTS = 'cleanup_rests';
 
 export class Tendril extends DurableObject<Env> {
   declare public env: Env;
@@ -265,9 +268,7 @@ export class Tendril extends DurableObject<Env> {
   // excludes rows already charged by another completed event and excludes cold-start work.
   private billedReads = 0;
   private billedWrites = 0;
-  private ephemeralWsFrames = 0;
-  /** `handBack`: the internal caller charges this request's usage (returned) with its others, in its own row write. */
-  private meterEvent(principal: string | null, handBack = false, ephemeralWs = false, wait = false) {
+  private meterEvent(principal: string | null, ephemeralWs = false, wait = false) {
     const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
     const owner = this.db.get<string | null>('owner_account', null);
     return () => {
@@ -278,27 +279,12 @@ export class Tendril extends DurableObject<Env> {
         readBudgetOf(this).charge(principal, Math.min(rowsRead, deltaRead));
         writeBudgetOf(this).charge(principal, Math.min(rowsWritten, deltaWritten));
       }
-      let requests = 1;
-      if (ephemeralWs && deltaRead === 0 && deltaWritten === 0) {
-        this.ephemeralWsFrames += 1;
-        if (this.ephemeralWsFrames >= EPHEMERAL_WS_BILLING_RATIO) {
-          this.ephemeralWsFrames -= EPHEMERAL_WS_BILLING_RATIO;
-        } else {
-          requests = 0;
-        }
-      }
-      const charged: ChargedUsage = {
-        owner: owner ?? this.db.get<string | null>('owner_account', null),
-        requests, rowsRead: deltaRead, rowsWritten: deltaWritten,
-      };
-      // Listening is free, and writing a row for it would keep the object awake (mcp-wait-hold.ts):
-      // the few rows it read go with the next request's
-      if (wait) return { rowsRead, rowsWritten, charged };
-      if (!handBack && (charged.requests > 0 || charged.rowsRead > 0 || charged.rowsWritten > 0)) {
-        recordDoUsage(this, charged.owner, charged);
-      }
+      // Listening is free (mcp-wait-hold.ts): the few rows it read go with the next request's
+      if (wait) return { rowsRead, rowsWritten };
       this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
-      return { rowsRead, rowsWritten, charged };
+      void recordDoUsage(this, owner ?? this.db.get<string | null>('owner_account', null),
+        { requests: ephemeralWs ? WS_FRAME_REQUESTS : 1, rowsRead: deltaRead, rowsWritten: deltaWritten });
+      return { rowsRead, rowsWritten };
     };
   }
 
@@ -326,12 +312,8 @@ export class Tendril extends DurableObject<Env> {
     // only for client-metered request kinds (never billing internal/lifecycle/steward routes).
     const kind = new URL(req.url).pathname.split("/")[1] ?? "";
     const metered = READ_METERED_KINDS.has(kind);
-    // An internal caller (never a client: the Worker strips their x-tendril-* headers) that pushes to
-    // many objects charges their usage itself, in one row write for the round
-    const handBack = kind === "home-delegation" && req.headers.get(USAGE_TO_CALLER) === "1";
-    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack, false, req.headers.get(WAIT_HEADER) === '1');
+    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, false, req.headers.get(WAIT_HEADER) === '1');
     let res: Response;
-    let charged: ChargedUsage | null = null;
     // The log service's queue (one run at a time, every request behind it): how long runs held it
     // while this request was served, and the object's worst wait and hold so far (docs/PERFORMANCE.md)
     const queueBefore = kind === "log" ? perfCounters() : null;
@@ -339,7 +321,6 @@ export class Tendril extends DurableObject<Env> {
     finally {
       await this.syncSummaryChange();
       const meter = finish();
-      charged = meter.charged;
       timing.describe('do-ops', `r=${meter.rowsRead},w=${meter.rowsWritten}`);
       if (queueBefore !== null) {
         const queue = perfCounters(), delta = (name: string) => (queue[name] ?? 0) - (queueBefore[name] ?? 0);
@@ -347,11 +328,6 @@ export class Tendril extends DurableObject<Env> {
         timing.add("svc-hold-max", Math.round(queue["service.queue.hold.maxMs"] ?? 0));
         timing.add("svc-wait-max", Math.round(queue["service.queue.wait.maxMs"] ?? 0));
       }
-    }
-    if (handBack) {
-      // An internal JSON answer: its headers are this object's own
-      res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
-      res.headers.set(DO_USAGE_HEADER, JSON.stringify(charged));
     }
     const total = Date.now() - started;
     timing.add("object", total);
@@ -375,6 +351,7 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
+      if (this.db.get<boolean>(CLEANUP_RESTS, false)) { this.db.del(CLEANUP_RESTS); this.db.set('next_cleanup', this.now() + DAY); this.scheduleAlarm(); }
       // Lifecycle (archive/purge/start-over) and owner deletion must stay reachable
       // even when the page's R2 notary manifest is unreadable or incompatible.
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
@@ -789,7 +766,7 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const principal = socketPrincipal(ws), finish = this.meterEvent(principal, false, true);
+    const principal = socketPrincipal(ws), finish = this.meterEvent(principal, true);
     try {
       try { admitReads(readBudgetOf(this), principal); admitWrites(writeBudgetOf(this), principal); }
       catch { ws.close(1013, 'Storage budget reached; reconnect shortly'); return; }
@@ -1947,7 +1924,10 @@ export class Tendril extends DurableObject<Env> {
     this.db.run('DELETE FROM links WHERE expires_at IS NOT NULL AND expires_at < ?', now);
     this.db.run("DELETE FROM guest_accounts WHERE link_id != '__org__' AND link_id NOT IN (SELECT id FROM links)");
     this.db.run('DELETE FROM page_sessions WHERE expires_at < ?', now);
-    this.db.set('next_cleanup', now + DAY);
+    // A page nobody uses has nothing new to clean: it is looked at once a month, until it is used again
+    const rests = now - lastActiveAt(this) >= 2 * DAY;
+    if (rests) this.db.set(CLEANUP_RESTS, true);
+    this.db.set('next_cleanup', now + (rests ? IDLE_CLEANUP : DAY));
   }
 
   async pruneOrphanFiles(now: number): Promise<void> {

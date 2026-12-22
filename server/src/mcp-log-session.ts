@@ -5,6 +5,7 @@
 // data once a member's device has sealed it the page key. Its device state (folded topics, SQLite
 // pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
 // each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
+import { cachedGenesis } from './log-authority';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -178,7 +179,7 @@ export async function withHostedLogSession<T>(
   let closing = false;
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
   const app = await LogApplicationSession.open({
-    genesis: await service.genesisOf(logId),
+    genesis: await cachedGenesis(service, logId),
     identity,
     host: presenceAwareHost(service, () => closing && !withdrawPresence),
     store,
@@ -268,7 +269,7 @@ export async function withPublicGuestLogSession<T>(
     wrapSeed: material.wrapSeed.slice(),
   });
   const app = await LogApplicationSession.open({
-    genesis: await service.genesisOf(logId),
+    genesis: await cachedGenesis(service, logId),
     identity,
     host: presenceAwareHost(service, () => closing && !withdrawPresence),
     store: material.store,

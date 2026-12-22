@@ -483,6 +483,8 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
+      // A device behind a proxy that drops upgrades keeps asking: answered here, without the page's object
+      if (RELAY_SUB_PATHS.has(subPath) && req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorResponse(426, "upgrade_required", "The signal stream is a WebSocket");
       const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
         // The relay's calls name the authority the Worker last committed (the object reloads on a change)
         ...(RELAY_SUB_PATHS.has(subPath) ? { "x-tendril-authority": await relayAuthorityMark(env, page.id) } : {}),

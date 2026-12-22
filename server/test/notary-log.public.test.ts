@@ -516,6 +516,28 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   sender.close();
 }, 60_000);
 
+it('tells a page of writes from its first listener until a notice finds nobody', async () => {
+  const h = await create(), owner = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
+  const lease = () => env.ACCOUNTS.prepare('SELECT signal_listeners_until FROM tendrils WHERE id=?').bind(h.id).first<number | null>('signal_listeners_until');
+  const write = async (role: 'reader' | 'writer') => expect((await host.submitAuthorityFact(logId, createAuthorityFact({
+    logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role, target: 'page' }],
+  }))).ok).toBe(true);
+  const listener = await signalSocket(h.page_url, logId, owner);
+  await vi.waitFor(async () => expect(await lease()).toBeGreaterThan(Date.now()));
+  await write('reader');
+  expect(await lease()).toBeGreaterThan(Date.now());
+  listener.close();
+  await vi.waitFor(() => inDO(h.id, t => { expect(t.ctx.getWebSockets('log-signals').filter(ws => ws.readyState === WebSocket.OPEN)).toHaveLength(0); }));
+  await write('writer');
+  await vi.waitFor(async () => expect(await lease()).toBeNull());
+  // Listened to again, it is told again
+  const again = await signalSocket(h.page_url, logId, owner);
+  await vi.waitFor(async () => expect(await lease()).toBeGreaterThan(Date.now()));
+  again.close();
+}, 60_000);
+
 it('keeps a write dated too far ahead queued with a retry time instead of storing it', async () => {
   const h = await create(),
     owner = createLogIdentity();

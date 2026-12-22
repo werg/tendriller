@@ -139,9 +139,13 @@ describe("Service operational analytics", () => {
   it("records aggregate usage only after existing account metering succeeds", async () => {
     const account = crypto.randomUUID();
     await env.ACCOUNTS.prepare("INSERT INTO accounts(id,created_at) VALUES(?,?)").bind(account, NOW).run();
-    await recordAccountUsage(env, account, { mcpCalls: 2, mediaBytes: 32 }, NOW);
+    // One metering in 25 is counted, for all of them
+    const draws = [0, ...Array.from({ length: 24 }, (_, i) => (i + 1) / 25)];
+    vi.spyOn(Math, "random").mockImplementation(() => draws.shift() ?? 0);
+    for (let i = 0; i < 25; i++) await recordAccountUsage(env, account, { mcpCalls: 2, mediaBytes: i ? 0 : 32 }, NOW);
     await recordAccountUsage(env, "missing-account", { mcpCalls: 10 }, NOW);
-    expect((await queryServiceAnalytics(env, { from: TODAY }, NOW)).totals).toEqual({ mcpCalls: 2, mediaBytes: 32 });
+    vi.restoreAllMocks();
+    expect((await queryServiceAnalytics(env, { from: TODAY }, NOW)).totals).toEqual({ mcpCalls: 50, mediaBytes: 32 });
   });
 
   it("reports missing service state instead of fabricating an empty inventory snapshot", async () => {

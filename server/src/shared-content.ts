@@ -849,7 +849,10 @@ export async function advanceSharedRoot(env: Env, root: string, now = Date.now()
 
 /** A page's OS binding names `root`: the root stays hot while any page does. */
 export async function referenceSharedRoot(env: Env, root: string, tid: string): Promise<void> {
-  if (HEX.test(root)) await env.FILES.put(REFS + root + '/' + tid, EMPTY);
+  if (!HEX.test(root)) return;
+  // Asked again by every cold isolate; a look costs a twelfth of a write
+  const key = REFS + root + '/' + tid;
+  if (await env.FILES.head(key) === null) await env.FILES.put(key, EMPTY);
 }
 
 /** The page no longer names `root` (deleted, or upgraded off it). */
