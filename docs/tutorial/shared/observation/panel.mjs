@@ -88,7 +88,7 @@ export function mountObservations({
       storage.setItem(key, JSON.stringify(pending));
       if (!acknowledgedBefore && $('#observation-review').value === pending.input.text) { $('#observation-review').value = ''; storage.removeItem(key + ':draft'); }
     }
-    if (!closed) $('#observation-result').textContent = `Operation ${inspection.operationId}. Stored locally: ${inspection.stored}. Materialized: ${inspection.materialized?.outcome ?? 'pending'}${inspection.materialized?.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''} (revisable). Retained by peers: ${inspection.retained.filter(row => row?.payload?.peer !== session.identity.publicKey).length}. Finalized: ${inspection.finalized}. Excluded: ${inspection.excluded}. Original signed intent remains inspectable.`;
+    if (!closed) $('#observation-result').textContent = `Operation ${inspection.operationId}. Stored locally: ${inspection.stored}. Materialized: ${inspection.materialized?.outcome ?? 'pending'}${inspection.materialized?.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''} (revisable). Finalized: ${inspection.finalized}. Excluded: ${inspection.excluded}. Original signed intent remains inspectable.`;
   };
   async function observeOperation(operation) { settle(await operation.inspect()); }
   let inspectionTask, inspectDirty = false;
@@ -104,8 +104,8 @@ export function mountObservations({
       }
     })().finally(() => { inspectionTask = undefined; });
   }
-  // Peer retention and finality are facts about the original operation that never change the
-  // materialization revision, so session.onChange alone would leave them stale. Observe only the
+  // Finality is a fact about the original operation that never changes the
+  // materialization revision, so session.onChange alone would leave it stale. Observe only the
   // one pending operation, rebinding when its ID changes and closing the iterator on rebind/close.
   let factsFor = null, stopFacts = () => {};
   function observeFacts() {
@@ -170,7 +170,7 @@ export function mountObservations({
   if (pending) {
     observeFacts();
     $('#observation-review').value = pending.input.text;
-    $('#observation-result').textContent = `Retained original operation ${pending.operationId}. Inspect stored/materialized/retained/finalized facts; current outcomes can revise.`;
+    $('#observation-result').textContent = `Retained original operation ${pending.operationId}. Inspect stored/materialized/finalized facts; current outcomes can revise.`;
   }
 
   try { $('#observation-review').value = storage.getItem(key + ':draft') ?? $('#observation-review').value; } catch (error) { showError(error); }

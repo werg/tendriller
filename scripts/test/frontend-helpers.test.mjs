@@ -60,31 +60,30 @@ test('schema/query failure retains the last successful domain snapshot and does 
   const view = createLiveView(f.session, (/** @type {any} */ captured) => captured.query(), { onError: (/** @type {any} */ error) => failures.push(error.message) }); await tick(); const previous = view.snapshot;
   missing = true; f.change(); await tick(); assert.equal(view.snapshot, previous); assert.match(/** @type {any} */ (view.error).message, /no such table/); assert.equal(f.session.status.canAuthor, true); assert.deepEqual(failures, ['no such table']); view.close();
 });
-test('operation facts revise materialization without conflating authenticated retention or finality', async () => {
-  const f = fixture(), retries = [], retained = deferred();
-  let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, retained: [], finalized: false, excluded: false };
-  const operation = { inspect: async () => inspection, retained: () => retained.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
+test('operation facts revise materialization without conflating it with finality', async () => {
+  const f = fixture(), retries = [], folded = deferred();
+  let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, finalized: false, excluded: false };
+  const operation = { inspect: async () => inspection, materialized: () => folded.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
   f.session.operations.get = async () => operation; f.session.operations.retry = async id => { retries.push(id); return operation; };
   const view = createOperationView(f.session, { operationId: 'original' }); await tick(); assert.equal(view.snapshot.inspection.stored, true); assert.equal(view.snapshot.status,'provisional');
   inspection = { ...inspection, materialized: { outcome: 'rejected', revision: revision('earlier-arrived'), rejectionCode: 'guard_changed' } }; f.change(); await tick();
   assert.equal(view.snapshot.inspection.materialized.outcome, 'rejected'); assert.equal(view.snapshot.inspection.finalized, false);
-  const waiting = view.waitFor('retained'); await tick(); assert.equal(view.snapshot.waitingFor, 'retained');
-  const evidence = [{ signer: 'peer' }]; inspection = { ...inspection, retained: evidence }; retained.resolve(evidence); assert.deepEqual(await waiting, evidence);
-  f.status({}); await tick(); assert.deepEqual(view.snapshot.inspection.retained, evidence, 'A retention-only notification must not wait for a new materialized snapshot');
+  const waiting = view.waitFor('materialized'); await tick(); assert.equal(view.snapshot.waitingFor, 'materialized');
+  folded.resolve(inspection.materialized); assert.deepEqual(await waiting, inspection.materialized);
+  await assert.rejects(view.waitFor('retained'), /Choose one independent operation fact/);
   assert.equal(view.snapshot.inspection.materialized.outcome, 'rejected'); await assert.rejects(view.waitFor('finalized'), /FINALITY_UNSUPPORTED/);
   await view.retry(); assert.deepEqual(retries, ['original']); view.close(); await tick(); assert.equal(f.observers, 0); assert.equal(f.closedSessions, 0);
 });
-test('pure authenticated retention/finality notifications update an operation view without a new materialized revision or manual refresh', async () => {
-  const f=fixture();let state={applicationId:'app',operationId:'facts-only',opId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},retained:[],finalized:false,excluded:false};
+test('pure authenticated finality notifications update an operation view without a new materialized revision or manual refresh', async () => {
+  const f=fixture();let state={applicationId:'app',operationId:'facts-only',opId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},finalized:false,excluded:false};
   f.session.operations.get=async()=>({inspect:async()=>state});const painted=[];
   const view=createOperationView(f.session,{operationId:'facts-only',onChange:value=>painted.push(value)});await tick();
-  state={...state,retained:[{signer:'actual-peer'}]};f.status({});await tick();assert.equal(view.snapshot.inspection.retained.length,1);
   state={...state,finalized:true};f.status({});await tick();assert.equal(view.snapshot.inspection.finalized,true);assert.equal(view.snapshot.status,'accepted');assert.equal(view.snapshot.inspection.materialized.revision.digest,'same-0');
   view.close();await tick();const count=painted.length;f.status({});await tick();assert.equal(painted.length,count);assert.equal(f.observers,0);
 });
-test('an absent original operation cannot invent storage or retention', async () => {
+test('an absent original operation cannot invent storage or finality', async () => {
   const f = fixture(), view = createOperationView(f.session, { operationId: 'uncertain' }); await tick(); assert.equal(view.snapshot.inspection, null);
-  await assert.rejects(view.waitFor('retained'), /not locally visible/); await assert.rejects(view.retry(), /OPERATION_UNKNOWN/); view.close();
+  await assert.rejects(view.waitFor('finalized'), /not locally visible/); await assert.rejects(view.retry(), /OPERATION_UNKNOWN/); view.close();
 });
 
 test('retaking cancels analysis, rejects its stale result and preserves immutable evidence/context', async () => {

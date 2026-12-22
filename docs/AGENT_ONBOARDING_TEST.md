@@ -375,7 +375,7 @@ the harness never evaluates model-supplied JavaScript or supplies application co
 Other actions are `inspect`, `fill` with `label` and `value`, `click` with `name`
 and optional accessible `role`, `reload`, and `reopen`. Reopen closes and recreates
 the page in the same browser context; it does **not** establish browser-process
-restart or independent peer retention. Navigation rejects foreign origins and
+restart. Navigation rejects foreign origins and
 credential-bearing URLs. Action results contain visible page text and remain
 private. Login uses a static URL and a separately filled private account code;
 credentials are never a model input. Exact review text must be chosen by the
@@ -495,8 +495,7 @@ authority. `opId` is the primary stable identity; `proofHash` hashes
 the exact signed fact (its canonical bytes), the same before and after it becomes final.
 A sealed write's entry binds by its author's envelope signature, label, epoch and
 author time; its plaintext and reducer execution remain session observations. No signing or
-epoch keys are exported. A page log has no peer retention records, and finality
-(`finalized`) is reported separately.
+epoch keys are exported. Finality (`finalized`) is reported separately.
 
 Host metadata is the agent API's page `info()` (its served `version.current`) and
 `/log/page` (the page log's `logId`, `null` before the owner's browser opens it).
@@ -654,7 +653,7 @@ measurements (public identities and private paths must stay in the private evide
 | `preclaim-publication` | `unclaimed: true`, the served `version`, the release `treeRoot`, receipt, observation before claim, same served version after claim. |
 | `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). Its `finalityPolicy` is `{ kind: "anchors", settlement }` from the pinned genesis: a page log's writes are final once an anchor statement from the signers its settlement names covers them. |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a verified signed operation fact with `native.operation.signatureVerified: true` (and `native.operation.settlement`, the entry that holds it, when the export has one). Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means an anchor statement from the log's settlement signers covers the write. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a verified signed operation fact with `native.operation.signatureVerified: true` (and `native.operation.settlement`, the entry that holds it, when the export has one). Materialized outcomes may revise; `finalized` need not be true merely to author/read. On a page log `excluded` is always false, and `finalized` means an anchor statement from the log's settlement signers covers the write. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
 | `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and signed-fact `proofHash`, `proofScope: "signed-fact"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |

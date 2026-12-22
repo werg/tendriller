@@ -637,9 +637,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   const wasmOsDir = join(root, "node_modules/@chronolog/wasm-os");
   const wasmOsPkg = JSON.parse(readFileSync(join(wasmOsDir, "package.json"), "utf8"));
   const entryMap = Object.fromEntries(SHARED_SDK_ENTRIES.map(([bundleName, , kind, subpath]) => {
-    const resolved = kind === "core" ? resolvePackageExport(sdkDir, sdkPkg, subpath)
-      : kind === "kit" ? resolvePackageExport(kitDir, kitPkg, subpath)
-      : kind === "wasm-os" ? resolvePackageExport(wasmOsDir, wasmOsPkg, subpath)
+    const resolved = kind === "core" ? resolvePackageExport(sdkDir, sdkPkg, /** @type {string} */ (subpath))
+      : kind === "kit" ? resolvePackageExport(kitDir, kitPkg, /** @type {string} */ (subpath))
+      : kind === "wasm-os" ? resolvePackageExport(wasmOsDir, wasmOsPkg, /** @type {string} */ (subpath))
       : join(peerSessionDir, /** @type {string} */ (subpath));
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];

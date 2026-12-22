@@ -348,6 +348,10 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
   viewer.destroy();
 });
 
+/** Only the record fields the template lookup reads.
+ * @param {unknown} trees */
+const partialTrees = trees => /** @type {NonNullable<import('@chronolog/wasm-os/proc-templates').FindWarmProcessTemplateOptions['trees']>} */ (trees);
+
 test('findWarmProcessTemplate enforces guest fork permission and clean prompt for Python REPL', async () => {
   const hash = 'a'.repeat(64);
   const descriptorRef = 'cas:sha256-' + hash;
@@ -373,10 +377,10 @@ test('findWarmProcessTemplate enforces guest fork permission and clean prompt fo
       },
     },
   };
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'guest' }, queryOnDemand: false }), null, 'guest must not pick writers-only template');
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'writer' }, queryOnDemand: false }))?.pid, tplPid);
+  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }), null, 'guest must not pick writers-only template');
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'writer' }, queryOnDemand: false }))?.pid, tplPid);
   trees[tplTopic][tplPid].permissions.fork = 'anyone';
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'guest' }, queryOnDemand: false }))?.pid, tplPid);
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }))?.pid, tplPid);
 });
 
 test('createDesktopSnapshotReader batches all changed topics in one view.queryMany RPC via upstream createTopicReader', async () => {
@@ -637,10 +641,10 @@ test('desktop keeps job names and only picks the template for the active Python 
     [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
     [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
   };
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: treeMap, member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
   const proc = treeMap[trees[1]]['tpl-python-repl-' + newHash.slice(0, 12)];
   delete proc.descriptorRef;
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: treeMap, member: { role: 'guest' }, queryOnDemand: false }), null);
+  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }), null);
 });
 
 test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
@@ -772,16 +776,17 @@ test('process hints use upstream active/explicit/idle priorities on descriptor-a
   const app = { prefetch(refs, options) {
     calls.push([refs, options.priority]);
   } };
-  assert.equal(prefetchOsProcess(app, request).queued, 2);
+  const os = /** @type {import('@chronolog/wasm-os/shapes').OsApp} partial: prefetch only */ (/** @type {unknown} */ (app));
+  assert.equal(prefetchOsProcess(os, request).queued, 2);
   assert.deepEqual(calls, [[[descriptorRef, checkpointRoot], 'active']]);
   calls.length = 0;
   app.prefetchWasiDescriptor = target => calls.push(target);
-  prefetchOsProcess(app, request);
+  prefetchOsProcess(os, request);
   assert.deepEqual(calls, [{ descriptorRef, checkpointRoot, priority: 'active' }]);
   calls.length = 0;
-  prefetchOsProcess(app, { ...request, priority: 'idle' });
+  prefetchOsProcess(os, { ...request, priority: 'idle' });
   assert.deepEqual(calls, [{ descriptorRef, checkpointRoot, priority: 'idle' }]);
-  assert.equal(prefetchOsProcess(app, { descriptorRef: 'invalid' }).queued, 0);
+  assert.equal(prefetchOsProcess(os, { descriptorRef: 'invalid' }).queued, 0);
 });
 
 test('failed background requests report their original errors and allow retry', async () => {

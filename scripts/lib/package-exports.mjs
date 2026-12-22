@@ -1,7 +1,7 @@
 // Where a package's `exports` send an import, for the builds that bundle from a package directory.
 import { join } from 'node:path';
 
-/** @typedef {string | { browser?: string, import?: string, default?: string } | null | undefined} ExportTarget */
+/** @typedef {string | { types?: string, browser?: string, import?: string, default?: string } | null | undefined} ExportTarget */
 
 /** The file an `exports` entry gives an ES module importer; null for an entry with types only. */
 export function exportFile(/** @type {ExportTarget} */ target) {

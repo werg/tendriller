@@ -57,6 +57,15 @@ export const indexedDbHttpJournal = Object.freeze({
       tx.onabort = tx.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
     });
   },
+  async delete(key) {
+    const db = await journalDb();
+    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite', { durability: 'strict' });
+      tx.objectStore('requests').delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(new Error('HTTP request journal is unavailable.'));
+    });
+  },
 });
 
 /**

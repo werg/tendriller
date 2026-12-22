@@ -225,9 +225,9 @@ Chronolog OS (shared Desktop, same --workspace and --page as other commands, or 
 
 Page application session (attaches to tendril agent run; --page <slug|id>):
   self | endpoints | doctor | describe | status --page P | query <name> [json]
-  command <name> <json> --operation ID [--author-time MS] [--wait materialized|retained|finalized]
-  command-batch <json-array> [--wait materialized|retained|finalized]
-  operation <id> | retry <id> [--wait materialized|retained|finalized]
+  command <name> <json> --operation ID [--author-time MS] [--wait materialized|finalized]
+  command-batch <json-array> [--wait materialized|finalized]
+  operation <id> | retry <id> [--wait materialized|finalized]
   events [--cursor CURSOR] [--topics JSON] [--limit N]
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
@@ -2312,7 +2312,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if ((cmd === 'os' || sessionUsesDesktopTarget) && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
     throw invalid('Use either --url or a workspace page.');
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (cmd==='exec' && flags.wait==='retained') throw invalid('Desktop logs have no retention receipts. Use --wait accepted, finalized or observed.');
+  if (['command','command-batch','retry'].includes(cmd) && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+    throw invalid('Use --wait materialized or finalized.');
   if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
     throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')

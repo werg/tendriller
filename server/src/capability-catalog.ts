@@ -99,7 +99,7 @@ const capabilities = [
     guide: '/docs/SECURITY_SCENARIOS.md', example: 'docs/SECURITY_SCENARIOS.md decision table',
     boundary: 'Choose the scenario before init and tell the person what was chosen and why. The host is blind for private data, but hosted MCP is host-trusted. A removed member keeps what they already synced; rotation protects only later writes. Key groups are declared in tendril.json "groups" when the log is created. Seals, history admission schedules, settlement consensus and signal-policy presets are not on the page log.' },
   { id: 'operation-state', title: 'Independent operation facts and exact original retry',
-    keywords: ['loading', 'stored', 'materialized', 'retained', 'finalized', 'excluded', 'retry'],
+    keywords: ['loading', 'stored', 'materialized', 'finalized', 'excluded', 'retry'],
     owner: 'Chronolog operation journal plus starter view helper', availability: 'provided-with-example',
     imports: ['@chronolog/peer-session', '@tendriller/kit/helpers/submission-state'], api: ['session.operations.get', 'session.operations.retry', 'session.operations.subscribe', 'operation.inspect'],
     guide: '/docs/APP_PATTERNS.md', example: 'shared/helpers/submission-state.mjs; pages/<slug>/page.mjs; sql/page.mjs',

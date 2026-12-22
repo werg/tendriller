@@ -63,7 +63,7 @@ async function bundles() {
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
-            retained: (op.retained ?? []).map(signer => ({ signer })), finalized: op.finalized === true, excluded: op.excluded === true,
+            finalized: op.finalized === true, excluded: op.excluded === true,
             // Where the write stands, as Chronolog's LogOperationInspection reports it
             status: op.excluded === true ? 'refused' : op.finalized === true ? 'final' : op.status ?? 'provisional' });
           const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
@@ -111,7 +111,7 @@ async function bundles() {
               calls.push({ name, input, options });
               if (mode.beforeSave) throw Error('Intent retained but no saved acknowledgment');
               const op = { operationId: options.operationId, opId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input,
-                topic: name === 'putNote' ? 'note.put' : 'note.deleted', materialized: { outcome: 'accepted', rejectionCode: null }, retained: [], finalized: false, excluded: false };
+                topic: name === 'putNote' ? 'note.put' : 'note.deleted', materialized: { outcome: 'accepted', rejectionCode: null }, finalized: false, excluded: false };
               store.ops.push(op); apply(op);
               if (mode.loseReply) throw Error('Reply lost');
               return handle(op);
@@ -362,14 +362,8 @@ test('a note’s receipt shows stored, reached others, settled and excluded inde
   await step('stored', true).waitFor();
   await step('shared', false).waitFor();
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
-  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, 'd'.repeat(3904)]);
-  await step('shared', true).waitFor();
-  assert.match(await step('shared', true).textContent(), /Reached 1 other device/);
-  await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
-  await step('final', true).waitFor();
-  assert.equal(await step('shared', true).count(), 1, 'finality keeps the reached-others step');
-  // On a page log nothing reports peer retention: the page's signers accepting a note counts it for every device
-  await page.evaluate(id => fixture.fact(id, { retained: [], finalized: false, status: 'accepted' }), id);
+  // The page's signers accepting a note counts it for every device
+  await page.evaluate(id => fixture.fact(id, { status: 'accepted' }), id);
   await step('shared', true).waitFor();
   assert.match(await step('shared', true).textContent(), /Accepted for everyone on this page/);
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
@@ -584,8 +578,8 @@ for (const both of [false, true]) {
     const [a, b] = await Promise.all([first, second].map(({ page }) => page.waitForFunction(() => window.removalTimes.wipe && window.removalTimes).then(handle => handle.jsonValue())));
     // Every live tab closed before any tab deleted anything.
     assert.ok(b.closed < a.wipe && a.closed < b.wipe, JSON.stringify({ a, b }));
-    // Neither waited out CLOSE_ACK_MAX_MS for an ack that never came.
-    assert.ok(a.wipe - a.closed < 300 && b.wipe - b.closed < 300, JSON.stringify({ a, b }));
+    // Neither waited out CLOSE_ACK_MAX_MS (1 s) for an ack that never came.
+    assert.ok(a.wipe - a.closed < 1_000 && b.wipe - b.closed < 1_000, JSON.stringify({ a, b }));
     assert.deepEqual([...first.errors, ...second.errors], []);
   });
 }

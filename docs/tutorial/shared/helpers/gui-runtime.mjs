@@ -92,12 +92,12 @@ export async function compareGuiSuccessors(replayed, retained, steps, initial) {
   const describe = async (view, step) => {
     try {
       const { observed } = guiRestoreReply(await view.request('perform',null,null,step.command));
-      return { result:'accepted', observed };
+      return { result: /** @type {const} */ ('accepted'), observed };
     } catch (error) {
       if (!step.rejection || !String(error.message).includes(step.rejection))
-        return { result:'error', error:String(error.message).slice(0,120) };
+        return { result: /** @type {const} */ ('error'), error:String(error.message).slice(0,120) };
       const snapshot = await view.request('save').catch(() => null);
-      return { result:'rejected', observed:snapshot?.action?.observed };
+      return { result: /** @type {const} */ ('rejected'), observed:snapshot?.action?.observed };
     }
   };
   return compareSuccessors(steps,initial,(side,step) =>

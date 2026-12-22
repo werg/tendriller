@@ -94,16 +94,16 @@ test('request deadline returns stored work while noncooperative materialization 
 test('stored is the default: no materialization, retention or finality wait happens',async()=>{
   const waits=[];
   const adapter=createServerlessHostAdapter({...base,openSession:async()=>/** @type {any} */ (({session:{command:async(_name,_input,{operationId})=>handleFor(id,operationId,{
-    materialized:async()=>{waits.push('materialized');},retained:async()=>{waits.push('retained');},finalized:async()=>{waits.push('finalized');}})}}))});
+    materialized:async()=>{waits.push('materialized');},finalized:async()=>{waits.push('finalized');}})}}))});
   const response=await adapter.handleRequest(request('commands',command('original')));
   const body=await response.json();assert.equal(response.status,200);assert.equal(body.wait,'stored');assert.equal(body.submission,'stored');assert.equal(body.operation.stored,true);assert.equal(body.operation.materialized,null);assert.deepEqual(waits,[]);
 });
 
 test('each wait selector observes only its own independent fact',async()=>{
-  for(const fact of ['materialized','retained','finalized']){
+  for(const fact of ['materialized','finalized']){
     const waits=[];
     const adapter=createServerlessHostAdapter({...base,openSession:async()=>/** @type {any} */ (({session:{command:async(_name,_input,{operationId})=>handleFor(id,operationId,{
-      materialized:async()=>{waits.push('materialized');},retained:async()=>{waits.push('retained');},finalized:async()=>{waits.push('finalized');}})}}))});
+      materialized:async()=>{waits.push('materialized');},finalized:async()=>{waits.push('finalized');}})}}))});
     const response=await adapter.handleRequest(request('commands',{...command('original'),wait:fact}));
     assert.equal(response.status,200);assert.equal((await response.json()).wait,fact);assert.deepEqual(waits,[fact]);
   }
@@ -120,7 +120,7 @@ test('old wait values, basedOn and other undeclared fields are rejected before o
 test('inspection reports independent facts as plain data and never serializes handles, sessions or signatures',async()=>{
   const secret=Symbol('private');
   const /** @type {any} */ handle=handleFor(id,'original',{
-    inspect:()=>inspection(id,'original',{materialized:accepted,retained:[{payload:{peer:'p1',storageId:'s1',items:['c'.repeat(64)]},signer:'p1',signature:'SIGNATURE-BYTES'}],finalized:false,excluded:false}),
+    inspect:()=>inspection(id,'original',{materialized:accepted,evidence:[{signer:'p1',signature:'SIGNATURE-BYTES'}],finalized:false,excluded:false}),
     owner:{secret:'PRIVATE-OWNER'},privateKey:'PRIVATE-KEY',[secret]:true,
   });
   handle.session={handle};
@@ -128,7 +128,7 @@ test('inspection reports independent facts as plain data and never serializes ha
   const response=await adapter.handleRequest(request('operations/original'));const text=await response.text();
   assert.equal(response.status,200);assert.ok(!/PRIVATE|SIGNATURE|owner/u.test(text));
   const {operation}=JSON.parse(text);
-  assert.equal(operation.stored,true);assert.equal(operation.materialized.outcome,'accepted');assert.equal(operation.finalized,false);assert.deepEqual(operation.retained,[{peer:'p1',storageId:'s1'}]);
+  assert.equal(operation.stored,true);assert.equal(operation.materialized.outcome,'accepted');assert.equal(operation.finalized,false);
   const missing=await adapter.handleRequest(request('operations/unknown'));assert.equal(missing.status,404);assert.equal((await missing.json()).error.code,'operation_not_found');
 });
 

@@ -110,16 +110,15 @@ async function tempHome(t) {
   return dir;
 }
 
-test('sync and materialization do not imply host retention or observer visibility', async()=>{
+test('sync and materialization do not imply publication or observer visibility', async()=>{
   const tracker=deliveryTracker({wait:'synced'});
-  const op={materialized:async()=>({outcome:'accepted'}),inspect:async()=>({pending:{queued:true},retained:[]})};
+  const op={materialized:async()=>({outcome:'accepted'}),inspect:async()=>({pending:{queued:true}})};
   await tracker.materialized(op);
   tracker.synced();
   const result=await tracker.finish(op);
   assert.equal(result.local,'accepted');
   assert.equal(result.observed,false);
   assert.equal(result.publication,'pending');
-  assert.equal(receiptState({retained:[{}]}).publication,'retained');
   assert.equal(receiptState({finalized:true}).publication,'finalized');
   assert.equal(receiptState({excluded:true,finalized:true}).publication,'excluded');
 });
@@ -262,9 +261,9 @@ test('following a job catches a change during its read and releases its subscrip
 
 test('publication follows signer status and rejects a refusal even without excluded',async()=>{
   assert.equal(receiptState({status:'provisional',pending:null}).publication,'pending');
-  assert.equal(receiptState({status:'accepted',retained:[]}).publication,'accepted');
+  assert.equal(receiptState({status:'accepted'}).publication,'accepted');
   let reads=0;
-  const op={inspect:async()=>({status:++reads===1?'provisional':'accepted',retained:[]})};
+  const op={inspect:async()=>({status:++reads===1?'provisional':'accepted'})};
   const result=await deliveryTracker({wait:'accepted'}).finish(op);
   assert.equal(result.publication,'accepted');
   assert.equal(reads,2);
@@ -282,7 +281,9 @@ test('benchmark requires an explicit running local project even with a selected 
   await assert.rejects(main(['bench']),/Invalid arguments/);
   await assert.rejects(main(['bench','visitor']),/tendril up visitor/);
   await assert.rejects(main(['bench','demo','--url','https://example.test/']),/does not accept/);
-  await assert.rejects(main(['exec','--wait','retained','pwd']),/no retention receipts/);
+  await assert.rejects(main(['exec','--wait','retained','pwd']),/Use --wait local, synced, accepted, finalized or observed/);
+  for (const args of [['command','post','{}'],['command-batch','[]'],['retry','one']])
+    await assert.rejects(main([...args,'--wait','retained']),/Use --wait materialized or finalized/);
 });
 
 test('observer reads during writer sync while preserving both checks and separate setup costs',async()=>{
