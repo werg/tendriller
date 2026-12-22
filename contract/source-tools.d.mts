@@ -5,6 +5,8 @@ export interface SourceToolContext {
   readonly author?: { readonly name: string; readonly email: string; readonly timestampSec: number; readonly tzOffset: string };
   /** Load a changed reducer module in a sandbox; throws when it does not load. */
   readonly dryRunReducer?: (path: string, source: string) => Promise<void>;
+  /** How the upstream tools reach other pages (default: this runtime's `fetch`). */
+  readonly upstreams?: import('./source-upstreams.mjs').UpstreamContext;
 }
 export interface SourceTool {
   readonly name: string;

@@ -25,6 +25,8 @@ import { storeContents } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
+import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
+import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
@@ -809,7 +811,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const handle = conn.handle || 'mcp';
     return t.serializeMcp(() => hosted(async ({ app }) => {
       try {
-        return json({ value: await runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+        const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+          ...(upstreams ? { upstreams } : {}),
           author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
           // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
           dryRunReducer: async (path: string, code: string) => {
@@ -819,7 +822,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
             } finally { sandbox.dispose(); }
           },
-        }) });
+        });
+        return json({ value: method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool() });
       } catch (error) {
         if (error instanceof HttpError) throw error;
         const code = (error as { code?: unknown }).code;

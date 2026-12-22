@@ -107,6 +107,10 @@ Workspace (one agent credential and signing key for many pages):
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
   source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot)
+  source upstreams <slug> [--check]                 List the public pages this one builds on, and whether newer versions exist
+  source upstreams <slug> add <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
+  source upstreams <slug> update [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
+  source upstreams <slug> remove <name>  |  files [path]
   source upstream <slug> [--set URL] [--branch B] [--log-id HASH] [--policy POLICY] [--check]  Inspect or set the upstream
   source merge-upstream <slug> [--upstream URL] [--branch B] [--preview-branch B] [--dry-run] [--publish-preview]  Prepare an update preview
   source propagate <slug>               Inspect downstream template updates
@@ -284,7 +288,7 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -1853,6 +1857,24 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
           all: Boolean(flags.all),
         });
+      }
+      if (action === 'upstreams') {
+        const verb = maybeArg ?? 'list';
+        const target = { ...(flags.branch || flags.ref ? { ref: flags.ref ?? flags.branch } : {}) };
+        const write = { ...target, operationId: flags.operation ?? `upstreams-${crypto.randomUUID()}` };
+        if (verb === 'list' || (verb === 'update' && flags.check)) {
+          return { slug, .../** @type {any} */ (await runSourceTool('source_upstreams', repo, { ...target, ...(flags.check ? { check: true } : {}), ...(extraArg ? { name: extraArg } : {}) })) };
+        }
+        if (verb === 'files') return { slug, .../** @type {any} */ (await runSourceTool('source_upstream_files', repo, { ...target, ...(extraArg ? { path: extraArg } : {}) })) };
+        if (!['add', 'update', 'remove'].includes(verb) || (verb !== 'update' && !extraArg)) throw invalid('Use source upstreams <slug> [add <address> | update [name] | remove <name> | files [path]]');
+        const { changeUpstreams } = await import('./source-layers.mjs');
+        return { slug, ...await changeUpstreams(session, repo, join(workspace.root, 'pages', slug), {
+          author: defaultCommitAuthor(), followFolder: !flags.branch && !flags.ref,
+          run: context => verb === 'remove' ? runSourceTool('source_upstream_remove', repo, { ...write, name: extraArg }, context)
+            : verb === 'add' ? runSourceTool('source_upstream_add', repo, { ...write, from: extraArg, ...pick(['as', 'commit', 'update']), ...(csvFlag('inherit-fields') ? { inherit: csvFlag('inherit-fields') } : {}), ...(csvFlag('omit') ? { omit: csvFlag('omit') } : {}) }, context)
+            : runSourceTool('source_upstream_update', repo, { ...write, ...(extraArg ? { name: extraArg } : {}), ...pick(['auto', 'commit', 'from']),
+              ...(flags['allow-rewind'] ? { allowRewind: true } : {}), ...(flags['accept-rules'] ? { acceptRules: true } : {}) }, context),
+        }) };
       }
       if (action === 'upstream') {
         const { updateLocalManifestUpstream } = await import('./upstream-merge.mjs');
