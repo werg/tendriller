@@ -75,6 +75,7 @@ test('every page tool requires a page and global tools need none', async () => {
   const { TOOLS } = await import('../lib/mcp-stdio.mjs');
   for (const tool of TOOLS) {
     if (tool.name === 'pages_list') assert.deepEqual(tool.inputSchema.properties, {});
+    else if (tool.name.startsWith('namlu_')) assert(!('page' in tool.inputSchema.properties), tool.name);
     else if (tool.name === 'system_broadcasts') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['acknowledgeId', 'acknowledgeAdvisoryId']);
     else if (tool.name === 'platform_changelog') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['since', 'sinceCore', 'category', 'limit']);
     else if (tool.name === 'pages_search') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['search', 'state', 'sort', 'limit', 'cursor']);

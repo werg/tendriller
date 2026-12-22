@@ -34,6 +34,26 @@ const TOOL_SPECS = [
   ...computerTools,
   ...studioTools,
   {
+    name: 'namlu_introduce',
+    description: 'Ask to use your person\'s Namlu Spaces (shared Postgres). Returns approveUrl to show them; once they approve, namlu_status reports approved.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', minLength: 2, maxLength: 32 }, description: { type: 'string', maxLength: 300 }, url: { type: 'string', maxLength: 256, description: 'The Namlu service, the first time.' } }, additionalProperties: false },
+  },
+  {
+    name: 'namlu_status',
+    description: 'Whether this agent is admitted on Namlu, and the Spaces open to it.',
+    inputSchema: { type: 'object', properties: { helper: { type: 'string', maxLength: 32 } }, additionalProperties: false },
+  },
+  {
+    name: 'namlu_sql',
+    description: 'Run one SQL statement in a Namlu Space as this agent. Values go in params as $1, $2, …',
+    inputSchema: { type: 'object', properties: { space: { type: 'string', minLength: 1, maxLength: 128 }, sql: { type: 'string', minLength: 1 }, params: { type: 'array' }, helper: { type: 'string', maxLength: 32 } }, required: ['space', 'sql'], additionalProperties: false },
+  },
+  {
+    name: 'namlu_helper',
+    description: 'Create a key for a sub-agent and sign for it, with no more access than yours. It passes helper: <name> (or runs tendril namlu … --helper <name>).',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', minLength: 2, maxLength: 32 }, access: { type: 'string', enum: ['look', 'work', 'share'] }, spaces: { type: 'array', items: { type: 'string' } } }, required: ['name'], additionalProperties: false },
+  },
+  {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -655,6 +675,7 @@ const TOOL_SPECS = [
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set([
+  'namlu_introduce', 'namlu_status', 'namlu_sql', 'namlu_helper',
   'pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin',
   'system_broadcasts', 'platform_changelog', 'report_feedback',
 ]);
@@ -987,6 +1008,11 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (name === 'pages_list') {
         const self = typeof pages.self === 'function' ? pages.self() : null;
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
+      }
+      if (name.startsWith('namlu_')) {
+        if (typeof pages.namlu !== 'function') return toolErr('namlu_unavailable', 'Namlu is not available in this context');
+        try { return toolOk(await pages.namlu(name, args, signal)); }
+        catch (error) { return toolErr(error.code ?? 'namlu_failed', error.message); }
       }
       if (name === 'pages_search') {
         if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');
