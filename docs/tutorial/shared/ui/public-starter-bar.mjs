@@ -28,6 +28,8 @@ function formatRemaining(expiresAt) {
  *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean),
  *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
+ * - On a public page with a source repository: also "Use this app", a new private page that builds on
+ *   this one instead of copying it (`_tendril/use`; a `config` in this page's address goes with it).
  * @param {{ container?: any, session?: any, configuration?: PageConfiguration, openRead?: boolean, openWrite?: boolean, onStartLocalSandbox?: any, hasLocalSandboxEdits?: (...args: any[]) => any, onFork?: any, serviceOrigin?: any, pageId?: any }} [options]
  */
 export function mountPublicStarterBar({
@@ -257,6 +259,7 @@ export function mountPublicStarterBar({
         ${!openWrite && !sandboxActive && onStartLocalSandbox ? `<button type="button" data-try-local style="${btnStyle(false)}">Try locally</button>` : ''}
         ${!openWrite ? `<button type="button" data-try-hosted style="${btnStyle(false)}">Try with agent (24h)</button>` : ''}
         <button type="button" data-inspect style="${btnStyle(false)}">Inspect source</button>
+        <button type="button" data-use hidden style="${btnStyle(false)}">Use this app</button>
         <button type="button" data-fork style="${btnStyle(true)}">${openWrite ? 'Fork my own copy' : 'Fork to my Tendriller'}</button>
       </div>
     `;
@@ -267,6 +270,14 @@ export function mountPublicStarterBar({
     });
     host.querySelector('[data-try-hosted]')?.addEventListener('click', () => openForkDialog({ ephemeralDefault: true }));
     host.querySelector('[data-inspect]')?.addEventListener('click', openSourceInspector);
+    const use = host.querySelector('[data-use]');
+    use?.addEventListener('click', () => {
+      const url = new URL('use', /** @type {URL} */ (pageEndpoint)), config = new URLSearchParams(location.search).get('config');
+      if (config) url.searchParams.set('config', config);
+      window.open(url.href, '_blank', 'noopener');
+    });
+    // Only a page with source can be built on
+    if (use && pageEndpoint && repo) void repo.isInitialized().then(ready => { use.hidden = !ready; }, () => {});
     host.querySelector('[data-fork]')?.addEventListener('click', () => openForkDialog({ ephemeralDefault: false }));
   }
 

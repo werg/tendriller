@@ -250,6 +250,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (sub === 'forks') return handlePageForks(t, req, principal);
+  // "Use this app": a public page's own address for making a page that builds on it (router.ts `/fork`)
+  if (sub === 'use' && m === 'GET') {
+    if (!t.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found', 'Only a public page can be used as an app.');
+    const target = new URL('/fork', publicBase(t.env));
+    target.searchParams.set('from', t.tid);
+    target.searchParams.set('mode', 'use');
+    for (const name of ['name', 'config']) { const value = url.searchParams.get(name); if (value) target.searchParams.set(name, value); }
+    return new Response(null, { status: 302, headers: { Location: target.href, 'Cache-Control': 'no-store' } });
+  }
   if (sub === 'transitory-rooms' && m === 'DELETE') {
     if (!allows(principal, 'page.owner') || !principal.accountId) {
       throw new HttpError(403, 'owner_required', 'Only the page owner can purge anonymous shared rooms.');
