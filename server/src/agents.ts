@@ -19,7 +19,7 @@ import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, va
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
 import { isEmojiIcon } from './pwa';
 import { handleStatelessLogRoute } from './notary-log';
-import { isAgentLogCall } from './agent-log-route';
+import { isAgentLogCall } from './log-service';
 import type { CacheContext } from './immutable-cache';
 
 export const HUB_PROTOCOL = 'tendriller.hub.v1';

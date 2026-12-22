@@ -135,8 +135,8 @@ separate workspace directory.
 
 ## 4. Run the agent program, claim and admit the browser
 
-In a second terminal with the same `NODE_OPTIONS` and `PATH`, start the workspace's one
-long-running program and leave it running:
+`page new` started the workspace's agent program on demand. In a second terminal with the same
+`NODE_OPTIONS` and `PATH`, start the long-running one, which takes over from it, and leave it running:
 
 ```sh
 tendril agent run

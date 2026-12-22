@@ -1375,6 +1375,15 @@ export async function pagePrincipal(tendril: Tendril, req: Request) {
 }
 
 const LOG_SERVICE_ALLOWED = new Set<string>(LOG_SERVICE_METHODS);
+/**
+ * Whether `rest` (what follows `/api/agent/pages/<id>/`) is a page-log call this Worker answers a
+ * granted agent itself (agent-log-route.ts). `openLog` opens the log through the page's object, as
+ * `log/page` reads from it.
+ */
+export function isAgentLogCall(rest: string): boolean {
+  const method = rest.startsWith('log/') ? rest.slice('log/'.length) : '';
+  return method === 'capabilities' || method === 'getBlob' || (method !== 'openLog' && LOG_SERVICE_ALLOWED.has(method));
+}
 export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'info',
   'boot',
