@@ -1537,7 +1537,7 @@ export function createSyncModal(api: RuntimeApi) {
     const st = api.application.backend.status;
     appPhasePill.textContent = st.canAuthor ? "Authoring ready" : st.phase === "awaiting-keys" ? "Awaiting keys" : st.phase;
     appPhasePill.className = st.canAuthor ? "pill ok" : "pill warn";
-    appMeta.textContent = `Database: ${st.database} · Connected peers: ${st.connectedPeers} · Pending local ops: ${st.pendingOperations}${st.materializationError ? ` · Error: ${st.materializationError}` : ""}`;
+    appMeta.textContent = `Database: ${st.database} · Connected peers: ${st.connectedPeers ?? 'not reported'} · Pending local ops: ${st.pendingOperations}${st.materializationError ? ` · Error: ${st.materializationError}` : ""}`;
   };
 
   let offAppStatus = () => {};

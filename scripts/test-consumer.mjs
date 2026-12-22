@@ -183,7 +183,7 @@ if (inspection.materialized) { const outcome:'accepted'|'rejected'=inspection.ma
 const view = await binding.backend.readView();
 const evidence:string=view.revision.evidence; const unsent:number=application.status.pendingOperations; void evidence; void unsent;
 try { await view.query('items'); const topics:readonly string[]=view.topics; void topics; } finally { await view.release(); }
-application.onStatus(status => { const canAuthor:boolean=status.canAuthor; const peers:number=status.connectedPeers; void canAuthor; void peers; });
+application.onStatus(status => { const canAuthor:boolean=status.canAuthor; const peers:number|undefined=status.connectedPeers; void canAuthor; void peers; });
 const finalView=await application.readView({view:'final'}); await finalView.release();
 void application.operations.get(operation.operationId); void stored;
 const agent = createAgentClient({service:'https://host.test',token:'ta_'});
