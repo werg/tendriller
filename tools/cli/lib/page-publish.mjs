@@ -8,7 +8,7 @@ import { assertPageDomain } from './page-domain.mjs';
 import { reportProgress } from './progress.mjs';
 import { traceSpan } from './trace.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
-import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
+import { checkReducerModule, liveReducerState, logBindings, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 export * from './template-registry.mjs';
 import {
@@ -30,7 +30,6 @@ import {
   readJson,
   resolveParams,
   sessionIdentity,
-  slugify,
   writeJson,
 } from './template-registry.mjs';
 
@@ -225,6 +224,9 @@ async function buildExternalPage(workspace, page, plan) {
  * Build pages/<slug> into its dist/. A standard or static page runs the one pinned page build
  * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
  * `tendril source publish` derives; a custom build.mjs runs as written.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, plan?: any, branch?: any, group?: any, mode?: any, sandbox?: any, signal?: AbortSignal }} [options]
  */
 export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, branch, group, mode, sandbox, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
@@ -280,6 +282,9 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
  * Initialize a page's host definition and Chronolog genesis data. Uses `setup.mjs` when present
  * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
  * so declarative pages need no boilerplate `setup.mjs` shim.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, source?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publication?: any }} [options]
  */
 export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal, resume = false, publication } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
@@ -418,7 +423,12 @@ async function checkpointSessionIfDue(session, { domain = null, minDelta = 64 } 
   return await session.extensions.call('log.checkpoint', domain ? [domain] : []);
 }
 
-/** Publish fresh domain checkpoint(s) for a workspace page so cold opens stay fast. */
+/**
+ * Publish fresh domain checkpoint(s) for a workspace page so cold opens stay fast.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, domain?: any, minDelta?: number, attach?: any, signal?: AbortSignal }} [options]
+ */
 export async function checkpointWorkspacePage(workspace, slug, { context, domain = null, minDelta = 0, attach = null, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const owned = typeof attach === 'function'
@@ -436,6 +446,9 @@ export async function checkpointWorkspacePage(workspace, slug, { context, domain
  * Sign and upload the built pages/<slug>/dist/ as the page's next `release`. A
  * release built from the page's source passes its `derivation` (and the live `session` that
  * carries the derivation node to peers and the host mirror).
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, plan?: any, source?: any, session?: any, derivation?: any, branch?: any, runtime?: any, publicationMode?: any, group?: any, signal?: AbortSignal }} [options]
  */
 export async function publishWorkspacePage(workspace, slug, { context, plan, source, session, derivation, branch, runtime, publicationMode, group, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
@@ -480,7 +493,12 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
   return published;
 }
 
-/** Exported read-only view of a page's build plan (`mode`, `publication`, etc.). */
+/**
+ * Exported read-only view of a page's build plan (`mode`, `publication`, etc.).
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, signal?: AbortSignal }} [options]
+ */
 export async function inspectPageBuildPlan(workspace, slug, { context, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   return pageBuildPlan(workspace, slug, page);
@@ -532,6 +550,10 @@ export async function resolvePublicationGroup(session, rawGroup) {
   throw failure('group_unknown', `Key group "${rawGroup}" is not a known declared group on this page (expected "default", a 64-hex group id, or a declared group label).`);
 }
 
+/**
+ * @param {any} plan
+ * @param {{ branch?: string, group?: any, mode?: any }} [options]
+ */
 function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
   if (typeof branch !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch)) {
     throw failure('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes, starting with a letter or digit.');
@@ -554,7 +576,12 @@ function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
   return { branch, group: rawGroup, mode: declaredMode, encrypted };
 }
 
-/** Build and publish a workspace page directly as a two-layer encrypted release. */
+/**
+ * Build and publish a workspace page directly as a two-layer encrypted release.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, plan?: any, session?: any, branch?: any, group?: any, derivation?: any, skipPublicShell?: boolean, signal?: AbortSignal }} [options]
+ */
 export async function publishEncryptedWorkspacePage(workspace, slug, { context, plan, session, branch, group, derivation, skipPublicShell = false, signal } = {}) {
   if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
   const page = context ?? await workspace.pageContext(slug, { signal });
@@ -651,6 +678,12 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
   return { built, sourceFiles, osTopic };
 }
 
+/**
+ * @param {any} workspace
+ * @param {any} page
+ * @param {any} plan
+ * @param {{ session?: any, target?: any, privacy?: any, skipPublicShell?: any, derivation?: any, sandbox?: any, commitFiles?: any }} options
+ */
 async function publishEncryptedPlan(workspace, page, plan, { session, target, privacy, skipPublicShell, derivation, sandbox, commitFiles }) {
   if (!session || !privacy.privateLog) {
     throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
@@ -719,6 +752,9 @@ async function scratchCas() {
  * `tendriller.releases` topic, the ciphertext kept as private content on the log).
  * Pass `publicationMode: 'public'` (or `"publication": "public"` in `tendril.json`) to publish
  * a classic single-layer public `release` instead.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ session?: any, repo?: any, pageDir?: any, commitSha?: any, commitFiles?: any, branch?: any, group?: any, publicationMode?: any, skipPublicShell?: boolean, signal?: AbortSignal }} [options]
  */
 export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal } = {}) {
   const context = await workspace.pageContext(slug, { signal });
@@ -766,6 +802,9 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
  * without synthesizing a new commit. Materializes the commit's files into a scratch directory under
  * `<workspace>/.tendriller/` (same depth as `pages/<slug>/`) so relative `../../shared/` imports
  * and workspace `node_modules/` resolve identically.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ session?: any, repo?: any, branch?: any, ref?: any, commitSha?: any, group?: any, publicationMode?: any, skipPublicShell?: any, signal?: AbortSignal }} [options]
  */
 export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal } = {}) {
   const { mkdtemp, writeFile } = await import('node:fs/promises');
@@ -797,6 +836,11 @@ const timed = async (timings, label, run) => {
   try { return await traceSpan(label, run); } finally { timings[label] = Math.round(performance.now() - started); }
 };
 
+/**
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, branch?: any, group?: any, mode?: any, bootstrap?: boolean, derivation?: any, skipPublicShell?: boolean, sandbox?: any, attach?: any, signal?: AbortSignal, timings?: Record<string, any> }} [options]
+ */
 export async function buildAndPublishWorkspacePage(workspace, slug, {
   context, branch, group, mode, bootstrap = false, derivation, skipPublicShell = false, sandbox, attach, signal, timings = {},
 } = {}) {
@@ -811,6 +855,13 @@ function usesAutomaticPrivateRelease(plan, target) {
     (!plan.params.workerEntry || plan.publication.genericWorker === true);
 }
 
+/**
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {any} page
+ * @param {any} plan
+ * @param {{ branch?: any, group?: any, mode?: any, bootstrap?: boolean, derivation?: any, skipPublicShell?: any, sandbox?: any, attach?: any, signal?: AbortSignal, timings?: any, built?: any }} options
+ */
 async function publishBuildPlan(workspace, slug, page, plan, {
   branch, group, mode, bootstrap = false, derivation, skipPublicShell, sandbox, attach, signal, timings, built: preparedBuild,
 }) {
@@ -904,11 +955,11 @@ async function publishBuildPlan(workspace, slug, page, plan, {
     // An encrypted two-layer release cannot be sealed until the page log exists. Fail cleanly
     // with actionable guidance rather than crashing inside session attachment.
     if (!await probeLogId()) {
-      throw failure(
+      throw Object.assign(failure(
         'browser_first_awaiting_owner',
         `pages/${slug} has no log yet (browser-first), so an encrypted release cannot be sealed yet. Run \`tendril page publish ${slug} --bootstrap\` to serve the initial owner-setup UI, open the page in the owner’s browser, then run \`tendril page publish ${slug}\` to publish the encrypted release.`,
-        { awaitingOwnerInit: true },
-      );
+        1,
+      ), { awaitingOwnerInit: true });
     }
   }
   const { withSession } = await import('./session.mjs');
@@ -931,7 +982,12 @@ async function publishBuildPlan(workspace, slug, page, plan, {
   }, { signal });
 }
 
-/** Initialize and publish with the same owner when the template exposes its setup session. */
+/**
+ * Initialize and publish with the same owner when the template exposes its setup session.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ context?: any, genesis?: Record<string, any>, signal?: AbortSignal, resume?: boolean, publish?: boolean, timings?: Record<string, any> }} [options]
+ */
 export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {} } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation, published;
@@ -987,6 +1043,8 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * the same page (page creation keeps its intent; init, build and publish are idempotent).
  * A session page (`session`) gets its slug and title from the session and is reused when the
  * same session asks again.
+ * @param {any} workspace
+ * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal }} [options]
  */
 export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
@@ -1066,6 +1124,8 @@ export async function createPageFromTemplate(workspace, { template: name, preset
  * Bring instances up to date with their templates: rebuild and republish the UI when the
  * template digest changed (or `force`), and rebind the page log's topics to changed reducer
  * modules through the running agent program (`attach`) when the template's domain changed.
+ * @param {any} workspace
+ * @param {{ slug?: any, template?: any, force?: boolean, stdModules?: boolean, attach?: any, dryRun?: boolean, signal?: AbortSignal }} [options]
  */
 export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
@@ -1128,7 +1188,7 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
     if (!Object.keys(topics).length) return { action: 'current', ...extra };
     for (const specifier of changedImports) {
       const checked = await checkReducerModule({ specifier, source: imports[specifier] });
-      if (!checked.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${checked.error}. Nothing was published.`, 1);
+      if (checked.ok === false) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${checked.error}. Nothing was published.`, 1);
     }
     // Reducer bytes and bindings travel in one owner call (`commands`), so this works through `tendril agent run`.
     // A rejected binding must leave the published UI and instance digest intact.

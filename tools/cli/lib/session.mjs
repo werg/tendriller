@@ -27,8 +27,13 @@ function invocationFailure(error, signal) {
  * before the attachment is detached under it. */
 const ABORT_DETACH_GRACE_MS = 5000;
 
-/** Attach to one page of the running agent program for one invocation. `open`
- * returns { session, control?, detach() }; detaching never stops the agent. */
+/**
+ * Attach to one page of the running agent program for one invocation. `open`
+ * returns { session, control?, detach() }; detaching never stops the agent.
+ * @param {any} open
+ * @param {any} run
+ * @param {{ signal?: AbortSignal, detachGraceMs?: any }} [options]
+ */
 export async function withSession(open, run, { signal, detachGraceMs = ABORT_DETACH_GRACE_MS } = {}) {
   if (typeof open !== 'function') throw Error('Supply the page attachment.');
   signal?.throwIfAborted();
@@ -119,7 +124,14 @@ const ownerCall = (session, name, ...args) => {
   return session.extensions.call(name, args);
 };
 
-/** Call one public command. Operation identities and exact retry semantics stay in Chronolog. */
+/**
+ * Call one public command. Operation identities and exact retry semantics stay in Chronolog.
+ * @param {any} owned
+ * @param {any} command
+ * @param {any} args
+ * @param {Record<string, any>} [options]
+ * @param {{ signal?: AbortSignal }} [options2]
+ */
 export async function runSessionCommand(owned, command, args, options = {}, { signal } = {}) {
   const { session } = owned;
   signal?.throwIfAborted();
@@ -289,7 +301,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         const { packReducers } = await import('@chronolog/pack');
         const { cwd, entry: packEntry } = packRoot(resolve(filePath));
         const packCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-        const packed = await packReducers({ cas: packCas, cwd, entries: { [specifier]: packEntry }, ...(options.verify ? { verify: true } : {}) });
+        const packed = await packReducers({ cas: /** @type {Parameters<typeof packReducers>[0]['cas']} */ (/** @type {unknown} */ (packCas)), cwd, entries: { [specifier]: packEntry }, ...(options.verify ? { verify: true } : {}) });
         const entry = packed.entries[specifier];
         if (options.verify) {
           const verdict = entry.verifyResult?.verdict ?? null;
@@ -303,7 +315,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         if (!options['skip-dry-run']) {
           const { checkReducerModule } = await import('./reducer-publish.mjs');
           const dry = await checkReducerModule({ specifier, source });
-          if (!dry.ok) throw Object.assign(Error(`Reducer dry-run failed for ${specifier}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
+          if (dry.ok === false) throw Object.assign(Error(`Reducer dry-run failed for ${specifier}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
         }
         casUri = `cas:sha256-${await new ContentAddressedStore({ store: new MemoryBytesStore() }).put(new TextEncoder().encode(source), [], 'public')}`;
       }
@@ -418,7 +430,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   throw Error(`Unknown application command: ${command}`);
 }
 
-/** Stream disposable live signals (e.g. page dev/telemetry errors and diagnostics) as NDJSON. */
+/**
+ * Stream disposable live signals (e.g. page dev/telemetry errors and diagnostics) as NDJSON.
+ * @param {any} owned
+ * @param {any} emit
+ * @param {{ signal?: AbortSignal, topics?: any[], mode?: string }} [options]
+ */
 export async function watchSignals(owned, emit, { signal, topics = ['dev/telemetry', 'dev/error', 'dev/health'], mode = 'all' } = {}) {
   const session = owned.session;
   let count = 0;
@@ -460,7 +477,12 @@ async function* initialAndChanges(session, signal) {
   } finally { stop.abort(); await changes.return?.(); }
 }
 
-/** Pulling the next change is backpressure. Emitted cursors are not processing receipts. */
+/**
+ * Pulling the next change is backpressure. Emitted cursors are not processing receipts.
+ * @param {any} owned
+ * @param {any} emit
+ * @param {{ signal?: AbortSignal, events?: boolean, cursor?: any, topics?: any, limit?: any }} [options]
+ */
 export async function watchSession(owned, emit, { signal, events = false, cursor, topics, limit } = {}) {
   const session = owned.session;
   let lastCursor = cursor ?? null, lastRevision = null, emitting = false, cancelledFailure;
@@ -501,6 +523,7 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
     // Cleanup and independent read/output failures remain failures even if an
     // interruption arrives while those failures are being cleaned up.
     if (!(cancelledFailure ?? isInvocationCancellation(error))) {
+      /** @type {Error & { cleanupError?: any, watch?: any }} */
       let failure = error instanceof Error && Object.isExtensible(error) ? error : new Error('Session watch failed', { cause: error });
       if (!emitting && owned.mode === 'attach' && session.signal?.aborted && error === session.signal.reason) {
         const cause = session.signal.reason ?? failure;
@@ -516,8 +539,13 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
   return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
 }
 
-/** One combined change/event stream over several pages, with a cursor per page.
- * Each page attachment keeps its own backpressure; any page failure stops all. */
+/**
+ * One combined change/event stream over several pages, with a cursor per page.
+ * Each page attachment keeps its own backpressure; any page failure stops all.
+ * @param {any} pages
+ * @param {any} emit
+ * @param {{ signal?: AbortSignal, events?: boolean, cursor?: Record<string, any>, topics?: any, limit?: any }} [options]
+ */
 export async function watchPages(pages, emit, { signal, events = false, cursor = {}, topics, limit } = {}) {
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]);
   const cursors = Object.fromEntries(pages.map(({ page }) => [page, cursor?.[page] ?? null]));
@@ -533,6 +561,7 @@ export async function watchPages(pages, emit, { signal, events = false, cursor =
     }, { signal: lifetime, events, ...(cursors[page] === null ? {} : { cursor: cursors[page] }), topics, limit }), { signal: lifetime })
       .catch(error => { if (!stop.signal.aborted) stop.abort(error); throw Object.assign(error, { page }); })));
   } catch (error) {
+    /** @type {Error & { watch?: any }} */
     const failure = error instanceof Error && Object.isExtensible(error) ? error : new Error('Session watch failed', { cause: error });
     failure.watch = progress();
     throw failure;

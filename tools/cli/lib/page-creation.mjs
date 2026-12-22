@@ -3,6 +3,9 @@
 import { randomBytes } from 'node:crypto';
 const fail = (code, message) => Object.assign(Error(message), { code });
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+/**
+ * @param {{ workspace?: any, client?: any, store?: any, slug?: any, name?: any, mode?: any, role?: any, application?: any, subdomain?: any, semantic_subdomain?: any, icon?: any, theme_color?: any, agent_handle?: any, agent_bio?: any, signal?: AbortSignal, newApplicationId?: (...args: any[]) => any }} options
+ */
 export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, role, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
   newApplicationId = () => randomBytes(32).toString('hex') }) {
   signal?.throwIfAborted();

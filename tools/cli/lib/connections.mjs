@@ -8,6 +8,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unsealAgentTokens } from '@tendriller/core/connections';
 
+/**
+ * @param {any} workspace
+ * @param {any} path
+ * @param {{ method?: string, body?: any, signal?: AbortSignal }} [options]
+ */
 async function agentFetch(workspace, path, { method = 'GET', body, signal } = {}) {
   const cred = await workspace.credential();
   const base = cred.service.replace(/\/+$/u, '');
@@ -23,9 +28,7 @@ async function agentFetch(workspace, path, { method = 'GET', body, signal } = {}
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const err = new Error(data?.error?.message || `HTTP ${res.status} from ${path}`);
-    err.code = data?.error?.code || 'request_failed';
-    throw err;
+    throw Object.assign(new Error(data?.error?.message || `HTTP ${res.status} from ${path}`), { code: data?.error?.code || 'request_failed' });
   }
   return data;
 }
@@ -40,6 +43,7 @@ export async function listProviders(serviceOrigin, signal) {
 export async function connectProvider(workspace, provider, flags, signal) {
   const tier = flags.tier || 'agent-held';
   const custody = flags.custody || 'personal';
+  /** @type {Record<string, any>} */
   const payload = {
     provider,
     tier,

@@ -255,7 +255,10 @@ export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) 
   return { drvRef: ref, builderRef: fn, sourceRoot: source.ref };
 }
 
-/** Register under `runners: { 'wasi-cas-v1': { [builderRef]: runner } }`. Loads the entire source and SDK from public CAS. */
+/**
+ * Register under `runners: { 'wasi-cas-v1': { [builderRef]: runner } }`. Loads the entire source and SDK from public CAS.
+ * @param {{ wasm?: any }} [options]
+ */
 export function createRuntimePageRunner({ wasm } = {}) {
   return async (drv, inputs, cas, partition) => {
     const { params } = drv;
@@ -285,6 +288,7 @@ export async function buildPureRuntimePage({ files, runtime, configuration, wasm
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const params = { protocol: WASM_PAGE_PROTOCOL, configuration };
   const { drvRef } = await recordRuntimeBuild(cas, { files, runtime, params, wasm });
+  /** @param {string} outputRef @returns {{ pure: true, drvRef: string, outputRef: string, runtime: string }} */
   const pin = outputRef => ({ pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL });
   const policy = await readPolicy();
   const cache = createPureBuildCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });

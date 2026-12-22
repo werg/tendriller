@@ -40,6 +40,8 @@ export function liveReducerState(bindings) {
  * Publish reducer sources and/or one packed `chronolog-pkg/v1` (`{ specifier, ref, casNodes }`) and
  * bind topics (`{ topic: { module, export? } }`). Resolves `{ bound, topics }` once the log took
  * the binding; a refusal rejects with the log's code (`LOG_BIND_DENIED`, `LOG_BIND_INVALID`).
+ * @param {any} session
+ * @param {{ sources?: Record<string, any>, pkg?: any, topics?: Record<string, any> }} [options]
  */
 export async function publishReducers(session, { sources = {}, pkg, topics = {} } = {}) {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
@@ -53,4 +55,5 @@ export async function publishReducers(session, { sources = {}, pkg, topics = {} 
  * One reducer module loads as the page log runs it (`@tendriller/core/source-tools`). Loaded on
  * use, like every core import of the CLI: an extracted tools archive has no node_modules.
  */
+/** @param {Parameters<typeof import('@tendriller/core/source-tools').checkReducerModule>} args */
 export const checkReducerModule = async (...args) => (await import('@tendriller/core/source-tools')).checkReducerModule(...args);

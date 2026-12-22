@@ -28,7 +28,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
-import { isCompilerImport, NO_COMPILER_SOURCE, noContinuationCompiler } from './no-compiler.mjs';
+import { isCompilerImport, NO_COMPILER_SOURCE } from './no-compiler.mjs';
 import {
   BOOT_HINTS_FILE,
   assertNoOwnerLinks,
@@ -290,7 +290,7 @@ function staticGraph(outputs, entry, eager) {
 const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const attr = value => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 function fillHtml(text, params, pageName) {
-  return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (match, key) => {
+  return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, key) => {
     const value = key === 'pageName' ? pageName : params[key];
     if (value === undefined || value === null) return key === 'title' ? escapeHtml(pageName) : '';
     return escapeHtml(Array.isArray(value) ? value.join(', ') : value);
@@ -334,6 +334,8 @@ function entriesOf(params) {
 /**
  * Run the pinned build: `files` (virtual path -> bytes, the page source under `page/`), `lock`
  * and `params` -> `Map<published path, bytes>`.
+ * @param {{ files?: any, lock?: any, params?: any }} options
+ * @param {{ esbuild?: any }} options2
  */
 export async function runPageBuild({ files, lock, params }, { esbuild }) {
   if (params?.protocol !== PAGE_BUILD_PROTOCOL) throw failure('page_build_protocol', `Unsupported page build ${params?.protocol}.`);
@@ -472,6 +474,7 @@ export async function putOutputTree(cas, files, partition = 'public') {
  * The verifier: a `runners['wasi-cas-v1'][PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
  * A private page's source is not public CAS: pass `readSource(sourceRef)` (a member's
  * `Map<path, bytes>` of that tree) to verify one.
+ * @param {{ esbuild?: any, readSource?: any }} [options]
  */
 export function createPageBuildRunner({ esbuild, readSource } = {}) {
   return async (drv, inputs, cas, partition) => {
@@ -706,6 +709,8 @@ export async function preparePageBuild({ pageFiles, mode, collect, params }) {
  * verifiers run) or `'fast'` (the workspace's native esbuild when it is the pinned version, else
  * the pinned one). Both compile the same esbuild source deterministically, so their output is
  * byte-identical (page-derivation.test checks this); `tendril page build` uses `fast`.
+ * @param {any} prepared
+ * @param {{ engine?: string, workspaceRoot?: any }} [options]
  */
 export async function runPreparedBuild(prepared, { engine = 'pinned', workspaceRoot } = {}) {
   const esbuild = engine === 'fast' && workspaceRoot ? await localEsbuild(resolve(workspaceRoot)) : (await loadPageBuilder()).esbuild;
@@ -759,6 +764,9 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
   }
 }
 
+/**
+ * @param {{ workspaceRoot?: any, pageDir?: any, rootDir?: any, mode?: string, params?: any, pageFiles?: any, sharedDir?: any, engine?: string, [key: string]: any }} options
+ */
 export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, engine = 'fast' }) {
   if (!pageFiles) {
     const { collectDirectorySourceFiles } = await import('./source-git.mjs');

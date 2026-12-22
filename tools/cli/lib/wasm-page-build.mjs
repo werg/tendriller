@@ -52,6 +52,7 @@ async function linkModules(built, runtime) {
     let code = dec.decode(bytes);
     const dir = posix.dirname(path);
     const edits = [];
+    /** @type {any[]} */
     const stack = [parse(code, { ecmaVersion: 'latest', sourceType: 'module' })];
     while (stack.length) {
       const node = stack.pop();
