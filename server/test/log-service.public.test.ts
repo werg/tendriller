@@ -24,7 +24,7 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
-import { testSettlementWindows } from '../src/log-anchors';
+import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 import { creatorOptions } from '../../contract/log-creator.mjs';
 
@@ -229,6 +229,17 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const genesis = await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
     expect((await page(false)).logId).toBe(genesis.logId);
     expect(await page(true)).toMatchObject({ logId: genesis.logId, accountId: null, role: null, issuerPublicKeyHex: before.issuerPublicKeyHex, anchorKeyHex: before.anchorKeyHex });
+  });
+
+  it('finds the host among weighted signers: an owners page refuses the log, and the host anchors it', () => {
+    const host = 'ab'.repeat(32), other = 'cd'.repeat(32);
+    const genesis = (keys: unknown[]) => ({ domains: [{ domain: 'app', finality: { policy: { signers: { keys }, quorum: 1 } } }] }) as unknown as Parameters<typeof hostAnchorsLog>[0];
+    for (const keys of [[host], [{ key: host, weight: 2 }], [other, { key: host, weight: 3 }]]) {
+      expect(hostAnchorsLog(genesis(keys), host)).toBe(true);
+      expect(refuseSettlement(genesis(keys), host, 'owners')).toMatch(/keeps its host out of finality/);
+    }
+    expect(hostAnchorsLog(genesis([{ key: other, weight: 2 }]), host)).toBe(false);
+    expect(refuseSettlement(genesis([other]), host, 'owners')).toBeNull();
   });
 
   it('gives page logs a test host\'s short windows only on a loopback origin: production and staging keep the default', () => {
