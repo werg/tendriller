@@ -349,26 +349,33 @@ test('a session that cannot tell whether its log is private never stores source 
   const { session } = await openSourceLog({ privateLog: true });
   try {
     // The owner cannot answer whether the log is private (it is restarting)
-    const puts = [];
+    const asked = [], stored = [];
     let keysFail = true;
     const attached = new Proxy(session, {
       get(target, prop) {
+        // The owner stores a repository's objects (`source.put`) and answers with their references
         if (prop === 'extensions') return { ...target.extensions, call: async (name, args) => {
           if (name === 'source.meta' && keysFail) throw new Error('worker restarting');
-          return target.extensions.call(name, args);
+          if (name === 'source.put') asked.push(name);
+          const result = await target.extensions.call(name, args);
+          if (name === 'source.put') stored.push(...result);
+          return result;
         } };
-        if (prop === 'content') return { ...target.content, put: (bytes, options) => { puts.push(options.visibility); return target.content.put(bytes, options); } };
+        // Nothing of the repository goes around the owner
+        if (prop === 'content') return { ...target.content, put: (bytes, options) => { asked.push('content.put'); return target.content.put(bytes, options); } };
         const value = Reflect.get(target, prop, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
     const repo = createSourceRepo(attached);
-    await assert.rejects(repo.commit({ files: { 'page.mjs': 'export const secret = 1;\n' }, message: 'x', operationId: 'unknown-visibility' }));
-    assert.deepEqual(puts, []);
+    await assert.rejects(repo.commit({ files: { 'page.mjs': 'export const secret = 1;\n' }, message: 'x', operationId: 'unknown-visibility' }), /worker restarting/);
+    assert.deepEqual(asked, [], 'nothing is handed to be stored while the visibility is unknown');
     keysFail = false;
     const res = await repo.commit({ files: { 'page.mjs': 'export const secret = 1;\n' }, message: 'x', operationId: 'known-visibility' });
     assert.equal(res.outcome, 'updated');
-    assert.ok(puts.length > 0 && puts.every(v => v === 'private'), String(puts));
+    assert.ok(asked.every(name => name === 'source.put'), String(asked));
+    // Private content is encrypted under the log's group; a public reference says visibility: 'public' and names none
+    assert.ok(stored.length >= 2 && stored.every(ref => ref.profile === 'authored-content-v1' && /^[0-9a-f]{64}$/u.test(ref.group) && ref.visibility !== 'public'), `the blob and its tree are private: ${JSON.stringify(stored)}`);
   } finally {
     await session.close();
   }
