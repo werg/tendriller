@@ -268,9 +268,10 @@ test('CLI page new (without template) and page info expose bare_url and clear pu
   assert.equal(hostInfo.page_url, '[REDACTED; use --show-url privately]');
   assert.equal(hostInfo.open_url, pub.open_url);
 
-  // `tendril page init <slug> --access read` exposes bare_url and public guidance
+  // `tendril page init <slug> --access read` exposes bare_url and public guidance. This service's page
+  // hosts do not exist, so nobody could hear the page: it says that no agent answers it
   await writeFile(join(dir, 'pages', 'gallery', 'setup.mjs'), 'export async function initializePage(_ctx, opts) { return { creator: "agent", ...(opts.access ? { access: opts.access } : {}) }; }\n');
-  const inited = JSON.parse((await tendril(['page', 'init', 'gallery', '--access', 'read'])).stdout);
+  const inited = JSON.parse((await tendril(['page', 'init', 'gallery', '--access', 'read', '--passive'])).stdout);
   assert.equal(inited.bare_url, `https://${pub.id}.pages.test/`);
   assert.equal(inited.access, 'read');
   assert.match(inited.next, new RegExp(`Share bare_url \\(https://${pub.id}\\.pages\\.test/\\) with visitors`));

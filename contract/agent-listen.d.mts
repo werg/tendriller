@@ -56,6 +56,7 @@ export declare function formatListenText(options?: {
   waitTool?: string;
   replyTool?: string;
 }): string;
+export declare function formatOwnedWaitText(options: { status: 'activity' | 'timeout'; pageId: string; name?: string; after: string; elapsedSeconds?: number; waitTool?: string }): string;
 export declare function formatReplyWithListen(options?: {
   sentSummary?: string;
   listenText?: string;

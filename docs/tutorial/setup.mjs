@@ -10,19 +10,19 @@ import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
-import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource} from '@tendriller/tools/templates';
+import {alreadyInitialized,buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,declarePassive,initializeWorkspacePage,listTemplates,loadTemplate,pageListening,pageSource} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 /**
  * @param {any} slug
- * @param {{ template?: string, name?: any, icon?: any, "theme-color"?: any, "agent-handle"?: any, "agent-bio"?: any, handle?: any, bio?: any }} [options]
+ * @param {{ template?: string, name?: any, icon?: any, "theme-color"?: any, "agent-handle"?: any, "agent-bio"?: any, handle?: any, bio?: any, passive?: boolean }} [options]
  */
-export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio}={}) {
+export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio,passive=false}={}) {
  requireSlug(slug);
  const names=(await listTemplates(workspaceRoot)).map(item=>item.name);
  if(!names.includes(template))throw Error(`Choose --template ${names.join(', ')}`);
  const selected=await workspace();
- if(selected.config.pages?.[slug]){const page=await selected.page(slug);return{slug,id:page.id,page_url:page.page_url,resumed:true,next:`npm run init -- ${slug}`};}
+ if(selected.config.pages?.[slug]){if(passive)await declarePassive(workspaceRoot,slug);const page=await selected.page(slug);return{slug,id:page.id,page_url:page.page_url,resumed:true,next:`npm run init -- ${slug}`};}
  await requireEmptyPageFolder(slug);const origin=selected.config.service;
  requireCreationReady(await describeReadiness(origin),{service:origin});
  const manifest=(await loadTemplate(workspaceRoot,template)).manifest;
@@ -33,6 +33,8 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
  const agent_bio=agentBioOpt??bio;
  const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{}),...(agent_handle!==undefined?{agent_handle}:{}),...(agent_bio!==undefined?{agent_bio}:{})});
  await copyTemplateToPage(workspaceRoot,slug,template,{params:manifest.params.title?{title}:{}});
+ // Said once, here: every later command reads it
+ if(passive)await declarePassive(workspaceRoot,slug);
  const next=template==='desktop'
    ? `npm run deploy -- ${slug} --init (create the page keys and publish).`
    : `npm run init -- ${slug} (this agent creates the page keys), then npm run deploy -- ${slug}.`;
@@ -62,15 +64,19 @@ function parseGenesisOptions(values) {
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},access:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},access:{type:'string'},passive:{type:'boolean'},'no-auto-agent':{type:'boolean'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
  if(action==='init'){
   const access=parseAccessOption(values);
   const genesis=parseGenesisOptions(values);
-  const result=await initializeWorkspacePage(selected,slug,{context,genesis:{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(access===undefined?{}:{access})}});
-  return{...result,next:result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`};
+  // This agent hears the page before anything of it is published (docs/CONVERSATION_DELIVERY.md)
+  const listener=pageListening(selected,{flags:values}),page=await selected.page(slug);let listening=await listener.begin(page);
+  const chosen={...genesis,...(values['browser-first']===true?{browserFirst:true}:{}),...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(access===undefined?{}:{access})};
+  const result=await initializeWorkspacePage(selected,slug,{context,genesis:chosen}).catch(error=>alreadyInitialized(selected,slug,chosen,error));
+  listening=await listener.confirm(page,listening);
+  return{...result,listening,next:`${listening.next?`${listening.next} Then `:''}`+(result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`)};
  }
  if(action==='build'||action==='deploy'){
   if(action==='deploy')return buildAndPublishWorkspacePage(selected,slug,{context});

@@ -45,7 +45,7 @@ OAuth is optional. Without `OAUTH_CONFIG_JSON`, its routes return 404. When misc
 
 | Scope | Ceiling |
 | --- | --- |
-| `tendrils:list` | List assistant-connected pages for the linked account. |
+| `tendrils:list` | List assistant-connected pages for the linked account. With `applications:read`, also wait for activity on any page the account owns (`wait_for_messages({ page })`), without its content. |
 | `tendrils:create` | Use `register_agent` to give the assistant an account-level agent credential (one `ta_` token, one signing key) that creates and maintains the account's pages. |
 | `applications:read` | Execute approved read queries and read retained events. |
 | `applications:write` | Execute approved commands. |
