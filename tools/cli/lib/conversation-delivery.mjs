@@ -74,7 +74,10 @@ export async function pageConversationPolicy(root, slug, env = process.env) {
   return { route: hint, passive: false, onDemand: false };
 }
 
-/** Configuration or a connected peer is not evidence that a worker takes messages. */
+/**
+ * Configuration or a connected peer is not evidence that a worker takes messages.
+ * @param {{ declared?: any, policy?: Record<string, any>, observedAt?: any, checkFailure?: any, now?: any }} options
+ */
 export function assessConversationDelivery({ declared, policy = {}, observedAt = null, checkFailure, now = Date.now() }) {
   const route = known(policy.route) ? policy.route : null;
   if (policy.passive === true) return { conversationWake: 'opted-out', route: null };
@@ -119,6 +122,11 @@ export async function readPreparedConversationDeclaration(pagesDir, page) {
   return declaresConversation(prepared?.tools);
 }
 
+/**
+ * @param {any} root
+ * @param {any} slug
+ * @param {{ declared?: any, preparedDeclaration?: any, pageId?: any }} [options]
+ */
 export async function readConversationReport(root, slug, { declared = null, preparedDeclaration = null, pageId } = {}) {
   const valid = safeSlug.test(slug ?? '');
   const [policy, snapshot, declaration] = await Promise.all([

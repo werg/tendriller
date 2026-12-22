@@ -93,7 +93,11 @@ async function readJsonSafe(path) {
   catch { return null; }
 }
 
-/** Record or refresh an active session lease. */
+/**
+ * Record or refresh an active session lease.
+ * @param {any} workspace
+ * @param {{ sessionId?: any, host?: string, slug?: any, pid?: any, ttlMs?: any, now?: any, bootId?: any }} [options]
+ */
 export async function acquireLease(workspace, {
   sessionId,
   host = 'agent',
@@ -125,7 +129,12 @@ export async function acquireLease(workspace, {
   return lease;
 }
 
-/** Refresh an existing lease (no-op if no lease exists unless `create` is true). */
+/**
+ * Refresh an existing lease (no-op if no lease exists unless `create` is true).
+ * @param {any} workspace
+ * @param {any} sessionId
+ * @param {{ slug?: any, ttlMs?: any, host?: any, pid?: any, bootId?: any, create?: boolean, now?: any }} [options]
+ */
 export async function touchLease(workspace, sessionId, { slug, ttlMs, host, pid, bootId, create = false, now = Date.now() } = {}) {
   if (!sessionId) return null;
   const path = leaseFilePath(workspace, sessionId);
@@ -211,6 +220,8 @@ export async function clearDaemonState(workspace, pid = process.pid) {
  * (a deploy, an attach): it asks that agent to stop (SIGTERM ends its run and closes its
  * supervisor) and waits until it has, so the user never meets "already has a live supervisor".
  * Returns the pid it stopped, or null when there was none. A standing agent is left alone.
+ * @param {any} workspace
+ * @param {{ timeoutMs?: number, kill?: (...args: any[]) => any, signal?: AbortSignal }} [options]
  */
 export async function takeOverOnDemandAgent(workspace, { timeoutMs = 20_000, kill = (pid, sig) => process.kill(pid, sig), signal } = {}) {
   const state = await readDaemonState(workspace);
@@ -287,6 +298,10 @@ export function inheritedNodeFlags(execArgv = process.execArgv) {
   return flags;
 }
 
+/**
+ * @param {any} workspace
+ * @param {{ cli?: any, execArgv?: any }} [options]
+ */
 export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArgv } = {}) {
   const node = script => ({ command: process.execPath, prefixArgs: [...inheritedNodeFlags(execArgv), script] });
   if (cli) {
@@ -313,6 +328,8 @@ export function resolveTendrilSpawn(workspace, { cli, execArgv = process.execArg
  * - Reuses an already-running daemon (standing systemd/launchd OR an existing on-demand daemon).
  * - Otherwise atomically spawns one detached `tendril agent run --on-demand --idle-grace <sec>`
  *   and waits until its attach socket is ready.
+ * @param {any} workspace
+ * @param {{ cli?: any, idleGraceSec?: number, waitMs?: number, signal?: AbortSignal, spawnProcess?: any }} [options]
  */
 export async function ensureAgentRunning(workspace, {
   cli,

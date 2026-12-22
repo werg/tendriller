@@ -70,6 +70,9 @@ function defaultExportTimestamp() {
 /**
  * Export all readable zero-arg queries of one page to a 0600 JSON snapshot.
  * Returns ONLY non-sensitive metadata and counts.
+ * @param {any} workspace
+ * @param {any} slug
+ * @param {{ outPath?: any, attach?: any, signal?: AbortSignal }} [options]
  */
 export async function exportPageData(workspace, slug, { outPath, attach, signal } = {}) {
   const page = await workspace.page(slug);
@@ -162,6 +165,8 @@ export async function exportPageData(workspace, slug, { outPath, attach, signal 
 /**
  * Export all initialized pages in a workspace into `outDir` (0600 files).
  * Never fails the entire workspace export if one page is offline or uninitialized.
+ * @param {any} workspace
+ * @param {{ outDir?: any, attach?: any, signal?: AbortSignal }} [options]
  */
 export async function exportWorkspaceData(workspace, { outDir, attach, signal } = {}) {
   const dir = outDir

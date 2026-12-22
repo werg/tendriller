@@ -98,6 +98,8 @@ async function isAdmittedErrorSender(session, authorId) {
  * Subscribe to encrypted `tendril/page/error` ephemeral signals on a served page, persist a bounded
  * ring buffer in `.tendriller/pages/<id>/page-errors.jsonl`, and emit structured agent events so
  * coding agents automatically see browser runtime errors without per-app wiring.
+ * @param {any} session
+ * @param {{ directory?: any, pageId?: any, slug?: any, handle?: any, report?: (...args: any[]) => any, signal?: AbortSignal }} [options]
  */
 export function attachPageErrorCollector(session, { directory = null, pageId, slug, handle = null, report = () => {}, signal } = {}) {
   if (!session?.signals?.subscribe) return { close() {} };
@@ -170,7 +172,11 @@ const AWAITING_OWNER_INIT_CODES = new Set(['PAGE_LOG_MISSING', 'RECOVERY_OWNER_M
 const AWAITING_OWNER_INIT_POLL_MS = 15_000;
 const isAwaitingOwnerInit = error => Boolean(error && typeof error === 'object' && (error.awaitingOwnerInit === true || AWAITING_OWNER_INIT_CODES.has(safeCode(error))));
 
-/** Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event. */
+/**
+ * Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event.
+ * @param {any} workspace
+ * @param {{ signal?: AbortSignal, report?: (...args: any[]) => any, openOwnerSupervisor?: any, onDemand?: boolean, idleGraceMs?: number, leaseSweepMs?: number }} [options]
+ */
 export async function runAgent(workspace, {
   signal: callerSignal,
   report: rawReport = () => {},
@@ -619,7 +625,7 @@ export async function runAgent(workspace, {
         signal: pageSignal,
       });
       reportChanges(entry, id, owner.session, pageSignal);
-      await new Promise(resolve => {
+      await new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
         if (owner.session.signal?.aborted || pageSignal.aborted) resolve();
         owner.session.signal?.addEventListener('abort', resolve, { once: true });
         pageSignal.addEventListener('abort', resolve, { once: true });
@@ -802,13 +808,17 @@ export async function runAgent(workspace, {
  * The CLI attach path: authenticate to the local owner daemon and name one page.
  * If no daemon is running yet (or the page profile has not materialized yet), transparently
  * auto-starts `tendril agent run --on-demand` so callers never need a separate terminal.
+ * @param {any} workspace
+ * @param {any} ref
+ * @param {{ signal?: AbortSignal, context?: any, autoStart?: any }} [options]
  */
 export async function attachPage(workspace, ref, { signal, context, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
   const page = await workspace.page(ref);
   const [{ attachNativeSession }, { readPrivateJson }] = await Promise.all([
     import('@tendriller/core/native-owner'), import('@tendriller/core/ipc')]);
+  /** @returns {Promise<{ applicationId: string } | null>} */
   const readProfile = async () => existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
-    ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`).catch(() => null)
+    ? /** @type {{ applicationId: string } | null} */ (await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`).catch(() => null))
     : null;
 
   let binding = await workspace.attachBinding();

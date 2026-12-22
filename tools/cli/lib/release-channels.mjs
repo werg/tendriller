@@ -34,7 +34,11 @@ async function withReleaseStore(workspace, store, action) {
   }
 }
 
-/** Keep the last authenticated cut on disk so a later command detects an older reply. */
+/**
+ * Keep the last authenticated cut on disk so a later command detects an older reply.
+ * @param {any} source
+ * @param {{ workspace?: any, keys?: any, fetcher?: any, signal?: AbortSignal, store?: any }} [options]
+ */
 export async function readWorkspaceReleaseChannel(source, { workspace, keys, fetcher, signal, store } = {}) {
   const { readVerifiedReleaseChannel } = await import('@tendriller/core/upstream');
   return withReleaseStore(workspace, store, bytes => readVerifiedReleaseChannel(source, { keys, fetcher, signal, store: bytes }));
@@ -88,7 +92,11 @@ export async function acknowledgeReleaseAdvisory(workspace, id) {
   });
 }
 
-/** Cache the selected, authenticated advisory leaves for offline commands and hooks. */
+/**
+ * Cache the selected, authenticated advisory leaves for offline commands and hooks.
+ * @param {any} workspace
+ * @param {{ fetcher?: any, signal?: AbortSignal, store?: any, now?: any }} [options]
+ */
 export async function refreshReleaseAdvisories(workspace, { fetcher = globalThis.fetch, signal, store, now = Date.now() } = {}) {
   const source = workspaceReleaseChannel(workspace);
   if (!source) return null;

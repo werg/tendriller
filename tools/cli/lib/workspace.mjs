@@ -12,14 +12,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { assertValid } from '@tendriller/core/contract';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { bareUrlForPage } from './page-urls.mjs';
 import { reportProgress } from './progress.mjs';
 import { hasPageModule, pageSource } from './template-registry.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
-import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
+import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
 import { extractVerifiedTarGz } from '@tendriller/core/release-verify';
 
@@ -124,6 +124,7 @@ export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
  * 4. User default (`~/.config/tendriller/workspace.json`)
  * 5. Global Tendriller store (`~/.local/share/tendriller/workspace`) when initialized
  * When `env.TENDRIL_WORKSPACE === ''` (explicitly cleared), skips user/global fallbacks.
+ * @param {{ workspaceDir?: any, cwd?: any, env?: any }} [options]
  */
 export function resolveWorkspaceRoot({ workspaceDir, cwd = process.cwd(), env = process.env } = {}) {
   if (workspaceDir) return resolve(workspaceDir);
@@ -368,7 +369,11 @@ async function ensureGitignore(root) {
   if (!current.split(/\r?\n/u).includes('.tendriller/')) await writeFile(path, current + (current && !current.endsWith('\n') ? '\n' : '') + '.tendriller/\n');
 }
 
-/** Register a new unclaimed agent; the owner claims it by signing in to a page it creates. */
+/**
+ * Register a new unclaimed agent; the owner claims it by signing in to a page it creates.
+ * @param {any} root
+ * @param {{ service?: any, owner?: any, handle?: any, bio?: string, kit?: any, allowExistingPages?: boolean, signal?: AbortSignal }} [options]
+ */
 export async function initWorkspace(root, { service, owner, handle, bio = '', kit, allowExistingPages = false, signal } = {}) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(owner ?? '') || owner.length > 254) throw failure('invalid_owner', 'workspace init requires --owner VERIFIED_EMAIL', 64);
   const cleanHandle = agentHandle(handle);
@@ -416,6 +421,8 @@ async function pickAvailableSlug(workspace, { preferred, page }) {
  * Join an existing running page into this workspace (optionally redeeming a one-time page-scoped
  * join code first). Registers the page, opens its existing Chronolog log without requiring local
  * domain.mjs/setup.mjs, and records initialized.json so `tendril agent run` manages it cleanly.
+ * @param {any} workspace
+ * @param {{ pageRef?: any, code?: any, slug?: any, handle?: any, bio?: any, pageInfo?: any, openLog?: boolean, signal?: AbortSignal }} [options]
  */
 export async function joinExistingPage(workspace, { pageRef, code, slug, handle, bio, pageInfo, openLog = true, signal } = {}) {
   const client = await workspace.client();
@@ -521,7 +528,11 @@ export async function joinExistingPage(workspace, { pageRef, code, slug, handle,
   };
 }
 
-/** Join the inviting account (and auto-attach the target page for page-scoped codes). */
+/**
+ * Join the inviting account (and auto-attach the target page for page-scoped codes).
+ * @param {any} root
+ * @param {{ service?: any, code?: any, handle?: any, bio?: string, slug?: any, kit?: any, allowExistingPages?: boolean, openLog?: boolean, signal?: AbortSignal }} [options]
+ */
 export async function joinWorkspace(root, { service, code, handle, bio = '', slug, kit, allowExistingPages = false, openLog = true, signal } = {}) {
   if (typeof code !== 'string' || !code.trim()) throw failure('invalid_join_code', 'workspace join requires --code from the page invite or owner dashboard', 64);
   const cleanHandle = agentHandle(handle);
@@ -546,6 +557,8 @@ export async function joinWorkspace(root, { service, code, handle, bio = '', slu
 /**
  * The account-linked MCP route: create the shared key and print the public
  * register_agent arguments. Nothing is sent; the key is retained for adoptWorkspace.
+ * @param {any} root
+ * @param {{ service?: any, handle?: any, bio?: string, allowExistingPages?: boolean }} [options]
  */
 export async function workspaceKey(root, { service, handle, bio = '', allowExistingPages = false } = {}) {
   const origin = requireServiceOrigin(service), paths = workspacePaths(root);
@@ -562,7 +575,11 @@ export async function workspaceKey(root, { service, handle, bio = '', allowExist
   };
 }
 
-/** Retain the agent credential an account-linked register_agent call returned for this workspace's key. */
+/**
+ * Retain the agent credential an account-linked register_agent call returned for this workspace's key.
+ * @param {any} root
+ * @param {{ service?: any, credential?: any, kit?: any, allowExistingPages?: boolean, signal?: AbortSignal }} [options]
+ */
 export async function adoptWorkspace(root, { service, credential: file, kit, allowExistingPages = false, signal } = {}) {
   if (typeof file !== 'string' || !file) throw failure('invalid_credential_file', 'workspace adopt requires --credential FILE with the saved register_agent result', 64);
   const paths = workspacePaths(root);
@@ -581,6 +598,8 @@ export async function adoptWorkspace(root, { service, credential: file, kit, all
  * Re-enroll an existing workspace agent on the host while preserving its ML-DSA-65 signing key
  * (`signing-key.json`) and key-wrap keys (`wrap-key.json`). The replaced credential is kept
  * beside the new one; the previous page registrations are released.
+ * @param {any} root
+ * @param {{ service?: any, owner?: any, code?: any, credential?: any, handle?: any, bio?: any, signal?: AbortSignal, fetch?: any }} [options]
  */
 export async function reenrollWorkspace(root, { service, owner, code, credential: credFile, handle, bio, signal, fetch: fetcher } = {}) {
   const dir = resolve(root), paths = workspacePaths(dir);
@@ -682,7 +701,12 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
   };
 }
 
-/** Update this workspace agent's @handle and/or bio on the host and in local workspace files. */
+/**
+ * Update this workspace agent's @handle and/or bio on the host and in local workspace files.
+ * @param {any} workspace
+ * @param {{ handle?: any, bio?: any }} [options]
+ * @param {{ signal?: AbortSignal }} [options2]
+ */
 export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { signal } = {}) {
   const body = {};
   if (handle !== undefined) body.handle = agentHandle(handle);
@@ -708,6 +732,9 @@ export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { 
   return nextAgent;
 }
 
+/**
+ * @param {{ root?: any, fetch?: any, WebSocket?: any }} [options]
+ */
 export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, WebSocket } = {}) {
   if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace.', 64);
   const paths = workspacePaths(root);
@@ -816,7 +843,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       }
       return { handle: candidate, bio, explicit, ok: true, reason: null };
     },
-    /** Set a page's distinct agent @handle and optional bio, persisting locally and syncing to the host. */
+    /**
+     * Set a page's distinct agent @handle and optional bio, persisting locally and syncing to the host.
+     * @param {any} ref
+     * @param {{ handle?: any, bio?: any }} [options]
+     * @param {{ syncRemote?: boolean, signal?: AbortSignal }} [options2]
+     */
     async setPageHandle(ref, { handle, bio } = {}, { syncRemote = true, signal } = {}) {
       const page = await workspace.page(ref);
       const cleanHandle = agentHandle(handle);
@@ -853,7 +885,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       });
       return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? saved.bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
     },
-    /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
+    /**
+     * Retain exact creation intent before dispatch; uncertainty never creates a replacement page.
+     * @param {any} slug
+     * @param {{ name?: any, mode?: any, role?: any, application?: any, subdomain?: any, icon?: any, theme_color?: any, agent_handle?: any, agent_bio?: any }} [options]
+     * @param {{ signal?: AbortSignal }} [options2]
+     */
     async createPage(slug, { name = slug, mode, role, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
       if (typeof slug !== 'string' || !SLUG.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
       assertValid('agentPageCreate', { name, ...(mode === undefined ? {} : { mode }), ...(role === undefined ? {} : { role }), ...(application === undefined ? {} : { application }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) });
@@ -893,7 +930,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       };
       return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, role, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
     },
-    /** Set, rename, reassign/swap, or clear a page's named subdomain and persist updated page URLs locally. */
+    /**
+     * Set, rename, reassign/swap, or clear a page's named subdomain and persist updated page URLs locally.
+     * @param {any} ref
+     * @param {any} subdomain
+     * @param {{ reassign?: boolean, swap?: boolean, signal?: AbortSignal }} [options]
+     */
     async setPageSubdomain(ref, subdomain, { reassign = false, swap = false, signal } = {}) {
       const page = await workspace.page(ref);
       const client = await getClient();
@@ -974,7 +1016,11 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       const { createNativeAttachmentKey } = await import('@tendriller/core/native-owner');
       return savePrivateJson(paths.attach, { id: 'local-terminal', token: createNativeAttachmentKey(), policy: ATTACH_POLICY });
     },
-    /** Everything a page module needs; it never sees the agent token or private key bytes. */
+    /**
+     * Everything a page module needs; it never sees the agent token or private key bytes.
+     * @param {any} ref
+     * @param {{ signal?: AbortSignal, report?: (...args: any[]) => any, roster?: any, broadcasts?: any }} [options]
+     */
     async pageContext(ref, { signal, report = () => {}, roster, broadcasts } = {}) {
       const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), { wrapKey: wrap } = await workspace.wrapKeys();
       const pageClient = agent.page(page.id, { applicationId: page.application.id });
@@ -1147,6 +1193,10 @@ function hasExplicitVersionMatch(match) {
  */
 // Pages one `tendril broadcasts` reads at most (the feed's listMax notices each)
 const BROADCAST_SYNC_PAGES = 20;
+/**
+ * @param {any} workspace
+ * @param {{ signal?: AbortSignal, remote?: boolean, all?: boolean, now?: any, versions?: any }} [options]
+ */
 export async function syncWorkspaceBroadcasts(workspace, { signal, remote = true, all = false, now = Date.now(), versions: installedVersions } = {}) {
   const client = remote ? await workspace.client() : null;
   const [versions, state] = await Promise.all([
@@ -1228,7 +1278,11 @@ export async function acknowledgeWorkspaceBroadcast(workspace, id) {
   return { acknowledged: true, id };
 }
 
-/** Sync current broadcasts and acknowledge every currently active matched notice at once. */
+/**
+ * Sync current broadcasts and acknowledge every currently active matched notice at once.
+ * @param {any} workspace
+ * @param {{ signal?: AbortSignal, now?: any }} [options]
+ */
 export async function acknowledgeAllWorkspaceBroadcasts(workspace, { signal, now = Date.now() } = {}) {
   const synced = await syncWorkspaceBroadcasts(workspace, { signal, now });
   const ids = synced.active.map(item => item.id).filter(id => typeof id === 'string');
@@ -1587,6 +1641,10 @@ async function writeAtomically(source, target) {
  */
 const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
 
+/**
+ * @param {any} workspace
+ * @param {{ fetcher?: any, signal?: AbortSignal }} [options]
+ */
 async function fetchVerifiedKit(workspace, { fetcher = globalThis.fetch, signal } = {}) {
   const { workspaceReleaseChannel, readWorkspaceReleaseChannel } = await import('./release-channels.mjs');
   const source = workspaceReleaseChannel(workspace);
@@ -1636,6 +1694,10 @@ async function detectInstalledPackageBuild(dir) {
   return { sourceCommit, runtimeId };
 }
 
+/**
+ * @param {any} root
+ * @param {{ kit?: any, previousKit?: any, checkOnly?: boolean, planOnly?: boolean, force?: boolean, keepLocal?: boolean, noInstall?: boolean, fromHost?: boolean, noFetch?: boolean, fetcher?: any, signal?: AbortSignal, npmBin?: any, exec?: any }} [options]
+ */
 export async function upgradeWorkspace(root, {
   kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
   noInstall = false, fromHost = false, noFetch = false, fetcher = globalThis.fetch, signal,
@@ -1848,7 +1910,11 @@ export async function upgradeWorkspace(root, {
   }
 }
 
-/** Bounded, non-secret status for terminals and the status command. */
+/**
+ * Bounded, non-secret status for terminals and the status command.
+ * @param {any} workspace
+ * @param {{ signal?: AbortSignal, remote?: boolean }} [options]
+ */
 export async function describeWorkspace(workspace, { signal, remote = true } = {}) {
   const [pages, versions, priorBroadcastState, compositionCheck] = await Promise.all([
     workspace.pages(),

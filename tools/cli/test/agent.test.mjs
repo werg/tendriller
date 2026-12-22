@@ -8,6 +8,9 @@ import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mj
 
 const PAGE = 'aaaaaaaaaaaa';
 
+/**
+ * @param {{ removed?: boolean, admit?: (...args: any[]) => any }} [options]
+ */
 function fixture({ removed = false, admit = () => { throw Object.assign(Error('admission refused'), { code: 'SUPERVISOR_PAGE_EXISTS' }); } } = {}) {
   const events = [], reports = [], stop = new AbortController();
   const sessionStop = new AbortController();

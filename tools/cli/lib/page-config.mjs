@@ -70,6 +70,8 @@ function pageLinkKey(pageUrl) {
  * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
  * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
  * exact page). Refuses a configuration that names a keyed page link.
+ * @param {any} context
+ * @param {{ configuration?: Record<string, any>, template?: any, params?: Record<string, any> }} [options]
  */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
   const prepared = await context.readPrivate('prepared.json');
