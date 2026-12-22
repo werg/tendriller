@@ -17,6 +17,7 @@ export { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, verifyBroadcastSig
 /** @typedef {import('./client-types.mjs').ClientOptions} ClientOptions */
 /** @typedef {import('./client-types.mjs').RequestOptions} RequestOptions */
 /** @typedef {import('./client-types.mjs').PageClient} PageClient */
+/** @typedef {import('./client-types.mjs').PageLogTransport} PageLogTransport */
 /** @typedef {import('./client-types.mjs').AgentClient} AgentClient */
 /** @typedef {import('./client-types.mjs').HubSocket} HubSocket */
 /** @typedef {import('./client-types.mjs').HubEvent} HubEvent */

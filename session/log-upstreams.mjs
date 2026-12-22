@@ -8,9 +8,7 @@ import { sourceExtensions } from './log-source.mjs';
 
 /** @typedef {import('@chronolog/peer-session/log-service').LogApplicationSession} LogApplicationSession */
 /**
- * @typedef {Record<'upstreams.list' | 'upstreams.files' | 'upstreams.add' | 'upstreams.update' | 'upstreams.remove', (args?: Record<string, unknown>) => Promise<unknown>> & {
- *   'upstreams.start': (options?: Readonly<Record<string, unknown>>) => ReturnType<typeof import('../contract/source-upstreams.mjs').startOnUpstream>,
- * }} UpstreamMethods
+ * @typedef {Record<'upstreams.list' | 'upstreams.files' | 'upstreams.add' | 'upstreams.update' | 'upstreams.remove', (args?: Record<string, unknown>) => Promise<unknown>> & { 'upstreams.start': (options?: Readonly<Record<string, unknown>>) => ReturnType<typeof import('../contract/source-upstreams.mjs').startOnUpstream> }} UpstreamMethods
  */
 /**
  * How it reaches other pages: `sandbox` makes the sandbox one upstream's log runs in (closing that log
