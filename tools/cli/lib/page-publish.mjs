@@ -734,6 +734,10 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     branch,
     derivation,
     runtime: inLog ? 'tendriller-page-build/v3-wasm' : 'tendriller-private-page-build/v1',
+  }).catch(async (/** @type {Error & { code?: string }} */ error) => {
+    if (error?.code !== 'private_release_group_not_held') throw error;
+    const { askToJoinGroup } = await import('./page-groups.mjs');
+    throw await askToJoinGroup(workspace, page.page.slug, session, group, error);
   });
   if (!paranoid) await checkpointSessionIfDue(session).catch(() => {});
   return { ...published, build: { mode: 'encrypted-two-layer', engine: built.receipt.engine, inLog, authority: built.receipt.authority, group, branch, paranoid, publicShellUpdated: publishPublicShell } };

@@ -4,7 +4,7 @@ import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-ap
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
-import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
+import { mountAgentAsks, mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountRecoveryRequest, mountTrustedContacts, recoveryRequestNotices } from '@tendriller/kit/ui/trusted-contacts';
@@ -261,7 +261,7 @@ const systemSheet = mountSheet({
     }
     if (id === 'access') {
       // Each of the account's pages, managed as the page's Home keyring (homePages.*)
-      const handle = mountConnectedPageAccess(session, { root: body, pages: connectedPages, onApprove: request => approveHomeDevice(session, request) });
+      const handle = mountConnectedPageAccess(session, { root: body, pages: connectedPages, agentName: agentHandle, onApprove: request => approveHomeDevice(session, request) });
       return () => handle.close();
     }
     if (id === 'governance') {
@@ -910,6 +910,8 @@ const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-la
 const contactsRequestSlot = el('div.home-card-stack', { role: 'region', 'aria-label': 'Recovery requests' });
 const upstreamBannerSlot = el('div');
 const noticesBannerSlot = el('div.home-card-stack');
+// Agents asking to publish and read one of the account's pages (homePages.asks)
+const agentAsksSlot = el('div.home-card-stack', { role: 'region', 'aria-label': 'Requests from your agents' });
 const heroSlot = el('div');
 const pagesWrap = el('div.home-card-stack');
 const extraPagesSlot = el('div.home-card-stack');
@@ -924,7 +926,7 @@ let feedbackPanel = null;
 let feedbackChecked = false;
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, agentAsksSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -2590,6 +2592,7 @@ async function refreshAccountOverview() {
     renderHero();
     renderTopNotices();
     rebuildMergedPages();
+    renderAgentAsks();
     renderExtraPageSections();
     renderAccountTab();
     if (accountOverview?.serviceOrigin && upstreamBanner) {
@@ -2920,6 +2923,31 @@ function connectedPages() {
     .map(p => ({ id: p.accountPage.id, title: p.title, url: p.url }));
 }
 
+/** An agent's handle as the account knows it (the agent does not choose what Home calls it). */
+const agentHandle = accountId => (accountOverview?.agents ?? []).find(ag => `agent:${ag.id}` === accountId)?.handle ?? null;
+
+/** Each page that needs a decision, and its view of what agents ask there. */
+const agentAskViews = new Map();
+/**
+ * Show what agents ask on the pages that wait for a decision (`accountOverview.attention`), read from
+ * each page's log as its Home keyring. The page's own conversation may be what waits: then nothing shows.
+ */
+function renderAgentAsks() {
+  if (!session || !accountOverview) return;
+  const waiting = new Set((accountOverview.attention ?? []).filter(a => a.kind === 'ask').map(a => a.page_id));
+  for (const page of connectedPages()) {
+    if (!waiting.has(page.id)) continue;
+    let view = agentAskViews.get(page.id);
+    if (!view) {
+      view = mountAgentAsks({ root: agentAsksSlot, title: page.title, agentName: agentHandle, showDeclined: false,
+        list: () => session.extensions.call('homePages.asks', [page.id]),
+        answer: (ask, allow) => session.extensions.call('homePages.answerAsk', [page.id, ask.group, ask.member, allow]) });
+      agentAskViews.set(page.id, view);
+    }
+    void view.refresh();
+  }
+}
+
 /** An invite on a page's log from Home: its link carries the page keys; a page Home does not manage says how to invite. */
 async function pageLogInvite(item, pid, { role, email }) {
   try {
@@ -3210,7 +3238,7 @@ try {
     void renderDirectory();
   });
   void renderDirectory();
-  if (scopeParam === 'account') void earlyOverviewPromise;
+  if (scopeParam === 'account') void earlyOverviewPromise.then(renderAgentAsks);
   else void refreshAccountOverview();
   void refreshTeamOverview();
   // Central access for Home itself (the host keeps Home's keys for new devices; on by default unless paranoid)

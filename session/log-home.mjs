@@ -12,7 +12,7 @@ import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chr
 import { accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
-import { admissionExtensions } from './log-admission.mjs';
+import { admissionExtensions, groupExtensions } from './log-admission.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
@@ -285,7 +285,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         } catch (error) { await close(); throw error; }
         const route = centralAccessRoute(pages.url(pageId, 'central-access'), pages.fetch);
         const adm = admissionExtensions(page, { inviteEmail: body => pages.json(pageId, 'invite-email', body) });
-        return { page, adm: adm.methods, route, close };
+        return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, close };
       })();
       open.catch(() => sessions.delete(pageId));
       sessions.set(pageId, open);
@@ -299,9 +299,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * methods already propose, and the rest go through `governed` here.
    */
   const actOn = async (pageId, change) => {
-    const { page, adm, route } = await pageSession(pageId);
+    const { page, adm, groups, route } = await pageSession(pageId);
     await page.sync().catch(() => {});
-    const outcome = await governed(page, () => change({ page, adm, route }));
+    const outcome = await governed(page, () => change({ page, adm, groups, route }));
     return outcome.applied ? outcome.value : { proposed: outcome.proposed };
   };
   const pageMethods = {
@@ -332,6 +332,14 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       const invite = await adm['admission.invite']({ role, ...(expiresInMs ? { expiresInMs } : {}), binding: email ? { kind: 'email', email } : { kind: 'open' } });
       return { inviteId: invite.inviteId, role: invite.role, expiresAtMs: invite.expiresAtMs, fragment: invite.fragment, carriesKeys: invite.carriesKeys, binding: invite.binding, ...(invite.link ? { link: invite.link } : {}) };
     }),
+    /** The agents waiting to be let into one of the page's private areas (session/log-group-asks.mjs `GroupAsk`). */
+    'homePages.asks': async pageId => {
+      const { page, groups } = await pageSession(pageId);
+      await page.sync();
+      return groups['groups.asks']();
+    },
+    /** Let an agent that asked into a private area of the page (`allow: true`), or decline it. */
+    'homePages.answerAsk': (pageId, group, member, allow) => actOn(pageId, ({ groups }) => groups['groups.answer'](group, member, { allow })),
     'homePages.revokeInvite': (pageId, inviteId) => actOn(pageId, ({ adm }) => adm['admission.revokeInvite'](inviteId)).then(() => true),
     /** Turn the page's central access on or off (removing it rotates the page keys). */
     'homePages.central': (pageId, on) => actOn(pageId, ({ page, route }) => setCentralAccess(page, route, on === true)),
@@ -551,7 +559,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       },
     },
     access: {
-      ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
+      ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, ['homePages.access', 'homePages.asks'].includes(name) ? 'read' : 'write'])),
       ...contacts.access,
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',

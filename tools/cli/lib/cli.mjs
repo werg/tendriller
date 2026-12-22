@@ -2510,7 +2510,17 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
           ...(flags.topics === undefined ? {} : { topics: jsonInput(flags.topics, 'topic array JSON') }),
           mode: flags.latest ? 'latest' : 'all', signal: lifetime.signal,
         });
-        else completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal });
+        else {
+          try { completedResult = await runSessionCommand(owned, cmd === 'status' ? 'status' : cmd, args, flags, { signal: lifetime.signal }); } catch (error) {
+            // Only a member who governs the page lets anyone into a group: ask them
+            if (cmd !== 'groups' || args[0] !== 'add-member' || !flags.page || attach || !/AUTHORITY_UNAUTHORIZED/u.test(`${error?.code} ${error?.message}`)) throw error;
+            const { askToJoinGroup } = await import('./page-groups.mjs');
+            const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
+            // An agent asks for itself only
+            if (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`) throw error;
+            throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], error, { signal: lifetime.signal });
+          }
+        }
       }, { signal: lifetime.signal });
       if (cmd === 'watch' && !combined) console.error(jsonText({ watch: completedResult }));
       else if (cmd === 'logs') console.error(jsonText({ logs: completedResult }));

@@ -142,3 +142,54 @@ test('central access says it is saving until the host holds the keys, and keeps 
     assert.equal(await page.getByText('Could not turn central access on', { exact: false }).count(), 0);
   } finally { await browser.close(); server.close(); }
 });
+
+test('an agent asks to publish and read a page: Home says what it would read, keeps a failure on screen, and one click allows or declines it', async () => {
+  const module = await helperBundle();
+  const server = createServer((req, res) => { res.setHeader('content-type', req.url === '/access.mjs' ? 'text/javascript' : 'text/html'); res.end(req.url === '/access.mjs' ? module : '<!doctype html><title>Home access</title><main></main>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`);
+    await page.evaluate(async () => {
+      const { mountConnectedPageAccess } = await import(/** @type {string} */ ('/access.mjs'));
+      const ask = { group: 'a'.repeat(64), label: 'owner', name: null, publishes: true, reads: ['settings', 'agent/message', 'source'], closed: ['private'], declined: false, answerable: true, unchecked: false };
+      let asks = [{ ...ask, member: 'account:agent:one', accountId: 'agent:one' }, { ...ask, member: 'account:agent:two', accountId: 'agent:two' }];
+      let attempts = 0;
+      window.calls = [];
+      const session = { extensions: { call: async (/** @type {string} */ name, /** @type {unknown[]} */ args) => {
+        window.calls.push([name, ...args]);
+        if (name === 'homeDevices.roster') return { accounts: [], pages: [] };
+        if (name === 'homePages.access') return { logId: 'f'.repeat(64), admissionMode: 'attested', managedByHome: true, central: { state: 'off' }, requests: [], members: [] };
+        if (name === 'homePages.asks') return asks;
+        if (name === 'homePages.answerAsk') {
+          attempts += 1;
+          if (attempts === 1) throw Object.assign(Error('This request is no longer waiting.'), { code: 'GROUP_ASK_UNKNOWN' });
+          asks = asks.filter(a => a.member !== args[2]);
+          return { allowed: args[3] };
+        }
+        throw Error(`unexpected ${name}`);
+      } } };
+      mountConnectedPageAccess(session, { root: document.querySelector('main'), pages: () => [{ id: 'abcdefghijkl', title: 'Daily Anchor', url: 'https://anchor.test/' }],
+        agentName: (/** @type {string} */ id) => (id === 'agent:one' ? 'anchor-dev' : null) });
+    });
+    await page.getByText('Daily Anchor', { exact: true }).click();
+    const first = page.locator('[data-ask="account:agent:one"]');
+    await first.getByText('@anchor-dev wants to publish and read “Daily Anchor”', { exact: true }).waitFor();
+    await first.getByText('settings, the conversation on the page and the page’s source code in the private area “owner”. That includes everything already there', { exact: false }).waitFor();
+    await first.getByText('Still closed to it: “private”.', { exact: true }).waitFor();
+    // A failure stays, and the request can be answered again
+    await first.getByRole('button', { name: 'Allow', exact: true }).click();
+    await first.getByText('Could not allow this: This request is no longer waiting.', { exact: true }).waitFor();
+    await first.getByRole('button', { name: 'Allow', exact: true }).click();
+    await page.getByText('Allowed. @anchor-dev can publish and read “Daily Anchor” now.', { exact: true }).waitFor();
+    await page.locator('[data-ask="account:agent:two"]').getByRole('button', { name: 'Decline', exact: true }).click();
+    await page.getByText('Declined. An agent on this page still cannot publish and read “Daily Anchor”.', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(c => c[0] === 'homePages.answerAsk')), [
+      ['homePages.answerAsk', 'abcdefghijkl', 'a'.repeat(64), 'account:agent:one', true],
+      ['homePages.answerAsk', 'abcdefghijkl', 'a'.repeat(64), 'account:agent:one', true],
+      ['homePages.answerAsk', 'abcdefghijkl', 'a'.repeat(64), 'account:agent:two', false],
+    ]);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, 'fits a phone screen');
+  } finally { await browser.close(); server.close(); }
+});
