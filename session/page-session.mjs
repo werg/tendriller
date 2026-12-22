@@ -26,11 +26,16 @@ const PAGE_DOMAIN = 'app';
  *   readonly extensions: { readonly history: 'awaiting-admission' | 'current' | 'catching-up' | 'unknown' },
  * }} PageStatus
  */
+/** A holder of a key group, as another holder sees it. @typedef {{ readonly publicKey: string, readonly accountId: string | null, readonly self: boolean, readonly agent: boolean, readonly owner: boolean, readonly label: string | null }} GroupHolder */
+/**
+ * Who reads a topic: everyone on the page, or a group's holders (named to a holder only).
+ * @typedef {{ readonly target: unknown, readonly everyone: boolean, readonly public?: boolean, readonly group?: string, readonly canRead: boolean, readonly label: string | null, readonly policy?: unknown, readonly members: readonly GroupHolder[] }} GroupVisibility
+ */
 /**
  * The page's key groups, as its owner serves them (session/log-admission.mjs `groups.*`).
  * @typedef {object} PageGroups
  * @property {() => Promise<unknown>} status
- * @property {(target: string | { readonly group?: string } | null | undefined) => Promise<unknown>} visibility
+ * @property {(target: string | { readonly group?: string } | null | undefined) => Promise<GroupVisibility>} visibility Who reads a topic or a group.
  */
 /**
  * Verified observations between pages (session/log-observations.mjs), as the page's owner serves them.
@@ -258,7 +263,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
   /** @type {PageGroups | undefined} */
   const groups = extensions?.call ? Object.freeze({
     status: () => extensions.call('groups.status', []),
-    visibility: (/** @type {Parameters<PageGroups['visibility']>[0]} */ target) => extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]),
+    visibility: (/** @type {Parameters<PageGroups['visibility']>[0]} */ target) => /** @type {Promise<GroupVisibility>} */ (extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target])),
   }) : undefined;
   // Verified observations between pages (session/log-observations.mjs), as the page's owner serves
   // them: packets travel as text, verdicts are this device's own

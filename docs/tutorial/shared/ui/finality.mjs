@@ -95,13 +95,14 @@ export async function confirmTransaction(op, { onPending, signal } = {}) {
   return { local, final, confirmed: final.outcome === 'accepted' };
 }
 
+/** A crossed edit the topic keeps until someone resolves it. @typedef {{ readonly opId: string, readonly code?: string, readonly [field: string]: unknown }} UnresolvedConflict */
 /**
  * List unresolved assumption/precondition conflicts recorded in a `chronolog/sql` topic.
  * @param {{ query(topic: string, input: unknown): unknown }} session
- * @returns {Promise<unknown[]>}
+ * @returns {Promise<UnresolvedConflict[]>}
  */
 export async function listUnresolvedConflicts(session, sqlTopic = 'db') {
-  const res = /** @type {{ conflicts?: unknown } | null | undefined} */ (await session.query(sqlTopic, { query: 'conflicts', arguments: { unresolvedOnly: true } }));
+  const res = /** @type {{ conflicts?: UnresolvedConflict[] } | null | undefined} */ (await session.query(sqlTopic, { query: 'conflicts', arguments: { unresolvedOnly: true } }));
   return Array.isArray(res?.conflicts) ? res.conflicts : [];
 }
 

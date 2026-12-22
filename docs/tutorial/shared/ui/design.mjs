@@ -1269,7 +1269,7 @@ export function mountCollection(container, {
   const setLayout = (/** @type {'cards' | 'list'} */ value) => { ul.classList.toggle('list', value === 'list'); };
   setLayout(layout); render();
   return {
-    element: root, input, toolbar: root.firstElementChild, get state() { return { ...state }; },
+    element: root, input, toolbar: /** @type {Element} */ (root.firstElementChild), get state() { return { ...state }; },
     setQuery: (/** @type {string} */ value, /** @type {{ focus?: boolean } | undefined} */ options = undefined) => setQuery(value, { focus: false, ...options }),
     setItems(/** @type {T[] | null | undefined} */ next) { list = next ?? []; isLoading = false; error = null; render(); },
     setEmpty(/** @type {EmptyContent | null | undefined} */ next) { emptySpec = next ?? {}; render(); },

@@ -143,8 +143,9 @@ const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers
 const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) }));
 
 /**
+ * @template {Definition | undefined} [D=undefined] With a definition the session has its `command` and `query`.
  * @param {PageContext} context
- * @param {{ definition?: Definition, observations?: NonNullable<Parameters<typeof pageOwnerExtensions>[1]>['observations'] }
+ * @param {{ definition?: D, observations?: NonNullable<Parameters<typeof pageOwnerExtensions>[1]>['observations'] }
  *   & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>} [options]
  */
 export async function openNativePage(context, { deferInitialBindings = false, deferHandover = false, definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, prefetch, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
@@ -233,7 +234,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
     subscribe: (/** @type {Parameters<typeof extensions.subscribe>[0]} */ listener) => served.subscribe(listener),
   });
   const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null, extensions: localExtensions });
-  const session = definition ? bindApplicationSession(paged, definition) : paged;
+  const session = /** @type {D extends Definition ? import('@chronolog/peer-session/browser').BoundApplicationSession<typeof paged, D> : typeof paged} */ (definition ? bindApplicationSession(paged, definition) : paged);
   /** @type {Promise<void> | undefined} */ let closing;
   return {
     session,

@@ -95,3 +95,8 @@ test('a dropped members checkpoint is a notice naming no reason; none without on
   assert.equal(clean.status.checkpointReplaced,undefined);
   assert.equal(clean.findings.some(item=>item.code==='AUTHORITY_CHECKPOINT_REPLACED'),false);
 });
+
+test('a bare log session, whose public key is bytes, is named by its key in hex', async () => {
+  const report = await diagnosePageSession({ applicationId: 'a'.repeat(64), identity: { publicKey: new Uint8Array(32), publicKeyHex: 'c'.repeat(64) }, status: { phase: 'ready' } });
+  assert.equal(report.scope.publicKey, 'c'.repeat(64));
+});

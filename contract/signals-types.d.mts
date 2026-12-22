@@ -25,7 +25,7 @@ export interface SignalSubscribeOptions {
 }
 export interface Signals {
   /** Explicit best-effort reach, never an acknowledgement from every participant. */
-  readonly delivery?: 'neighbors' | 'application';
+  readonly delivery?: 'neighbors' | 'application' | 'relay' | 'peers' | 'none';
   /** Dispatch on live routes. Completion does not acknowledge remote receipt or application processing. */
   send(topic: string, payload: SignalPayload, options?: SignalSendOptions): Promise<EphemeralSignal>;
   subscribe(options?: SignalSubscribeOptions): AsyncIterable<EphemeralSignal>;

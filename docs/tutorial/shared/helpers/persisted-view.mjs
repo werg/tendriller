@@ -77,7 +77,7 @@ export async function persistedSnapshot(key, profileId) {
  * A session, or a page's attachment, a live view reads.
  * @template {{ revision: object }} View
  * @template {ReadStatus} [Status=ReadStatus]
- * @typedef {{ readonly status?: ReadStatus | null, readView(options?: { signal?: AbortSignal }): Promise<View>, onChange(listener: (change?: import('@chronolog/peer-session').ReactiveChange) => void): () => void, onStatus(listener: (status: Status) => void): () => void }} SnapshotSource
+ * @typedef {{ readonly status?: ReadStatus | null, readView(options?: { signal?: AbortSignal }): Promise<View>, onChange(listener: (change: import('@chronolog/peer-session').ReactiveChange) => void): () => void, onStatus(listener: (status: Status) => void): () => void }} SnapshotSource
  */
 /** @typedef {{ stale?: boolean, revision?: object }} Snapshot */
 /** What of a live view (`createLiveView`) the reads ask. @typedef {{ readonly snapshot: Snapshot | null, ready(): Promise<Snapshot>, refresh(): Promise<Snapshot> }} LiveSnapshots */
