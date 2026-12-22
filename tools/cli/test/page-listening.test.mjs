@@ -219,6 +219,14 @@ test('a page this workspace never listened to is heard from now, not from its wh
   assert.ok(existsSync(join(ws.paths.agent, 'listening', `${page.id}.json`)));
 });
 
+test('a first listen that hears something at once still shows what came before it', async t => {
+  const ws = workspace(t), session = pageSession([command('b', 'last year')]);
+  // Somebody writes between the read of the history and the first read after it
+  const announce = async () => { session.push(command('b', 'just now')); return { close: async () => {} }; };
+  const first = /** @type {any} */ (await listenToPage(ws, page, { timeout: '20' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }), announce }));
+  assert.deepEqual([first.heard, first.earlier].map(events => events.map(event => event.id)), [['f-just now'], ['f-last year']]);
+});
+
 test('more unsettled writes than one cursor holds are returned, not read over and over', async t => {
   const ws = workspace(t), log = Array.from({ length: 2_100 }, (_, i) => command('b', `w${i}`));
   let reads = 0;

@@ -269,7 +269,7 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
   const heartbeat = setInterval(() => { void keep(); }, 60_000);
   heartbeat.unref?.();
   const steps = listeningSteps(listeningHost(env), { slug: page.slug, id: page.id, service: String(workspace.config.service ?? '').replace(/\/+$/u, '') });
-  let owned, card;
+  let owned, card, before = {};
   try {
     if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, signal: lifetime });
     owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env) });
@@ -278,13 +278,14 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
     if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());
     const state = await readState(workspace, page.id);
     const replay = Boolean(flags['replay-pending']);
-    let from = (replay ? state?.acked : state?.next) ?? null, earlier = [];
+    let from = (replay ? state?.acked : state?.next) ?? null;
     const rejected = new Set((replay ? state?.ackedRejected : state?.rejected) ?? []);
-    // A page this workspace never listened to: from now, not from its whole history. One check has
-    // no "now" to wait for, so it shows the last things people did, marked as earlier
+    // A page this workspace never listened to: from now, not from its whole history. The cursor moves
+    // past that history here, so this one result shows the last things people did, marked as earlier
     if (!state) {
       const history = await readHeard(session, null, ignored, rejected, lifetime);
-      from = history.next; earlier = history.events.slice(-EARLIER);
+      from = history.next;
+      if (history.events.length) before = { earlier: history.events.slice(-EARLIER) };
       await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: remembered(rejected), rejected: remembered(rejected) });
     }
     const fromRejected = remembered(rejected);
@@ -297,11 +298,11 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
       cursor = next;
       if (events.length) {
         await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: remembered(rejected) });
-        return { slug: page.slug, id: page.id, heard: events, timedOut: false,
+        return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before,
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
-      if (once) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...(earlier.length ? { earlier } : {}),
-        next: `${earlier.length ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
+      if (once) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...before,
+        next: `${'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }
@@ -309,7 +310,7 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
     }
   } catch (error) {
     signal?.throwIfAborted();
-    if (timeout.aborted && owned) return { slug: page.slug, id: page.id, heard: [], timedOut: true, next: `Nobody wrote in ${requested} s. You are not listening any more. ${steps.now}` };
+    if (timeout.aborted && owned) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...before, next: `Nobody wrote in ${requested} s. You are not listening any more. ${steps.now}` };
     if (timeout.aborted) throw fail('OWNER_UNREACHABLE', 'The agent program did not open this page before the deadline; see .tendriller/agent/on-demand.log.');
     throw error;
   } finally {
