@@ -1,3 +1,4 @@
+import { listeningStatus, listenToPage, pageListening } from './page-listening.mjs';
 import { declaresConversation, readConversationReport, recordConversationDeclaration } from './conversation-delivery.mjs';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -66,7 +67,10 @@ Workspace (one agent credential and signing key for many pages):
   workspace export [OUT_DIR]                                                       Export all readable zero-arg queries of initialized pages to 0600 JSON snapshots
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
-  page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
+  page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME] [--passive] [--no-auto-agent]
+                                        Create a page (granted to this agent) and its pages/<slug>/ folder. Every command that
+                                        creates a page starts the agent program that hears it before it publishes, and stops with
+                                        PAGE_LISTENER_UNAVAILABLE where that cannot be done; --passive says no agent answers it
   page fork <source> <new-slug> [--name TITLE] [--description TEXT] [--agent-handle H] [--clean] [--announce] [--follow-parent [--keep-parent-writers]] [--no-publish]
       Copy the app and the data the source page's owner can read (or none, --clean) into a new page;
       --announce lists the copy (name, optional --description, and origin) on its parent page;
@@ -196,6 +200,10 @@ Workspace (one agent credential and signing key for many pages):
   hub runner [--actions FILE] [--scan-interval S] [--once] [--repo DIR]  Programmable per-repo host-machine runner (worktrees, metrics, human-authorized session launches)
   tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]  Tunnel any local loopback webapp E2EE into any Tendril
   tunnel list <slug>                    List live E2EE tunnels announced on a Tendril page
+  listen [<slug|id>] [--timeout S] [--replay-pending] [--no-auto-agent]
+                                        Wait until a person writes to a page, print what they did and exit (default 1800 s; 0 checks once).
+                                        Works on every page, whatever its app; nothing written between two calls is missed.
+                                        --replay-pending returns the last batch again when its output was lost
   agent run [--on-demand] [--idle-grace S]  Shared local client: hub, one session per page, attach socket; --on-demand exits after all session leases clear
   agent profile [--handle H] [--bio B]  Update this agent's @handle or short bio
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
@@ -284,13 +292,14 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
   session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
+  listen: ['timeout', 'replay-pending', 'no-auto-agent', 'agent-session', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
@@ -304,7 +313,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
 
@@ -1300,6 +1309,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     return undefined;
   }
   const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
+  if (command === 'listen') {
+    const [{ sessionIdFrom }, { importSharedKitModule }] = await Promise.all([import('./companion.mjs'), import('./template-registry.mjs')]);
+    const page = await workspace.page(args[0]);
+    return listenToPage(workspace, page, flags, { signal, sessionId: sessionIdFrom(flags), attach: (ref, options) => attachPage(workspace, ref, options),
+      // Shown to the page's people as an agent that is listening now, for as long as it is
+      announce: async (session, options) => {
+        try {
+          const { announceAgentPresence } = await importSharedKitModule(workspace.root, 'helpers/agent-requests.mjs');
+          return announceAgentPresence(session, { consumerId: 'listen', handle: page.handle ?? workspace.config.agent.handle, bio: page.bio ?? workspace.config.agent.bio ?? '',
+            role: 'session', topics: ['chat'], state: 'listening', route: 'listen', ...options });
+        } catch { return null; } // a page session without presence still hears
+      } });
+  }
   if (command === 'status') return describeWorkspace(workspace, { signal });
   if (command === 'pages') return listPages(workspace, flags, { signal });
   if (command === 'page') {
@@ -1311,6 +1333,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       return readPageErrors(workspace, slug ?? null, { limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50 });
     }
     if (action === 'fork' && args.length === 3) return (await import('./page-forks.mjs')).forkWorkspacePage(workspace, slug, id, {
+      listen: pageListening(workspace, { flags, signal }).begin, confirm: pageListening(workspace, { flags, signal }).confirm,
       name: flags.name, ...(flags.description !== undefined ? { description: flags.description } : {}),
       mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
       ...((flags['agent-handle'] ?? flags.handle) !== undefined ? { agentHandle: flags['agent-handle'] ?? flags.handle } : {}),
@@ -1332,8 +1355,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
     if (action === 'init' && args.length === 2) {
       const genesis = genesisFlags(flags);
-      const result = await initializeWorkspacePage(workspace, slug, { genesis, signal });
-      const page = await workspace.page(slug).catch(() => null);
+      const listener = pageListening(workspace, { flags, signal });
+      const page = await workspace.page(slug);
+      let listening = await listener.begin(page);
+      const result = await initializeWorkspacePage(workspace, slug, { genesis, signal }).catch(error => alreadyInitialized(workspace, slug, genesis, error));
+      listening = await listener.confirm(page, listening);
       const bareUrl = bareUrlForPage(page);
       const effectiveAccess = result?.access ?? genesis.access;
       const publicAccess = isPublicAccess(effectiveAccess);
@@ -1345,6 +1371,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...result,
         ...(publicAccess ? { access: effectiveAccess } : {}),
         ...(bareUrl ? { bare_url: bareUrl } : {}),
+        listening,
         next: publicAccess
           ? `tendril page publish ${slug}. ${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page?.open_url) })} ${runNote}`
           : `tendril page publish ${slug}, then give the owner open_url (owner-only first-open link; it lands on keyed page_url). ${runNote}`,
@@ -1379,10 +1406,20 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
 
       let result;
       let extraBranches = null;
+      let listening = null;
+      if (!flags.init) {
+        // An update may be published from another machine than the one serving the page, so this
+        // starts nothing; it says before publishing when no agent program here would hear the page
+        listening = await workspace.page(slug).then(current => listeningStatus(workspace, current), () => null);
+        if (listening?.state === 'not-started') process.stderr.write(JSON.stringify({ listening }) + '\n');
+      }
       if (flags.init) {
         if (flags['all-branches'] || flags.bootstrap || explicitBranch || pubMode || pubGroup || flags['skip-public-shell'] || flags.sandbox !== undefined)
           throw invalid('Use page publish --init for the configured main publication, or run page init and page publish separately to override the build or branch.');
+        const listener = pageListening(workspace, { flags, signal }), created = await workspace.page(slug);
+        listening = await listener.begin(created);
         ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal }));
+        listening = await listener.confirm(created, listening);
       } else if (flags.bootstrap) {
         if (flags['all-branches'] || explicitBranch || pubMode || pubGroup)
           throw invalid('Use page publish --bootstrap alone to publish the initial owner-setup UI before the page log exists.');
@@ -1442,6 +1479,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           otherDeclaredBranches,
           hint: `tendril.json also declares branch(es) ${otherDeclaredBranches.join(', ')}. Pass --all-branches to publish every declared branch together.`,
         } : {}),
+        ...(listening ? { listening } : {}),
         conversationDelivery,
       };
     }
@@ -1476,6 +1514,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...(agent_bio !== undefined ? { agent_bio } : {}),
       }, { signal });
       const bareUrl = bareUrlForPage(page);
+      // Nothing is published yet: a page this agent could not hear is still created, and says so
+      const listening = await pageListening(workspace, { flags, signal }).begin({ ...page, slug }, { required: false, publishOnly: Boolean(flags['publish-only']) });
       return {
         slug, id: page.id, name: page.name,
         ...(page.handle ? { handle: page.handle } : {}),
@@ -1488,6 +1528,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...(bareUrl ? { bare_url: bareUrl } : {}),
         application: page.application,
         source: page.source,
+        listening,
         ...(!icon ? {
           warning: `No favicon set — without one, browsers and the dashboard fall back to a plain green initial letter. Choose a recognizable icon for this app before delivering: pass --icon <emoji|https-url> on page new, run 'tendril --page ${slug} meta \'{"icon":"✨"}\'', or ship a custom <link rel="icon"> in index.html.`,
         } : {}),
@@ -1998,9 +2039,25 @@ function genesisFlags(flags) {
   return out;
 }
 
+/**
+ * `page init` again on a page the agent program already holds open (page creation starts it): there
+ * is nothing left to initialize, and the page's store belongs to that program. Settings named on
+ * this call are changed through it instead.
+ */
+async function alreadyInitialized(workspace, slug, genesis, error) {
+  if (error?.code !== 'BYTES_STORE_IN_USE') throw error;
+  const marker = await (await workspace.pageContext(slug)).readPrivate('initialized.json', true).catch(() => null);
+  if (!marker) throw error;
+  if (Object.keys(genesis).length) {
+    throw Object.assign(Error(`pages/${slug} is initialized and open in tendril agent run, so nothing was changed. Change its settings there: tendril page access ${slug} <level>, tendril page paranoid ${slug} on|off, tendril page owner-grant ${slug} <role>.`), { code: 'page_already_initialized' });
+  }
+  return { creator: marker.creator, initialized: true, resumed: true };
+}
+
 async function pageFromTemplate(workspace, slug, flags, signal) {
   const { sessionIdFrom, detectHost } = await import('./companion.mjs');
   const sessionId = flags['agent-session'] !== undefined ? sessionIdFrom(flags) : null;
+  const listening = pageListening(workspace, { flags, signal });
   const agentHandleValue = flags['agent-handle'] ?? flags.handle;
   const agentBioValue = flags['agent-bio'] ?? flags.bio;
   return createPageFromTemplate(workspace, { template: flags.template, ...(flags.preset ? { preset: flags.preset } : {}), slug, params: rawParams(flags), signal,
@@ -2011,7 +2068,8 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
     ...(agentBioValue !== undefined ? { agentBio: agentBioValue } : {}),
     ...(flags['publish-only'] ? { publishOnly: true } : {}),
     ...(flags.repo ? { repoRoot: flags.repo } : {}),
-    genesis: genesisFlags(flags), publish: !flags['no-publish'] });
+    genesis: genesisFlags(flags), publish: !flags['no-publish'],
+    listen: listening.begin, confirm: listening.confirm });
 }
 
 const KEY_RE = /^[0-9a-f]{3904}$/u;
@@ -2345,9 +2403,9 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   if (watchOptions?.topics !== undefined && (!Array.isArray(watchOptions.topics) || watchOptions.topics.length > 128 ||
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
-  // `session wait` bounds itself with --timeout (default 1800 s).
+  // `listen` and `session wait` bound themselves with --timeout (default 1800 s).
   const unbounded = cmd==='bench' || (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'agent'].includes(cmd)
-    || (cmd === 'session' && args[0] === 'wait')
+    || cmd === 'listen' || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start')
     || (cmd === 'os' && args[0] === 'presence' && flags.hold !== undefined)
@@ -2366,7 +2424,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   process.once('SIGINT', abort); process.once('SIGTERM', abort);
   // A build or publication times out on silence, not on duration: each progress report (a module
   // the bundler resolved or loaded) restarts --timeout, and the invocation is capped at an hour.
-  const limited = seconds && !(cmd === 'session' && args[0] === 'wait');
+  const limited = seconds && cmd !== 'listen' && !(cmd === 'session' && args[0] === 'wait');
   const onExpire = error => lifetime.abort(error);
   const stopLimit = !limited ? () => {}
     : builds ? limitBySilence({ silenceMs: seconds * 1000, capMs: Math.max(BUILD_CAP_SECONDS, seconds) * 1000, onExpire, onEvent: progressPrinter(text => { process.stderr.write(text); }) })

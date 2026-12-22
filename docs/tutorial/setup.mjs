@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
-import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource} from '@tendriller/tools/templates';
+import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageListening,pageSource} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 /**
@@ -62,15 +62,18 @@ function parseGenesisOptions(values) {
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},access:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},access:{type:'string'},passive:{type:'boolean'},'no-auto-agent':{type:'boolean'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
  if(action==='init'){
   const access=parseAccessOption(values);
   const genesis=parseGenesisOptions(values);
+  // This agent hears the page before anything of it is published (docs/CONVERSATION_DELIVERY.md)
+  const listener=pageListening(selected,{flags:values}),page=await selected.page(slug);let listening=await listener.begin(page);
   const result=await initializeWorkspacePage(selected,slug,{context,genesis:{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(access===undefined?{}:{access})}});
-  return{...result,next:result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`};
+  listening=await listener.confirm(page,listening);
+  return{...result,listening,next:`${listening.next?`${listening.next} Then `:''}`+(result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`)};
  }
  if(action==='build'||action==='deploy'){
   if(action==='deploy')return buildAndPublishWorkspacePage(selected,slug,{context});

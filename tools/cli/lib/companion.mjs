@@ -18,6 +18,7 @@ import {
   writeCliLaunchers,
 } from './session-leases.mjs';
 import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './page-publish.mjs';
+import { beginListening } from './page-listening.mjs';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 
@@ -176,6 +177,7 @@ async function startSession(workspace, flags, signal) {
     ...(cleanHandle ? { agentHandle: cleanHandle } : {}),
     ...(cleanBio !== undefined ? { agentBio: cleanBio } : {}),
     session: { id, host, cwd, ...(repo ? { repo } : {}), title: flags.title },
+    listen: (page, options) => beginListening(workspace, page, { flags, signal, sessionId: id, command: 'tendril session wait', ...options }),
   });
   const prev = await readRecord(workspace, id);
   const { endedAt: _clearedEnd, ...prevActive } = prev ?? {};

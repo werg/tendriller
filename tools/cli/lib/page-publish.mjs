@@ -8,6 +8,7 @@ import { assertPageDomain } from './page-domain.mjs';
 import { reportProgress } from './progress.mjs';
 import { traceSpan } from './trace.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
+export { pageListening } from './page-listening.mjs';
 import { checkReducerModule, liveReducerState, logBindings, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 export * from './template-registry.mjs';
@@ -1047,12 +1048,16 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * agent creates the page keys), build and signed publication. Retrying the same call resumes
  * the same page (page creation keeps its intent; init, build and publish are idempotent).
  * A session page (`session`) gets its slug and title from the session and is reused when the
- * same session asks again.
+ * same session asks again. `listen(page, { publishOnly })` runs once the host page exists and
+ * before anything of it is initialized or published (tools/cli/lib/page-listening.mjs): it returns
+ * the result's `listening` record, or throws to stop the creation there. `confirm(page, listening)`
+ * runs last.
  * @param {any} workspace
- * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal }} [options]
+ * @param {{ template?: any, preset?: any, slug?: any, params?: Record<string, any>, session?: any, name?: any, icon?: any, themeColor?: any, subdomain?: any, agentHandle?: any, agentBio?: any, publishOnly?: boolean, repoRoot?: any, genesis?: Record<string, any>, publish?: boolean, signal?: AbortSignal,
+ *   listen?: ((page: any, options: { publishOnly: boolean }) => Promise<any>) | null, confirm?: ((page: any, listening: any) => Promise<any>) | null }} [options]
  * @returns {Promise<{ slug: any, id: any, page_url: any, template: any, session?: any, open_url?: string, bare_url?: string, resumed?: boolean, params?: Record<string, any>, [key: string]: any }>}
  */
-export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
+export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, listen = null, confirm = null, signal } = {}) {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
   const timings = {}, started = performance.now();
   const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
@@ -1108,23 +1113,26 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
   const bareUrl = bareUrlForPage(page);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
+  let listening = listen ? await timed(timings, 'listen', () => listen({ ...page, slug }, { publishOnly: Boolean(grantRole) })) : null;
   const context = await workspace.pageContext(slug, { signal });
   const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings });
   const effectiveAccess = initialized?.access ?? genesis?.access;
   const publicAccess = isPublicAccess(effectiveAccess);
   const accessField = publicAccess ? { access: effectiveAccess } : {};
+  if (listening && confirm) listening = await timed(timings, 'confirm', () => confirm({ ...page, slug }, listening));
+  const hearing = listening ? { listening } : {}, first = listening?.next ? `${listening.next} ` : '';
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
-  if (!publish) return { ...result, ...accessField, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
+  if (!publish) return { ...result, ...accessField, ...hearing, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
   timings.total = Math.round(performance.now() - started);
   // One-step publication must explain receiver status just like page publish.
   // Read the schema retained by initialization rather than evaluating source again.
   const declared = await readPreparedConversationDeclaration(workspace.paths?.pages, { id: page.id, initialized: true });
   await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
   const conversationDelivery = await readConversationReport(workspace.root, slug, { pageId: page.id, declared });
-  return { ...result, ...accessField, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
-    next: publicAccess
+  return { ...result, ...accessField, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, ...hearing, conversationDelivery,
+    next: first + (publicAccess
       ? `${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })} Keep tendril agent run running: it admits the owner's browser and serves this page; it picks up the new page by itself.`
-      : `Give the person ${page.open_url ? 'open_url (the owner-only first-open link; it lands on keyed page_url, the private address to bookmark)' : 'page_url (the keyed link for this private page)'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
+      : `Give the person ${page.open_url ? 'open_url (the owner-only first-open link; it lands on keyed page_url, the private address to bookmark)' : 'page_url (the keyed link for this private page)'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.`) };
 }
 
 /**

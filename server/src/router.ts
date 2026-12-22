@@ -43,6 +43,7 @@ import { handleSharedContent } from "./shared-content-http";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
+import { agentLogApexResponse, isAgentLogPath } from "./agent-log-route";
 import { serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
 import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
@@ -240,7 +241,9 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
   // The bare pages-domain apex (and www) hosts no tendril of its own: send visitors to the service origin.
+  // It answers one thing itself, the page-log calls of a granted agent (agent-log-route.ts).
   if (pagesDomain && pagesDomain !== serviceHost && (host === pagesDomain || host === `www.${pagesDomain}`)) {
+    if (host === pagesDomain && isAgentLogPath(reqUrl.pathname)) return routeAgentLogApex(req, env, reqUrl, context);
     return Response.redirect(new URL(reqUrl.pathname + reqUrl.search, publicBase(env)).toString(), 308);
   }
   const onStandardPagesDomain = host !== serviceHost && !!pagesDomain && (host === pagesDomain || host.endsWith(`.${pagesDomain}`));
@@ -273,6 +276,16 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     res = await friendlyErrorPage(res);
   }
   return withServerTiming(res, timing);
+}
+
+/** A granted agent's page-log call on the bare pages domain: the service origin's own handler, with nothing ambient in or out. */
+async function routeAgentLogApex(req: Request, env: Env, url: URL, context?: CacheContext): Promise<Response> {
+  const headers = new Headers(req.headers);
+  headers.delete("Cookie");
+  let res: Response;
+  try { res = await routeAgentApi(new Request(req, { headers }), env, url, context) ?? errorResponse(404, "not_found", "No such API route"); }
+  catch (err) { res = toErrorResponse(err); }
+  return agentLogApexResponse(res);
 }
 
 /** Browsers navigating to an error get a readable page; API clients keep the JSON body. */
@@ -1088,7 +1101,7 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
     if (outboundResponse) return outboundResponse;
     const groupsResponse = await routeGroupsApi(req, env, url);
     if (groupsResponse) return groupsResponse;
-    const agentResponse = await routeAgentApi(req, env, url);
+    const agentResponse = await routeAgentApi(req, env, url, context);
     if (agentResponse) return agentResponse;
     return errorResponse(404, "not_found", "No such API route");
   } catch (err) {
