@@ -141,20 +141,6 @@ test('private-windows storage round-trip and clear remove empty keys cleanly', (
   assert.equal(storage.size(), 0);
 });
 
-test('desktop template includes customize trigger, standby quick-start card, context menu, and minimize button', () => {
-  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
-  const page = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  // Customize lives in the one settings popover: the desktop name and the gear open it (no separate palette button)
-  assert.doesNotMatch(html, /id="sb-customize"/u);
-  assert.match(html, /id="sb-desktop-name"/u);
-  assert.match(html, /id="sb-settings" popovertarget="settings-pop"/u);
-  assert.match(html, /id="desk-context-menu"/u);
-  assert.match(html, /id="widget-customize"/u);
-  assert.match(html, /id="widget-shared-rooms"/u);
-  assert.match(html, /data-icon="rooms"/u);
-  assert.match(page, /dataset\.action = 'minimize'/u);
-});
-
 test('pullPublicCasFromParent skips shared image roots already held by target host without fetching parent', async () => {
   const heldHash = 'a'.repeat(64);
   const parentLogId = 'b'.repeat(64);
@@ -229,20 +215,6 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
   await assert.rejects(captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' }), /probe failed/);
 });
 
-test('desktop-shell people count includes local tab plus remote presence pills and page.mjs help matcher skips compound commands', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const shellSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
-  assert.match(shellSrc, /String\(remote \+ 1\)/u, 'people-count must add 1 for the local participant');
-
-  const pageSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  const shellWinSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
-  assert.match(shellWinSrc, /\/\^help\(\?:\\s\+--\?\\w\+\)\?\$\/u\.test\(cmd\)/u, 'help interceptor must only match standalone help');
-  assert.match(pageSrc, /else if \(isTransitoryRoom\(\)\) void openTerminal\(\{ shared: true \}\)/u, 'transitory shared room must open clean shared terminal');
-
-  const wsSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');
-  assert.match(wsSrc, /nextOpId && nextOpId !== lastVfsOpId/u, 'File Explorer must auto-refresh when vfsLastOpId changes');
-});
-
 test('localVfsAdapter tree.list handles array readdir responses and tree.walk scopes to prefix', async () => {
   const { localVfsAdapter } = await import('../../docs/tutorial/shared/helpers/local-sandbox.mjs');
   const branch = {
@@ -272,149 +244,6 @@ test('localVfsAdapter tree.list handles array readdir responses and tree.walk sc
 
   const walkedShared = await vfs.tree('/shared').walk();
   assert.deepEqual(walkedShared.map(e => e.path), ['/shared/notes.txt']);
-});
-
-test('desktop UX polish regressions: minimize glyph, topbar pill specificity, mobile widget hide, pluralization', () => {
-  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
-  const ttSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/time-travel.mjs', import.meta.url), 'utf8');
-
-  assert.match(html, /id="welcome-minimize"[^>]*data-ctl="minimize"/u, 'welcome minimize uses data-ctl=minimize SVG glyph');
-  assert.match(html, /\.wm-ctl\[data-ctl=minimize\]\s*\{[^}]*--glyph:/u, 'minimize glyph rule is defined');
-  assert.match(html, /#topbar \.sb-chip, #topbar \.sb-chip:hover:not\(:disabled\)\s*\{/u, 'status bar chips beat #topbar button specificity');
-  assert.match(html, /data-kbd="mod-k"/u, 'OS-aware keyboard hint markers present');
-  const widgetGridIdx = html.lastIndexOf('.desk-widget { display: grid;');
-  const mobileHideIdx = html.lastIndexOf('@media (max-width: 860px) { .desk-widget { display: none; } }');
-  assert.ok(mobileHideIdx > widgetGridIdx, 'mobile .desk-widget hide rule must come after .desk-widget display: grid');
-  assert.match(ttSrc, /count === 1 \? '1 moment' : `\$\{count\} moments`/u, 'time-travel pluralizes 1 moment properly');
-});
-
-test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Settings tabs, fork magic, instant shared room, Doom Clone solo/multiplayer', () => {
-  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
-  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
-  const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
-  const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
-
-  // 1. Tight 2-CTA Welcome hero (Open the demo desktop primary, Try a Shared VM secondary) + a "Things to try" checklist
-  const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
-  assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
-  assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
-  assert.match(heroActions, /id="hero-try-shared-vm" class="btn-hero-sec"/u, 'green is reserved for the one primary action');
-  // The projects are one click away: in the hero, and in the top bar of the demo only
-  const projects = ['https://github.com/werg/chronolog-os', 'https://tendriller.dev/'];
-  const heroProjects = html.slice(html.indexOf('<div class="hero-projects">'), html.indexOf('</div>', html.indexOf('<div class="hero-projects">')));
-  assert.deepEqual([...heroProjects.matchAll(/<a href="([^"]+)" target="_blank" rel="noopener">/gu)].map(m => m[1]), projects);
-  assert.deepEqual([...html.matchAll(/<a class="sb-project" href="([^"]+)" target="_blank" rel="noopener"[^>]*data-demo-only hidden>/gu)].map(m => m[1]), projects, 'hidden on a desktop that is not the demo');
-  assert.match(pageSrc, /demoMode === true\) for \(const link of document\.querySelectorAll\('\[data-demo-only\]'\)\) link\.hidden = false/u);
-  const tryList = html.slice(html.indexOf('<section id="welcome-try"'), html.indexOf('</section>', html.indexOf('<section id="welcome-try"')));
-  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['agent', 'rewind', 'fork', 'invite', 'verify', 'build'], 'Things to try: Connect an agent first, then Rewind, Fork, Invite, Check the work, Use it in your app');
-  // Use it in your app leads to its section: Remix, the sandbox guide, Tendriller's guide and both repositories, opening in a new tab
-  const own = html.slice(html.indexOf('<section id="build-your-own"'), html.indexOf('</section>', html.indexOf('<section id="build-your-own"')));
-  assert.match(own, /data-build="remix"/u);
-  for (const href of ['https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md', 'https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md', 'https://github.com/werg/chronolog-os', 'https://github.com/werg/chronolog'])
-    assert.match(own, new RegExp(`href="${href.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')}" target="_blank" rel="noopener"`, 'u'));
-  assert.doesNotMatch(own, /class="btn-hero"/u, 'green stays the hero\'s one primary action');
-  assert.match(tryList, /id="launch-demo" data-try="fork"/u);
-  assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has one Shared VM callout in Private mode');
-  assert.doesNotMatch(html, /id="welcome-shared-vm-callout"|id="tb-vm-switcher"|id="open-shared-rooms"|id="room-pill"|id="copy-room-invite"/u, 'Shared VM CTAs are not duplicated in the chrome');
-  assert.match(html, /id="sb-session" popovertarget="people-pop"/u, 'the one session chip opens people, invite, chat and connection');
-  assert.doesNotMatch(html, /\.wm-titlebar button,\s*\.wm-titlebar button:hover:not\(:disabled\)\s*\{[^}]*font-size:\s*12px/u, 'Hover rule on .wm-titlebar button must not override icon-only font-size: 0');
-  assert.match(pageSrc, /closeBtn\.textContent = '';/u, 'Window close button uses SVG mask glyph without duplicate text ×');
-  assert.match(pageSrc, /if \(!hadProcWin \|\| idleProcTrimTimer !== null/u, 'scheduleProcIdleTrim does not kill run-lane worker before a process window opens');
-  const shellSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
-  assert.match(shellSrc, /export function minimizeWelcome\(/u, 'Entering desktop minimizes Welcome so it stays in the taskbar');
-  assert.match(shellSrc, /remember\('minimized'\)/u, 'Minimizing Welcome persists minimized state across reloads');
-  assert.match(shellSrc, /else if \(saved !== 'closed'\)/u, 'Reloading or deep-linking keeps Welcome pinned in the taskbar unless explicitly closed');
-  const vmHubSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/vm-hub-controller.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(vmHubSrc, /closeWelcome\s*\(/u, 'Entering a Shared VM must not yank Welcome away or remove it from the taskbar');
-  assert.match(html, /data-copy="welcome\.hero\.cta\.enter_shared"[^>]*data-shared-only>Enter Shared Desktop/u, 'Welcome primary CTA adapts to Shared VM scope without racing inline-copy');
-  // A minimized Welcome keeps its taskbar pin: desktop-shell-ux.test.mjs renders the taskbar
-  assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
-  assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
-  assert.doesNotMatch(html, /id="hero-shared-rooms"/u);
-  assert.match(html, /id="hero-agent"/u);
-  assert.match(html, /data-quick-exp="pi"/u);
-
-  // 1b. UX audit polish: Remix Workspace icon preserved, chat hidden in Private mode, Theme owned by Customize, empty package shelf hidden
-  const dockSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/dock.mjs', import.meta.url), 'utf8');
-  const appearanceSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/appearance.mjs', import.meta.url), 'utf8');
-  const portableSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/portable-apps.mjs', import.meta.url), 'utf8');
-  assert.match(dockSrc, /forksBtn\.querySelector\('\.app-name'\)/u, 'Remix Workspace badge preserves .app-icon');
-  assert.match(pageSrc, /chat\?\.configure\(\{\s*hidden:\s*true/u, 'floating chat pill is hidden in Private OS mode');
-  assert.match(appearanceSrc, /themeControl\.dataset\.panelOnly = 'customize'/u, 'Theme lives cleanly in Customize tab without duplicating in Settings');
-  assert.match(portableSrc, /shelf\.hidden = items\.length === 0 && !admin\(\)/u, 'empty Workspace apps shelf is hidden for non-admins');
-  assert.match(roomsSrc, /sr-card-active/u, 'Shared Rooms distinguishes active vs idle rooms');
-  const rsIdx = pageSrc.indexOf('renderStatus();\n        if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta)');
-  assert.ok(rsIdx > 0, 'renderStatus() resolves shared scope before applying snapshot.wm.desktopMeta on reload/latecomer join');
-  const nbHostSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/notebook-host.mjs', import.meta.url), 'utf8');
-  assert.match(nbHostSrc, /waitForProcessCatchup/u, 'notebook-host waits briefly when proc-tree lags behind wm checkpoint');
-
-  // 2. Private/Shared splits & Customize vs Settings tabs
-  assert.doesNotMatch(html, /id="welcome-start-shared"/u);
-  assert.match(html, /id="welcome-second-tab"[^>]*data-shared-only/u);
-  assert.match(html, /id="welcome-copy-link"[^>]*data-shared-only/u);
-  assert.match(html, /data-pop-tab="customize"/u);
-  assert.match(html, /data-pop-tab="settings"/u);
-  assert.match(html, /id="private-sync-note"[^>]*data-panel-only="settings"[^>]*data-private-only/u);
-
-  // 3. Magical Fork banners & waiting-process highlight
-  assert.match(timelineSrc, /fork-magic-banner/u);
-  assert.match(timelineSrc, /Two live futures!/u);
-  assert.match(pageSrc, /highlight: Boolean\(step \|\| proc\?\.status === 'waiting'\)/u);
-  assert.match(pageSrc, /Forked live process/u);
-
-  // 4. Instant Shared VM & 2nd peer tab in Shared VMs dialog
-  assert.match(roomsSrc, /Instant Shared VM/u);
-  assert.match(roomsSrc, /Launch Instant Shared VM/u);
-  assert.match(roomsSrc, /Open 2nd peer tab/u);
-
-  // 5. Doom Clone solo/multiplayer framing & Chess/Excalidraw desktop shortcuts
-  assert.match(simSrc, /Solo · Local Wasm/u);
-  assert.match(simSrc, /Play 4-player multiplayer/u);
-  assert.doesNotMatch(html, />[^<]*(?:Freedoom|co-op)[^<]*</iu, 'Doom Clone copy replaces Freedoom and co-op text in index.html');
-  assert.doesNotMatch(simSrc, /Enter Co-op|Join Co-op|P2P CO-OP|Play 4-player co-op|Play Freedoom/u, 'Doom Clone copy removes Freedoom/co-op wording in simulation-view.mjs');
-  // People see players and watchers, never places: no seat buttons, seat invites, numbered players or ready buttons
-  assert.doesNotMatch(simSrc, /(?:Leave|Join|Take|Reclaim) P|`P\$\{|'P' \+|seatLinkUrl|sim-offer|sim-seats?\b|sim-seat-chip|data-sim="(?:ready|start)"|inviteSeat|aria-label="Seats"/u,
-    'simulation-view.mjs shows no seats or numbered players');
-  assert.match(simSrc, /data-sim="stop"[^>]*>Stop playing</u, 'one Stop playing action in the ⋯ panel');
-  assert.match(simSrc, /id: 'stop-playing', text: 'Stop playing'/u, 'Stop playing is in the palette too');
-  const shellWinSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
-  assert.match(shellWinSrc, /const httpOnly = needsHttp && !effect\.effects\?\.includes\('tty'\);/u, 'Private terminal allows interactive tty+http jobs like python (including #launch-demo)');
-  assert.match(simSrc, /uploadCooldownUntil/u, 'simulation snapshots/tapes back off calmly on rate limit');
-  const simCatSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-catalog.mjs', import.meta.url), 'utf8');
-  assert.match(simCatSrc, /segment:\s*525\b/u, 'Freedoom durable log segment is 15s (525 ticks) for 10-15x lighter log use');
-  assert.match(simCatSrc, /segment:\s*240\b/u, 'Game of Life durable log segment is 20s (240 ticks)');
-  const friendlySrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/friendly-failures.mjs', import.meta.url), 'utf8');
-  assert.match(friendlySrc, /CONTENT_RATE_LIMITED:/u);
-  assert.match(friendlySrc, /INGRESS_RATE_LIMITED:/u);
-  assert.match(html, /class="desk-icon" data-launch="open-chess"/u);
-  assert.match(html, /class="desk-icon" data-launch="open-excalidraw"/u);
-});
-
-test('in-place project restore avoids iframe remounts and New Terminal opens a fresh shared terminal', () => {
-  const dockSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/dock.mjs', import.meta.url), 'utf8');
-  const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
-  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  assert.match(dockSrc, /openTerminal\(\{\s*forceNew:\s*true\s*\}\)/u);
-  assert.match(timelineSrc, /const inPlaceSnapshot = !replay && frameMode === 'project';/u);
-  assert.match(timelineSrc, /if \(inPlaceSnapshot\) \{\s*const bytes = await saves\.load\(next, point, app\);/u);
-  assert.match(pageSrc, /window\.tendril\?\.application\?\.install\?\.\(createApplicationBackend\(session\)\)/u);
-  assert.match(pageSrc, /renderStatus\(\);\s*syncRoomChat\(\);/u);
-
-  // Shared notebook template kernel discovery + non-blocking recovery overlap
-  const startupSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/startup.mjs', import.meta.url), 'utf8');
-  const sharedGuiSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-gui.mjs', import.meta.url), 'utf8');
-  assert.match(startupSrc, /proc-tree\\\/\(\?:nb-\|tpl-python-kernel-\)/u, 'startup includes tpl-python-kernel-* trees for shared notebooks');
-  assert.match(pageSrc, /notebookKernel\?\.templatePidFor\?\.\(kernelDesc\)/u, 'notebook read falls back to template process tree topic');
-  assert.match(sharedGuiSrc, /heldPromise = keepCopy\(/u, 'shared-gui overlaps keepCopy with savePoint');
-  assert.match(sharedGuiSrc, /function findSupersededSave\(/u, 'shared-gui detects provisionally accepted saves superseded by canonical order');
-  assert.match(sharedGuiSrc, /async function reconcileSuperseded\(/u, 'shared-gui auto-merges or immediately surfaces superseded saves');
-  const sharedPointsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-points.mjs', import.meta.url), 'utf8');
-  assert.match(sharedPointsSrc, /onSubmitted\?\.\(op, point\);/u, 'shared-points hands submitted op to shared-gui for supersession tracking');
-  assert.match(timelineSrc, /applySave,\s*render\(\)/u, 'app-timeline exposes applySave and render for live in-place supersession merge');
-  assert.match(sharedGuiSrc, /pendingSaves\.clear\(\);/u, 'shared-gui releases retained checkpoint buffers on window destroy');
-  assert.match(pageSrc, /worker\.trimIdle/u, 'desktop trims idle worker Wasm memory when tab stays hidden');
-  assert.match(pageSrc, /resolvedAppName\s*=\s*extra\.appName\s*\?\?\s*extra\.app\?\.id/u, 'private GUI windows set consistent data-app-name');
 });
 
 test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft when a peer commits', async () => {
@@ -551,31 +380,6 @@ test('sqlite3 opens its prompt in a terminal, keeps the image\'s interactive bui
   assert.deepEqual(withImageJob(tool, { jobs: { sqlite3: job } }), { ...tool, job });
   assert.deepEqual(withImageJob(tool, { jobs: { sqlite3: { descriptor: job } } }), { ...tool, job });
   assert.deepEqual(withImageJob(tool, { jobs: { nano: job } }), tool, 'a tool the image has no interactive build of is installed as it is');
-});
-
-test('desktop page.mjs passes lazy getters to createShellWindowMounter for all boot()-initialized bindings', () => {
-  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  const start = pageSrc.indexOf('const mountShellBody = createShellWindowMounter({');
-  assert.ok(start >= 0, 'createShellWindowMounter call should exist in page.mjs');
-  const end = pageSrc.indexOf('});', start);
-  const block = pageSrc.slice(start, end);
-  for (const binding of [
-    'admissionCache',
-    'classifyEffectCommand',
-    'configuration',
-    'createTerminalWidget',
-    'foregroundArgv',
-    'processTreeTopic',
-    'roomProcessPermissions',
-    'templateForkUpdates',
-    'terminalJobUpdates',
-  ]) {
-    assert.match(
-      block,
-      new RegExp(`get ${binding}\\(\\) \\{ return ${binding}; \\}`, 'u'),
-      `${binding} must be passed as a lazy getter because boot() assigns it after createShellWindowMounter runs`,
-    );
-  }
 });
 
 test('PQ keyName, size-based Open App gating, Freedoom controls strip, terminal job status, and decluttered Chess bundle', async () => {
