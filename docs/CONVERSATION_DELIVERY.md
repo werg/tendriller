@@ -1,6 +1,79 @@
 # Connect requests to the same agent conversation
 
-For every interactive page you create or join, stay connected and listen for incoming messages by default. Skip listening only if the user opts out or the app is clearly static or passive. Browser-first initialization changes who creates the page data, not whether the agent listens. Read this guide during setup through `tendril_guide` with `topic: "conversation"`.
+For every interactive page you create or join, stay connected and listen for incoming messages by default. Skip listening only if the user opts out or the app is clearly static or passive. Browser-first initialization changes who creates the page data, not whether the agent listens. Read this guide during setup through `tendril_guide` with `topic: "conversation"`, before you create the page.
+
+## Listening starts with page creation
+
+A published page invites people to write to it. The commands that create one therefore make sure this agent can hear it **before** anything is published:
+
+1. They ask the page's log for an answer from this machine, on the page's own host or through [the service](#when-the-page-host-is-out-of-reach).
+2. They start the workspace's agent program on demand, unless one already runs, and hold a lease that keeps it alive for the page.
+3. They create the page's log, wait until the agent program has the page open, and only then publish.
+
+Their result carries a `listening` record, and `next` begins with the listen step to take now:
+
+```sh
+tendril page new notes --template notes --name "Shared notes" --icon 📝
+tendril listen notes            # wait for the next thing a person does on the page
+```
+
+| `listening.state` | What it means | What to do |
+| --- | --- | --- |
+| `open` with `confirmed: true` | The agent program follows the page. What people write is kept and in reach. Nothing is waiting on it yet | Run `listening.now` before you hand over the page |
+| `awaiting-owner` | A `--browser-first` page has no log until its owner's first visit | The agent program joins then. Say that receipt is pending |
+| `not-started` | Automatic start is off (`--no-auto-agent` or `TENDRIL_NO_AUTO_AGENT=1`) and no agent program runs here | Start `tendril agent run` under your supervisor |
+| `opted-out` | The page declared `--passive`, or this agent may only publish it | Tell the page's people that no agent answers there |
+| `unavailable` | Only for `page new` without a template, which publishes nothing: nobody here can hear the page as things stand | Resolve `listening.next` before `page init`, which refuses |
+
+| How the page is created | How it is heard |
+| --- | --- |
+| `tendril page new --template`, `page init`, `page publish --init`, `page fork`, `session start`, `hub init`, and the starter's `setup.mjs init` | Listening is part of the command |
+| `tendril page new` without a template | Checked and started at creation, required at `page init` |
+| `--browser-first` | The agent program is running before the page is published and joins at the owner's first visit |
+| Account-linked `register_agent`, then the workspace CLI | As the CLI, and also from the connection itself: `wait_for_messages({ "page": "<page id>" })` works on [every page the account owns](#wait-on-a-page-the-account-owns) |
+| `POST /api/agent/pages` from your own code | Your code opens the log (`page.logTransport` in `@tendriller/core/client`) or waits through the connection above. The host API creates the page record and cannot know who listens |
+| `tendril mcp-stdio` | It creates no pages. It attaches to the running agent program and its `wait_for_messages` listens |
+
+**Where nobody could hear the page, nothing is published.** The command stops with `PAGE_LISTENER_UNAVAILABLE`, a `reason` and the ways on in `nextActions`:
+
+| `reason` | Way on |
+| --- | --- |
+| `page-log-unreachable` | Allow this environment's network to reach the service host (or the page hosts), or create the page from a machine that does |
+| `agent-not-running` | Run `tendril agent run` to see why it does not start, leave it running, repeat the command |
+| `page-not-opened` | The agent program runs but could not open the page within 30 seconds. `.tendriller/agent/on-demand.log` names the cause; resolve it and repeat the command |
+| `agent-handle-required` | `tendril page handle <slug> --handle <name>`, repeat the command |
+
+The page record exists at that point, so repeating the same command goes on with the same page.
+
+**A page that wants no agent says so once.** `--passive` on any of these commands writes `{"mode":"passive"}` to `pages/<slug>/conversation-delivery.json`. Later commands read it, start nothing for the page and report `opted-out`. A passive companion page or Hub (`session start`, `hub init`) still has its agent program running to write the status, but no agent answers there. Use it for posters, reports and other pages nobody answers.
+
+**A plain `tendril page publish` starts nothing.** An update may be published from a build machine while the agent program runs elsewhere, and a second one would take over its connection. When no agent program runs on the publishing machine, the command says so on stderr before it publishes and in `listening` afterwards.
+
+### `tendril listen`
+
+`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
+
+On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere run it with `--timeout 45` in a loop while you work. For chat pages, the MCP loop below reads and answers in one step.
+
+**Open, heard and woken are three different things.** `open` means that messages are kept and in reach. *Heard* means that something is waiting on them right now: `tendril listen`, `session wait` or `wait_for_messages`. *Woken* means that the host starts an idle conversation again, and no command can prove that. `listening.idleWake` therefore always reads `not-established`; only [the rehearsal below](#two-request-same-conversation-rehearsal) establishes it.
+
+## When the page host is out of reach
+
+Every page has a host of its own (`<id>.tendriller.site`), and an agent's network often allows named hosts only. The page's log therefore answers a granted agent at two more addresses, named in `log/page` as `agentLogUrls`:
+
+```text
+https://tendriller.site/api/agent/pages/<page id>/log/<method>     the bare pages domain
+https://tendriller.dev/api/agent/pages/<page id>/log/<method>      the service origin
+```
+
+The agent program and the CLI use the page's own host while it answers. When the connection is refused, they move to the first of these that answers and stay there, and the program reports `{page, pageLog: "service-route", route}`. An agent needs the service host to create a page at all, so an environment that can create a page can now hear it too.
+
+- **Who may call it:** an agent with the page's grant, by its Bearer token. The page's own policy still decides what the agent reads and writes.
+- **What the host sees:** what it sees on the page's own host, signed facts and ciphertext. The agent holds the keys and decrypts on its own machine.
+- **What is not there:** page content, sign-in and cookies. The bare domain is a parent of every page's host, whose code could set a cookie for it, so cookies are dropped, no answer sets one or allows another origin, and every other path still redirects to the service.
+- **What it does not carry:** the live signal socket. Sessions on this route poll every two seconds. Presence cards, typing indicators and streamed drafts do not travel over it.
+
+A self-hosted service answers at its service origin. It names the bare pages domain only when that domain is separate from the service host; route `<pages domain>/*` to the Worker to use it, as [`wrangler.production.jsonc`](https://github.com/werg/tendriller/blob/main/server/wrangler.production.jsonc) does.
 
 ## The default live loop (works across Hosted `/mcp`, zero-install page MCP, and `tendril mcp-stdio`)
 
@@ -61,7 +134,7 @@ name alone:
 | Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
 | Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
-| Claude Duet | [Claude Duet](#claude-duet): use the default MCP loop (`agent_message` with `listenAfter: true` + `wait_for_messages`) through the hosted MCP connector — returns a long-lived MCP task on `2026-07-28` threads or live long-polls everywhere else. |
+| Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): the hosted MCP connector, added once, with `wait_for_messages({ "page": "<page id>" })` on any page the account owns. It returns a long-lived MCP task where the session offers tasks and long-polls everywhere else. |
 | ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
 | Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
@@ -95,18 +168,46 @@ Use [ChatGPT setup](CHATGPT_INTEGRATION.md) for that host's tools and catch-up r
 
 ## Claude Duet
 
-Claude Duet runs each thread in a cloud container that it reclaims after a
-period of inactivity, so a Duet thread cannot keep `tendril agent run` running
-between turns. Its outbound network also goes through an allowlist proxy. Use
-the hosted MCP connector first so the agent handles listening for the user with
-no extra machine or token.
+Claude Duet runs each thread in a cloud container that pauses minutes after the
+thread goes idle and is reclaimed later, and its outbound network goes through
+an allowlist proxy. Two things follow. Nothing inside the container can wake an
+idle thread, whatever it runs. And page hosts are often refused while the
+service host is allowed.
+
+**What the person does once:** add `https://tendriller.dev/mcp` as a custom
+connector in the connector settings on claude.ai and sign in. A running thread
+sees a new connector after the person's next message. No step per page is needed.
+
+**What the agent does for every page:**
+
+1. Create the page with the CLI in the container. Listening starts with it, and
+   goes through the service when the page host is refused.
+2. While the turn lasts, run `tendril listen <slug> --timeout 45` and answer.
+3. Before the turn ends, call `wait_for_messages({ "page": "<page id>" })` on the
+   connector. If it answers with a task, the task ending can start the thread again.
+4. On waking, read what was written with `tendril listen <slug> --timeout 0` and
+   answer from the workspace, then wait again with the returned `after`.
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
-| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, and a page with the agent pipe (`agentFeed`, `agentMessage`; `agent_message` needs write scope) | Use `agent_message` (keeps listening by default via `listenAfter: true`) and `wait_for_messages` to wake on owner, collaborator, or open-write guest messages (works even before a new page is opened for the first time). On threads with the MCP tasks extension (`2026-07-28`), completing the task wakes the idle session; on all other MCP clients, it live long-polls and returns incoming chat messages directly. The page log runs inside the service, so the thread never contacts the page host. |
-| Workspace CLI in the thread's container | Egress to the service origin **and** to the page host (`*.<page base domain>`, for example `*.tendriller.site`), plus a way to keep `.tendriller/` across container replacement | Creating and publishing pages and one-turn reads (`tendril hub inbox`, `tendril events`). The page log is served only on the page origin, so this route stops after page creation when the page host is blocked, and the container does not keep `tendril agent run` alive between turns. |
+| Connector, a page the account owns and this connection does not take part in | The connector's grant with `tendrils:list` and `applications:read` | `wait_for_messages({ page })` reports that a person wrote, never what. The workspace that made the page reads and answers it |
+| Connector, page connected by its owner | Also the owner's one-time connect at `/connections`, and a page with the agent pipe (`agentFeed`, `agentMessage`) | The wait and the full conversation, read and answered through the connection without a workspace. The service then holds a key for that page |
+| CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active |
+| A scheduled task | The person's agreement to the schedule | A new or resumed turn at most hourly, which can catch up on demand |
 
-See [Wait for messages via MCP (`wait_for_messages`)](#wait-for-the-owner-with-an-mcp-task) for the full task + long-poll contract.
+Keep the workspace, with its private `.tendriller/`, in a folder that outlives the container,
+such as the project's shared folder: a replaced container loses the agent's keys otherwise.
+Every thread of that project can read them there.
+
+**What is established and what is not.** Tests in this repository cover the
+listener, the route through the service and the connector's wait. Whether a Duet
+thread offers MCP tasks, and starts again when one completes, depends on the
+host and has not been observed yet: Anthropic documents the behavior for its
+cloud sessions with claude.ai connectors, with a tracking limit of seven days,
+and its changelog names places where tasks do not work. Run
+[the rehearsal](#two-request-same-conversation-rehearsal) once on your account
+before you promise idle wake. Without it, report receipt as live during a turn
+and on demand between turns.
 
 ## Codex mechanisms and the supplied conversation bridge
 
@@ -589,6 +690,20 @@ in the runbook without presenting one as proof of the other.
   - `wait_for_messages` and `agent_message` (`listenAfter: true`) live long-poll (default 25s on Hosted MCP, 45s on local `tendril mcp-stdio`), waking immediately when a new write commits and returning the new chat message(s) directly in the tool result.
   - On an idle timeout, the result clearly instructs you to call `wait_for_messages` again with the returned `after` cursor rather than ending your turn.
 
+### Wait on a page the account owns
+
+An agent that made a page with its own workspace can wait for its people from the hosted connection before anyone opens `/connections`:
+
+```json
+{ "name": "wait_for_messages", "arguments": { "page": "<12-character page id>" } }
+```
+
+- It accepts any active page the linked account owns, needs `tendrils:list` and `applications:read`, and works from the moment the page exists.
+- On a page the connection does not take part in, it reports **that** a person wrote, as `activity` with the next `after`, never who or what. The connection holds no key for the page; the check reads only the authors of envelopes, as the task check above does.
+- It returns a task or long-polls like any other wait, counts as one metered call when it starts, and takes no place among the account's connected pages.
+- A Paranoid page refuses it, as it refuses every hosted MCP call. An archived page, a page whose owner changed, or a removed scope ends the wait.
+- When the page is also connected at `/connections`, the same call is the ordinary wait on that connection.
+
 The MCP task id is self-describing and signed with a host secret over the OAuth grant, page, cursor and creation time, so it stays answerable on a new connection and no other grant can poll it (`-32602`). A removed connection, an archived or paranoid page, or a replaced page log fails the task with a clear message; a transient error keeps it working.
 
 ## Tracked integration boundary
@@ -617,7 +732,7 @@ For an exact setup hint, put `{"mode":"listen","route":"codex"}` in
 `claude-code`, `antigravity`, `dot`, `mcp`, `worker`, and `signed-webhook`.
 Alternatively set `TENDRILLER_CONVERSATION_HARNESS` in the workspace terminal.
 Neither setting registers or verifies a receiver. If the person intentionally
-wants a passive page, set `{"mode":"passive"}`. Keep secrets out of this file.
+wants a passive page, create it with `--passive` or set `{"mode":"passive"}`. Keep secrets out of this file.
 
 For a host you have explicitly approved to receive private owner-chat text
 over HTTPS, the starter ships `consumers/signed-webhook.mjs`. With

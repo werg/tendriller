@@ -184,6 +184,7 @@ Commands find the workspace from `--workspace DIR`, `TENDRIL_WORKSPACE`, the nea
 
 ```sh
 tendril page new notes [--name "Shared notes"] [--icon 📝] [--theme-color "#165c43"]   # create a page granted to this agent
+tendril listen [notes] [--timeout 1800] [--replay-pending]   # wait until a person writes to the page, print it, exit
 tendril page info notes [--show-url]             # page metadata & URL (alias for --page notes info)
 tendril page export notes [OUT_FILE]             # export all readable zero-arg queries to a 0600 JSON snapshot
 tendril page grant garden PAGE_ID                # register a page the owner granted
@@ -219,6 +220,18 @@ the page URL and application identity private in
 receive account-wide access implicitly: an existing page appears only after the
 owner grants it, and `page grant` registers it under a slug.
 
+The commands that create a page (`page new --template`, `page init`, `page publish --init`,
+`page fork`) start listening before they publish: they check that the page's log answers from
+this machine, start the agent program on demand and report `listening`. They stop with
+`PAGE_LISTENER_UNAVAILABLE` before publishing where nobody here could hear the page.
+`--passive` declares a page that no agent answers, and `--no-auto-agent` (or
+`TENDRIL_NO_AUTO_AGENT=1`) leaves the agent program to your supervisor. Repeating `page init` on a
+page that is already open returns `resumed: true`; with other settings than the page has it is refused as
+`page_already_initialized`, and `page access`, `page paranoid` or `page owner-grant` change them. `tendril listen` waits
+up to `--timeout` seconds (0 to 3600, default 1800; 0 checks once) and keeps its place between
+calls; `--replay-pending` prints the last batch again. See
+[Conversation delivery](../CONVERSATION_DELIVERY.md#listening-starts-with-page-creation).
+
 Any registered page opens directly via `openNativePage(context)` with zero local `pages/<slug>/agent.mjs` boilerplate required; `tendril page init <slug>` initializes its log when creating new pages locally.
 
 ## Templates and session pages
@@ -252,7 +265,7 @@ For **Personal Home setup**, send the owner `https://tendriller.dev/home` (use t
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
 publishes it, reporting per-step `timings`; it takes `tendril page init`'s settings
-(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`, and `--finality host|owners`:
+(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`, `--passive`, and `--finality host|owners`:
 who anchors the new log, fixed once it exists). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
@@ -266,7 +279,7 @@ modules.
 ```sh
 tendril workspace default [DIR] [--clear]          # set/show/clear ~/.config/tendriller/workspace.json
 tendril agent run [--on-demand] [--idle-grace 60]  # serve pages with distinct per-page handles; --on-demand exits when all session leases end
-tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
+tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--passive] [--no-auto-agent]
 tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
 tendril session todo add|start|done|block|skip|remove|set|list … [--meta JSON]
 tendril session point "…" [--kind decision|finding|risk|question|note] [--severity P0|P1|P2] [--file path] [--meta JSON]
@@ -292,7 +305,7 @@ to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
 ## Central Project Command Center (`tendril hub`)
 
 ```sh
-tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local] [--link-repos]
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local] [--link-repos] [--passive]
 tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H] [--link-repos]
 tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
 tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]
@@ -403,7 +416,10 @@ page's log (`openNativePage`) as a device of account `agent:<id>`, signed by the
 sealed to the shared wrap key, with its own store (`.tendriller/pages/<page-id>/log.sqlite`), and
 serves all of them on one local attach socket (`.tendriller/agent/owner/`). Each page session
 reads and writes through the page's log service (`_tendril/log/<method>`), keeps one watch open
-on `_tendril/log/signals` and syncs on each pushed notice. It uses the agent page API for the
+on `_tendril/log/signals` and syncs on each pushed notice. Where this network refuses the page's
+host it uses the page log's addresses on the pages domain or the service instead, reports
+`{page, pageLog: 'service-route', route}`, and polls every two seconds
+([details](../CONVERSATION_DELIVERY.md#when-the-page-host-is-out-of-reach)). It uses the agent page API for the
 page's info, its attestation and opening the log (`/api/agent/pages/<id>/log/page|attest|openLog`).
 
 stdout is one JSON object per event: `{running}`, `{hub, retryInMs?}`,

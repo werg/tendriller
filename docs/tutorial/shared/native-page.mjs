@@ -122,6 +122,9 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
+  const pageUrl = context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`;
+  // Some agents' networks refuse the page's own host: the log then goes through the service's addresses
+  const transport = context.host.logTransport?.({ pageUrl, onRoute: value => context.report({ pageLog: 'service-route', ...value }) });
   try {
     const identity = await agentLogIdentity(context);
     // A copy of another page (`tendril page fork`): the source sealed its data to this agent
@@ -130,7 +133,8 @@ export async function openNativePage(context, { deferInitialBindings = false, de
     const { createNativePeerConnection } = await import('@chronolog/peer-session/webrtc-native');
     opened = await traceSpan('session:open', async () => openLogPage({
       peers: { createPeerConnection: configuration => createNativePeerConnection(configuration) },
-      base: new URL(context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`).href,
+      base: new URL(pageUrl).href,
+      ...(transport ? { fetch: transport.fetch } : {}),
       store,
       imports: definition?.imports ?? imports,
       topics: definition?.topics ?? topics,

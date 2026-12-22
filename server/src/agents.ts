@@ -18,6 +18,9 @@ import { routeAgentConnectionsApi } from './oauth-outbound/routes';
 import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
 import { isEmojiIcon } from './pwa';
+import { handleStatelessLogRoute } from './notary-log';
+import { isAgentLogCall } from './log-service';
+import type { CacheContext } from './immutable-cache';
 
 export const HUB_PROTOCOL = 'tendriller.hub.v1';
 export { AGENT_HANDLE_RE };
@@ -75,7 +78,8 @@ export function socketProtocols(req: Request): string[] {
   return (req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(value => value.trim()).filter(Boolean);
 }
 
-export async function authenticateAgentRequest(env: Env, req: Request, page?: string): Promise<GrantedAgent> {
+/** `rate: 'log'` charges the page-log budget: a session that follows a page syncs every few seconds. */
+export async function authenticateAgentRequest(env: Env, req: Request, page?: string, rate: 'agent' | 'log' = 'agent'): Promise<GrantedAgent> {
   const token = agentToken(req);
   const row = token && AGENT_TOKEN_RE.test(token) ? await env.ACCOUNTS.prepare(`SELECT ${AGENT_COLUMNS},g.scopes FROM agents a
       LEFT JOIN accounts c ON c.id=a.account_id
@@ -87,7 +91,8 @@ export async function authenticateAgentRequest(env: Env, req: Request, page?: st
       throw new HttpError(429, 'rate_limited', 'Too many failed authentication attempts');
     throw new HttpError(401, 'unauthorized', token ? 'Invalid or revoked agent token' : 'Missing Authorization: Bearer <agent token>');
   }
-  if (env.AGENT_RATE && !(await env.AGENT_RATE.limit({ key: 'agent:' + row.id })).success)
+  const limiter = rate === 'log' ? env.PAGE_RATE : env.AGENT_RATE;
+  if (limiter && !(await limiter.limit({ key: (rate === 'log' ? 'agent-log:' : 'agent:') + row.id })).success)
     throw new HttpError(429, 'rate_limited', 'Agent request rate limit reached');
   return { ...row, scopes: row.scopes === null ? null : JSON.parse(row.scopes) as AgentScope[] };
 }
@@ -122,8 +127,24 @@ function safeDecode(value: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+/**
+ * One page-log call from a granted agent, answered as the page's own origin answers it
+ * (`/_tendril/log/<method>`), for an agent whose network reaches the service but not the page's
+ * host name. The log checks the signed request as it does there; the grant only narrows who may
+ * use this address. Neither the token nor a cookie goes further than this function.
+ */
+async function agentLogCall(env: Env, req: Request, page: string, method: string, agent: GrantedAgent, context?: CacheContext): Promise<Response | null> {
+  if (!agent.scopes!.some(scope => scope === 'participants:connect' || scope === 'host:manage' || scope === 'publication:write'))
+    throw new HttpError(403, 'agent_scope_required', 'This agent grant requires participants:connect.');
+  const headers = internalHeaders(req);
+  headers.delete('Authorization');
+  headers.delete('Cookie');
+  return handleStatelessLogRoute(new Request(req, { headers }), env,
+    { id: page, key: '', base: '/', rest: `_tendril/log/${method}`, bare: true }, `/${method}`, context, true);
+}
+
 /** `/api/agents*` and `/api/agent*`. Returns null for other paths. */
-export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<Response | null> {
+export async function routeAgentApi(req: Request, env: Env, url: URL, context?: CacheContext): Promise<Response | null> {
   const path = url.pathname;
   if (path === '/api/agents') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
@@ -223,8 +244,13 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
   const page = /^\/api\/agent\/pages\/([^/]+)(?:\/(.*))?$/.exec(path);
   if (page) {
     if (!TENDRIL_ID_RE.test(page[1])) throw new HttpError(404, 'not_found', 'No such granted page');
-    const agent = await authenticateAgentRequest(env, req, page[1]);
+    const logCall = isAgentLogCall(page[2] ?? '');
+    const agent = await authenticateAgentRequest(env, req, page[1], logCall ? 'log' : 'agent');
     if (!agent.scopes) throw new HttpError(404, 'not_found', 'No such granted page');
+    if (logCall) {
+      const answer = await agentLogCall(env, req, page[1], page[2].slice('log/'.length), agent, context);
+      if (answer) return answer;
+    }
     const lifecycle = await agentPageLifecycle(env, req, page[1], page[2] ?? '', agent);
     if (lifecycle) return lifecycle;
     const rest = safeDecode(page[2] ?? '');

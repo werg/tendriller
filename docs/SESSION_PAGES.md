@@ -128,7 +128,9 @@ all sessions finish:
   `tendril session start` acquires a lease in `.tendriller/sessions/leases/` and spawns a
   detached `tendril agent run --on-demand --idle-grace 60` (disable with `--no-auto-agent`
   or tune with `--idle-grace S`). One-off questions that never start a page spawn **zero**
-  daemons.
+  daemons. `session start` runs this before it publishes the page and stops with
+  `PAGE_LISTENER_UNAVAILABLE` when the page could not be heard from here
+  ([how listening starts](CONVERSATION_DELIVERY.md#listening-starts-with-page-creation)).
 - **Ref-counted auto-shutdown:** Each active session holds a lease (refreshed on CLI calls
   and hooks; `tendril session wait` holds its own PID-bound waiter lease). When a session
   ends (`tendril session end` or `SessionEnd`), its lease is released immediately and its

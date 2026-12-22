@@ -1,0 +1,333 @@
+// Listening is part of creating a page.
+//
+// A page asks people to write to it from the moment it is published, so the commands that create
+// one (`page new`, `page init`, `page publish --init`, `page fork`, `session start`) first make sure
+// this agent can hear them: the page log is reachable from here, and the workspace's agent program
+// holds the page open. Only then do they publish. Where that cannot be done, nothing is published
+// and the error names what blocks it and the ways on; a page that wants no agent says so once
+// (`--passive`).
+//
+// Three things stay apart here, and the results say which of them holds:
+// - open: the agent program follows the page log, so what people write is kept and in reach;
+// - heard: `tendril listen` (or an MCP wait) is waiting right now and returns the next write;
+// - woken: the host starts an idle conversation again. No command can prove that; a rehearsal does
+//   (docs/CONVERSATION_DELIVERY.md), and nothing here claims it.
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pageConversationPolicy } from './conversation-delivery.mjs';
+import { ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, touchLease } from './session-leases.mjs';
+
+const fail = (code, message, extra = {}) => Object.assign(Error(message), { code, ...extra });
+const quoted = value => /^[A-Za-z0-9_@%+=:,./-]+$/u.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
+
+/**
+ * How this process's host hears a listener, from what the host itself states in its environment.
+ * `holds` is how long a waiting command lasts there: `background` (its exit starts the conversation
+ * again) or `turn` (only while the agent is working).
+ */
+export function listeningHost(env = process.env) {
+  if (env.CLAUDE_CODE_REMOTE === 'true') return { host: 'claude-cloud', holds: 'turn', route: 'mcp-task' };
+  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE) return { host: 'claude-code', holds: 'background', route: 'background-command' };
+  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return { host: 'codex', holds: 'turn', route: 'codex-queue' };
+  if (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS) return { host: 'antigravity', holds: 'turn', route: 'antigravity-bridge' };
+  return { host: env.TENDRIL_SESSION_HOST || 'unknown', holds: 'turn', route: 'listen-loop' };
+}
+
+/** What the agent does now to hear the page, and what its host still needs to be woken when idle. */
+export function listeningSteps({ host, holds }, { slug, id, service, command = `tendril listen ${slug}` }) {
+  const wake = {
+    'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}) before you end your turn. Where it answers with a task, the task ending can start the session again; confirm that once on this host before you rely on it.`,
+    'claude-code': `Its exit starts this conversation again with what the person wrote.`,
+    codex: 'To be woken after the turn ends, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
+    antigravity: 'To be woken after the turn ends, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
+  }[host] ?? `To be woken after the turn ends, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
+  const now = holds === 'background'
+    ? `Run \`${command}\` now as a background command, before you give anyone the page.`
+    : `Run \`${command} --timeout 45\` now and again after each answer while you work, before you give anyone the page.`;
+  return { now, wake };
+}
+
+const statePath = (workspace, pageId) => join(workspace.paths.agent, 'listening', `${pageId}.json`);
+async function readState(workspace, pageId) {
+  try {
+    const path = statePath(workspace, pageId), info = await lstat(path);
+    if (!info.isFile() || info.size > 1024 * 1024) return null;
+    const value = JSON.parse(await readFile(path, 'utf8'));
+    return value?.pageId === pageId ? value : null;
+  } catch { return null; }
+}
+async function writeState(workspace, pageId, value) {
+  const path = statePath(workspace, pageId), tmp = `${path}.${randomUUID()}.tmp`;
+  await mkdir(join(workspace.paths.agent, 'listening'), { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(tmp, JSON.stringify({ pageId, ...value }), { flag: 'wx', mode: 0o600 });
+    await rename(tmp, path);
+  } finally { await rm(tmp, { force: true }).catch(() => {}); }
+}
+
+/** Record that a page wants no agent: every later command reads this file as its policy. */
+export async function declarePassive(root, slug) {
+  const directory = join(root, 'pages', slug);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'conversation-delivery.json'), '{"mode":"passive"}\n');
+}
+
+const PASSIVE_WAY = 'If nobody should answer this page, create it with --passive.';
+const noAutoAgent = (flags, env) => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
+
+function unavailable(slug, reason, message, ways) {
+  const text = `Nothing was published: this agent could not listen to pages/${slug}. ${message} ${ways.map((way, i) => `(${i + 1}) ${way}`).join(' ')}`;
+  return fail('PAGE_LISTENER_UNAVAILABLE', text, { reason, page: slug, nextActions: ways });
+}
+
+/**
+ * Make sure this agent hears a page it is creating, before anything of it is published. Returns the
+ * `listening` record a creation command reports. With `required`, a page nobody here could hear
+ * throws `PAGE_LISTENER_UNAVAILABLE`; without it (a page with no source yet) the record says so.
+ * @param {any} workspace
+ * @param {any} page
+ * @param {{ flags?: Record<string, any>, env?: Record<string, any>, required?: boolean, publishOnly?: boolean, command?: string, signal?: AbortSignal,
+ *   ensure?: any, sessionId?: string | null }} [options]
+ * @returns {Promise<any>} state: open | opted-out | not-started | unavailable
+ */
+export async function beginListening(workspace, page, { flags = {}, env = process.env, required = true, publishOnly = false, command, signal, ensure = ensureAgentRunning, sessionId = null } = {}) {
+  const { slug, id } = page;
+  if (flags.passive) await declarePassive(workspace.root, slug);
+  const policy = await pageConversationPolicy(workspace.root, slug, env);
+  if (policy.passive) return { state: 'opted-out', reason: 'passive', note: 'This page declared that no agent answers it (conversation-delivery.json). Tell its people so.' };
+  if (publishOnly) return { state: 'opted-out', reason: 'publish-only', note: 'This agent may publish the page but does not take part in it, so it cannot hear it.' };
+
+  const service = String(workspace.config.service ?? '').replace(/\/+$/u, '');
+  const host = listeningHost(env), steps = listeningSteps(host, { slug, id, service, ...(command ? { command } : {}) });
+  const refuse = (reason, message, ways) => {
+    const error = unavailable(slug, reason, message, [...ways, PASSIVE_WAY]);
+    if (required) throw error;
+    return { state: 'unavailable', reason, note: message, next: [...ways, PASSIVE_WAY].join(' ') };
+  };
+
+  // The agent program opens a page only under a handle of its own on it
+  const named = await workspace.resolvePageHandle?.(slug);
+  if (named && !named.ok) {
+    return refuse('agent-handle-required', 'The agent program needs a handle for itself on this page first.', [
+      `Run \`tendril page handle ${slug} --handle <name>\`, then run the same command again.`]);
+  }
+
+  // 1. The page log, from this network: the page's own address, else the service's addresses for it
+  const client = await workspace.client();
+  const transport = client.page(id).logTransport({ pageUrl: page.page_url });
+  const reach = await transport.check({ signal });
+  // Whoever turned automatic start off runs the agent program, here or elsewhere: say what is known
+  const manual = noAutoAgent(flags, env), found = manual ? await runningAgent(workspace) : null, supervised = manual && !found;
+  if (!reach.reachable && !supervised) {
+    const pages = new URL(page.page_url).hostname;
+    return refuse('page-log-unreachable', `Its log is not reachable from here (${reach.reason ?? `HTTP ${reach.status}`}), at ${pages} or through ${new URL(service).hostname}.`, [
+      `Allow this environment's network to reach ${new URL(service).hostname} and *.${pages.split('.').slice(1).join('.')}, then run the same command again.`,
+      `Create the page from a computer that reaches them.`,
+    ]);
+  }
+  // What people write from now on is new to the first `tendril listen`, even if this process ends first
+  if (!await readState(workspace, id)) await writeState(workspace, id, { from: 'creation', acked: null, next: null });
+  const heard = { log: !reach.reachable ? 'unreachable' : reach.route ? 'service-route' : 'page-host', host: host.host, holds: host.holds, idleWake: 'not-established' };
+  if (supervised) return { state: 'not-started', ...heard,
+    note: `Nothing here follows this page: automatic start is off.${reach.reachable ? '' : ` Its log is not reachable from here either (${reach.reason ?? `HTTP ${reach.status}`}).`}`,
+    now: 'Start `tendril agent run` under your supervisor.', next: `Start \`tendril agent run\` under your supervisor${reach.reachable ? '' : ', on a machine that reaches the page'}. ${steps.now} ${steps.wake}` };
+
+  // 2. The agent program that holds the page open, started here unless one already runs
+  await touchLease(workspace, sessionId ?? `page:${slug}`, { create: true, host: host.host === 'claude-cloud' ? 'claude-code' : host.host === 'unknown' ? 'agent' : host.host, slug }).catch(() => {});
+  let agent, failure;
+  try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: 20_000, signal }); }
+  catch (error) { signal?.throwIfAborted(); failure = error; }
+  if (!agent?.running) {
+    return refuse('agent-not-running', `Its agent program did not start${failure ? ` (${failure.code ?? failure.message})` : ''}; see .tendriller/agent/on-demand.log.`, [
+      `Run \`tendril agent run\` yourself to see why, leave it running, then run the same command again.`,
+    ]);
+  }
+  return { state: 'open', since: 'before-publication', ...heard, agent: { mode: agent.mode, started: Boolean(agent.spawned) },
+    note: 'The agent program follows this page from before it is published. Nothing is waiting on it yet.', now: steps.now, next: `${steps.now} ${steps.wake}` };
+}
+
+/**
+ * Once the page has a log and before it is published: whether the agent program really holds it
+ * open. One that does not throws `PAGE_LISTENER_UNAVAILABLE`. A `browser-first` page has no log
+ * until its owner's first visit, so nobody can hear it before that, and the record says so.
+ */
+export async function confirmListening(page, listening, /** @type {{ attach: any, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = 30_000, browserFirst = false }) {
+  if (listening?.state !== 'open') return listening;
+  if (browserFirst) {
+    const { now: _now, next: _next, ...record } = listening;
+    return { ...record, state: 'awaiting-owner', note: `The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment; \`tendril listen ${page.slug}\` works from then on.` };
+  }
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    signal?.throwIfAborted();
+    try { const owned = await attach(page.slug, { signal, autoStart: false }); await owned.detach(); return { ...listening, confirmed: true }; }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (Date.now() >= deadline) throw unavailable(page.slug, 'page-not-opened', `The agent program is running but did not open the page (${error?.code ?? 'unknown'}); see .tendriller/agent/on-demand.log.`, [
+        'Resolve what the log names, then run the same command again: it goes on with the same page.', PASSIVE_WAY]);
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  }
+}
+
+/**
+ * What a command that creates a page does with this module: `begin(page)` before anything of the
+ * page is published, `confirm(page, listening)` once it has a log, still before it is published.
+ */
+export function pageListening(workspace, /** @type {{ flags?: Record<string, any>, signal?: AbortSignal }} */ { flags = {}, signal } = {}) {
+  return Object.freeze({
+    begin: async (page, options = {}) => {
+      const { sessionIdFrom } = await import('./companion.mjs');
+      return beginListening(workspace, page, { flags, signal, sessionId: sessionIdFrom(flags), ...options });
+    },
+    confirm: (page, listening) => confirmListening(page, listening, { signal, browserFirst: Boolean(flags['browser-first']),
+      attach: async (ref, options) => (await import('./agent.mjs')).attachPage(workspace, ref, options) }),
+  });
+}
+
+/**
+ * The same record for a page that already exists, without starting anything: publishing an update
+ * may happen on another machine than the one that serves the page, and a second agent program there
+ * would take over its connection.
+ */
+export async function listeningStatus(workspace, page, { env = process.env } = {}) {
+  const policy = await pageConversationPolicy(workspace.root, page.slug, env);
+  if (policy.passive) return { state: 'opted-out', reason: 'passive' };
+  const running = await runningAgent(workspace);
+  if (running) return { state: 'open', agent: { mode: running.mode } };
+  const host = listeningHost(env), service = String(workspace.config.service ?? '').replace(/\/+$/u, '');
+  const steps = listeningSteps(host, { slug: page.slug, id: page.id, service });
+  return { state: 'not-started', note: 'No agent program follows this page on this computer. If none does elsewhere, people will write to it unheard.', now: steps.now, next: `${steps.now} ${steps.wake}` };
+}
+
+/** The agent program that runs here now, whoever started it; null when none does. */
+async function runningAgent(workspace) {
+  if (!await isAgentSocketReachable(workspace)) return null;
+  const daemon = await readDaemonState(workspace);
+  return { running: true, mode: daemon?.alive ? daemon.mode : 'standing' };
+}
+
+/** Hex keys of every agent on the page: their writes never wake anyone. */
+async function agentKeys(workspace, page, signal) {
+  const info = await (await workspace.client()).page(page.id).request('', { signal }).catch(() => null);
+  return new Set((Array.isArray(info?.agents) ? info.agents : []).flatMap(agent => typeof agent?.public_key === 'string'
+    ? [/^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex')] : []));
+}
+
+/**
+ * What a person did, as one line of a listen result. Null: an agent's write, or no new write at all.
+ * `rejected` holds the writes seen so far that were not accepted: one of them may still be, when a
+ * write authored earlier arrives, and that is the first time it is heard.
+ */
+export function heardEvent(command, ignored, rejected = new Set()) {
+  if (command?.refused || command?.withdrawn) rejected.delete(command.factId);
+  if (!command || command.refused || command.withdrawn || (command.revised && !rejected.has(command.factId)) || !command.authorHex || ignored.has(command.authorHex.toLowerCase())) return null;
+  const parts = command.parts.filter(part => part.outcome === undefined || part.outcome === 'accepted');
+  if (!parts.length) { rejected.add(command.factId); return null; }
+  rejected.delete(command.factId);
+  return { id: command.factId, author: command.authorHex.slice(0, 16), ...(command.credentialAccount ? { account: command.credentialAccount } : {}),
+    at: command.authorTimeMs === null ? null : new Date(command.authorTimeMs).toISOString(),
+    changes: parts.map(part => {
+      const wrapped = part.input && typeof part.input === 'object' && Object.hasOwn(part.input, 'arguments') ? /** @type {any} */ (part.input) : null;
+      return { topic: part.topic, command: wrapped?.command ?? part.command ?? null, input: wrapped ? wrapped.arguments : part.input ?? null };
+    }) };
+}
+
+const EARLIER = 20;
+
+/** Read everything after `cursor` once: what people did, and where the next read starts. */
+async function readHeard(session, cursor, ignored, rejected, signal) {
+  // Creating a page loads this module too, and reads nothing
+  const { decodeHistoryEventsCursor, readHistoryEvents } = await import('@tendriller/core/history-events');
+  const events = [];
+  let next = cursor ?? undefined;
+  for (;;) {
+    signal?.throwIfAborted();
+    const batch = await readHistoryEvents(session, { ...(next === undefined ? {} : { cursor: next }), limit: 256, ...(signal ? { signal } : {}) });
+    // Too many unsettled writes for one cursor: go on when some have settled, not at once
+    const stalled = batch.next === next;
+    next = batch.next;
+    for (const command of batch.commands) { const event = heardEvent(command, ignored, rejected); if (event) events.push(event); }
+    if (!batch.more || stalled) {
+      // A settled write is never revised, so only those the cursor still follows can be accepted later
+      const { pending } = decodeHistoryEventsCursor(next);
+      for (const id of rejected) if (!pending.has(id)) rejected.delete(id);
+      return { events, next };
+    }
+  }
+}
+
+/**
+ * `tendril listen <page>`: wait until a person writes to the page, return what they did, and exit.
+ * It works on every page this agent takes part in, whatever its app is. The place read up to is
+ * kept in the workspace, so nothing written between two calls is missed; `--replay-pending` returns
+ * the last batch again for a caller whose output was lost.
+ */
+export async function listenToPage(workspace, page, flags, /** @type {{ signal?: AbortSignal, env?: Record<string, any>, attach?: any, ensure?: typeof ensureAgentRunning, sessionId?: string | null, announce?: any }} */ { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce } = {}) {
+  const requested = flags.timeout === undefined ? 1800 : Number(flags.timeout);
+  if (!Number.isFinite(requested) || requested < 0 || requested > 3600) throw fail('invalid_arguments', '--timeout must be between 0 and 3600 seconds');
+  const once = requested === 0, timeout = AbortSignal.timeout((once ? 60 : requested) * 1000);
+  const lifetime = AbortSignal.any([timeout, ...(signal ? [signal] : [])]);
+  const lease = `listen:${page.id}:${process.pid}`;
+  const keep = () => Promise.all([
+    touchLease(workspace, sessionId ?? `page:${page.slug}`, { create: true, slug: page.slug }),
+    touchLease(workspace, lease, { create: true, slug: page.slug, pid: process.pid, ttlMs: 10 * 60_000 }),
+  ]).catch(() => {});
+  await keep();
+  const heartbeat = setInterval(() => { void keep(); }, 60_000);
+  heartbeat.unref?.();
+  const steps = listeningSteps(listeningHost(env), { slug: page.slug, id: page.id, service: String(workspace.config.service ?? '').replace(/\/+$/u, '') });
+  let owned, card, before = {};
+  try {
+    if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, signal: lifetime });
+    owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env) });
+    const { session } = owned;
+    const ignored = await agentKeys(workspace, page, lifetime);
+    if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());
+    const state = await readState(workspace, page.id);
+    const replay = Boolean(flags['replay-pending']);
+    let from = (replay ? state?.acked : state?.next) ?? null;
+    if (replay && state?.earlier?.length) before = { earlier: state.earlier };
+    const rejected = new Set((replay ? state?.ackedRejected : state?.rejected) ?? []);
+    // A page this workspace never listened to: from now, not from its whole history. The cursor moves
+    // past that history here, so this one result shows the last things people did, marked as earlier
+    if (!state) {
+      const history = await readHeard(session, null, ignored, rejected, lifetime);
+      from = history.next;
+      if (history.events.length) before = { earlier: history.events.slice(-EARLIER) };
+      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: [...rejected], rejected: [...rejected], ...before });
+    }
+    const fromRejected = [...rejected];
+    // One check is not listening, so it does not show as such on the page
+    card = once ? null : await announce?.(session, { signal: lifetime });
+    let cursor = from;
+    for (;;) {
+      lifetime.throwIfAborted();
+      const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
+      cursor = next;
+      if (events.length) {
+        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before });
+        return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before,
+          next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
+      }
+      if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,
+        next: `${'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
+      // Close the read/subscribe gap: read again after each change, and at least every five seconds
+      const rescan = AbortSignal.timeout(5_000);
+      try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }
+      catch (error) { if (lifetime.aborted) lifetime.throwIfAborted(); if (!rescan.aborted) throw error; }
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (timeout.aborted && owned) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...before, next: `Nobody wrote in ${requested} s. You are not listening any more. ${steps.now}` };
+    if (timeout.aborted) throw fail('OWNER_UNREACHABLE', 'The agent program did not open this page before the deadline; see .tendriller/agent/on-demand.log.');
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
+    await releaseLease(workspace, lease).catch(() => {});
+    // Best effort: where the page's signals do not get through, the card would wait for a stream
+    await Promise.race([Promise.resolve(card?.close?.()).catch(() => {}), new Promise(resolve => setTimeout(resolve, 1_000).unref?.())]);
+    await owned?.detach().catch(() => {});
+  }
+}
