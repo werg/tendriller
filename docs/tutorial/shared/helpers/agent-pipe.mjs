@@ -1,4 +1,4 @@
-import { AGENT_PIPE_REDUCER_SOURCE, agentRequestCommands, agentRequestQueries, agentProgramQueries } from './agent-requests.mjs';
+import { AGENT_PIPE_REDUCER_SOURCE, agentRequestCommands, agentProgramQueries } from './agent-requests.mjs';
 import { RETAINED_FEED_IMPORTS } from './retained-feed.mjs';
 
 /**
@@ -13,9 +13,7 @@ export function agentPipe({ module = 'app/agent-pipe', topic = 'agent/message', 
     imports: Object.freeze({ ...RETAINED_FEED_IMPORTS, [module]: AGENT_PIPE_REDUCER_SOURCE }),
     topics: Object.freeze({ [topic]: Object.freeze({ module, ...(domain ? { domain } : {}), config: Object.freeze({ agentTopic: topic }) }) }),
     commands: Object.freeze(Object.fromEntries(Object.entries(agentRequestCommands).map(([name, command]) => [name, Object.freeze({ ...command, topic })]))),
-    queries: Object.freeze({
-      ...Object.fromEntries(Object.entries(agentRequestQueries).map(([name, query]) => [name, Object.freeze({ ...query, topic })])),
-      forkResources: Object.freeze({ ...agentProgramQueries.forkResources, topic }),
-    }),
+    // All of them, `feed` too: listeners read it, and a program that pins its interface refuses the rest
+    queries: Object.freeze(Object.fromEntries(Object.entries(agentProgramQueries).map(([name, query]) => [name, Object.freeze({ ...query, topic })]))),
   });
 }
