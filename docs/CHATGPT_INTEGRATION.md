@@ -446,8 +446,11 @@ sees new activity only when it calls a tool or the user acts.
 
 ## Wake ChatGPT when someone writes
 
-Where the service offers MCP Events (`capabilities.events` in `initialize`), ask
-ChatGPT to watch a connected page for messages. It subscribes to `page.message`
+Where the service offers MCP Events (`capabilities.events` in `initialize`), ChatGPT can
+watch a connected page for messages. In ChatGPT, add the service as a plugin (**Plugins >
+Add custom MCP server**, with **Create as a plugin**) and rescan it if you added it before
+events were on. Start a chat in **Work** mode that runs in the cloud, choose the plugin, and
+ask it to watch the page. It subscribes to `page.message`
 with the page's `applicationId`. When a person writes a message that names it, or
 names nobody on a page where it is the primary agent, ChatGPT is woken in the
 subscribed chat. The event says only that there is something to read. ChatGPT reads

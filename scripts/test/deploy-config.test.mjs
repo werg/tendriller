@@ -88,6 +88,8 @@ test('deployed Workers keep their accounts database and file bucket: an upgrade 
   const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
   for (const stage of ['staging', 'production']) {
     const config = read(`wrangler.${stage}.jsonc`);
+    // A mistyped origin would turn MCP Events off without an error
+    assert.equal(new URL(config.vars.MCP_EVENT_CALLBACK_ORIGINS).origin, config.vars.MCP_EVENT_CALLBACK_ORIGINS);
     assert.deepEqual(config.d1_databases.map(({ binding, database_name }) => [binding, database_name]), [['ACCOUNTS', `tendriller-${stage}-s22-accounts`]]);
     assert.deepEqual([config.name, ...config.r2_buckets.map(({ binding, bucket_name }) => `${binding}=${bucket_name}`)], EXPECTED_STORAGE[stage]);
   }
