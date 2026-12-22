@@ -881,7 +881,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (sub === 'wait') {
           const { topicWake } = await import('./terminal-delivery.mjs');
           const waitSec = flags.timeout !== undefined ? intFlag(flags.timeout, 'timeout') : 300;
-          if (waitSec < 1 || waitSec > 3600) throw invalid('--timeout for os chat wait must be between 1 and 3600 seconds');
+          if (waitSec < 1 || waitSec > 86_400) throw invalid('--timeout for os chat wait must be between 1 and 86400 seconds');
           const roomFilter = typeof flags.room === 'string' && flags.room.trim() ? flags.room.trim() : null;
           const selfHandle = typeof flags.handle === 'string' && flags.handle.trim() ? flags.handle.trim().toLowerCase() : null;
           const selfKey = entry.session.identity?.publicKey ?? entry.session.publicKeyHex ?? null;
@@ -2399,12 +2399,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'os' && args[0] === 'chat' && args[1] === 'wait');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
   // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
-  const builds = cmd === 'up' || (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
+  const builds = cmd === 'up' || (cmd === 'page' && ['new', 'init', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
-  if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
+  if (seconds < 0 || seconds > 86_400) throw invalid('--timeout must be between 0 and 86400 seconds (a day)');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(Object.assign(Error('Invocation interrupted; inspect the original operation before retrying'), { code: 'invocation_interrupted' }));

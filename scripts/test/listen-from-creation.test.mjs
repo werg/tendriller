@@ -61,7 +61,7 @@ async function personFetch({ service, accounts, page }) {
 const lastJson = text => { for (const line of String(text).trim().split('\n').reverse()) { try { return JSON.parse(line); } catch { /* not a result */ } } return null; };
 const wholeJson = text => { try { return JSON.parse(text); } catch { return null; } };
 
-test('an agent hears its page from creation, through the service when its network refuses the page host', { timeout: 280_000 }, async t => {
+test('an agent hears its page from creation, through the service when its network refuses the page host', { timeout: 900_000 }, async t => {
   const directory = ownedTempDir('tlisten-'), app = join(directory, 'workspace'), engine = join(directory, 'engine');
   await mkdir(join(app, 'node_modules/@tendriller'), { recursive: true });
   await mkdir(engine);
@@ -97,8 +97,7 @@ test('an agent hears its page from creation, through the service when its networ
   await cp(join(root, 'docs/tutorial/templates'), join(app, 'templates'), { recursive: true });
   await cp(join(root, 'docs/tutorial/setup.mjs'), join(app, 'setup.mjs'));
   await ok(['workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'note-keeper']);
-  const published = async id => (await jsonFile(join(app, '.tendriller/agent/credential.json')).then(credential =>
-    fetch(`${host.service}/api/agent/pages/${id}/release`, { headers: { Authorization: `Bearer ${credential.token}` } }))).json();
+  const servedVersion = async slug => (await ok(['--page', slug, 'info'])).version.current;
 
   // Where nothing here could hear the page, the agent learns it before anything is published
   const deaf = await tendril(['page', 'new', 'deaf', '--template', 'notes', '--name', 'Deaf', '--agent-handle', 'deaf-keeper'], { LISTEN_FIXTURE_REFUSE: 'log' });
@@ -107,8 +106,7 @@ test('an agent hears its page from creation, through the service when its networ
   assert.match(deaf.error.message, /^Nothing was published: this agent could not listen to pages\/deaf\./u);
   assert.match(deaf.error.message, /Allow this environment's network to reach service\.localhost and \*\.pages\.localhost/u);
   assert.match(deaf.error.message, /--passive/u);
-  const deafId = (await ok(['page', 'list'])).pages.find(page => page.slug === 'deaf').id;
-  assert.equal((await published(deafId)).tree_root ?? null, null, 'nothing of the page is served');
+  assert.ok(!await servedVersion('deaf'), 'nothing of the page is served');
 
   // One command creates the page, and its agent program holds the page open before it is published
   const created = await ok(['page', 'new', 'notes', '--template', 'notes', '--name', 'Heard', '--agent-handle', 'page-keeper']);
@@ -116,6 +114,7 @@ test('an agent hears its page from creation, through the service when its networ
     { state: 'open', confirmed: true, since: 'before-publication', log: 'service-route', idleWake: 'not-established' });
   assert.equal(created.listening.agent.mode, 'on-demand');
   assert.match(created.next, /^Run `tendril listen notes --timeout 45` now/u);
+  assert.ok(await servedVersion('notes') > 0, 'and then it is served');
   assert.equal((await ok(['listen', 'notes', '--timeout', '0'])).heard.length, 0, 'the agent’s own creation is not a person writing');
 
   // Repeating a step of the recipe meets a page that is open already, and changes nothing

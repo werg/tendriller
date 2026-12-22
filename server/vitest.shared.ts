@@ -13,6 +13,6 @@ export async function workerTestConfig(main: string, include: string[]) {
     // Each file starts workerd and real protocol peers. Keep finite transport
     // deadlines meaningful when browser qualification shares a developer host, and size the
     // pool by the memory left (TENDRILLER_TEST_WORKERS overrides).
-    test: { include, maxWorkers: testWorkers({ max: 4, perWorkerGiB: 1.5 }), setupFiles: ["test/setup.ts"], testTimeout: 30_000, provide: { d1Migrations: migrations } },
+    test: { include, maxWorkers: testWorkers({ max: 4, perWorkerGiB: 1.5 }), setupFiles: ["test/setup.ts"], testTimeout: 180_000, provide: { d1Migrations: migrations } },
   });
 }

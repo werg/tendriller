@@ -989,7 +989,7 @@ async function publishBuildPlan(workspace, slug, page, plan, {
 }
 
 /** The creation settings in `genesis` that the open page does not have, as `name value`; null when no agent program here answers for it. */
-async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: AbortSignal, attach?: any, waitMs?: number }} */ { signal, attach, waitMs = 15_000 } = {}) {
+async function otherSettings(workspace, slug, genesis, /** @type {{ signal?: AbortSignal, attach?: any, waitMs?: number }} */ { signal, attach, waitMs = 120_000 } = {}) {
   // Who anchors the log is checked by the host itself; browser-first says who creates the log, which exists
   const wanted = ['access', 'ownerGrant', 'paranoid'].filter(name => genesis[name] !== undefined && genesis[name] !== null);
   if (!wanted.length) return [];

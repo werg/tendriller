@@ -16,8 +16,11 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pageConversationPolicy } from './conversation-delivery.mjs';
+import { reportProgress } from './progress.mjs';
 import { ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, touchLease } from './session-leases.mjs';
 
+// A small or busy machine takes its time. Only an agent program that ended is given up on sooner.
+const AGENT_START_MS = 120_000, PAGE_OPEN_MS = 120_000;
 const fail = (code, message, extra = {}) => Object.assign(Error(message), { code, ...extra });
 const quoted = value => /^[A-Za-z0-9_@%+=:,./-]+$/u.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
 
@@ -136,7 +139,8 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
   // 2. The agent program that holds the page open, started here unless one already runs
   await touchLease(workspace, sessionId ?? `page:${slug}`, { create: true, host: host.host === 'claude-cloud' ? 'claude-code' : host.host === 'unknown' ? 'agent' : host.host, slug }).catch(() => {});
   let agent, failure;
-  try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: 20_000, signal }); }
+  reportProgress({ step: 'listen' });
+  try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal }); }
   catch (error) { signal?.throwIfAborted(); failure = error; }
   if (!agent?.running) {
     return refuse('agent-not-running', `Its agent program did not start${failure ? ` (${failure.code ?? failure.message})` : ''}; see .tendriller/agent/on-demand.log.`, [
@@ -152,12 +156,13 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
  * open. One that does not throws `PAGE_LISTENER_UNAVAILABLE`. A `browser-first` page has no log
  * until its owner's first visit, so nobody can hear it before that, and the record says so.
  */
-export async function confirmListening(page, listening, /** @type {{ attach: any, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = 30_000, browserFirst = false }) {
+export async function confirmListening(page, listening, /** @type {{ attach: any, signal?: AbortSignal, waitMs?: number, browserFirst?: boolean }} */ { attach, signal, waitMs = PAGE_OPEN_MS, browserFirst = false }) {
   if (listening?.state !== 'open') return listening;
   if (browserFirst) {
     const { now: _now, next: _next, ...record } = listening;
     return { ...record, state: 'awaiting-owner', note: `The page has no log until its owner opens it in a browser. The agent program is running and joins at that moment; \`tendril listen ${page.slug}\` works from then on.` };
   }
+  reportProgress({ step: 'listen' });
   const deadline = Date.now() + waitMs;
   for (;;) {
     signal?.throwIfAborted();
@@ -266,8 +271,8 @@ async function readHeard(session, cursor, ignored, rejected, signal) {
  */
 export async function listenToPage(workspace, page, flags, /** @type {{ signal?: AbortSignal, env?: Record<string, any>, attach?: any, ensure?: typeof ensureAgentRunning, sessionId?: string | null, announce?: any }} */ { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce } = {}) {
   const requested = flags.timeout === undefined ? 1800 : Number(flags.timeout);
-  if (!Number.isFinite(requested) || requested < 0 || requested > 3600) throw fail('invalid_arguments', '--timeout must be between 0 and 3600 seconds');
-  const once = requested === 0, timeout = AbortSignal.timeout((once ? 60 : requested) * 1000);
+  if (!Number.isFinite(requested) || requested < 0 || requested > 86_400) throw fail('invalid_arguments', '--timeout must be between 0 and 86400 seconds (a day)');
+  const once = requested === 0, timeout = AbortSignal.timeout((once ? 120 : requested) * 1000);
   const lifetime = AbortSignal.any([timeout, ...(signal ? [signal] : [])]);
   const lease = `listen:${page.id}:${process.pid}`;
   const keep = () => Promise.all([
@@ -280,8 +285,8 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
   const steps = listeningSteps(listeningHost(env), { slug: page.slug, id: page.id, service: String(workspace.config.service ?? '').replace(/\/+$/u, '') });
   let owned, card, before = {};
   try {
-    if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, signal: lifetime });
-    owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env) });
+    if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal: lifetime });
+    owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env), waitMs: PAGE_OPEN_MS });
     const { session } = owned;
     const ignored = await agentKeys(workspace, page, lifetime);
     if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());

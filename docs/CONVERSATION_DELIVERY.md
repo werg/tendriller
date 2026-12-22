@@ -51,7 +51,7 @@ The page record exists at that point, so repeating the same command goes on with
 
 ### `tendril listen`
 
-`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
+`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once, and a day (86400) is the longest wait. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
 
 On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere run it with `--timeout 45` in a loop while you work. For chat pages, the MCP loop below reads and answers in one step.
 
