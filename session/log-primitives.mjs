@@ -15,7 +15,7 @@ export function domainLabel(record) {
 }
 
 export function isQuorumRequired(err) {
-  return err instanceof Error && err.code === 'AUTHORITY_QUORUM_REQUIRED';
+  return err instanceof Error && /** @type {Error & { code?: string }} */ (err).code === 'AUTHORITY_QUORUM_REQUIRED';
 }
 
 export function bytesToHex(bytes) {

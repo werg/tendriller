@@ -169,6 +169,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
        * Name the accepted contacts `ids` (all accepted ones by default) as Home's guardians, any
        * `threshold` of them together (two of three by default), with `delayMs` (a day by default).
        * The recovered device gets this device's role (administrator for an owner) and the account.
+       * @param {{ ids?: any, threshold?: any, delayMs?: any }} [options]
        */
       'homeGuardians.setup': async ({ ids = null, threshold, delayMs } = {}) => {
         requireRoute();

@@ -43,4 +43,4 @@ export interface LogReleaseHistoryEntry {
   readonly author: string;
 }
 export declare function logReleaseHistory(app: unknown, branch?: string): LogReleaseHistoryEntry[];
-export declare function branchExtensions(app: unknown): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };
+export declare function branchExtensions(app: unknown, options?: { readonly base?: string | null; readonly request?: unknown }): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };

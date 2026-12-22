@@ -57,6 +57,8 @@ export function recoveryStatus(app) {
 /**
  * Name (or replace) the log's guardians; under a quorum the change is proposed. A recovered device
  * holds what the setter's account holds (its grants), so there is no role to choose.
+ * @param {any} app
+ * @param {{ guardians?: any, threshold?: any, delayMs?: any, expiresAtMs?: any }} [options]
  */
 export async function setGuardians(app, { guardians, threshold, delayMs, expiresAtMs } = {}) {
   if (!Array.isArray(guardians) || guardians.length === 0) throw refused('RECOVERY_GUARDIANS_REQUIRED', 'Choose at least one trusted contact.');
@@ -102,6 +104,8 @@ async function keyringReadsGroups(app, replaced) {
  * Ask the guardians to recover this device. When they recover an account (Tendriller's Home
  * always names its owner's), only a device signed in as it may ask: one the log knows as that
  * account, or one carrying the host's fresh sign-in `attestation` for this device.
+ * @param {any} app
+ * @param {{ label?: any, attestation?: any }} [options]
  */
 export function requestRecovery(app, { label, attestation } = {}) {
   const text = typeof label === 'string' ? label.trim().slice(0, 64) : '';
@@ -128,6 +132,9 @@ export function recoveryExtensions(app, { signIn = null } = {}) {
         const proposal = await app.setGuardians(null);
         return proposal ? { proposed: proposal } : recoveryStatus(app);
       },
+      /**
+       * @param {{ label?: any, attestation?: any }} [options]
+       */
       'recovery.request': async ({ label, attestation } = {}) => requestRecovery(app, { label, attestation: attestation ?? (signIn && app.guardians?.accountId !== undefined ? await signIn() : undefined) }),
       'recovery.approve': async device => {
         if (!SIGNING_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its public key.');

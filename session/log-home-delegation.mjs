@@ -85,7 +85,13 @@ const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.
 const sameGrant = (a, b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
 const notFound = error => /EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error));
 
-/** Every page of a view's cut (the latest, or with `since` what changed since that cutTimeMs: `value` null is a removal). */
+/**
+ * Every page of a view's cut (the latest, or with `since` what changed since that cutTimeMs: `value` null is a removal).
+ * @param {any} host
+ * @param {any} logId
+ * @param {any} view
+ * @param {{ since?: any }} [options]
+ */
 async function readPages(host, logId, view, { since } = {}) {
   const extra = since !== undefined ? { since } : {};
   let page = await host.readExportedView(logId, view, extra);
@@ -185,6 +191,9 @@ export async function publishHomeDelegation(app, grants) {
  * Keep Home's view in step with its roster while Home runs: after each change of Home's log, the
  * grants `grantsOf()` computes are published if they changed (a short delay folds a burst of
  * changes into one cut). Returns `{ flush, stop }`; `flush()` publishes now.
+ * @param {any} app
+ * @param {any} grantsOf
+ * @param {{ delayMs?: number, onError?: (...args: any[]) => any }} [options]
  */
 export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = () => {} } = {}) {
   let timer = null, last = null, running = Promise.resolve(), stopped = false;
@@ -261,6 +270,9 @@ export function homeFollowing(app) {
  * to `maxRole`. A log whose owner turned following off (the import declared, no delegation) stays
  * off unless `force`. Returns `{ following, cutTimeMs }`, `{ pending: true }` before the source
  * published its view, or null when this device cannot act.
+ * @param {any} app
+ * @param {any} alias
+ * @param {{ sourceLogId?: any, source?: any, maxRole?: any, force?: boolean }} options
  */
 async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].max, force = false }) {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;

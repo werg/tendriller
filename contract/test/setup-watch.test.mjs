@@ -13,6 +13,9 @@ function socket() {
   ws.message = value => ws.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(value) }));
   return ws;
 }
+/**
+ * @param {(...args: any[]) => any} [respond]
+ */
 const fakePage = (respond = () => { throw Error('healthy sockets must not probe'); }) => ({ socket() { throw Error('unused'); },
   async request(path, init) { return respond(path, init); } });
 const httpError = (status, code) => Object.assign(Error(code ?? 'HTTP ' + status), { status, code: code ?? 'http_error' });

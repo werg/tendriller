@@ -102,15 +102,42 @@ export declare function applyFastForwardUpgrade(session: ApplicationSession, ins
   readonly signal?: AbortSignal;
 }): Promise<{ readonly upgraded: true; readonly mode: 'public' | 'encrypted'; readonly revision: number | null; readonly treeRoot: string | null; readonly bundleHash: string | null; readonly commitSha: string | null; readonly previousRelease: RollbackTarget | null }>;
 export declare function armUpgradeWatchdog(appId: string, record: Record<string, unknown>, storage?: Storage | null): boolean;
-export declare function readUpgradeWatchdog(appId: string, options?: { readonly storage?: Storage | null; readonly nowMs?: number; readonly includeHealthy?: boolean }): Record<string, unknown> | null;
+/** What the boot-failure watchdog kept of an upgrade: the release to roll back to, and the deadline. */
+export interface UpgradeWatchdog {
+  readonly previousRelease: RollbackTarget;
+  readonly armedAtMs?: number;
+  readonly healthy?: boolean;
+  readonly [key: string]: unknown;
+}
+export declare function readUpgradeWatchdog(appId: string, options?: { readonly storage?: Storage | null; readonly nowMs?: number; readonly includeHealthy?: boolean }): UpgradeWatchdog | null;
 export declare function markUpgradeHealthy(appId: string, storage?: Storage | null): boolean;
 export declare function clearUpgradeWatchdog(appId: string, storage?: Storage | null): void;
 export declare function listRollbackTargets(session: ApplicationSession, options?: { readonly branch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly storage?: Storage | null }): Promise<readonly RollbackTarget[]>;
 export declare function rollbackToRelease(session: ApplicationSession, target: RollbackTarget, options?: { readonly branch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly pageBaseUrl?: string | null; readonly fetcher?: typeof fetch; readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>; readonly storage?: Storage | null; readonly signal?: AbortSignal }): Promise<{ readonly rolledBack: true; readonly mode: 'public' | 'encrypted'; readonly branch: string; readonly treeRoot: string; readonly revision: number | null }>;
 export declare function detectActivePreviewBranch(options?: { readonly branch?: string | null; readonly location?: Location | { readonly hash?: string; readonly pathname?: string } }): { readonly name: string; readonly transport: 'explicit' | 'public' | 'confidential' } | null;
 export declare function inspectPreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly baseBranch?: string; readonly encrypted?: boolean; readonly group?: string }): Promise<{ readonly branch: string; readonly baseBranch: string; readonly release: Record<string, unknown> | null; readonly commits: readonly unknown[]; readonly diffFiles: readonly unknown[] }>;
-export declare function promotePreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly targetBranch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly pageBaseUrl?: string | null; readonly fetcher?: typeof fetch; readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>; readonly storage?: Storage | null; readonly signal?: AbortSignal }): Promise<{ readonly promoted: true; readonly branch: string; readonly targetBranch: string; readonly treeRoot: string; readonly revision: number | null; readonly previousRelease: RollbackTarget | null }>;
-export declare function discardPreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly encrypted?: boolean; readonly group?: string }): Promise<{ readonly discarded: true; readonly branch: string; readonly deletedRef: boolean }>;
+export declare function promotePreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly targetBranch?: string; readonly encrypted?: boolean; readonly group?: string; readonly appId?: string | null; readonly pageBaseUrl?: string | null; readonly fetcher?: typeof fetch; readonly publishPublicRelease?: (ctx: unknown) => Promise<{ readonly revision?: number } | void>; readonly storage?: Storage | null; readonly signal?: AbortSignal }): Promise<{ readonly promoted: true; /** Set when the release landed but its source branch still needs attention. */ readonly sourceWarning: string | null; readonly branch: string; readonly targetBranch: string; readonly treeRoot: string; readonly revision: number | null; readonly previousRelease: RollbackTarget | null }>;
+export declare function discardPreviewBranch(session: ApplicationSession, options: { readonly branch: string; readonly encrypted?: boolean; readonly group?: string }): Promise<{ readonly discarded: true; /** Set when the preview was hidden but its source ref still needs cleanup. */ readonly sourceWarning: string | null; readonly branch: string; readonly deletedRef: boolean }>;
+/** Verify `upstream` against the release manifest digest `pin`; resolves to the fast-forwardable inspection or throws why not. */
+export declare function verifyPinnedUpstream(session: ApplicationSession | null, options: {
+  readonly upstream: UpstreamSpec | null;
+  readonly pin: string;
+  readonly configuration?: Record<string, unknown> | null;
+  readonly serviceOrigin?: string | null;
+  readonly pageBaseUrl?: string | null;
+  readonly fetcher?: typeof fetch;
+}): Promise<UpstreamInspection>;
+export interface UpstreamWatchState {
+  readonly sourceId: string;
+  readonly kind: string;
+  readonly phase: 'idle' | 'checking' | 'current' | 'update-available' | 'error';
+  /** The last check that did not go back: its revision and digest, and the inspection it made (`payload`). */
+  readonly verified: { readonly revision: number; readonly digest: string; readonly updateAvailable: boolean; readonly payload: UpstreamInspection } | null;
+  readonly lastCheckedAtMs: number | null;
+  readonly lastHintAtMs: number | null;
+  readonly consecutiveErrors: number;
+  readonly error: string | null;
+}
 export declare function createUpstreamWatcher(session: ApplicationSession, options?: {
   readonly upstream?: unknown;
   readonly configuration?: Record<string, unknown> | null;
@@ -123,7 +150,9 @@ export declare function createUpstreamWatcher(session: ApplicationSession, optio
   readonly onState?: (state: unknown) => void;
 }): {
   readonly mode: 'hint-driven' | 'poll';
-  readonly snapshot: () => unknown;
+  /** The followed source's state: the last verified check (`verified.payload` is the inspection), the phase, and the last error. */
+  readonly snapshot: () => UpstreamWatchState | null;
+  /** Check now (joining a check in flight); its outcome is in `snapshot()`. */
   readonly checkNow: () => Promise<void>;
   readonly notifyHint: (hint: Record<string, unknown>) => void;
   readonly pullHostHints: () => Promise<readonly unknown[]>;
