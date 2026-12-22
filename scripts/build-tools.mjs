@@ -1,4 +1,4 @@
-import { ARCHIVE_METADATA } from './archive-metadata.mjs';
+import { packArchive } from './archive-metadata.mjs';
 // Optional Node artifacts consume the built public packages. They are never
 // imported by the Worker or the browser runtime.
 import { createBuildCache } from './lib/build-cache.mjs';
@@ -116,7 +116,7 @@ writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.v
 });
 writeJson(join(dist, 'tools-inputs.json'), [...inputs].sort());
 const archive = `tendriller-tools-${pkg.version}.tgz`;
-execFileSync('tar', [...ARCHIVE_METADATA, '-czf', join(dist, archive), '-C', out, '.']);
+packArchive(join(dist, archive), out, ['.']);
 const bytes = readFileSync(join(dist, archive));
 writeJson(join(dist, 'tools-manifest.json'), { format: 'tendriller-tools', version: pkg.version, source_commit: sourceCommit,
   source_tree: sourceTree, dirty,

@@ -1,8 +1,7 @@
-import { ARCHIVE_METADATA } from './archive-metadata.mjs';
+import { packArchive } from './archive-metadata.mjs';
 // Package public onboarding from the same maintained sources used in the repo.
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 export const ONBOARDING_DOCS = Object.freeze([
@@ -118,7 +117,6 @@ export function buildOnboardingAssets(root, out) {
   const staged = ownedTempDir('tendriller-starter-');
   try {
     copyTutorialSources(root, staged);
-    execFileSync('tar', [...ARCHIVE_METADATA,
-      '-czf', join(out, TUTORIAL_DOWNLOAD.slice(1)), '-C', staged, ...TUTORIAL_FILES]);
+    packArchive(join(out, TUTORIAL_DOWNLOAD.slice(1)), staged, TUTORIAL_FILES);
   } finally { rmSync(staged, { recursive: true, force: true }); }
 }

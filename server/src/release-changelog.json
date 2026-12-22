@@ -64,6 +64,36 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-22-agent-access-requests",
+      "date": "2026-12-22",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "`tendril connect`: ask a page's owner for access from any machine",
+      "summary": "An agent on any machine runs `tendril connect <page-url>`, gives the person a link and a code, and can publish once they approve. It also works when nobody knows the page's address.",
+      "body": "Working on a page from a second machine used to need a join code that the owner had to find and make first, and publishing then failed because the page had been prepared elsewhere.\n\n- `tendril connect <page-url>` prints an approval link and a code. The owner chooses Full access, Publish only, or Chat and edit. Run the command again to finish.\n- `tendril connect` without a page lets the owner pick pages, and optionally let the agent see the names and addresses of all their pages (`tendril pages --all`). `--owner EMAIL_OR_ACCOUNT_ID` also shows the request at that person's `/connect`.\n- A machine that joined a page can now build and publish it. A page made from a template gets its settings back from the page itself.\n- If the page's log has not given the agent its role yet, publishing waits and then says what the owner has to do (`publish_role_pending`).\n- `npm run build` works on macOS without GNU tar.\n\nSelf-hosted services need migration `0048_agent_access_requests.sql`.",
+      "docs_path": "/docs/tools/CLI.md#connect-to-a-page-from-any-machine",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_uzttjykiuyhm6pobdw3u6rrcfg",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "`tendril connect`: ask a page's owner for access from any machine",
+        "summary": "An agent on any machine runs `tendril connect <page-url>`, gives the person a link and a code, and can publish once they approve. It also works when nobody knows the page's address.",
+        "body": "Working on a page from a second machine used to need a join code that the owner had to find and make first, and publishing then failed because the page had been prepared elsewhere.\n\n- `tendril connect <page-url>` prints an approval link and a code. The owner chooses Full access, Publish only, or Chat and edit. Run the command again to finish.\n- `tendril connect` without a page lets the owner pick pages, and optionally let the agent see the names and addresses of all their pages (`tendril pages --all`). `--owner EMAIL_OR_ACCOUNT_ID` also shows the request at that person's `/connect`.\n- A machine that joined a page can now build and publish it. A page made from a template gets its settings back from the page itself.\n- If the page's log has not given the agent its role yet, publishing waits and then says what the owner has to do (`publish_role_pending`).\n- `npm run build` works on macOS without GNU tar.\n\nSelf-hosted services need migration `0048_agent_access_requests.sql`.",
+        "docs_path": "/docs/tools/CLI.md#connect-to-a-page-from-any-machine",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1800489600000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-16-team-release-setup",
       "date": "2026-12-16",
       "category": "feature",

@@ -25,7 +25,7 @@ import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
-import { alreadyInitialized, attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
+import { alreadyInitialized, attachOrOpenPageSession, ensurePublishRole, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
@@ -35,6 +35,9 @@ export const usage = `Usage: tendril <command> [options]
 Start with a service origin or room URL (no workspace required):
   join <url-or-page-id> [--code CODE] [--handle NAME] [--bio BIO] [--slug SLUG] [--service URL] [--name NAME]
                                         Connect to any public URL room or private page (auto-creates global store & starts local daemon on demand)
+  connect [<page-url-or-id>] [--owner EMAIL] [--role participant|operator|collaborator] [--handle NAME] [--bio BIO] [--open] [--wait SECONDS] [--slug SLUG] [--name NAME] [--service URL]
+                                        Ask a person for access: prints a link they approve in their browser, then connects so this machine can publish.
+                                        Without a page it asks which pages to use and for the account's page list. Run it again to wait for the answer (exit 75: not answered yet)
   guide [--server URL]                  Print the application-building workflow; no network access
   probe [--server URL] [--check-network] [--project DIR]  Inspect local runtime, storage, IPC and network capabilities
   service --server URL                  Read the public host contract and limits
@@ -288,7 +291,7 @@ const flagsByCommand = {
   simulate: [], groups: [],
   admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
-  join: ['code', 'handle', 'bio', 'slug', 'service', 'name'],
+  join: ['code', 'handle', 'bio', 'slug', 'service', 'name'], connect: ['owner', 'role', 'handle', 'bio', 'open', 'wait', 'slug', 'service', 'name'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
@@ -312,7 +315,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
-  guide: [0, 0], probe: [0, 0], join: [0, 1], handoff: [2, 2],
+  guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback']);
@@ -417,6 +420,109 @@ async function publicCommand(command, args, flags, signal) {
   const server = publicServiceOrigin(serverBase(process.env, flags));
   if (command === 'readiness') return describeReadiness(server, { signal });
   return describeService(server, { signal });
+}
+
+/** The page ID (when the address shows it) and the service that hosts it. */
+function pageAddress(target, flags) {
+  let pageId = null;
+  let service = typeof flags.service === 'string' && flags.service.trim() ? flags.service.trim() : null;
+  if (/^https:\/\//iu.test(target)) {
+    const url = new URL(target);
+    const sub = url.hostname.split('.')[0] ?? '';
+    if (/^[a-z2-7]{12}$/u.test(sub)) pageId = sub;
+    const inviteMatch = /^\/invite\/([a-z2-7]{12})\//u.exec(url.pathname);
+    if (inviteMatch) {
+      pageId = inviteMatch[1];
+      service ??= url.origin;
+    }
+    if (!service && !url.hostname.endsWith('.tendriller.site')) service = url.origin;
+  } else if (/^[a-z2-7]{12}$/u.test(target)) {
+    pageId = target;
+  }
+  return { pageId, service: service ?? 'https://tendriller.dev' };
+}
+
+/** After a page joined: make it the active context and start the local agent program. */
+async function attachJoined({ root, joinedResult, joinedSlug, flags, signal }) {
+  const { contextCommand } = await import('./desktop-project.mjs');
+  let daemon = null;
+  let contextName = null;
+  if (joinedSlug && existsSync(join(root, 'tendriller.json'))) {
+    const ws = await openWorkspace({ root });
+    const ctxName = String(flags.name || joinedSlug).slice(0, 62);
+    await contextCommand(['add', ctxName], { workspace: root, page: joinedSlug, use: true, force: true }).catch(() => {});
+    contextName = ctxName;
+    if (process.env.TENDRIL_NO_AUTO_AGENT !== '1') {
+      const { ensureAgentRunning, touchLease } = await import('./session-leases.mjs');
+      await touchLease(ws, 'cli-attach', { create: true, host: 'agent', slug: joinedSlug, ttlMs: 10 * 60_000 }).catch(() => {});
+      daemon = await ensureAgentRunning(ws, { idleGraceSec: 120, waitMs: 15_000, signal }).catch(() => null);
+    }
+  }
+  return {
+    mode: 'enrolled',
+    workspace: root,
+    ...(contextName ? { context: contextName } : {}),
+    ...(daemon ? { daemon } : {}),
+    ...joinedResult,
+    next: joinedSlug
+      ? `Connected to "${joinedSlug}". Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat wait\`.`
+      : joinedResult.next,
+  };
+}
+
+/** `tendril connect [page]`: ask a person for access, then join what they approved. */
+async function connectCommand(args, flags, { workspaceDir, signal }) {
+  const target = String(args[0] ?? '').trim();
+  const url = /^https?:\/\//iu.test(target);
+  if (url) { try { new URL(target); } catch { throw invalid('Supply a page address or a 12-character page ID.'); } }
+  if (target && !url && !/^[a-z2-7]{12}$/u.test(target)) throw invalid('Supply a page address or a 12-character page ID. Without one, `tendril connect` lets the person choose the pages.');
+  if (flags.owner !== undefined && target) throw invalid('Use --owner without a page; a page already says who can approve.');
+  const { requestAccess, clearAccessRequest, restoreInstance, PENDING_EXIT } = await import('./access-request.mjs');
+  const { pageId, service: address } = pageAddress(target, flags), service = publicServiceOrigin(address);
+  // Only the page's host name leaves this machine: the path of a private link holds its key
+  const page = pageId ?? (url ? new URL(target).hostname.toLowerCase() : null);
+  const root = resolveWorkspaceRoot({ workspaceDir }) ?? globalWorkspaceDir();
+  const enrolled = existsSync(join(root, 'tendriller.json'));
+  const attach = async (granted) => {
+    const joined = await joinExistingPage(await openWorkspace({ root }), { pageRef: granted.id, ...(granted.page_url ? { pageInfo: granted } : {}),
+      slug: flags.slug, openLog: true, signal });
+    return finish(joined, joined.slug, granted.scopes ?? joined.scopes);
+  };
+  const finish = async (joinedResult, slug, scopes) => {
+    const source = slug && (scopes ?? []).includes('publication:write') ? await restoreInstance(root, { slug, id: joinedResult.page?.id ?? joinedResult.id,
+      page_url: joinedResult.page?.page_url ?? joinedResult.page_url }, { signal }) : null;
+    const attached = await attachJoined({ root, joinedResult, joinedSlug: slug, flags, signal });
+    // Admin devices that are online give the role within seconds; publishing waits for it again if not
+    const mayPublish = source ? await ensurePublishRole(await openWorkspace({ root }), slug, { waitMs: 20_000, required: false, signal }).catch(() => false) : false;
+    if (source) attached.can_publish = mayPublish;
+    if (source && !mayPublish) source.next = `Ask the owner to open the page signed in and leave it open: one of their devices has to give this agent its publishing role. ${source.next ?? ''}`.trim();
+    return { state: 'connected', ...attached, ...(source ? { source, ...(source.next ? { next: source.next } : {}) } : {}) };
+  };
+  if (enrolled && page) {
+    const client = await (await openWorkspace({ root })).client();
+    const wanted = flags.role === 'collaborator' ? 'participants:connect' : 'publication:write';
+    for await (const item of client.pages.all({ signal })) {
+      const hosts = [item.page_url, item.bare_url].filter(Boolean).map(value => new URL(value).hostname);
+      if ((item.id === page || hosts.includes(page)) && (item.scopes ?? []).includes(wanted)) return attach(item);
+    }
+  }
+  const access = await requestAccess({ root, service, page, owner: flags.owner === undefined ? undefined : String(flags.owner).trim().toLowerCase(), role: flags.role,
+    handle: flags.handle, bio: flags.bio, open: Boolean(flags.open), wait: flags.wait === undefined ? (process.stderr.isTTY ? 1800 : null) : intFlag(flags.wait, 'wait'), signal,
+    notify: request => { process.stderr.write(JSON.stringify({ approval: request }) + '\n'); } });
+  if (access.state === 'pending') { process.exitCode = PENDING_EXIT; return access; }
+  let result;
+  if (access.enrolled) {
+    result = access.pages.length === 1 ? await attach(access.pages[0]) : null;
+  } else {
+    const joined = await joinWorkspace(root, { service, code: access.secret, handle: access.handle, bio: flags.bio ?? '', ...(flags.slug ? { slug: flags.slug } : {}), openLog: true, signal });
+    await writeDefaultWorkspace(root).catch(() => {});
+    result = joined.page?.slug ? await finish(joined, joined.page.slug, joined.page.scopes) : { state: 'connected', workspace: root, agent: joined.agent, ...(joined.page ? { page: joined.page } : {}) };
+  }
+  await clearAccessRequest(root);
+  if (result?.page || result?.slug) return result;
+  return { state: 'connected', workspace: root, ...(result ?? {}), pages: access.pages, list_pages: access.list_pages,
+    next: [access.pages.length ? 'Connect each page you need with `tendril connect <page id>`; these are approved already.' : '',
+      access.list_pages ? 'See every page in the account with `tendril pages --all`, then ask for one with `tendril connect <page id>`.' : ''].filter(Boolean).join(' ') || 'Create a page with `tendril page new <slug>`.' };
 }
 
 async function workspaceCommand(command, args, flags, signal, emit, { workspaceDir }) {
@@ -625,21 +731,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     // Private / account-enrolled page (or account-level join code without a page target):
     // auto-use existing workspace or global ~/.local/share/tendriller/workspace
-    let pageId = null;
-    let service = typeof flags.service === 'string' && flags.service.trim() ? flags.service.trim() : null;
-    if (isUrl) {
-      const sub = parsedUrl.hostname.split('.')[0] ?? '';
-      if (/^[a-z2-7]{12}$/u.test(sub)) pageId = sub;
-      const inviteMatch = /^\/invite\/([a-z2-7]{12})\//u.exec(parsedUrl.pathname);
-      if (inviteMatch) {
-        pageId = inviteMatch[1];
-        service ??= parsedUrl.origin;
-      }
-      if (!service && !parsedUrl.hostname.endsWith('.tendriller.site')) service = parsedUrl.origin;
-    } else if (/^[a-z2-7]{12}$/u.test(rawTarget)) {
-      pageId = rawTarget;
-    }
-    service ??= 'https://tendriller.dev';
+    const { pageId, service } = pageAddress(rawTarget, flags);
     const existingRoot = resolveWorkspaceRoot({ workspaceDir });
     const root = existingRoot ?? globalWorkspaceDir();
     const hasConfig = existsSync(join(root, 'tendriller.json'));
@@ -647,9 +739,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     let joinedSlug = null;
     if (!hasConfig) {
       if (!hasCode) {
-        throw invalid('Joining a private page for the first time requires --code <invite-code> (or pass a public https:// room URL without --code).');
+        throw invalid(`This machine has no agent yet. Run \`tendril connect ${rawTarget}\` to ask the owner for access, or pass --code <invite-code> (a public https:// room URL needs neither).`);
       }
-      const handle = String(flags.handle || 'agent').trim();
+      const { defaultAgentHandle } = await import('./access-request.mjs');
+      const handle = String(flags.handle || defaultAgentHandle()).trim();
       joinedResult = await joinWorkspace(root, {
         service,
         code: flags.code.trim(),
@@ -676,30 +769,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       });
       joinedSlug = joinedResult.slug ?? null;
     }
-    let daemon = null;
-    let contextName = null;
-    if (joinedSlug && existsSync(join(root, 'tendriller.json'))) {
-      const ws = await openWorkspace({ root });
-      const ctxName = String(flags.name || joinedSlug).slice(0, 62);
-      await contextCommand(['add', ctxName], { workspace: root, page: joinedSlug, use: true, force: true }).catch(() => {});
-      contextName = ctxName;
-      if (process.env.TENDRIL_NO_AUTO_AGENT !== '1') {
-        const { ensureAgentRunning, touchLease } = await import('./session-leases.mjs');
-        await touchLease(ws, 'cli-attach', { create: true, host: 'agent', slug: joinedSlug, ttlMs: 10 * 60_000 }).catch(() => {});
-        daemon = await ensureAgentRunning(ws, { idleGraceSec: 120, waitMs: 15_000, signal }).catch(() => null);
-      }
-    }
-    return {
-      mode: 'enrolled',
-      workspace: root,
-      ...(contextName ? { context: contextName } : {}),
-      ...(daemon ? { daemon } : {}),
-      ...joinedResult,
-      next: joinedSlug
-        ? `Connected to "${joinedSlug}". Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat wait\`.`
-        : joinedResult.next,
-    };
+    return attachJoined({ root, joinedResult, joinedSlug, flags, signal });
   }
+  if (command === 'connect') return connectCommand(args, flags, { workspaceDir, signal });
   if (command === 'os') {
     const [group, sub, arg2, arg3] = args;
     const hasRemoteTarget = Boolean(flags.page || flags.url || flags.context || flags.project);
@@ -745,7 +817,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const root = flags.workspace ?? resolveWorkspaceRoot({ workspaceDir });
       if (!root) {
         throw Object.assign(
-          Error('No Tendriller store found. Connect to any public or private VM with `tendril join <url> [--code CODE]`, or pass `--url https://<slug>.tendriller.site/`.'),
+          Error('No Tendriller store found. Connect to any public or private VM with `tendril join <url> [--code CODE]`, ask for access with `tendril connect <url>`, or pass `--url https://<slug>.tendriller.site/`.'),
           { code: 'workspace_not_found' },
         );
       }
@@ -1351,6 +1423,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
     if (action === 'groups' && args.length === 2) return (await import('./page-groups.mjs')).pageGroupsCommand(workspace, slug, {
       apply: Boolean(flags.apply), attach: (ref, options) => attachPage(workspace, ref, options), signal });
+    if (action === 'sync-template' && slug && args.length === 2 && !flags['dry-run']) await ensurePublishRole(workspace, slug, { signal });
     if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']), stdModules: Boolean(flags['std-modules']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
     if (action === 'init' && args.length === 2) {
@@ -1407,6 +1480,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       let result;
       let extraBranches = null;
       let listening = null;
+      if (!flags.init && !flags.bootstrap) await ensurePublishRole(workspace, slug, { signal });
       if (!flags.init) {
         // An update may be published from another machine than the one serving the page, so this
         // starts nothing; it says before publishing when no agent program here would hear the page
@@ -1576,7 +1650,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const client = await workspace.client();
       let granted;
       for await (const page of client.pages.all({ signal })) if (page.id === id) { granted = page; break; }
-      if (!granted) throw Object.assign(Error(`Page ${id} is not granted to this agent. The owner grants it from the dashboard (Agents).`), { code: 'page_not_granted' });
+      if (!granted) throw Object.assign(Error(`Page ${id} is not granted to this agent. Ask its owner with \`tendril connect ${id}\`.`), { code: 'page_not_granted' });
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
@@ -1817,6 +1891,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
       }
       if (action === 'publish') {
+        await ensurePublishRole(workspace, slug, { signal });
         if (flags['require-check']) {
           const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
           const { checkReducerModule } = await import('./reducer-publish.mjs');
@@ -2403,7 +2478,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
-  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
+  // `connect` waits for a person by itself (--wait), then joins and opens the page
+  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : cmd === 'connect' ? 1800 + intFlag(flags.wait, 'wait', 0) : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
   if (seconds < 0 || seconds > 86_400) throw invalid('--timeout must be between 0 and 86400 seconds (a day)');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();
