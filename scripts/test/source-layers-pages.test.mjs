@@ -207,7 +207,7 @@ test('the page session starts, lists and updates upstreams (`upstreams.*`), as a
   const net = network();
   t.after(() => net.close());
   const app = await net.page('app'), mine = await net.page('mine', { privateLog: true });
-  const { methods, access } = pageOwnerExtensions(mine.page.app, { upstreams: net.context });
+  const owner = pageOwnerExtensions(mine.page.app, { upstreams: net.context }), { access } = owner, methods = /** @type {any} */ (owner.methods);
   const start = { from: app.address, log: app.log, title: 'Mine', config: 'space=42' };
   // The app has no source yet, or another log answers at its address: nothing is written, and the next open tries again
   await assert.rejects(methods['upstreams.start'](start), /** @param {any} error */ error => typeof error.code === 'string');

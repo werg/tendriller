@@ -90,7 +90,7 @@ test('publish needs the person\'s leave and the page\'s own word; anyone can sea
   server.publisher = null;
   await assert.rejects(run(['publish', page], wanted), { code: 'no_handle' });
   server.publisher = '@dara';
-  await assert.rejects(run(['publish', page], wanted), error => error.code === 'component_proof_missing' && error.message.includes('{"name":"star-rating","publisher":"@dara"}'));
+  await assert.rejects(run(['publish', page], wanted), (/** @type {any} */ error) => error.code === 'component_proof_missing' && error.message.includes('{"name":"star-rating","publisher":"@dara"}'));
   server.pageFiles.set(`${page}namlu-component.json`, { name: 'star-rating', publisher: '@eve' });
   await assert.rejects(run(['publish', page], wanted), { code: 'component_proof_missing' });
   assert.equal(server.components.size, 0);
