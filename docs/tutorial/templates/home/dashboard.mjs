@@ -967,7 +967,7 @@ function renderHero() {
   const usage = acct?.usage ?? {};
 
   const rawEmail = String(acct?.email || '').trim();
-  const firstRaw = rawEmail ? rawEmail.split('@')[0].split(/[._+-]/)[0] : '';
+  const firstRaw = rawEmail ? rawEmail.split('@')[0].split(/[._+-]/)[0] : String(acct?.name || '').trim().split(/\s+/)[0];
   const firstName = firstRaw ? firstRaw.charAt(0).toUpperCase() + firstRaw.slice(1) : '';
   const isTeamHome = scopeParam.startsWith('team:');
   const teamSlug = teamOverview?.team?.slug || configuration?.params?.teamSlug || (isTeamHome ? scopeParam.slice('team:'.length) : '');
@@ -2252,6 +2252,14 @@ function renderAccountTab() {
     );
   }
 
+  if (configured.namlu && origin) {
+    identityLinks.append(
+      linked.has('namlu')
+        ? badge('Namlu linked ✓', 'ok')
+        : el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/namlu?return_to=/` }, 'Link Namlu'),
+    );
+  }
+
   // Account sign-out is confirmed on the service origin before its POST: the service refuses a
   // logout whose Origin is this page's, so a form posted from here would never sign anyone out.
   const signOutLink = origin
@@ -2274,7 +2282,7 @@ function renderAccountTab() {
   const accountCard = el('section.ds-card',
     el('div.ds-section-head',
       el('strong', `Account · ${acct.planName}`),
-      badge(acct.email || acct.id, 'neutral'),
+      badge(acct.email || acct.name || acct.id, 'neutral'),
     ),
     profileRow,
     identityLinks.childElementCount ? el('div', { style: 'display:grid;gap:.35rem' }, el('small.ds-muted', 'Sign-in identities'), identityLinks) : null,
@@ -2638,7 +2646,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
   const memberRows = members.map(mem => {
     const canEditRole = canAdmin && (isOwner || mem.role !== 'owner');
     const roleSel = canEditRole ? el('select.ds-input', {
-      'aria-label': `Role for ${mem.email || mem.account_id}`,
+      'aria-label': `Role for ${mem.email || mem.name || mem.account_id}`,
       style: 'width:auto;min-height:2rem;padding:.2rem 1.8rem .2rem .55rem;font-size:.82rem',
       onchange: async () => {
         roleSel.disabled = true;
@@ -2660,7 +2668,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
     const removeBtn = canEditRole ? el('button.ds-btn.ghost.sm', {
       type: 'button',
       onclick: async () => {
-        if (!(await confirmInPlace(removeBtn, { message: `Remove ${mem.email || mem.account_id} from @${tm.slug}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
+        if (!(await confirmInPlace(removeBtn, { message: `Remove ${mem.email || mem.name || mem.account_id} from @${tm.slug}?`, confirmLabel: 'Remove', cancelLabel: 'Keep' }))) return;
         removeBtn.disabled = true;
         try {
           await accountPost(`${apiBase}/members/${encodeURIComponent(mem.account_id)}`, {}, 'DELETE');
@@ -2674,7 +2682,7 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
     }, 'Remove') : null;
     return el('div.home-code-row',
       el('div', { style: 'flex:1 1 11rem' },
-        el('strong', mem.email || mem.account_id),
+        el('strong', mem.email || mem.name || mem.account_id),
         el('div.ds-muted', { style: 'font-size:.8rem' }, `Joined ${new Date(mem.joined_at).toLocaleDateString()}`),
       ),
       roleSel,

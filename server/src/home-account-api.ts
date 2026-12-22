@@ -1,3 +1,4 @@
+import { LOGIN_PROVIDERS } from './accounts/providers';
 import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
 import { listPendingActions, setPrincipalDelegation, validDelegation, type AgentDelegation } from './agent-actions';
 import { listAttention } from './attention';
@@ -234,6 +235,8 @@ export async function handleHomeAccountRequest(
         id: accountId,
         accessMode: acctRow?.access_mode ?? null,
         email: acctRow?.email ?? null,
+        // What to call an account that signed in without an address
+        name: (await accountName(t.env, accountId)).suggested,
         planName: billing?.planName ?? 'Free',
         planId: billing?.plan ?? 'free',
         unlimitedHost: Boolean(billing?.unlimitedHost),
@@ -250,6 +253,7 @@ export async function handleHomeAccountRequest(
         providersConfigured: {
           github: Boolean(t.env.GITHUB_CLIENT_ID && t.env.GITHUB_CLIENT_SECRET),
           google: Boolean(t.env.GOOGLE_CLIENT_ID && t.env.GOOGLE_CLIENT_SECRET),
+          namlu: LOGIN_PROVIDERS.namlu.client(t.env) !== null,
         },
         limits: {
           activePages: limits.activePages,

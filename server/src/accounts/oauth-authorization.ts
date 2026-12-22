@@ -53,7 +53,7 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     }
     const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
-      <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? browser.id)}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
+      <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
       <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name])}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
       <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and can renew for up to ${lifetime(config.grantTtlSeconds)} until revoked.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
       ${decisionForm(token, 'Allow access')}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
