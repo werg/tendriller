@@ -368,7 +368,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: (/** @type {{ code?: string }} */ error) => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             if (configuration.upstreamStart?.log && opened.app.can('admin')) {

@@ -2,8 +2,8 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import type { OwnerExtensions } from './log-admission.mjs';
 
 export interface UpstreamReach {
-  /** The sandbox and builtins this device runs programs in; default: the runtime's own. */
-  readonly sandbox?: unknown;
+  /** Makes the sandbox one upstream's log runs in (closing that log disposes it: never the page's own), and its builtins; default: the runtime's own. */
+  readonly sandbox?: () => import('@chronolog/peer-session/log-service').QuickJsSandbox;
   readonly builtins?: unknown;
   /** How it reaches other pages (default: `fetch`). */
   readonly fetch?: typeof fetch;

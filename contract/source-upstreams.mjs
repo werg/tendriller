@@ -318,7 +318,7 @@ const loadLogService = () => (logService ??= import('@chronolog/peer-session/log
  * session starts from the page's newest checkpoint and checks every fact against the genesis `log`
  * names, so the page a pin came from answers for itself, whoever serves it.
  */
-export async function openUpstream({ from, log }, { fetch: doFetch = globalThis.fetch, sandbox, builtins } = /** @type {any} */ ({})) {
+export async function openUpstream({ from, log }, { fetch: doFetch = globalThis.fetch, sandbox: makeSandbox, builtins } = /** @type {any} */ ({})) {
   const { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } = await loadLogService();
   const host = connectLogService(new URL('_tendril/log', from).href, { fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }), signals: false });
   let app;
@@ -328,7 +328,8 @@ export async function openUpstream({ from, log }, { fetch: doFetch = globalThis.
     const topicDomain = genesis.domains.find(d => d.topics.includes(SOURCE_TOPIC)) ?? genesis.domains.find(d => d.isDefaultDomain);
     if (topicDomain?.privacy?.content !== 'public') throw failure('upstream_private', `${from} is a private page.`);
     app = await LogApplicationSession.open({ genesis, host, store: new MemoryBytesStore(), identity: createLogIdentity({}), syncIntervalMs: 0,
-      ...(sandbox ? { sandbox } : {}), ...(builtins ? { builtins } : {}) });
+      // One of its own: a session disposes its sandbox when it closes
+      ...(makeSandbox ? { sandbox: makeSandbox() } : {}), ...(builtins ? { builtins } : {}) });
     await app.caughtUp();
   } catch (error) {
     await app?.close().catch(() => {});
