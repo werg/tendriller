@@ -13,6 +13,7 @@ import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
 import type { Env } from './env';
 import { servedVersion } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
+import { assertSafeExternalUrl } from './oauth-outbound/providers';
 import { TENDRIL_ID_RE } from './ids';
 import { versionTreeRoot } from './release-tree';
 import { resolveSubdomainRequest } from './subdomains';
@@ -72,29 +73,14 @@ export interface UpstreamHintRecord {
   readonly observedAtMs: number;
 }
 
-function isPrivateOrForbiddenHost(hostname: string, allowLoopback: boolean): boolean {
-  const h = hostname.toLowerCase();
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return !allowLoopback;
-  if (/^(10\.|127\.|169\.254\.|192\.168\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
-  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:') || h.endsWith('.internal')) return true;
-  return false;
-}
+const LOOPBACK = /^(?:(?:.+\.)?localhost|127\.0\.0\.1|\[::1\])$/u;
 
 function normalizeWatchUrl(raw: unknown, env: Env): string {
   if (typeof raw !== 'string') throw new HttpError(400, 'invalid_upstream_url', 'Expected an HTTPS upstream URL.');
-  let parsed: URL;
-  try { parsed = new URL(raw.trim()); } catch { throw new HttpError(400, 'invalid_upstream_url', 'Invalid upstream URL.'); }
-  const base = publicBase(env);
-  const allowLoopback = base.startsWith('http://127.0.0.1') || base.startsWith('http://localhost');
-  if (parsed.protocol !== 'https:' && !(allowLoopback && parsed.protocol === 'http:')) {
-    throw new HttpError(400, 'invalid_upstream_url', 'Upstream URL must use HTTPS.');
-  }
-  if (parsed.username || parsed.password) {
-    throw new HttpError(400, 'invalid_upstream_url', 'Upstream URL must not contain credentials.');
-  }
-  if (isPrivateOrForbiddenHost(parsed.hostname, allowLoopback)) {
-    throw new HttpError(400, 'forbidden_upstream_host', 'Upstream host is not permitted.');
-  }
+  const url = raw.trim(), own = new URL(publicBase(env));
+  // A host on this computer watches the pages beside it
+  const beside = LOOPBACK.test(own.hostname) && URL.canParse(url) && LOOPBACK.test(new URL(url).hostname);
+  const parsed = beside ? new URL(url) : assertSafeExternalUrl(url, 'Upstream URL');
   parsed.search = '';
   parsed.hash = '';
   return parsed.href;
