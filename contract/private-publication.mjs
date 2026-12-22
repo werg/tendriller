@@ -329,6 +329,8 @@ async function sealPrivateRelease(app, target, /** @type {{ files?: any, entry?:
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
   if (typeof entry !== 'string' || !files.some(f => f.path === entry)) throw fail('private_release_invalid', `The release's entry ${entry} is not one of its files.`);
+  // The owner may have let this device in a moment ago
+  if (!readsDomain(app, target)) await app.sync().catch(() => {});
   if (!readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
   const out = [];
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
