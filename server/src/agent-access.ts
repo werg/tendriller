@@ -24,10 +24,11 @@ import { requireWritesOpen } from './service-state';
 import { lookupSubdomainLabel } from './subdomains';
 import { parsePageHostLabel, publicBase } from './urls';
 
-export const ACCESS_REQUEST_TTL = 30 * 60_000;
+/** How long a request waits for its person, who may see the link hours later. */
+export const ACCESS_REQUEST_TTL = DAY;
 /** How long the agent may take to pick up an approval. Only its own keys can. */
 const APPROVED_TTL = DAY;
-const MAX_PAGES = 20;
+const MAX_PAGES = 50;
 const PICKER_PAGES = 100;
 const SECRET_RE = /^tj_[a-z2-7]{26}$/;
 const REQUEST_PATH = /^\/connect\/([a-z2-7]{20})$/;
@@ -287,7 +288,7 @@ async function reviewAccess(env: Env, session: { accountId: string; email: strin
       <fieldset class="stack-sm"><legend class="field-label">What it may do there</legend>${ROLES.map(([value, label, detail]) =>
     `<label style="display:flex;gap:.5rem;align-items:baseline"><input type="radio" name="role" value="${value}"${value === role ? ' checked' : ''}><span><strong>${label}</strong>. ${detail}</span></label>`).join('')}</fieldset>
       ${row.agent_id ? '' : '<p>It also becomes one of your agents, so it can create new pages in your account. You can remove it at any time.</p>'}
-      <p class="muted">Approve only if you asked an agent to connect just now.</p>
+      <p class="muted">Approve only if you asked an agent to connect.</p>
       <div class="actions"><button name="decision" value="approve">Approve</button><button class="secondary" name="decision" value="deny" formnovalidate>Decline</button></div>
     </form>`, problem ? 400 : 200, owned ? '' : COUNT_SCRIPT);
 }

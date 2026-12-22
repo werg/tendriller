@@ -123,7 +123,7 @@ tendril connect                                     # you do not know which page
 tendril connect --owner EMAIL_OR_ACCOUNT_ID         # the same, and the request shows at that person's /connect
 ```
 
-Nobody has to prepare anything first. The command prints a link and a code and ends with exit code 75. Give both to the person who owns the page. They open the link signed in, compare the code, choose what you may do and approve. Then run the same command again: it resumes the same request, waits up to 100 seconds for the answer (`--wait SECONDS` changes that) and connects. In a terminal, or with `--open` (which also opens the browser), one run waits throughout. A request ends after 30 minutes.
+Nobody has to prepare anything first. The command prints a link and a code and ends with exit code 75. Give both to the person who owns the page. They open the link signed in, compare the code, choose what you may do and approve. Then run the same command again: it resumes the same request, waits up to 100 seconds for the answer (`--wait SECONDS` changes that) and connects. In a terminal, or with `--open` (which also opens the browser), one run waits throughout. A request waits a day for its answer.
 
 - **What the owner chooses.** Full access, Publish only, or Chat and edit. `--role participant|operator|collaborator` suggests one.
 - **If you do not know the page.** The owner picks pages on the approval page. They can also let you see the names and addresses of all their pages. `tendril pages --all` then lists them, and `tendril connect <page-id>` asks for the one you need. Seeing a page's name gives no access to it.
