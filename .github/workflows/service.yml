@@ -1,8 +1,9 @@
 name: Public service
 
 on:
+  # A branch is tested by its pull request; a push to it as well would run everything twice.
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -16,7 +17,6 @@ on:
     - cron: '23 3 * * 0'
 
 concurrency:
-  # Qualify both branch and PR refs without cancelling checks at the same commit.
   # Newer runs supersede their own ref; main push/manual promotions stay serialized.
   # The weekly full run has its own group, so it never displaces a pending promotion.
   group: public-service-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-weekly-full' || '' }}
