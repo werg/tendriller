@@ -116,6 +116,20 @@ test('an address that starts answering with a filter page is left, and a redirec
   assert.equal((await network({ [`${PAGE}.pages.test`]: portal, 'pages.test': ok }).transport.check()).route, bare);
 });
 
+test('one caller giving up does not end the search the others wait on', async () => {
+  let open = () => {};
+  const gate = new Promise(resolve => { open = () => resolve(undefined); });
+  const slow = async (url, init) => { await Promise.race([gate, new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }))]); return ok(url); };
+  const { transport } = network({ 'pages.test': slow, 'service.test': ok }), leaving = new AbortController();
+  const first = transport.fetch(`${pageUrl}_tendril/log/pullAfter?a=1`, { method: 'GET', signal: leaving.signal });
+  const second = pull(transport);
+  setTimeout(() => leaving.abort(Error('left')), 20);
+  await assert.rejects(first, { message: 'left' });
+  open();
+  assert.deepEqual(await (await second).json(), { from: 'pages.test' });
+  assert.equal(transport.route, bare);
+});
+
 test('an aborted call is not retried', async () => {
   const { transport, calls } = network({ 'pages.test': ok });
   const controller = new AbortController(); controller.abort();

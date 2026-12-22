@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { beginListening, confirmListening, heardEvent, listeningHost, listeningStatus, listeningSteps, listenToPage } from '../lib/page-listening.mjs';
-import { createPageFromTemplate } from '../lib/page-publish.mjs';
+import { alreadyInitialized, createPageFromTemplate } from '../lib/page-publish.mjs';
 import { sweepLeases } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
@@ -219,6 +220,16 @@ test('a page this workspace never listened to is heard from now, not from its wh
   assert.ok(existsSync(join(ws.paths.agent, 'listening', `${page.id}.json`)));
 });
 
+test('a lost first result, with what came before it, can be returned again', async t => {
+  const ws = workspace(t), session = pageSession([command('b', 'last year')]);
+  const listen = flags => /** @type {Promise<any>} */ (listenToPage(ws, page, flags, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) }));
+  await listen({ timeout: '0' });
+  for (const timeout of ['0', '30']) assert.deepEqual((await listen({ timeout, 'replay-pending': true })).earlier.map(event => event.id), ['f-last year']);
+  session.push(command('b', 'today'));
+  assert.equal((await listen({ timeout: '0' })).earlier, undefined);
+  assert.equal((await listen({ timeout: '0', 'replay-pending': true })).earlier, undefined, 'only the last result is returned again');
+});
+
 test('a first listen that hears something at once still shows what came before it', async t => {
   const ws = workspace(t), session = pageSession([command('b', 'last year')]);
   // Somebody writes between the read of the history and the first read after it
@@ -261,4 +272,31 @@ test('a refused write that is not settled yet is remembered past any number of s
   assert.deepEqual(texts(await listen()), ['f-waits for an earlier one']);
   const saved = JSON.parse(await readFile(join(ws.paths.agent, 'listening', `${page.id}.json`), 'utf8'));
   assert.deepEqual([saved.rejected, saved.ackedRejected], [[], ['f-waits for an earlier one']], 'settled refusals are not kept');
+});
+
+test('repeating a creation the agent program already holds needs the settings the page has', async t => {
+  const ws = /** @type {any} */ (workspace(t)), inUse = Object.assign(Error('in use'), { code: 'BYTES_STORE_IN_USE' });
+  ws.pageContext = async () => ({ readPrivate: async () => ({ creator: 'agent' }) });
+  const state = { access: 'read', ownerGrant: 'admin', paranoid: false };
+  const attach = async () => ({ session: { extensions: { call: async name => { assert.equal(name, 'admission.state'); return state; } } }, detach: async () => {} });
+  const again = (genesis, options = {}) => alreadyInitialized(ws, 'kitchen', genesis, inUse, { attach, waitMs: 0, ...options });
+  for (const same of [{}, { access: 'read' }, { access: 'read', paranoid: false, ownerGrant: 'admin' }]) assert.equal((await again(same)).resumed, true);
+  await assert.rejects(again({ access: 'read', paranoid: true }), { code: 'page_already_initialized', message: /paranoid is false/u });
+  await assert.rejects(again({ access: 'write' }), { code: 'page_already_initialized', message: /access is read/u });
+  // Nobody here can say what the page has: the lock is the answer
+  await assert.rejects(again({ paranoid: true }, { attach: async () => { throw Error('no agent program'); } }), inUse);
+  await assert.rejects(alreadyInitialized(ws, 'kitchen', {}, Error('other')), /other/u);
+});
+
+test('with automatic start off, a running agent program is used and none is ever started', async t => {
+  const ws = workspace(t), socket = createServer(connection => connection.destroy());
+  await new Promise(resolve => socket.listen(0, '127.0.0.1', () => resolve(undefined)));
+  t.after(() => socket.close());
+  await mkdir(ws.paths.owner, { recursive: true });
+  await writeFile(join(ws.paths.owner, 'endpoint.json'), JSON.stringify({ transport: 'loopback-tcp', port: /** @type {any} */ (socket.address()).port }), { mode: 0o600 });
+  const begin = () => beginListening(ws, page, { flags: { 'no-auto-agent': true }, env, ensure: async () => assert.fail('this could start another one') });
+  const record = await begin();
+  assert.deepEqual([record.state, record.agent], ['open', { mode: 'standing', started: false }]);
+  await new Promise(resolve => socket.close(() => resolve(undefined)));
+  assert.equal((await begin()).state, 'not-started');
 });

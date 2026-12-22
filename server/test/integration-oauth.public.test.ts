@@ -24,6 +24,7 @@ import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders } from './helpers';
 import { clearIsolateCaches } from '../src/isolate-cache';
+import { startOwnerWait } from '../src/mcp-wait';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -1261,6 +1262,29 @@ it('a token narrowed after a wait began no longer follows it', async t => {
     refresh = narrow.refresh_token;
     expect((await w.get(taskId, narrow.access_token)).result).toMatchObject({ status: 'failed', error: { data: { code: 'insufficient_scope' } } });
   }
+});
+
+it('a long-poll on an owned page tells nothing once its grant is revoked', async t => {
+  const w = await waitFixture(t), linked = await tokens(w.f), page = w.f.page.id;
+  const args = { page, after: (await inDO(page, d => startOwnerWait(d, {}))).after, timeoutSeconds: 20 };
+  const waiting = w.rpc('tools/call', { name: 'wait_for_messages', arguments: args }, { token: linked.access_token, tasks: false });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect((await serviceForm('/oauth/revoke', { client_id: 'chatgpt', token: linked.refresh_token, token_type_hint: 'refresh_token' }, w.f.settings)).status).toBe(200);
+  await w.ownerWrites();
+  const answer = JSON.stringify((await waiting).body);
+  expect(answer).toContain('authorization_revoked');
+  expect(answer).not.toContain('ownerWrote');
+});
+
+it('a wait goes on past more agent writes than one scan reads', async t => {
+  const w = await waitFixture(t), page = w.f.page.id;
+  const start = (await inDO(page, d => startOwnerWait(d, {}))).after;
+  for (const id of ['h1', 'h2', 'h3']) await w.call('call_application_command', { command: 'putNote', input: { id, text: 'from hosted MCP' }, operationId: `hosted-${id}` });
+  await w.ownerWrites();
+  let after = start, seen: Awaited<ReturnType<typeof startOwnerWait>> | null = null;
+  for (let i = 0; i < 40 && !seen?.ownerWrote; i++) { seen = await inDO(page, d => startOwnerWait(d, { after }, 1)); after = seen.after; }
+  expect(seen).toMatchObject({ ownerWrote: true });
+  expect(after).not.toBe(start);
 });
 
 it('a wait on an owned page needs the scope that lists pages, and a cancel holds', async t => {

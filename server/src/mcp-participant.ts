@@ -423,9 +423,16 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   };
 
   if (!conn) {
-    await checkGrant(OWNED_WAIT_SCOPE);
-    await checkGrant('applications:read');
-    return json({ value: await ownedWaitRequest(t, principal.account, method, params, req.signal) });
+    const mayWait = async () => { await checkGrant(OWNED_WAIT_SCOPE); await checkGrant('applications:read'); };
+    await mayWait();
+    const value = await ownedWaitRequest(t, principal.account, method, params, req.signal);
+    // A long-poll may outlast the access it started with
+    if (params.longPoll === true) {
+      if (t.db.get('disabled', false) || t.db.get<string | null>('owner_account', null) !== principal.account) throw new HttpError(404, 'application_not_connected');
+      await refuseParanoidPage(t);
+      await mayWait();
+    }
+    return json({ value });
   }
   const caps = readStoredCapabilities(conn);
   /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */

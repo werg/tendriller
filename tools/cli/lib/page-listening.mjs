@@ -118,7 +118,7 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
   const transport = client.page(id).logTransport({ pageUrl: page.page_url });
   const reach = await transport.check({ signal });
   // Whoever turned automatic start off runs the agent program, here or elsewhere: say what is known
-  const supervised = noAutoAgent(flags, env) && !await isAgentSocketReachable(workspace);
+  const manual = noAutoAgent(flags, env), found = manual ? await runningAgent(workspace) : null, supervised = manual && !found;
   if (!reach.reachable && !supervised) {
     const pages = new URL(page.page_url).hostname;
     return refuse('page-log-unreachable', `Its log is not reachable from here (${reach.reason ?? `HTTP ${reach.status}`}), at ${pages} or through ${new URL(service).hostname}.`, [
@@ -136,7 +136,7 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
   // 2. The agent program that holds the page open, started here unless one already runs
   await touchLease(workspace, sessionId ?? `page:${slug}`, { create: true, host: host.host === 'claude-cloud' ? 'claude-code' : host.host === 'unknown' ? 'agent' : host.host, slug }).catch(() => {});
   let agent, failure;
-  try { agent = await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: 20_000, signal }); }
+  try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: 20_000, signal }); }
   catch (error) { signal?.throwIfAborted(); failure = error; }
   if (!agent?.running) {
     return refuse('agent-not-running', `Its agent program did not start${failure ? ` (${failure.code ?? failure.message})` : ''}; see .tendriller/agent/on-demand.log.`, [
@@ -194,13 +194,18 @@ export function pageListening(workspace, /** @type {{ flags?: Record<string, any
 export async function listeningStatus(workspace, page, { env = process.env } = {}) {
   const policy = await pageConversationPolicy(workspace.root, page.slug, env);
   if (policy.passive) return { state: 'opted-out', reason: 'passive' };
-  if (await isAgentSocketReachable(workspace)) {
-    const daemon = await readDaemonState(workspace);
-    return { state: 'open', agent: { mode: daemon?.alive ? daemon.mode : 'standing' } };
-  }
+  const running = await runningAgent(workspace);
+  if (running) return { state: 'open', agent: { mode: running.mode } };
   const host = listeningHost(env), service = String(workspace.config.service ?? '').replace(/\/+$/u, '');
   const steps = listeningSteps(host, { slug: page.slug, id: page.id, service });
   return { state: 'not-started', note: 'No agent program follows this page on this computer. If none does elsewhere, people will write to it unheard.', now: steps.now, next: `${steps.now} ${steps.wake}` };
+}
+
+/** The agent program that runs here now, whoever started it; null when none does. */
+async function runningAgent(workspace) {
+  if (!await isAgentSocketReachable(workspace)) return null;
+  const daemon = await readDaemonState(workspace);
+  return { running: true, mode: daemon?.alive ? daemon.mode : 'standing' };
 }
 
 /** Hex keys of every agent on the page: their writes never wake anyone. */
@@ -283,6 +288,7 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
     const state = await readState(workspace, page.id);
     const replay = Boolean(flags['replay-pending']);
     let from = (replay ? state?.acked : state?.next) ?? null;
+    if (replay && state?.earlier?.length) before = { earlier: state.earlier };
     const rejected = new Set((replay ? state?.ackedRejected : state?.rejected) ?? []);
     // A page this workspace never listened to: from now, not from its whole history. The cursor moves
     // past that history here, so this one result shows the last things people did, marked as earlier
@@ -290,7 +296,7 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
       const history = await readHeard(session, null, ignored, rejected, lifetime);
       from = history.next;
       if (history.events.length) before = { earlier: history.events.slice(-EARLIER) };
-      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: [...rejected], rejected: [...rejected] });
+      await writeState(workspace, page.id, { from: 'listen', acked: from, next: from, ackedRejected: [...rejected], rejected: [...rejected], ...before });
     }
     const fromRejected = [...rejected];
     // One check is not listening, so it does not show as such on the page
@@ -301,11 +307,11 @@ export async function listenToPage(workspace, page, flags, /** @type {{ signal?:
       const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
       cursor = next;
       if (events.length) {
-        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected] });
+        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before });
         return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before,
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
-      if (once) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...before,
+      if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,
         next: `${'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);

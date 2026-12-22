@@ -60,6 +60,9 @@ async function credential(service, path, body, fetcher, signal) {
   return checked('agentCredential', agentCredential(result), response.status);
 }
 
+/** How long one search for another address of a page's log may take, for every call that waits on it. */
+const LOG_ROUTE_DISCOVERY_MS = 20_000;
+
 const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
 const isBlockPage = answer => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
@@ -134,7 +137,9 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
         return fetcher(`${target}/${method}`, { ...init, credentials: 'omit', headers, redirect: 'manual' });
       };
-      const find = signal => finding ??= (async () => {
+      // Every waiting call shares one discovery, so it stops at its own deadline and not at one caller's
+      const discover = async () => {
+        const signal = AbortSignal.timeout(LOG_ROUTE_DISCOVERY_MS);
         const info = await pageRequest('/log/page', { signal });
         for (const target of agentLogRoutes(info?.agentLogUrls, { id, origin, pageUrl })) {
           try {
@@ -142,10 +147,20 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
             await answer.body?.cancel();
             // A parked or misrouted address may answer 200 with a web page
             if (answer.ok && !/^text\/html/iu.test(answer.headers.get('Content-Type') ?? '')) return target;
-          } catch (error) { if (signal?.aborted) throw error; }
+          } catch (error) { if (signal.aborted) throw error; }
         }
         return null;
-      })().finally(() => { finding = null; });
+      };
+      const find = signal => {
+        finding ??= discover().catch(() => null).finally(() => { finding = null; });
+        if (!signal) return finding;
+        return new Promise((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) { abort(); return; }
+          signal.addEventListener('abort', abort, { once: true });
+          finding.then(resolve).finally(() => signal.removeEventListener('abort', abort));
+        });
+      };
       const logFetch = async (input, init = {}) => {
         const url = typeof input === 'string' || input instanceof URL ? new URL(input).href : null;
         if (url === null || !url.startsWith(prefix)) return fetcher(input, init);
@@ -169,7 +184,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
           if (init.signal?.aborted) throw error;
           failure = error;
         }
-        const found = await find(init.signal).catch(() => null);
+        const found = await find(init.signal);
         if (!found) { if (blocked) return blocked; throw failure; }
         await blocked?.body?.cancel();
         if (route !== found) { route = found; onRoute({ route: found, reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(failure) }); }
