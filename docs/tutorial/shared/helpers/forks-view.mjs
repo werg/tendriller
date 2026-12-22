@@ -8,7 +8,7 @@
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
-import { adoptDesign, icon, badge, toast } from '../ui/design.mjs';
+import { adoptDesign, icon, toast } from '../ui/design.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { useStyle } from '../ui/foundation.mjs';
 
@@ -20,6 +20,11 @@ const element = (tag, properties = {}, ...children) => {
 };
 const short = value => `${String(value).slice(0, 12)}…${String(value).slice(-6)}`;
 const actionId = () => `page-branch-${crypto.randomUUID()}`;
+/**
+ * @param {any} label
+ * @param {any} run
+ * @param {{ className?: string, iconName?: any }} [options]
+ */
 const button = (label, run, { className = 'ds-btn secondary sm', iconName } = {}) => {
   const node = element('button', { type: 'button', className }, iconName ? icon(iconName) : null, label);
   node.addEventListener('click', run); return node;
@@ -55,6 +60,7 @@ const STYLE = `
  * provider. It must retain/retry the exact requestId and return {page_url,logId}.
  * Only a proven preparation rejection may set error.canStartAnotherCopy; an
  * uncertain or restored request always remains an exact retry in this panel.
+ * @param {{ root?: any, session?: any, configuration?: any, onFork?: any, onBlueprintExport?: any, storage?: any }} options
  */
 export function mountPageForks({ root, session, configuration, onFork, onBlueprintExport, storage }) {
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;

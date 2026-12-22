@@ -1,4 +1,7 @@
-/** Own one application lifetime. Optional integration failures never close its signing store. */
+/**
+ * Own one application lifetime. Optional integration failures never close its signing store.
+ * @param {{ owned?: any, signal?: AbortSignal, watch?: any, startAdapter?: any, prepareAdapter?: any, proposalId?: any, onOnline?: any, report?: (...args: any[]) => any, retryMs?: number, maxRetryMs?: number }} options
+ */
 export function superviseParticipant({ owned, signal, watch, startAdapter, prepareAdapter, proposalId, onOnline, report = () => {},
   retryMs = 1000, maxRetryMs = 60000 }) {
   const stop = new AbortController(), lifetime = AbortSignal.any([owned.session.signal, stop.signal, signal].filter(Boolean));

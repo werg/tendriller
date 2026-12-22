@@ -132,6 +132,8 @@ export function accentPalette(accent) {
  * or the page's first `<meta name="theme-color">`, and optional `theme` ('auto' | 'light' | 'dark').
  * `page: false` provides only the tokens and accent, for a page that draws its own chrome.
  * Returns `{ setAccent(hex), setTheme(theme), theme, destroy() }`.
+ * @param {Document} [doc]
+ * @param {{ accent?: any, theme?: any, page?: boolean }} [options]
  */
 export function adoptTokens(doc = document, { accent, theme, page = true } = {}) {
   const root = doc.documentElement;
@@ -144,7 +146,7 @@ export function adoptTokens(doc = document, { accent, theme, page = true } = {})
     if (!p) return;
     for (const [k, v] of [['accent-l', p.light], ['on-accent-l', p.onLight], ['accent-d', p.dark], ['on-accent-d', p.onDark]]) root.style.setProperty('--ds-' + k, v);
   };
-  setAccent(accent ?? doc.querySelector('meta[name=theme-color]')?.content);
+  setAccent(accent ?? doc.querySelector('meta[name=theme-color]')?.getAttribute('content'));
   const setTheme = value => {
     if (value === 'light' || value === 'dark') root.dataset.theme = value; else delete root.dataset.theme;
   };

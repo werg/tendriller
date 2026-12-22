@@ -89,6 +89,7 @@ export function branchRouteUrl(branchId, path = '/overview', {
  * Create a lightweight, branch-safe SPA router.
  * Automatically preserves any active confidential branch (`#~<branch>/…`) on navigation so
  * intra-SPA route transitions never reload the page or drop the active confidential branch.
+ * @param {{ defaultPath?: string, runtime?: any, onRoute?: any }} [options]
  */
 export function createPageRouter({
   defaultPath = '/overview',
@@ -117,11 +118,19 @@ export function createPageRouter({
   const onHashChange = () => emit();
   if (typeof window !== 'undefined') window.addEventListener('hashchange', onHashChange);
 
+  /**
+   * @param {any} path
+   * @param {{ branch?: any, query?: any }} [options]
+   */
   const href = (path, { branch, query } = {}) => {
     const effectiveBranch = branch === undefined ? activePrivateBranch() : branch;
     return formatRouteHash(path, { branch: effectiveBranch, query, defaultPath });
   };
 
+  /**
+   * @param {any} path
+   * @param {{ branch?: any, query?: any, replace?: boolean }} [options]
+   */
   const navigate = (path, { branch, query, replace = false } = {}) => {
     const nextHash = href(path, { branch, query });
     if (typeof location === 'undefined') return nextHash;

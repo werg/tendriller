@@ -21,6 +21,8 @@ export function anonymousLabel(publicKeyHex) {
  * The label for a member of `members()` (`{ principalHex, displayName?, accountId? }`) or a
  * guest's write (`{ author, guest: { displayName? } }`): its chosen name, else `handle` (an agent's,
  * when known), else its anonymous alias.
+ * @param {any} member
+ * @param {{ handle?: any }} [options]
  */
 export function memberLabel(member, { handle } = {}) {
   const name = typeof member?.displayName === 'string' && member.displayName.trim()
@@ -31,7 +33,11 @@ export function memberLabel(member, { handle } = {}) {
   return anonymousLabel(member?.principalHex ?? member?.publicKey ?? member?.author);
 }
 
-/** Labels by lowercase key for a `members()` list: `Map<keyHex, label>`. */
+/**
+ * Labels by lowercase key for a `members()` list: `Map<keyHex, label>`.
+ * @param {any} members
+ * @param {{ handleOf?: any }} [options]
+ */
 export function memberLabels(members, { handleOf } = {}) {
   const out = new Map();
   for (const m of members ?? []) {

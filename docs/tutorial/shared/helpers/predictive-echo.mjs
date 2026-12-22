@@ -149,6 +149,12 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
 // Both xterm front ends use the same cursor limits and display sequences.
 // offset accounts for edits already drawn on a native terminal while its
 // headless buffer still describes the last authoritative frame.
+/**
+ * @param {any} predictor
+ * @param {any} term
+ * @param {any} data
+ * @param {{ getLineTty?: any, predictMinCol?: number, offset?: number }} [options]
+ */
 export function predictTerminalInput(predictor, term, data, {getLineTty, predictMinCol=0, offset=0}={}) {
   const buf=term.buffer?.active;
   if (!buf) return null;

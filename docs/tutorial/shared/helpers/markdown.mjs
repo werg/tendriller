@@ -24,7 +24,11 @@ const safeUrl = (raw, resolveLink) => {
   return null;
 };
 
-/** Render inline markdown tokens (code, bold, italic, strike, links, @mentions) into a DocumentFragment. */
+/**
+ * Render inline markdown tokens (code, bold, italic, strike, links, @mentions) into a DocumentFragment.
+ * @param {any} text
+ * @param {{ resolveLink?: any, onMentionClick?: any, onNavigate?: any }} [options]
+ */
 export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavigate } = {}) {
   const frag = document.createDocumentFragment();
   const src = String(text ?? '');
@@ -87,8 +91,8 @@ export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavi
       frag.append(em);
     } else if (m[8] !== undefined) {
       const handle = m[8].toLowerCase();
-      const pill = document.createElement(onMentionClick ? 'button' : 'span');
-      if (onMentionClick) pill.type = 'button';
+      const pill = onMentionClick ? document.createElement('button') : document.createElement('span');
+      if (pill instanceof HTMLButtonElement) pill.type = 'button';
       pill.className = 'md-mention';
       pill.dataset.handle = handle;
       pill.textContent = `@${handle}`;

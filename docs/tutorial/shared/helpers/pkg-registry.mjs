@@ -215,6 +215,9 @@ function isUsefulNpmFile(rel) {
  * Install an npm package (and its bounded transitive JS/ESM dependencies) from `registry.npmjs.org`
  * straight into Chronolog CAS VFS under `${targetDir}/node_modules/<name>` and update
  * `package.json`, `package-lock.json`, and `.chronolog/js-modules.json`.
+ * @param {any} os
+ * @param {any} spec
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
  */
 export async function installNpmPackage(os, spec, {
   targetDir = '/shared',
@@ -398,7 +401,11 @@ export async function installNpmPackage(os, spec, {
   };
 }
 
-/** Install all dependencies declared in `${targetDir}/package.json`. */
+/**
+ * Install all dependencies declared in `${targetDir}/package.json`.
+ * @param {any} os
+ * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ */
 export async function installNpmFromManifest(os, { targetDir = '/shared', onProgress = () => {}, fetchImpl = globalThis.fetch } = {}) {
   const pkgPath = `${targetDir.replace(/\/+$/u, '')}/package.json`;
   const text = await os.file(pkgPath).readText();
@@ -554,6 +561,9 @@ const VENDORED_CARGO_CONFIG = [
  * Fetch and vendor a Rust crate (plus bounded normal transitive dependencies) from crates.io
  * into `${targetDir}/vendor/<name>-<version>/`, verifying exact SHA-256 checksums (Nix FOD),
  * and updating `Cargo.toml`, `Cargo.lock`, and `.cargo/config.toml` inside shared CAS VFS.
+ * @param {any} os
+ * @param {any} spec
+ * @param {{ targetDir?: string, maxDepth?: number, maxPackages?: number, onProgress?: (...args: any[]) => any, fetchImpl?: any, pkgStore?: any }} [options]
  */
 export async function installCargoCrate(os, spec, {
   targetDir = '/shared',
@@ -751,7 +761,11 @@ export function cargoAddLines(info) {
   ];
 }
 
-/** Vendor all crates declared under `[dependencies]` in `${targetDir}/Cargo.toml`. */
+/**
+ * Vendor all crates declared under `[dependencies]` in `${targetDir}/Cargo.toml`.
+ * @param {any} os
+ * @param {{ targetDir?: string, onProgress?: (...args: any[]) => any, fetchImpl?: any }} [options]
+ */
 export async function installCargoFromManifest(os, {
   targetDir = '/shared',
   onProgress = () => {},

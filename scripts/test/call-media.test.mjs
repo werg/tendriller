@@ -4,6 +4,7 @@ import { callCommands, callQueries, callSignalTopics, callImports, callBindings,
 import { createRtpAudioPublisher, createRtpAudioReceiver, encodeWavPcm16, resampleInt16 } from '../../docs/tutorial/shared/media/native-audio.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { adaptiveVideoConstraints, createMediaRoom } from '../../docs/tutorial/shared/media/call-room.mjs';
+import { pageSfuApi } from '../../docs/tutorial/shared/media/sfu-transport.mjs';
 import { presenceNetwork, sessionOf } from './presence-fixture.mjs';
 
 /** Device `key` is in call 'main' (its `call` presence section), as a person or, with `handle`, an agent. */
@@ -896,5 +897,26 @@ test('call room: the camera resolution follows how many devices receive it', asy
   } finally {
     await call.close();
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+  }
+});
+
+test('the SFU control plane lives under the page base the runtime states, not the document\'s own path', async () => {
+  // Regression: the base was read from `tendril.base`, which the runtime never had, so every call
+  // went to './_tendril/...' of whatever URL the page was open at
+  const seen = [];
+  const doFetch = async (url, init) => { seen.push({ url, method: init.method }); return { ok: true, status: 200, json: async () => ({ sessionId: 's1' }) }; };
+  const origWindow = globalThis.window, origLocation = globalThis.location;
+  globalThis.window = { tendril: { identity: { base: 'https://page.example/p/commons/' } } };
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { href: 'https://page.example/p/commons/deeper/route' } });
+  try {
+    assert.deepEqual(await pageSfuApi(undefined, doFetch)('join', { body: { callId: 'main' } }), { sessionId: 's1' });
+    assert.deepEqual(await pageSfuApi('https://other.example/p/x/', doFetch)('heartbeat'), { sessionId: 's1' });
+    assert.deepEqual(seen, [
+      { url: 'https://page.example/p/commons/_tendril/peers/sfu/join', method: 'POST' },
+      { url: 'https://other.example/p/x/_tendril/peers/sfu/heartbeat', method: 'POST' },
+    ]);
+  } finally {
+    globalThis.window = origWindow;
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: origLocation });
   }
 });

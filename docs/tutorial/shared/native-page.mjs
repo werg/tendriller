@@ -60,7 +60,7 @@ function agentPageRoutes(context) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
       });
-      const body = decodeLogWire(await response.text());
+      const body = /** @type {any} */ (decodeLogWire(await response.text()));
       if (!response.ok) throw Object.assign(Error(body?.error ?? body?.message ?? `The page host answered ${response.status}`), { code: body?.code ?? `http_${response.status}` });
       return body.result;
     },
@@ -114,6 +114,10 @@ const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers
 let nativeRunLane = null;
 const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) }));
 
+/**
+ * @param {any} context
+ * @param {{ deferInitialBindings?: boolean, deferHandover?: boolean, definition?: any, imports?: any, topics?: any, privateLog?: any, groups?: any, derive?: any, builders?: any, compute?: any, settlement?: any, syncIntervalMs?: any, prefetch?: any, checkpoints?: any, observations?: any }} [options]
+ */
 export async function openNativePage(context, { deferInitialBindings = false, deferHandover = false, definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, prefetch, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
@@ -154,7 +158,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   else if (opened.awaitingRestore) context.report({ restore: 'waiting', ...(opened.restoreError ?? {}) });
   // A member whose account has no role yet may be the page's new owner (a claim): ask the host
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
-    onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
+    onError: (/** @type {{ code?: string }} */ error) => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
   // The pinned sequence verifier ships with Chronolog's package (the session checks its hash)
   const verifier = async () => new Uint8Array(await (await import('node:fs/promises')).readFile(new URL(import.meta.resolve('@chronolog/peer-session/sequence-verifier.wasm'))));
@@ -183,7 +187,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
     };
   };
   const served = { ...extensions, methods: { ...extensions.methods, 'peers.ice': links.methods['peers.ice'], 'builders.policy': builderPolicy },
-    access: { ...extensions.access, 'peers.ice': 'read', 'builders.policy': 'read' },
+    access: { ...extensions.access, 'peers.ice': /** @type {const} */ ('read'), 'builders.policy': /** @type {const} */ ('read') },
     subscribe: emit => { const stopPage = extensions.subscribe(emit), stopLinks = links.subscribe(emit); return () => { stopPage(); stopLinks(); }; } };
   const localExtensions = Object.freeze({
     async call(name, args = []) {

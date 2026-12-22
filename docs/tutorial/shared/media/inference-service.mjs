@@ -5,6 +5,7 @@ import { INFERENCE_TOPICS, INFERENCE_LIMITS, validDeviceId, deviceFingerprint, v
  * bounded process-lifetime spend budget. Credentials stay in infer's closure.
  * This is not recovery finality, a durable effect queue, or a ChatGPT bridge.
  * Replies and request metadata are visible to authorized application readers.
+ * @param {{ session?: any, allowedDevices?: any, maxRequests?: number, maxConcurrent?: number, maxEvidenceBytes?: any, timeoutMs?: number, infer?: any, signal?: AbortSignal, onStatus?: (...args: any[]) => any }} options
  */
 export function servePeerInference({ session, allowedDevices, maxRequests = 1, maxConcurrent = 1,
   maxEvidenceBytes = INFERENCE_LIMITS.evidenceBytes, timeoutMs = 30_000, infer, signal, onStatus = () => {} }) {

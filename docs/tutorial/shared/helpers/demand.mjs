@@ -76,7 +76,10 @@ export function savesData(connection = globalThis.navigator?.connection) {
   return Boolean(connection?.saveData) || ['slow-2g', '2g'].includes(connection?.effectiveType);
 }
 
-/** Whether a prefetch of `bytes` may start: a known size within `maxBytes`, a shown page, no data saver. */
+/**
+ * Whether a prefetch of `bytes` may start: a known size within `maxBytes`, a shown page, no data saver.
+ * @param {{ bytes?: any, visible?: boolean, connection?: any, maxBytes?: any }} [options]
+ */
 export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, connection = globalThis.navigator?.connection, maxBytes = PREFETCH_MAX_BYTES } = {}) {
   return visible && !savesData(connection) && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= Math.min(maxBytes, PREFETCH_MAX_BYTES);
 }
@@ -84,6 +87,9 @@ export function canPrefetch({ bytes, visible = !globalThis.document?.hidden, con
 /**
  * Start `load` once, when the user shows intent: a pointer resting on one of `elements` for
  * `delayMs`, or keyboard focus. Skipped when `canPrefetch` refuses `bytes`. Returns `stop()`.
+ * @param {any} elements
+ * @param {any} load
+ * @param {{ bytes?: any, delayMs?: number, maxBytes?: any, connection?: any }} [options]
  */
 export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxBytes, connection } = {}) {
   const targets = (Array.isArray(elements) ? elements : [elements]).filter(Boolean);
@@ -109,6 +115,7 @@ export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxByte
 /**
  * The page's views and what their user does with them. `session` (or a function giving it) gives the leases, Verify,
  * attestation and costs (`sessionDemand`); `policy()` the verification policy, read at each check.
+ * @param {{ session?: any, document?: Document, policy?: (...args: any[]) => any, pageVisible?: (...args: any[]) => any }} [options]
  */
 export function createDemand({
   session = null,
@@ -143,6 +150,10 @@ export function createDemand({
     return a.topic === b.topic && a.domain === b.domain && a.factId === b.factId;
   };
 
+  /**
+   * @param {string} id
+   * @param {{ target?: any, [meta: string]: any }} [options]
+   */
   function view(id, { target = null, ...meta } = {}) {
     if (views.has(id)) return views.get(id).update({ target, ...meta });
     const state = { visible: false, interacting: false };
@@ -256,7 +267,10 @@ export function createDemand({
   return {
     view,
     get: id => views.get(id) ?? null,
-    /** Every view, or those matching `test(view)`. */
+    /**
+     * Every view, or those matching `test(view)`.
+     * @param {(...args: any[]) => any} [test]
+     */
     views: (test = () => true) => [...views.values()].filter(test),
     /** The `meta[key]` of each visible view (the pids of the windows on screen, say). */
     shown(key = 'id') {

@@ -48,6 +48,11 @@ const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', not_on_home_l
   attestation_expired: 'Host attestation expired before admission',
   host_key_missing: 'Page permissions do not pin a host attestation key',
   attestation_malformed: 'Host attestation record could not be decoded' };
+/**
+ * @param {any} tag
+ * @param {{ dataset?: any, ariaLabel?: any, [key: string]: any }} [options]
+ * @param {...any} children
+ */
 const element = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   for (const [key, value] of Object.entries(dataset ?? {})) node.dataset[key] = value;
@@ -92,6 +97,11 @@ const qrBlock = (text, label) => {
   return { node: box, hasQr: true };
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * @param {any} text
+ * @param {any} onClick
+ * @param {{ className?: string, iconName?: any, [key: string]: any }} [options]
+ */
 const button = (text, onClick, { className = 'ds-btn secondary sm', iconName, ...props } = {}) => {
   const node = element('button', { type: 'button', className, ...props }, iconName ? icon(iconName) : null, text);
   node.addEventListener('click', onClick); return node;
@@ -178,6 +188,7 @@ const STYLE = `
  * `onAttention()` is called when the view needs the person's eyes even if it is tucked away in a sheet:
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
  * `onAttentionEnd()` reports completion; the page decides whether its sheet should close.
+ * @param {{ root?: any, session?: any, pageUrl?: any, storage?: any, configuration?: any, onAttention?: any, onAttentionEnd?: any, onHomeRecovery?: any }} options
  */
 export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null, onHomeRecovery = null }) {
   adoptDesign(document, { page: false });
@@ -307,11 +318,14 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       // A row with an open in-place question keeps it until answered.
       if (current?.querySelector('.ds-confirm')) { list.append(current); continue; }
       const next = build(item); next.dataset.key = key;
-      const focused = current?.contains(document.activeElement) ? document.activeElement?.dataset.action : null;
+      const focused = current?.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.action : null;
       if (current) current.replaceWith(next); list.append(next);
       if (focused) next.querySelector(`[data-action="${focused}"]`)?.focus();
     }
   }
+  /**
+   * @param {{ key?: any, name?: any, you?: any, badges?: any[], detail?: any, acts?: any[], dataset?: Record<string, any> }} options
+   */
   const person = ({ key, name, you, badges = [], detail, acts = [], dataset = {} }) => element('li', { className: 'person', dataset },
     avatar(key, { name }), element('span', { className: 'who' }, name, you ? element('span', { className: 'you', textContent: you }) : null, ...badges),
     element('span', { className: 'detail', textContent: detail }), element('span', { className: 'acts' }, ...acts));

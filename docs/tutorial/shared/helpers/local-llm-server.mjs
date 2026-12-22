@@ -295,6 +295,9 @@ export function llmSummary(status = {}, config = {}) {
   return { text: `${name} · ${endpoint || status.phase !== 'idle' ? state : `${where} · ${state}`}`, needsSetup: false, nextStep: '' };
 }
 
+/**
+ * @param {{ onStatus?: (...args: any[]) => any, onToken?: (...args: any[]) => any }} [options]
+ */
 export function createLocalLlmServer({
   onStatus = () => {},
   onToken = () => {},

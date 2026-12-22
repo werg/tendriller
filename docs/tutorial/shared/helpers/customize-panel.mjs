@@ -74,6 +74,8 @@ export async function listProposalBranches({ session = null, runtime = typeof wi
  * Promote a reviewed proposal branch (`proposal-*`) onto `targetBranch` (default `'main'`).
  * On encrypted pages, opens the proposal's decrypted files and republishes them on `targetBranch`
  * preserving its `buildAttestation`.
+ * @param {any} session
+ * @param {{ branch?: any, targetBranch?: string, group?: string }} [options]
  */
 export async function promoteProposalBranch(session, { branch, targetBranch = 'main', group = 'default' } = {}) {
   if (!branch || !BRANCH_RE.test(branch)) {
@@ -108,7 +110,11 @@ export async function promoteProposalBranch(session, { branch, targetBranch = 'm
   return { promoted: true, encrypted: false, from: branch, to: 'default' };
 }
 
-/** Discard / unpublish a proposal branch. */
+/**
+ * Discard / unpublish a proposal branch.
+ * @param {any} session
+ * @param {{ branch?: any, group?: string }} [options]
+ */
 export async function discardProposalBranch(session, { branch, group = 'default' } = {}) {
   if (!branch || !BRANCH_RE.test(branch)) {
     throw Object.assign(new Error(`Invalid proposal branch: ${branch}`), { code: 'proposal_branch_invalid' });

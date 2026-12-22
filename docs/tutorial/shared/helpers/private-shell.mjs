@@ -25,6 +25,9 @@ function setShellStatus(heading, detail) {
   if (p) p.textContent = detail;
 }
 
+/**
+ * @param {{ baseUrl?: any, configUrl?: any, workerUrl?: any }} [options]
+ */
 export async function bootPrivateShell({
   baseUrl = typeof location !== 'undefined' ? location.href : undefined,
   configUrl,

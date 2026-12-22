@@ -6,6 +6,7 @@ import { RETAINED_FEED_IMPORTS } from './retained-feed.mjs';
  * Spread imports, topics, commands and queries into the application definition. `domain` puts
  * the conversation in a named data domain (the desktop's `os`), else the page's default.
  * Emitted event channels retain their distinct meanings for delivery adapters.
+ * @param {{ module?: string, topic?: string, domain?: any }} [options]
  */
 export function agentPipe({ module = 'app/agent-pipe', topic = 'agent/message', domain } = {}) {
   return Object.freeze({

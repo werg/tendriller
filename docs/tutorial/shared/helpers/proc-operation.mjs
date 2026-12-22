@@ -46,6 +46,7 @@ export function writeRefusal(verdict, { operation = null, fallback = 'refused' }
 /**
  * The signed session is the receipt source. The browser journal keeps only
  * enough intent to resume an interrupted submit with the same operation ID.
+ * @param {{ storage?: any, key?: any, scope?: any, pid?: any, topic?: string, author?: any, lookup?: any, retry?: any, submit?: any, onSettled?: (...args: any[]) => any, sendTimeoutMs?: number }} options
  */
 export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', author, lookup, retry, submit, onSettled = () => {}, sendTimeoutMs = 0 }) {
   const load = () => {

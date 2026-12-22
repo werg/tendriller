@@ -18,6 +18,7 @@ function resolvePublication(publication) {
  * - Wrap async saves/submits with `holdWhile(() => ...)` so reloads never cut them short.
  * - Registers `onBeforeReload` to flush pending debounced work before an automatic reload
  *   and vetoes the reload if unsaved state still remains.
+ * @param {{ publication?: any, isDirty?: (...args: any[]) => any, flush?: any, reason?: string }} [options]
  */
 export function createDraftGuard({
   publication,
@@ -105,6 +106,8 @@ export function createDraftGuard({
  *
  * Use `runCommand(name, input, options)` or `track(operationPromise)` around writes;
  * live reloads resume the instant all tracked writes settle.
+ * @param {any} session
+ * @param {{ publication?: any, reason?: string }} [options]
  */
 export function holdWhilePendingOperations(session, {
   publication,

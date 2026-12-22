@@ -206,6 +206,9 @@ function lazyOsTools(app, cfg = null) {
   };
   return {
     methods: {
+      /**
+       * @param {{ warmWorker?: boolean, osTopic?: any, vfsTopic?: any, driveDirs?: any }} [options]
+       */
       async 'os.prefetchShell'({ warmWorker = false, osTopic, vfsTopic, driveDirs } = {}) {
         const { prefetchOsShell } = await loadOs();
         return prefetchOsShell(app, {
@@ -243,6 +246,7 @@ function lazyOsTools(app, cfg = null) {
  * `processProofs` (`true` or `{ loadVerifier }`), `prefetch`, `idlePrefetch`, `residentTopics`,
  * and `topicAffinity`. Encrypted releases can also ship a `worker-extensions.mjs` module that
  * registers custom Worker methods inside the Worker after decryption.
+ * @param {{ definition?: any, imports?: any, topics?: any, groups?: any, observations?: any, extensions?: any, configUrl?: string, derive?: any, builders?: any, compute?: any, settlement?: any, localSandbox?: any, osTools?: any, home?: boolean, prefetch?: any, idlePrefetch?: any, residentTopics?: any, topicAffinity?: any, processProofs?: any }} [options]
  */
 export function servePageWorker({
   definition,
@@ -262,7 +266,7 @@ export function servePageWorker({
 } = {}) {
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
-      let configuration = inlineConfig;
+      let configuration = /** @type {PageConfiguration} */ (inlineConfig);
       if (!configuration || typeof configuration !== 'object' || !configuration.applicationId) {
         // Transient failures (5xx, network, truncated JSON) reject with a `host_*` code, which
         // `openBrowserOwner` retries with a new Worker; a 404 is final.
@@ -360,7 +364,7 @@ export function servePageWorker({
             mark('worker:perf-counters', perfCounters());
             // The owner's device gives newly granted agents their role (and an agent that
             // prepared the page, the owner's account its own)
-            const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
+            const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: (/** @type {{ code?: string }} */ error) => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null });

@@ -19,7 +19,10 @@ async function boundedJson(response) {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
-/** A provider call returns editable text only. It has no application tools. */
+/**
+ * A provider call returns editable text only. It has no application tools.
+ * @param {{ model?: any, apiKey?: any, maxOutputTokens?: number, fetch?: any }} [options]
+ */
 export function createInferenceProvider({ model, apiKey = process.env.OPENAI_API_KEY,
   maxOutputTokens = 600, fetch: fetcher = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) throw Error('Set OPENAI_API_KEY in the native process environment. Never put it in page files.');

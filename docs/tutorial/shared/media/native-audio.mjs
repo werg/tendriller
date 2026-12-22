@@ -115,6 +115,8 @@ function asyncQueue(signal) {
  * - `.rtp`        -> AsyncIterable of raw RTP packets (Opus payload + header)
  * - `.pcm(opts)`  -> AsyncIterable of Int16Array PCM frames (16kHz/24kHz/48kHz)
  * - `.utterances` -> AsyncIterable of VAD-segmented turns `{ pcm, wav, startedAtMs, endedAtMs, durationMs }`
+ * @param {any} track
+ * @param {{ signal?: AbortSignal, decodeOpus?: any, defaultSampleRate?: number }} [options]
  */
 export function createRtpAudioReceiver(track, {
   signal,
@@ -171,6 +173,9 @@ export function createRtpAudioReceiver(track, {
     };
   };
 
+  /**
+   * @param {{ sampleRate?: any, signal?: AbortSignal }} [options]
+   */
   const pcmStream = ({ sampleRate = defaultSampleRate, signal: readSignal } = {}) => {
     // Subscribe synchronously so RTP packets arriving while WASM Opus loads are buffered, not lost.
     const rawRtp = rtpStream(readSignal);
@@ -193,6 +198,9 @@ export function createRtpAudioReceiver(track, {
     };
   };
 
+  /**
+   * @param {{ sampleRate?: any, silenceMs?: number, maxMs?: number, minVoicedMs?: number, signal?: AbortSignal }} [options]
+   */
   const utterancesStream = ({ sampleRate = defaultSampleRate, silenceMs = 600, maxMs = 15_000, minVoicedMs = 200, signal: readSignal } = {}) => {
     const frames = pcmStream({ sampleRate, signal: readSignal });
     return {
@@ -276,6 +284,8 @@ export function createRtpAudioReceiver(track, {
  * Outbound native audio publisher: frames Int16 PCM into 20ms chunks, encodes via
  * supplied Opus encoder callback, and sends RTP packets over a Werift `NativeAudioTrack`
  * with instant `clear()` barge-in support.
+ * @param {any} nativeTrack
+ * @param {{ sampleRate?: number, payloadType?: number, ssrc?: any, encodeOpus?: any }} [options]
  */
 export function createRtpAudioPublisher(nativeTrack, {
   sampleRate = 24_000,

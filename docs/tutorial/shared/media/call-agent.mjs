@@ -19,10 +19,13 @@ const MEMBERS_REFRESH_EVERY_MS = 5_000;
 // tried again after this long, as the call room does.
 const DIRECT_RETRY_MS = 15_000;
 
+/**
+ * @param {any} session
+ * @param {{ callId?: string, handle?: string, mode?: string, roster?: any, rtc?: any, decodeOpus?: any, defaultSampleRate?: number, onUtterance?: any, onAudioTrack?: any, onRosterChange?: any, onDataStream?: any, signal?: AbortSignal }} [options]
+ */
 export function followCall(session, {
   callId = 'main',
   handle = '',
-  bio = '',
   mode = 'transcript', // 'transcript' | 'audio'
   roster = null,
   rtc = null, // the page's direct peers (`owner.rtc`): needed for mode 'audio'
@@ -253,6 +256,10 @@ export function followCall(session, {
         callId, kind, text, ...(refUtteranceId ? { refUtteranceId } : {}),
       }, { operationId: crypto.randomUUID() });
     },
+    /**
+     * @param {any} text
+     * @param {{ to?: any[], inReplyTo?: any }} [options]
+     */
     async reply(text, { to = [], inReplyTo } = {}) {
       return session.command('agentMessage', {
         channel: 'chat', to, text, expectReply: false,
@@ -266,7 +273,10 @@ export function followCall(session, {
       if (!link?.streams?.available) throw Error('PEER_DIRECT_STREAM_UNAVAILABLE');
       return link.streams.open(label, options);
     },
-    /** Send audio to everyone this agent has (or later gets) a direct link to. */
+    /**
+     * Send audio to everyone this agent has (or later gets) a direct link to.
+     * @param {{ sampleRate?: number, encodeOpus?: any }} [options]
+     */
     async publishAudio({ sampleRate = 24_000, encodeOpus } = {}) {
       const { createNativeAudioTrack } = await import('@chronolog/peer-session/webrtc-native');
       const track = createNativeAudioTrack();

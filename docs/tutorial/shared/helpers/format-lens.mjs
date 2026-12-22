@@ -290,6 +290,9 @@ export function keyedDescriptor(doc) {
   return doc.keyed;
 }
 
+/**
+ * @param {{ type: string, version?: number, collections: Record<string, any>, fields?: Record<string, any>, persist?: (doc: any) => any, labels?: Record<string, any>, verbs?: any[], fieldLabel?: any, title?: string, scope?: string }} lens
+ */
 export function defineLens({ type, version = 1, collections, fields, persist = doc => doc, labels = {}, verbs = [],
   fieldLabel, title = 'Document', scope = title }) {
   if (typeof type !== 'string' || !type) throw Error('A lens needs a document type.');
@@ -446,7 +449,7 @@ function keptBeside(id, mine, spec) {
 // Keep exact items when the result equals a side. A new combination gets the
 // next version stamp so version-ordered consumers see a fresh edit.
 function stamp(result, sides, spec) {
-  const [b, m, t] = sides;
+  const [, m, t] = sides;
   const text = content(result, spec);
   if (t && content(t, spec) === text) return t;
   if (m && content(m, spec) === text && (!t || !(Number(t.version) > Number(m.version)))) return m;

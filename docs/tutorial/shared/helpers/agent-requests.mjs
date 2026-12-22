@@ -6,9 +6,10 @@ import { agentCardOf, presenceAgents, presenceOf } from './presence.mjs';
 
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
+/** A bounded string schema, as the application schema language states it (`type` stays the literal). @param {number} minLength @param {number} maxLength @returns {{ type: 'string', minLength: number, maxLength: number }} */
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
-const signingKey = { type: 'string', minLength: 3904, maxLength: 3904 };
-const targetItem = { type: 'string', minLength: 1, maxLength: 3904 };
+const signingKey = /** @type {const} */ ({ type: 'string', minLength: 3904, maxLength: 3904 });
+const targetItem = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 3904 });
 
 export const agentRequestTopics = Object.freeze(['agent/message']);
 export const agentEventTopics = Object.freeze(['agent/message', 'agent/receipt']);
@@ -239,7 +240,12 @@ export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHa
   return { to, toHandles, handles, explicit: to.length > 0 || toHandles.length > 0, broadcast: false };
 }
 
-/** Resolve an asserted handle against bindings owned by the signed message author. */
+/**
+ * Resolve an asserted handle against bindings owned by the signed message author.
+ * @param {any} message
+ * @param {readonly any[]} [agents]
+ * @param {readonly any[]} [aliases]
+ */
 export function verifiedAgentHandle(message, agents = [], aliases = []) {
   const claimed = typeof message?.fromHandle === 'string' ? message.fromHandle.toLowerCase() : null;
   const author = normalizePublicKeyHex(message?.author);
@@ -260,6 +266,8 @@ export function verifiedAgentHandle(message, agents = [], aliases = []) {
  * - Explicit `to` key list (when `toHandles` is absent) triggers ONLY listed keys (primary steps back).
  * - General `chat` message (`to.length === 0 && toHandles.length === 0`) triggers ONLY the primary agent in subscribed rooms.
  * - Unaddressed `agents` backchannel message does not trigger automatic replies.
+ * @param {any} message
+ * @param {{ selfPublicKey?: any, selfHandle?: any, roster?: any, rooms?: any, maxHops?: number, controls?: any }} [options]
  */
 export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5, controls = null } = {}) {
   const selfHex = normalizePublicKeyHex(selfPublicKey);
@@ -315,7 +323,13 @@ export function roomHushed(controls, room = 'main') {
 /** Open asks (questions and approvals for people) in a feed, oldest first. */
 export const openAsks = feed => (feed?.asks ?? []).filter(ask => !ask.decision);
 
-/** An ask is a conversation message for people: the title is its question, the detail its text. */
+/**
+ * An ask is a conversation message for people: the title is its question, the detail its text.
+ * @param {any} submit
+ * @param {any} kind
+ * @param {any} title
+ * @param {{ id?: any, options?: any, detail?: any, room?: any, fromHandle?: any }} [options]
+ */
 export const askPeople = (submit, kind, title, { id, options, detail, room, fromHandle } = {}) => submit('agentMessage', {
   channel: 'chat', to: [], text: String(detail || title).slice(0, 8000),
   ask: { kind, id, title: String(title).slice(0, 300), ...(options ? { options } : {}) },
@@ -422,6 +436,8 @@ const sectionOf = registry => ({ ...registry.card, workers: [...registry.workers
  * Bind `signal` to that worker's lifetime, not the shared native page owner: a connected owner
  * alone does not mean anyone is handling messages. The card is part of this device's presence,
  * which Chronolog republishes and withdraws with the session: there is no announcement interval.
+ * @param {any} session
+ * @param {{ consumerId?: string, role?: string, topics?: any[], state?: string, handle?: string, bio?: string, capabilities?: any[], isPrimary?: boolean, wake?: any, route?: any, routeReachable?: any, idleWakeVerified?: any, detail?: any, signal?: AbortSignal }} [options]
  */
 export function announceAgentPresence(session, {
   consumerId = 'agent',
@@ -480,7 +496,7 @@ export function announceAgentPresence(session, {
   };
   const onAbort = () => { void close(); };
   lifetime.addEventListener('abort', onAbort, { once: true });
-  const done = new Promise(resolve => {
+  const done = new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
     if (lifetime.aborted) resolve();
     else lifetime.addEventListener('abort', () => resolve(), { once: true });
   });
@@ -509,7 +525,7 @@ const lifetimeOf = (session, signal) => {
   const stop = new AbortController();
   return { stop, lifetime: AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean)) };
 };
-const ended = lifetime => new Promise(resolve => {
+const ended = lifetime => new Promise(/** @param {(value?: any) => void} resolve */ resolve => {
   if (lifetime.aborted) resolve();
   else lifetime.addEventListener('abort', () => resolve(), { once: true });
 });
@@ -520,6 +536,8 @@ const ended = lifetime => new Promise(resolve => {
  * stopped, and offline once its device went offline or its presence lapsed. Enrolled-but-silent
  * signers are reported `unknown` when authority is inspectable. This device's own workers are
  * included (from what it set itself).
+ * @param {any} session
+ * @param {{ onChange?: any, signal?: AbortSignal }} [options]
  */
 export function watchAgentsPresence(session, { onChange, signal } = {}) {
   const presence = presenceOf(session);
@@ -589,7 +607,11 @@ export function watchAgentsPresence(session, { onChange, signal } = {}) {
   return Object.freeze({ snapshot, refreshAuthority, done: ended(lifetime), close() { stop.abort(); } });
 }
 
-/** Native side: send an ephemeral streaming preview for an in-progress reply. */
+/**
+ * Native side: send an ephemeral streaming preview for an in-progress reply.
+ * @param {any} session
+ * @param {{ messageAuthor?: any, messageOperationId?: any, handle?: string, text?: any, done?: boolean, topic?: any, signal?: AbortSignal }} options
+ */
 export async function streamAgentReply(session, {
   messageAuthor,
   messageOperationId,
@@ -623,6 +645,8 @@ export async function streamAgentReply(session, {
  * Browser side: concurrent ephemeral reply previews, one per authenticated
  * author (optionally only `peer`). The frame author is authoritative; payload
  * fields never name who is speaking.
+ * @param {any} session
+ * @param {{ peer?: any, topic?: any, onChange?: any, signal?: AbortSignal }} [options]
  */
 export function watchAgentStreams(session, {
   peer,
@@ -663,6 +687,7 @@ export function watchAgentStreams(session, {
 /**
  * Pure failover detector for primary agent unavailability.
  * Returns null when suppressed (offline, no primary, healthy primary, or no healthy backup).
+ * @param {{ roster?: any, liveMap?: Record<string, any>, online?: boolean, lastPendingUserMessage?: any, primaryOfflineSinceMs?: any, now?: any, offlineThresholdMs?: number, unackThresholdMs?: number }} [options]
  */
 export function evaluateFailover({
   roster,

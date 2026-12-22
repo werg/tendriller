@@ -15,6 +15,10 @@ const attachRunning = async (page, options) => {
   const [{ attachPage }, { workspace }] = await Promise.all([import('@tendriller/tools/workspace'), import('../local.mjs')]);
   return attachPage(await workspace(), page, options);
 };
+/**
+ * @param {{ args?: any, signal?: AbortSignal, attach?: any }} [options]
+ * @param {{ onOwned?: any, onClosed?: any }} [options2]
+ */
 export async function runInference({ args = process.argv.slice(2), signal, attach = attachRunning } = {}, { onOwned, onClosed } = {}) {
   signal?.throwIfAborted();
   const { values } = parseArgs({ args, options: { page: { type: 'string' }, 'allow-device': { type: 'string', multiple: true },

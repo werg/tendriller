@@ -18,7 +18,8 @@ function unbase64url(encoded) {
 
 const runtimeFor = (refreshed = { n: 0 }) => ({
   identity: { page: 'pg1234567890', base: 'https://page.example/p/' },
-  application: { id: 'notes-app' },
+  // The runtime's application binding names its application under `selection` (contract/application.d.mts)
+  application: { selection: { id: 'notes-app' } },
   agents: { async refresh() { refreshed.n++; } },
 });
 
