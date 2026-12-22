@@ -1,3 +1,4 @@
+import { brand } from './brand';
 import { missingIdentity } from './accounts/required-identity';
 import { serviceSession } from './accounts/auth';
 import { renderAuthControls } from './accounts/local-auth';
@@ -1329,7 +1330,7 @@ export async function reviewAction(env: Env, req: Request, url: URL): Promise<Re
       ${describeParams(intent.params)}
       ${intent.action === 'team.invite' && !intent.params.email ? '<p>Anyone with the invitation link can accept it.</p>' : ''}
       <p>Request expires ${new Date(row.expires).toUTCString()}.</p>
-      ${required ? `<p>Only ${required.label} can authorize releases for these repositories. Stay signed in to this Tendriller account. Linking adds a sign-in method and returns you here for a separate decision.</p><a class="button" href="${link}">Link ${required.label}</a>` : ''}
+      ${required ? `<p>Only ${required.label} can authorize releases for these repositories. Stay signed in to this ${brand().name} account. Linking adds a sign-in method and returns you here for a separate decision.</p><a class="button" href="${link}">Link ${required.label}</a>` : ''}
       <form method="post" class="actions">
         ${required ? '' : '<button name="decision" value="approve">Approve once</button>'}
         <button name="decision" value="deny">Decline</button>

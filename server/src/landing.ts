@@ -1,6 +1,6 @@
 import { hostFromBase } from "./agent-platforms";
 import { darkCss, icon, renderShell } from "./accounts/ui";
-import { brandLogo } from "./brand";
+import { brand, brandLogo, supportLink } from "./brand";
 import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyText, SITE_COPY } from "./site-copy";
 
 /**
@@ -13,7 +13,7 @@ export function buildAgentPrompt(publicBase: string): string {
   const base = publicBase.replace(/\/+$/, "");
 
   return [
-    `Build me a live Tendriller app using service origin ${base}.`,
+    `Build me a live ${brand().name} app using service origin ${base}.`,
     `Do not open the HTML homepage in a browser; fetch JSON/Markdown endpoints directly over HTTP.`,
     `Before creating the page, ask me what I want to build (the topic) and for my GitHub or Google sign-in email (needed for direct workspace init; skip asking for email if using account-linked MCP) if I haven't already given them.`,
     ``,
@@ -556,7 +556,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
 
   const head = `<meta name="description" content="A face for your agent: a live dashboard page you can talk to and reshape with your requests, backed by shared database state, a Chronolog OS Unix sandbox, device sensors, and private guest invites.">` +
     `<meta property="og:type" content="website">` +
-    `<meta property="og:title" content="Tendriller — ${escapeHtml(h.hero.title)}">` +
+    `<meta property="og:title" content="${brand().name} — ${escapeHtml(h.hero.title)}">` +
     `<meta property="og:description" content="Give your agent eyes, ears, a shared Chronolog OS Unix sandbox, and a form of expression — a live page with shared database state, sensors, and guest invites.">` +
     `<meta property="og:image" content="${base}/_tendril/brand/logo.png">` +
     `<link rel="alternate" type="text/markdown" href="${base}/agent.md" title="Agent instructions">` +
@@ -572,7 +572,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a class="hide-xs" href="https://github.com/werg/tendriller">GitHub</a>` +
     `</nav>`;
 
-  const footer = `<span>Tendriller</span><span class="foot-links">` +
+  const footer = `<span>${brand().name}</span><span class="foot-links">` +
     `<a href="/pricing">Pricing</a>` +
     `<a href="/self-host">Self-host</a>` +
     `<a href="${base}/agents">Platforms</a>` +
@@ -582,11 +582,12 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a href="https://github.com/werg/tendriller">GitHub</a>` +
     `<a href="/terms">Terms</a>` +
     `<a href="/privacy">Privacy</a>` +
+    supportLink() +
     `<a href="/status">Status</a>` +
     `</span>`;
 
   const signedInBanner = signedIn
-    ? `<section class="home-welcome-banner" aria-label="Your Tendriller account">` +
+    ? `<section class="home-welcome-banner" aria-label="Your ${brand().name} account">` +
       `<div class="home-welcome-copy">` +
       `<span class="home-welcome-kicker"><span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>Signed in${options?.email ? ` · ${escapeHtml(options.email)}` : ""}</span>` +
       `<strong>${options?.homeUrl ? "Your Personal Home" : "Your Tendrils"}</strong>` +
@@ -603,7 +604,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   ${signedInBanner}
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-grid">
-      <div class="hero-art">${brandLogo}</div>
+      <div class="hero-art">${brandLogo()}</div>
       <div class="hero-copy">
         ${(editable || h.hero.pill.trim()) ? `<span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span${c("home.hero.pill", h.hero.pill)}>${txt(h.hero.pill)}</span></span>` : ""}
         <h1 id="hero-title"${c("home.hero.title", h.hero.title)}>${txt(h.hero.title)}</h1>
@@ -873,7 +874,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
 </script>`;
 
   return renderShell({
-    title: `Tendriller — ${escapeHtml(h.hero.title)}`,
+    title: `${brand().name} — ${escapeHtml(h.hero.title)}`,
     rawTitle: true,
     referrer: "",
     width: "wide",

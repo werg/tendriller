@@ -1,8 +1,9 @@
+import { brand } from "../brand";
 import type { Env } from '../env';
 import { listAccountPages, listSharedPages } from '../page-lifecycle';
 
 export function starterAgentPrompt(origin: string): string {
-  return `Read ${origin}/agent.md and build me an app on Tendriller (service: ${origin}). Ask me what I want to build, verify readiness, set up the workspace if needed, and deliver the ready page URL.`;
+  return `Read ${origin}/agent.md and build me an app on ${brand().name} (service: ${origin}). Ask me what I want to build, verify readiness, set up the workspace if needed, and deliver the ready page URL.`;
 }
 
 // Available to the signed-in owner before any log exists. The index knows

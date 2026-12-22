@@ -1,3 +1,4 @@
+import { branded } from './brand';
 import { channelNotices } from "./channel-notices";
 import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.mjs";
 /**
@@ -1083,7 +1084,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           contents: [{
             uri: MCP_APP_INBOX_URI,
             mimeType: MCP_APP_MIME_TYPE,
-            text: renderTendrillerMcpAppHtml(config.issuer),
+            text: branded(renderTendrillerMcpAppHtml(config.issuer)),
             _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } },
           }],
         });

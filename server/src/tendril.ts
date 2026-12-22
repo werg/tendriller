@@ -1,3 +1,4 @@
+import { brand, configureBrand } from "./brand";
 import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { DO_USAGE_HEADER, EPHEMERAL_WS_BILLING_RATIO, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
@@ -179,6 +180,7 @@ export class Tendril extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     const constructedAt = Date.now();
     super(ctx, env);
+    configureBrand(env);
     this.db = new Db(ctx.storage, (key, changed) => {
       if (changed && SUMMARY_METADATA.has(key)) this.summaryGeneration++;
       if (key !== 'current') return;
@@ -1627,7 +1629,7 @@ export class Tendril extends DurableObject<Env> {
   }
 
   features(): Features {
-    return { shared_by: this.db.get<string>('owner_label', 'Tendriller user'), ...runtimeRelease.features };
+    return { shared_by: this.db.get<string>('owner_label', `${brand().name} user`), ...runtimeRelease.features };
   }
 
 

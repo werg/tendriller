@@ -1,3 +1,4 @@
+import { branded } from "./brand";
 /**
  * Stateless, zero-cookie isolated preview sandbox origin (`preview-<id>.<PAGE_BASE_DOMAIN>`
  * or `preview-<id>.localhost`) for end-to-end encrypted live local webapp tunnels.
@@ -483,7 +484,7 @@ export function routeTunnelPreview(req: Request, url: URL): Response {
   }
 
   if (url.pathname === "/_tendril/tunnel-bridge.html") {
-    return new Response(req.method === "HEAD" ? null : TUNNEL_BRIDGE_HTML, {
+    return new Response(req.method === "HEAD" ? null : branded(TUNNEL_BRIDGE_HTML), {
       status: 200,
       headers: {
         ...baseHeaders,
@@ -492,7 +493,7 @@ export function routeTunnelPreview(req: Request, url: URL): Response {
     });
   }
 
-  return new Response(req.method === "HEAD" ? null : SANDBOX_INFO_HTML, {
+  return new Response(req.method === "HEAD" ? null : branded(SANDBOX_INFO_HTML), {
     status: 200,
     headers: {
       ...baseHeaders,

@@ -1,3 +1,4 @@
+import { brand } from "../brand";
 import { recentAccountPages, starterAgentPrompt } from './home-start';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
@@ -244,9 +245,9 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         <div class="access-notes">
           <h2>How this works</h2>
           <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page. You can change your choice anytime in settings.</p>
-          <p><strong>Automatic:</strong> Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
-          <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. Tendriller cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
-          <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use Tendriller. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
+          <p><strong>Automatic:</strong> ${brand().name} stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
+          <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. ${brand().name} cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
+          <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use ${brand().name}. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
           <p><strong>Manage each page separately:</strong> Skips Personal Home altogether. Each page manages its own devices and recovery independently; you can turn on Personal Home later in settings.</p>
         </div>
       </div>

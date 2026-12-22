@@ -1,3 +1,4 @@
+import { brand, branded } from "./brand";
 import { icon, renderShell } from "./accounts/ui";
 import { PLATFORM_ICONS } from "./platform-icons";
 import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyText, SITE_COPY } from "./site-copy";
@@ -242,7 +243,7 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
     </div>
   </section>`;
 
-  const footer = `<span>Tendriller</span><span class="foot-links"><a href="${base}/">Home</a><a href="${base}/agents">Platforms</a><a href="/dashboard">Dashboard</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>`;
+  const footer = `<span>${brand().name}</span><span class="foot-links"><a href="${base}/">Home</a><a href="${base}/agents">Platforms</a><a href="/dashboard">Dashboard</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>`;
 
   const script = `<script>
 (()=>{
@@ -267,7 +268,7 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
 })();
 </script>`;
 
-  return renderShell({
+  return branded(renderShell({
     title: `Use ${escapeHtml(p.name)} with Tendriller`,
     rawTitle: true,
     referrer: "",
@@ -278,7 +279,7 @@ export function agentPlatformHtml(slug: string, publicBase: string, options?: { 
     body,
     footer,
     script,
-  });
+  }));
 }
 
 export function agentPlatformMd(slug: string, publicBase: string): string | null {
@@ -376,8 +377,8 @@ export function agentPlatformIndexHtml(publicBase: string, options?: { editable?
       </div>
     </li>`).join("")}
   </ul>`;
-  const footer = `<span>Tendriller</span><span class="foot-links"><a href="${base}/">Home</a><a href="${base}/docs/BUILD_AN_APP.md">Agent instructions</a><a href="/dashboard">Dashboard</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>`;
-  return renderShell({
+  const footer = `<span>${brand().name}</span><span class="foot-links"><a href="${base}/">Home</a><a href="${base}/docs/BUILD_AN_APP.md">Agent instructions</a><a href="/dashboard">Dashboard</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>`;
+  return branded(renderShell({
     title: "Agent platforms",
     referrer: "",
     width: "medium",
@@ -386,7 +387,7 @@ export function agentPlatformIndexHtml(publicBase: string, options?: { editable?
     nav,
     body,
     footer,
-  });
+  }));
 }
 
 export function agentPlatformIndexMd(publicBase: string): string {

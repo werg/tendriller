@@ -28,7 +28,7 @@ import { accountCanManageTeamPage, handleTeamHomeRequest } from "./teams";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
 import { pageOriginForLabel, publicBase } from "./urls";
-import { brandMark } from "./brand";
+import { brandAssets, brandImgSrc, brandMark } from "./brand";
 import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
@@ -342,8 +342,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const r = SITE_COPY.report;
     const html = renderShell({
       title: "Report page",
-      brand: brandMark(base + "_tendril/brand/", base),
-      brandBase: base + "_tendril/brand/",
+      brand: brandMark(brandAssets(base), base),
+      brandBase: brandAssets(base),
       nav: `<a class="nav-link" href="${base}">Return to page</a>`,
       footer: "",
       themeToggle: false,
@@ -351,7 +351,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     });
     return new Response(html,
       { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
-        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'" } });
+        "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'` } });
   }
   if (sub === "report" && m === "POST") {
     if (!t.env.ACCOUNTS) throw new HttpError(503, "unavailable");
@@ -364,15 +364,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     await t.recordReport("page", session?.account_id ?? null, reason.trim());
     const html = renderShell({
       title: "Report received",
-      brand: brandMark(base + "_tendril/brand/", base),
-      brandBase: base + "_tendril/brand/",
+      brand: brandMark(brandAssets(base), base),
+      brandBase: brandAssets(base),
       nav: `<a class="nav-link" href="${base}">Return to page</a>`,
       footer: "",
       themeToggle: false,
       body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="${base}">Return to page</a></div></section>`,
     });
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
-      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
+      "Content-Security-Policy": `default-src 'none'; img-src 'self'${brandImgSrc()}; style-src 'unsafe-inline'; base-uri 'none'` } });
   }
 
   // Unified page agent roster (non-display authenticated users can read; owner can toggle grants, create join codes, and choose primary).
