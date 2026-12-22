@@ -263,6 +263,27 @@ test("a sign-in redirect or 401 keeps the saved release and tells the page its s
   net.resources.set(url, a.resources.get(url));
 });
 
+test("a copy saved for a visitor without an account asks the host first, and nobody's sign-in expired", async () => {
+  const a = release("1"), url = a.publication.base + "index.html";
+  const page = config => () => new Response(`<script>window.__TENDRIL__=${JSON.stringify({ publication: a.publication, documentPath: "index.html", ...config })};</script><h1>${JSON.stringify(config)}</h1>`,
+    { headers: { "X-Tendril-Publication": "1", "Content-Type": "text/html" } });
+  const redirect = () => new Response(null, { status: 302, headers: { Location: "https://service.example/auth/page?silent=1" } });
+  for (const [saved, asks] of /** @type {const} */ ([[{ viewerRole: "guest", signedOut: true }, true], [{ viewerRole: "guest" }, true], [{ viewerRole: "guest", signedOut: false }, false], [{ viewerRole: "owner" }, false]])) {
+    a.resources.set(url, page(saved));
+    const net = network(a), sw = await worker(net);
+    await sw.install(); await sw.announce("a", a.publication);
+    net.resources.set(url, redirect);
+    sw.sent.length = 0;
+    const answer = await sw.request(url, "a", true);
+    assert.equal(answer.status, asks ? 302 : 200, JSON.stringify(saved));
+    assert.deepEqual(sw.sent.map(entry => entry.data.t), asks ? [] : ["session_expired"], JSON.stringify(saved));
+    net.resources.set(url, () => new Response("down", { status: 503 }));
+    assert.equal((await sw.request(url, "a", true)).status, 200, "a failing host leaves the copy usable");
+    net.online = false;
+    assert.equal((await sw.request(url, "a", true)).status, 200, "and it opens offline");
+  }
+});
+
 test("403, 404 or 410 drops the saved document and asks the page to reload", async () => {
   const a = release("1"), net = network(a), sw = await worker(net), url = a.publication.base + "index.html";
   await sw.install(); await sw.announce("a", a.publication);

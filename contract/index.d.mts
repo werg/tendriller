@@ -175,6 +175,8 @@ export type RuntimeConfiguration = {
   broadcastLatestSeq?: number;
   /** Authenticated access role of the current page load ("owner" | "guest" | "display"). */
   viewerRole?: Role;
+  /** Whether this page was served to a visitor without an account; its saved copy asks the host again before it opens. */
+  signedOut?: boolean;
   /** Optional default facet id bound to the share/invite link that opened this page. */
   defaultView?: string;
   /**

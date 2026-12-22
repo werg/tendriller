@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-22-signed-in-on-public-pages",
+      "date": "2026-12-22",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Public pages recognize you as soon as you sign in",
+      "summary": "A public page you had opened before signing in kept treating you as an anonymous visitor for up to 12 hours. It now asks again on every visit.",
+      "body": "The page's saved copy did the same, and could say that a sign-in had expired when nobody had been signed in. Both are fixed for every page, without publishing it again.\n\nThe Chronolog OS desktop shows Chat, voice and Page options in its taskbar to everyone who is signed in, also outside a Shared VM. Visitors without an account find Page options in Settings.",
+      "docs_path": "/docs/MEMBERSHIP.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-22-pages-never-expire",
       "date": "2026-12-22",
       "category": "breaking",

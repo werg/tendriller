@@ -99,13 +99,13 @@ export function clearPageSessionCookieHeader(env: Env): string {
 }
 
 /**
- * A page origin already asked the service whether this browser is signed in (the silent page
- * sign-in check of an open-read page): set for 12 hours either way, so an anonymous visitor is
- * redirected through the service at most once in that time.
+ * A page origin has just asked the service whether this browser is signed in (the silent page
+ * sign-in check of an open-read page). It only keeps that redirect from looping: a page cannot see
+ * the service's sign-in, so the next visit asks again and finds someone who signed in meanwhile.
  */
 export function pageSignInCheckedCookieHeader(env: Env): string {
-  if (usesPlainHttpLoopback(env)) return "tendril_local_checked=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200";
-  return "__Host-tendril-checked=1; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=43200";
+  if (usesPlainHttpLoopback(env)) return "tendril_local_checked=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=30";
+  return "__Host-tendril-checked=1; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=30";
 }
 
 export function pageSignInChecked(req: Request, env: Env): boolean {

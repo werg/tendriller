@@ -45,6 +45,8 @@ export type InjectConfig = {
   broadcastLatestSeq?: number;
   /** Authenticated access role of this page load ("owner" | "guest" | "display"). */
   viewerRole?: import("../../contract/index.mjs").Role;
+  /** A visitor without an account, on a page open to anyone (false: the page knows who this is). */
+  signedOut?: boolean;
   /** Optional default facet id bound to the share/invite link that opened this page. */
   defaultView?: string;
   /** Server-rendered install branding, not part of the runtime configuration. */
@@ -79,6 +81,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.broadcastKeys?.length ? { broadcastKeys: cfg.broadcastKeys } : {}),
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
+    ...(cfg.signedOut !== undefined ? { signedOut: cfg.signedOut } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),

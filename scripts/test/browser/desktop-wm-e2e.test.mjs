@@ -1841,7 +1841,13 @@ async function checkRoom(a,b){
   try{
     await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
     await b.waitForFunction(()=>window.fixtureReader());
-    for(const tab of [a,b])await tab.locator('#taskbar [data-launch="open-room-chat"]').click();
+    // Signed in, both have Tendriller's own dock in the taskbar's tray: Page options, and one Chat
+    for(const tab of [a,b]){
+      await tab.locator('tendril-utility [aria-controls="page-options"]').waitFor();
+      assert.equal(await tab.locator('#taskbar [data-launch="open-room-chat"]').isVisible(),false);
+      if(process.env.DESKTOP_DOCK_SCREENSHOT)await tab.screenshot({path:process.env.DESKTOP_DOCK_SCREENSHOT});
+      await tab.locator('tendril-utility .dock-talk').click();
+    }
     await send(a,'Who wants to try @cloud together?');
     await wait(b,'Who wants to try @cloud together?');
     await b.getByRole('button',{name:/Reply to @/}).first().click();
