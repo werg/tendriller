@@ -7,7 +7,7 @@ import { authorizationPage, decisionForm, escapeHtml } from './oauth-management'
 import { checkedChallenge, checkedParameters, form, oauthJson, OAuthFailure, randomToken, reject, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 const descriptions: Record<string, string> = {
-  'tendrils:list': 'List pages your account can access',
+  'tendrils:list': 'List pages your account can access, and see when someone writes on them',
   'tendrils:create': 'Create a page for your verified account email',
   'applications:read': 'Read separately connected application data',
   'applications:write': 'Run separately permitted application commands',

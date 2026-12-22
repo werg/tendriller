@@ -40,6 +40,15 @@ test('an error answer from the page host is the answer, not a reason to move', a
   assert.deepEqual(routes, []);
 });
 
+test('a filter that answers with its own web page counts as an unreachable host', async () => {
+  const page = () => new Response('<h1>Blocked by policy</h1>', { status: 403, headers: { 'Content-Type': 'text/html' } });
+  const { transport, routes } = network({ [`${PAGE}.pages.test`]: page, 'pages.test': page, 'service.test': ok });
+  assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
+  assert.deepEqual(routes, [{ route: own, reason: 'HTTP 403' }]);
+  const nowhere = network({ [`${PAGE}.pages.test`]: page, 'pages.test': page });
+  assert.deepEqual(await nowhere.transport.check(), { reachable: false, route: null, status: 403 });
+});
+
 test('a refused page host moves the log to the bare pages domain, with the token, and stays there', async () => {
   const { transport, calls, routes } = network({ 'pages.test': ok, 'service.test': ok });
   const answers = await Promise.all([pull(transport), pull(transport), pull(transport)]);
@@ -53,8 +62,8 @@ test('a refused page host moves the log to the bare pages domain, with the token
   assert.deepEqual(await transport.check(), { reachable: true, route: bare });
 });
 
-test('a bare domain that only redirects, or is refused, leaves the service origin', async () => {
-  for (const apex of [undefined, url => new Response(null, { status: 308, headers: { Location: `${service}${url.pathname}` } })]) {
+test('a bare domain that only redirects, serves a web page, or is refused, leaves the service origin', async () => {
+  for (const apex of [undefined, () => new Response('<h1>Parked</h1>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url => new Response(null, { status: 308, headers: { Location: `${service}${url.pathname}` } })]) {
     const { transport, routes } = network({ ...(apex ? { 'pages.test': apex } : {}), 'service.test': ok });
     assert.deepEqual(await (await pull(transport)).json(), { from: 'service.test' });
     assert.deepEqual(routes.map(value => value.route), [own]);

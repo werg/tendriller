@@ -4,7 +4,8 @@ import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeL
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
-import { agentLogApexResponse, agentLogUrls, isAgentLogCall, isAgentLogPath } from '../src/agent-log-route';
+import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
+import { isAgentLogCall } from '../src/log-service';
 import type { Env } from '../src/env';
 import { agentReq, base64urlKey, create, createAgent, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
 

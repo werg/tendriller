@@ -60,6 +60,10 @@ async function credential(service, path, body, fetcher, signal) {
   return checked('agentCredential', agentCredential(result), response.status);
 }
 
+/** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
+const isBlockPage = answer => [403, 407, 451].includes(answer.status) && /^text\/html/iu.test(answer.headers.get('Content-Type') ?? '');
+/** Why an address did not answer, as a code where there is one (a proxy that refuses the host gives none). */
+const unreachableReason = error => [error?.cause?.code, error?.code].find(code => typeof code === 'string' && code) ?? 'connection refused or blocked by this network';
 const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /**
  * The addresses `log/page` named that this client may send its token to: this page's log path, over
@@ -134,7 +138,8 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
           try {
             const answer = await at(target, 'capabilities', { method: 'GET', signal });
             await answer.body?.cancel();
-            if (answer.ok) return target;
+            // A parked or misrouted address may answer 200 with a web page
+            if (answer.ok && !/^text\/html/iu.test(answer.headers.get('Content-Type') ?? '')) return target;
           } catch (error) { if (signal?.aborted) throw error; }
         }
         return null;
@@ -153,14 +158,20 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
           }
           route = null; // this address stopped answering: start again from the page's own host
         }
-        try { return await fetcher(input, init); }
-        catch (error) {
+        let blocked = null, failure = null;
+        try {
+          const answer = await fetcher(input, init);
+          if (!isBlockPage(answer)) return answer;
+          blocked = answer;
+        } catch (error) {
           if (init.signal?.aborted) throw error;
-          const found = await find(init.signal).catch(() => null);
-          if (!found) throw error;
-          if (route !== found) { route = found; onRoute({ route: found, reason: error?.cause?.code ?? error?.code ?? error?.name ?? 'unreachable' }); }
-          return at(found, method, init);
+          failure = error;
         }
+        const found = await find(init.signal).catch(() => null);
+        if (!found) { if (blocked) return blocked; throw failure; }
+        await blocked?.body?.cancel();
+        if (route !== found) { route = found; onRoute({ route: found, reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(failure) }); }
+        return at(found, method, init);
       };
       return Object.freeze({ fetch: logFetch, get route() { return route; },
         /** Settle the route now (one light call): `{ reachable, route }`, where `route` is null on the page's own host. */
@@ -171,7 +182,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
             return { reachable: answer.ok, route, ...(answer.ok ? {} : { status: answer.status }) };
           } catch (error) {
             signal?.throwIfAborted();
-            return { reachable: false, route: null, reason: error?.cause?.code ?? error?.code ?? error?.name ?? 'unreachable' };
+            return { reachable: false, route: null, reason: unreachableReason(error) };
           }
         } });
     };

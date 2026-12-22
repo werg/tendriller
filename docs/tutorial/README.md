@@ -28,12 +28,14 @@ page.
 ```sh
 tendril workspace init --service https://YOUR_HOST --owner owner@example.com --handle notes-builder
 tendril page new notes --template notes --name "Shared notes" --handle shared-notes
-tendril agent run
+tendril listen notes
 ```
 
 Open the `open_url` from `page new` and sign in as the owner. If you are building
-for someone else, give them the returned URL after publication. Keep the agent
-online until the owner's first browser has received the page's keys. After that,
+for someone else, give them the returned URL after publication. `page new` starts
+the agent program and `tendril listen` waits for the next thing a person writes.
+Run `tendril agent run` under a supervisor to keep the page served after you
+leave. Keep the agent online until the owner's first browser has received the page's keys. After that,
 a browser with a retained copy can read and save without the agent.
 
 To follow coding work, choose a [Project Hub](../PROJECT_HUB.md) for a shared repo
