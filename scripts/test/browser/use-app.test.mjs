@@ -97,7 +97,7 @@ test('a public page\'s link makes a private page that starts its source over tha
 
 test('`tendril source upstreams` adds, checks, updates and removes an upstream', { timeout: 600_000 }, async () => {
   const upstreams = (...args) => node([cli, 'source', 'upstreams', 'mine', ...args]);
-  await node([join(app, 'setup.mjs'), 'new', 'mine', '--template', 'notes', '--name', 'Mine']);
+  await node([join(app, 'setup.mjs'), 'new', 'mine', '--template', 'notes', '--name', 'Mine', '--agent-handle', 'use-app-mine']);
   await node([join(app, 'setup.mjs'), 'init', 'mine']);
   const added = await upstreams('add', notes, '--as', 'notes-kit', '--update', 'auto');
   assert.equal(added.upstream.pin, pushed.commitSha);

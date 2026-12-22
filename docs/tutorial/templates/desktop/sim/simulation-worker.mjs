@@ -4,6 +4,12 @@
 // sealed range (verification, the timeline, joining) from a snapshot and the tape.
 import { createRollback, simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
 
+// By name, so that an encrypted page can hand the worker each of them.
+const ENGINES = {
+  'doom-engine': () => import('../doom-engine.mjs'),
+  'life-engine': () => import('../life-engine.mjs'),
+};
+
 let engine, profile, fresh, rb, reported = 0;
 // Sounds (an engine with `sounds()`, Freedoom): what each tick reached for the first time started.
 // A re-simulated tick after a rollback is not heard again. Output for the page only, never state.
@@ -23,9 +29,9 @@ function listening(e) {
 }
 
 async function load(spec, seat, bytes) {
-  if (!/^[a-z0-9-]{1,48}$/.test(spec.engine) || !/^[a-z]{1,16}$/.test(spec.dataKey)) throw Error('Unknown engine');
+  if (!Object.hasOwn(ENGINES, spec.engine) || !/^[a-z]{1,16}$/.test(spec.dataKey)) throw Error('Unknown engine');
   profile = simulationProfile(spec);
-  const { createEngine } = await import(new URL('../' + spec.engine + '.mjs', import.meta.url).href);
+  const { createEngine } = await ENGINES[spec.engine]();
   engine = await createEngine({ [spec.dataKey]: bytes, seat: Math.max(seat, 0), seats: profile.seats });
   fresh = engine.save();
 }

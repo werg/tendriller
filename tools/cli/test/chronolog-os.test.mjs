@@ -100,11 +100,13 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
     [...runtimeFiles].map(([path, bytes]) => ({ path, bytes })))).treeRoot });
   const files = new Map();
   const put = (path, text) => files.set(path, { bytes: Buffer.from(text) });
-  put('tendril.json', JSON.stringify({ format: 'tendriller-page/v1', name: 'sample', entry: 'page.ts' }));
+  put('tendril.json', JSON.stringify({ format: 'tendriller-page/v1', name: 'sample', entry: 'page.ts', copy: ['glue.mjs'] }));
   put('index.html', '<head></head><body><script type="module" src="./page.mjs"></script></body>');
   put('page.ts', 'import { greet } from "./sub/greet.ts"; document.title = greet();');
   put('domain.mjs', 'export const definition = {};');
   put('sub/greet.ts', 'import { name } from "@tendriller/kit"; export function greet(): string { return name; }');
+  // Emscripten output: a Node-only branch that no browser takes
+  put('glue.mjs', 'export async function boot(node) { if (node) { const { createRequire } = await import("module"); return createRequire; } }');
   const commit = { sha: 'a'.repeat(40) };
   const repo = { isPrivateLog: async () => false, readAllFiles: async () => ({ files, commit }), branches: async () => ({ defaultBranch: 'main' }) };
   const context = { page: { applicationId: 'abc', name: 'sample', id: 'id', pageUrl: 'https://sample.example/' }, signer: { publicKey: 'key' },
@@ -124,6 +126,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   assert.equal(first.protocol, 'tendriller-page-build/v3-wasm');
   assert.equal(first.treeRoot, second.treeRoot);
   assert.match(first.compilerRef, /^cas:sha256-/);
+  assert.match(Buffer.from(output.get('glue.mjs')).toString(), /import\(['"`]module['"`]\)/, 'left as it is');
   assert.match(Buffer.from(output.get('worker.mjs')).toString(), /\.\/runtime\/worker\.mjs/);
   assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
   const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore }] = await Promise.all([

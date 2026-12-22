@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../lib/esbuild.mjs';
@@ -16,6 +18,15 @@ const bundle = async (contents, sourcefile) => (await build({ stdin: { contents,
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(() => browser.close());
+
+/** An HTTP server on a free loopback port, which a browser treats as a secure origin. */
+async function listen(handler) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+  return { origin: `http://127.0.0.1:${port}`, close: () => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
+}
 
 // The private loader and the helpers it imports, as a page serves them
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
@@ -53,6 +64,64 @@ test('private release retrieval overlaps service-worker readiness before mountin
   assert.equal(await page.evaluate(()=>window.controllerWaitStarted),true,'SW readiness already overlaps the blocked content read');
   await page.evaluate(async()=>{window.finishContent();await window.boot;});
   await page.getByText('Usable',{exact:true}).waitFor();
+});
+
+for (const worker of [false, true]) test(`a release with more modules than it opens with reads what the app imports, ${worker ? 'through the service worker' : 'on a cold visit'}`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = { ...await loaderScripts() };
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <main id="app"></main><script type="module">
+    import { bootPrivateApp } from './loader.mjs';
+    const root = '1'.repeat(64), encode = text => new TextEncoder().encode(text), svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>';
+    const here = { 'app.mjs': 'import { late } from "./late.mjs"; import { part } from "./part.mjs"; window.part = part; window.more = () => import(\`./sub/more.mjs\`); window.near = () => import(\`./part.mjs\`); export function mount(root) { root.querySelector("p").textContent = late; }', 'app.html': '<html><head><style>:root { --paper: url(./paper.svg) } main { background-image: var(--paper) } p { background-image: url(https://elsewhere.example/x.png) }</style></head><body><main id="app"><p></p><img src="./here.svg"><img src="./late.svg"></main><script type="module" src="./page.mjs"><\\/script></body></html>', 'here.svg': svg, 'part.mjs': 'export const part = {};' };
+    const lazy = { 'late.svg': svg, 'paper.svg': svg, 'late.mjs': 'import { word } from "./later.mjs"; export const late = "Usable " + word;', 'later.mjs': 'export const word = "late";', 'sub/more.mjs': 'import { part } from "../part.mjs"; import { deep } from "./deep.mjs"; export const more = [part === window.part, deep];', 'sub/deep.mjs': 'export const deep = "deep";', 'sim/worker.mjs': 'import { part } from "../part.mjs"; const ENGINES = { one: () => import(\`../engine.mjs\`) }; self.base = import.meta.url; onmessage = async e => postMessage([(await ENGINES[e.data]()).engine, typeof part, new URL("./x", self.base).pathname]);', 'engine.mjs': 'import { deep } from "./sub/deep.mjs"; export const engine = "engine " + deep;', 'unused.mjs': '' };
+    const reads = window.reads = [];
+    const file = ([path, code]) => ({ path, bytes: encode(code), type: path.endsWith('.svg') ? 'image/svg+xml' : path.endsWith('.html') ? 'text/html' : 'text/javascript' });
+    const release = { entry: 'app.mjs', files: [], treeRoot: 'cas:sha256-' + root };
+    const session = { extensions: { async call(method, [args]) {
+      if (method === 'privatePub.readFile') { reads.push(args.path); return file([args.path, lazy[args.path]]); }
+      return { ...release, files: Object.entries(here).map(file), params: {}, css: [], lazy: Object.keys(lazy).map(path => ({ path })) };
+    } } };
+    if (${worker}) {
+      await navigator.serviceWorker.register('./sw.js');
+      if (!navigator.serviceWorker.controller) await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+    window.booted = bootPrivateApp({ session, publicationsByGroup: { default: { defaultBranch: 'main', branches: { main: { current: release } } } } }).then(() => navigator.serviceWorker?.controller ? 'worker' : 'cold');
+    </script>`;
+  // As the page's own worker: it serves what it was given, and nothing else
+  scripts['/sw.js'] = `let files; oninstall = () => skipWaiting(); onactivate = e => e.waitUntil(clients.claim());
+    onmessage = e => { if (e.data.t !== 'private_mount') return; files = new Map(e.data.files.map(f => [e.data.releaseId + '/' + f.path, f])); e.ports[0].postMessage({ status: 'ready' }); };
+    onfetch = e => { const at = e.request.url.split('/_tendril/private/')[1]; if (at) { const f = files?.get(at); e.respondWith(new Response(f?.bytes, { status: f ? 200 : 404, headers: { 'content-type': f?.type ?? 'text/plain' } })); } };`;
+  const asked = [];
+  const server = await listen(async (request, response) => {
+    const { pathname } = new URL(request.url, 'http://localhost');
+    asked.push(pathname);
+    const script = scripts[pathname];
+    response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
+    response.end(script ?? html);
+  });
+  t.after(() => server.close());
+  await page.goto(server.origin + '/');
+  await page.waitForFunction(() => window.booted);
+  assert.equal(await page.evaluate(() => window.booted), worker ? 'worker' : 'cold');
+  assert.equal(await page.locator('#app p').textContent(), 'Usable late');
+  const reads = async kind => (await page.evaluate(() => window.reads)).filter(p => p.endsWith(kind)).sort();
+  assert.deepEqual(await reads('.mjs'), ['late.mjs', 'later.mjs'], 'nothing more than it needs');
+  assert.deepEqual(await page.evaluate(async () => (await window.more()).more), [true, 'deep'], 'a dynamic import reads the rest, and shares modules');
+  assert.equal(await page.evaluate(async () => (await window.near()).part === window.part), true, 'also one that was there all along');
+  assert.deepEqual(await reads('.mjs'), ['late.mjs', 'later.mjs', 'sub/deep.mjs', 'sub/more.mjs']);
+  // A worker brings everything it may import along: it cannot ask the page
+  assert.deepEqual(await page.evaluate(async () => {
+    const worker = new Worker(await /** @type {any} */ (window).__TENDRIL_PRIVATE__.workerUrl('./sim/worker.mjs'), { type: 'module' });
+    return new Promise((resolve, reject) => { worker.onmessage = e => resolve(e.data); worker.onerror = e => reject(Error(e.message || 'did not start')); worker.postMessage('one'); });
+  }), ['engine deep', 'object', '/x']);
+  // Its images too, those it did not open with included, and the network is never asked for them
+  await page.waitForFunction(() => [...document.images].length === 2 && [...document.images].every(i => i.naturalWidth === 9));
+  await page.waitForFunction(() => /^url\("(blob:|http).*"\)$/.test(getComputedStyle(document.querySelector('main')).backgroundImage));
+  assert.match(await page.locator('#app p').evaluate(p => getComputedStyle(p).backgroundImage), /elsewhere\.example/);
+  assert.deepEqual(await reads('.svg'), ['late.svg', 'paper.svg']);
+  assert.deepEqual(asked.filter(path => path.endsWith('.svg')), []);
 });
 
 test('a participant routed to supervisor can explicitly open main and reload it', async t => {

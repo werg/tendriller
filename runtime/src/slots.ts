@@ -29,7 +29,18 @@ export interface PublicationChangeOutcome {
   readonly changedPaths?: readonly string[];
 }
 
+/** The files of a private (encrypted) release this page runs, as `private-app-loader` opened them. */
+export interface PrivateReleaseFiles {
+  readonly files: readonly string[];
+  readonly lazy?: readonly string[];
+  readAsset(path: string): Promise<Uint8Array | null>;
+  /** An address the module can be imported from, with its own relative imports. */
+  moduleUrl(path: string): Promise<string | null>;
+}
+
 export interface SlotManagerOptions {
+  /** Set while the page runs a private release: its files are in no public manifest. */
+  readonly privateRelease?: () => PrivateReleaseFiles | null;
   readonly latest: () => Promise<{ version: number; publication: PublicationManifest | null }>;
   readonly importModule?: (url: string) => Promise<unknown>;
   readonly href?: () => string;
@@ -46,6 +57,8 @@ export interface SlotManager {
   readonly version: number;
   latest(): Promise<{ version: number; publication: PublicationManifest | null }>;
   assetUrl(path: string, publication?: PublicationManifest | null): string;
+  /** The bytes of a file of the private release this page runs; null when it is not one of them. */
+  readPrivate(path: string): Promise<Uint8Array | null>;
   mountSlot<T = Record<string, unknown>>(name: string, container: HTMLElement, options: MountSlotOptions<T>): Promise<MountedSlot>;
   registerOwned(paths: () => Iterable<string>, onHotSwap?: PublicationSwapHook): () => void;
   hasRegistrations(): boolean;
@@ -184,6 +197,11 @@ export function createSlotManager(cfg: TendrilConfig, options: SlotManagerOption
   const slots = new Map<string, SlotEntry>();
   const hooks = new Set<{ paths: () => Iterable<string>; onHotSwap?: PublicationSwapHook }>();
 
+  const privateFile = (path: string): PrivateReleaseFiles | null => {
+    const release = options.privateRelease?.() ?? null;
+    return release && (release.files.includes(path) || release.lazy?.includes(path)) ? release : null;
+  };
+
   const assetHash = (publication: PublicationManifest | null, path: string): string | null =>
     publication?.assets.find(asset => asset.path === path)?.sha256 ?? null;
 
@@ -234,7 +252,7 @@ export function createSlotManager(cfg: TendrilConfig, options: SlotManagerOption
     let url: string;
     let mod: SlotModule;
     try {
-      url = resolvePublicationAssetUrl(cfg, modulePath, publication, href());
+      url = await privateFile(modulePath)?.moduleUrl(modulePath) ?? resolvePublicationAssetUrl(cfg, modulePath, publication, href());
       const loaded = await importModule(url) as Partial<SlotModule> | null | undefined;
       if (!loaded || typeof loaded.mount !== "function") {
         throw Object.assign(new TypeError(`Slot module "${modulePath}" must export a mount(root, ctx) function`), { code: "invalid_slot_module" });
@@ -335,6 +353,9 @@ export function createSlotManager(cfg: TendrilConfig, options: SlotManagerOption
     assetUrl(path: string, publication: PublicationManifest | null = activePublication): string {
       return resolvePublicationAssetUrl(cfg, path, publication, href());
     },
+    async readPrivate(path: string) {
+      return await privateFile(path)?.readAsset(path) ?? null;
+    },
     async mountSlot<T = Record<string, unknown>>(name: string, container: HTMLElement, opts: MountSlotOptions<T>): Promise<MountedSlot> {
       if (closed) throw new Error("SLOT_MANAGER_CLOSED");
       if (typeof name !== "string" || !SLOT_NAME.test(name)) {
@@ -421,6 +442,8 @@ export function createSlotManager(cfg: TendrilConfig, options: SlotManagerOption
       if (closed || (slots.size === 0 && hooks.size === 0)) {
         return { handled: false };
       }
+      // What changed in a private release is in no public manifest: the page reloads into it.
+      if (options.privateRelease?.()) return { handled: false, kind: "reload" };
       const seq = ++swapSequence;
       let latest: { version: number; publication: PublicationManifest | null };
       try {

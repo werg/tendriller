@@ -85,6 +85,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const selfHost = await req("/self-host", { anonymous: true });
     expect(selfHost.status).toBe(200);
     const shHtml = await selfHost.text();
+    expect(shHtml).toContain("tendril host init");
     expect(shHtml).toContain("scripts/provision.mjs");
     expect(shHtml).toContain("CF_REALTIME_APP_ID");
   });

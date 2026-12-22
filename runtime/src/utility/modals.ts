@@ -861,7 +861,7 @@ export function createAgentsModal(
   const mcpRefreshBtn = btn("Refresh grants", "btn sm");
   mcpActionsRow.append(connectionsLink, mcpRefreshBtn);
   mcpBox.append(
-    el("p", "Connect an OAuth client (such as ChatGPT) directly to this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them.", "muted"),
+    el("p", "Connect an OAuth client (such as ChatGPT) directly to this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them. If the assistant asks to be woken by messages, the server also checks each new message to see whether it is for the assistant. It uses the page key it keeps for adding your devices (central access).", "muted"),
     mcpList,
     extConnBox,
     mcpActionsRow,

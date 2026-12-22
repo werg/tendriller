@@ -1,21 +1,24 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
-/**
- * Persistent host storage identity, independent of runtime and application releases. Any schema
- * change bumps it, and a release with a new revision deploys to a fresh Durable Object namespace
- * (`docs/OPERATIONS.md`). Storage of any other revision is rejected, never read or converted.
- */
-export const STORAGE_SCHEMA_REVISION = 23;
+import { BASELINE_REVISION, STORAGE_MIGRATIONS, latestRevision, tablesAfter, type StorageMigration } from './storage-migrations';
 
+/**
+ * Persistent host storage identity, independent of runtime and application releases: the revision
+ * `STORAGE_MIGRATIONS` leads to. Opening older storage upgrades it in place and keeps its data.
+ */
+export const STORAGE_SCHEMA_REVISION = 24;
+
+/** Storage this release cannot open. Nothing in it was changed. */
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
 
   constructor(reason: string) {
-    super(`Incompatible Tendriller storage schema: ${reason}. Expected revision ${STORAGE_SCHEMA_REVISION}. Deploy this release to a fresh Durable Object namespace; existing data was not changed.`);
+    super(`Tendriller cannot open this page's storage: ${reason}. Its data was not changed.`);
     this.name = 'StorageSchemaError';
   }
 }
 
+/** The baseline schema (`BASELINE_REVISION`). It never changes: a change is a step in storage-migrations.ts. */
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_grants (agent_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',
@@ -50,9 +53,7 @@ CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts I
 CREATE TABLE IF NOT EXISTS log_store (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 `;
 
-export const REQUIRED_TABLES: readonly string[] = Object.freeze(
-  [...SCHEMA.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)/gi)].map(match => match[1]!),
-);
+export const REQUIRED_TABLES: readonly string[] = Object.freeze(tablesAfter(SCHEMA, STORAGE_MIGRATIONS));
 
 type Bindable = string | number | null | ArrayBuffer;
 const MISSING = Symbol('missing metadata');
@@ -170,7 +171,12 @@ export class Db {
     this.sql = storage.sql;
   }
 
-  init(): void {
+  /**
+   * Create the page's schema, or bring existing storage up to this release: all of it in one
+   * transaction, so an upgrade that fails leaves the storage at the revision it had.
+   */
+  init(migrations: readonly StorageMigration[] = STORAGE_MIGRATIONS): void {
+    const current = latestRevision(migrations);
     this.storage.transactionSync(() => {
       // SQLite and the storage implementation own their reserved internal objects.
       // Every application schema must identify itself before any initialization.
@@ -178,29 +184,50 @@ export class Db {
         "SELECT name,type FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
       );
       const identity = objects.find(object => object.name === 'storage_schema');
-      if (identity) {
-        if (identity.type !== 'table') throw new StorageSchemaError('the schema identity is not a table');
-        let rows: { id: number; revision: number }[];
-        try { rows = this.all('SELECT id,revision FROM storage_schema'); }
-        catch { throw new StorageSchemaError('the schema identity is malformed'); }
-        if (rows.length !== 1 || rows[0].id !== 1 || rows[0].revision !== STORAGE_SCHEMA_REVISION)
-          throw new StorageSchemaError('the stored schema identity does not match this release');
-        const existingTables = new Set(objects.filter(object => object.type === 'table').map(object => object.name));
-        const missing = REQUIRED_TABLES.filter(table => !existingTables.has(table));
-        if (missing.length > 0) {
-          throw new StorageSchemaError(`stored revision ${STORAGE_SCHEMA_REVISION} is missing required tables (${missing.join(', ')})`);
-        }
+      if (!identity) {
+        if (objects.length) throw new StorageSchemaError('it holds tables but no schema identity');
+        this.run(SCHEMA);
         this.ensureStoredFilesQuotaExempt();
+        this.run('CREATE TABLE storage_schema (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)');
+        this.run('INSERT INTO storage_schema(id,revision) VALUES(1,?)', BASELINE_REVISION);
+        this.migrate(BASELINE_REVISION, migrations);
         return;
       }
-      if (objects.length) throw new StorageSchemaError('existing application tables have no schema identity');
 
-      this.run(SCHEMA);
+      if (identity.type !== 'table') throw new StorageSchemaError('the schema identity is not a table');
+      let rows: { id: number; revision: number; readable_from?: number | null }[];
+      try {
+        rows = this.all('SELECT * FROM storage_schema');
+        if (rows.some(row => !Number.isSafeInteger(row.id) || !Number.isSafeInteger(row.revision))) throw new Error('malformed');
+      } catch { throw new StorageSchemaError('the schema identity is malformed'); }
+      if (rows.length !== 1 || rows[0].id !== 1) throw new StorageSchemaError('the schema identity is not one row');
+      const { revision: stored, readable_from: readableFrom } = rows[0];
+      if (stored < BASELINE_REVISION)
+        throw new StorageSchemaError(`it is at revision ${stored}, and this release upgrades revision ${BASELINE_REVISION} and later`);
+      if (stored > current && !(readableFrom && readableFrom <= current))
+        throw new StorageSchemaError(`a newer release moved it to revision ${stored}, and this one supports ${current}; deploy a release that supports revision ${readableFrom ?? stored} or later`);
+
+      const tables = new Set(objects.filter(object => object.type === 'table').map(object => object.name));
+      const missing = tablesAfter(SCHEMA, migrations.filter(step => step.revision <= stored)).filter(table => !tables.has(table));
+      if (missing.length) throw new StorageSchemaError(`revision ${stored} is missing required tables (${missing.join(', ')})`);
       this.ensureStoredFilesQuotaExempt();
-      this.run('CREATE TABLE storage_schema (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)');
-      this.run('INSERT INTO storage_schema(id,revision) VALUES(1,?)', STORAGE_SCHEMA_REVISION);
+      this.migrate(stored, migrations);
     });
     this.preloadMeta();
+  }
+
+  /** Take every step after `stored`, and record the revision and the oldest release that can still use it. */
+  private migrate(stored: number, migrations: readonly StorageMigration[]): void {
+    const steps = migrations.filter(step => step.revision > stored);
+    if (!steps.length) return;
+    for (const step of steps) {
+      if (step.sql.trim()) this.run(step.sql);
+      step.backfill?.(this);
+    }
+    if (!this.all<{ name: string }>('PRAGMA table_info(storage_schema)').some(column => column.name === 'readable_from'))
+      this.run('ALTER TABLE storage_schema ADD COLUMN readable_from INTEGER');
+    this.run('UPDATE storage_schema SET revision=?, readable_from=? WHERE id=1',
+      steps.at(-1)!.revision, Math.max(...migrations.map(step => step.readableFrom)));
   }
 
   private ensureStoredFilesQuotaExempt(): void {

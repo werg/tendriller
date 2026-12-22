@@ -140,7 +140,7 @@ await bundle({
 });
 ```
 
-For a bundled facets example, start from `project-hub` (`facets.json`, `facets/stage.mjs`). A call room can use the same pattern to update its stage without dropping video or audio; see the [WebRTC media cookbook](WEBRTC_MEDIA.md).
+For a facet that shares a live website in a call, see `facets/browser.mjs` in Contrib's `call` template and its guide, *Share a browser in a call or room*. For a bundled facets example, start from `project-hub` (`facets.json`, `facets/stage.mjs`). A call room can use the same pattern to update its stage without dropping video or audio; see the [WebRTC media cookbook](WEBRTC_MEDIA.md).
 
 ## Pay for what the visitor looks at
 

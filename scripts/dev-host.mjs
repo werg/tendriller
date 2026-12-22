@@ -2,17 +2,17 @@
 // A loopback-only, persistent host for one verified source release.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { connect } from 'node:tls';
-import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { prepareDevHostRelease } from './dev-host-release.mjs';
-import { durableObjectClasses, requiredStorageSchema } from './storage-schema.mjs';
-import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
-import { packedEngineModules } from './packed-engine-modules.mjs';
+import { localhostCertificate, spkiPin, startH2Front } from './harness/h2-front.mjs';
+import { ensureWorkerd, readiness, releaseConfig, serveWorkerd } from '../tools/cli/lib/host.mjs';
 import { createAttestationKey } from './attestation-key.mjs';
 
 const require = createRequire(import.meta.url);
@@ -26,31 +26,22 @@ const usage = `Usage: npm run dev:host -- --release FULL_SOURCE_SHA [options]
   --headless        With --open, run Chromium without a window for automation
   --artifacts DIR   Read a complete manifest-bound release from DIR instead of GitHub
 
-Requires a source release with a sealed deployment and storage schema 15.
-Uses the release's packed Worker, public assets and first-app kit without a build.
+Requires a source release with a sealed deployment that supports self-hosting.
+Uses the release's packed Worker, public assets and first-app kit without a build,
+on the workerd that \`tendril host\` runs (docs/SELF_HOSTING.md).
 No Cloudflare account or production credentials are needed. See docs/LOCAL_HOST.md.`;
 
+/** Reserve nothing, only check: a port in use fails here instead of inside workerd. Zero finds a free one. */
 async function availablePort(port) {
   const server = createServer();
   await new Promise((/** @type {(value?: unknown) => void} */ done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
+  const { port: found } = /** @type {import('node:net').AddressInfo} */ (server.address());
   await new Promise((/** @type {(value?: unknown) => void} */ done, reject) => server.close(error => error ? reject(error) : done()));
+  return found;
 }
 
-async function certificate(port) {
-  return new Promise((done, reject) => {
-    const socket = connect({ host: '127.0.0.1', port, servername: 'service.localhost', rejectUnauthorized: false });
-    const finish = (error, value) => { clearTimeout(timer); socket.destroy(); error ? reject(error) : done(value); };
-    const timer = setTimeout(() => finish(Error('Local host certificate was unavailable.')), 5_000);
-    socket.once('error', error => finish(error));
-    socket.once('secureConnect', () => {
-      try {
-        const cert = new X509Certificate(socket.getPeerCertificate().raw);
-        finish(null, { pem: cert.toString(), sha256: digest(cert.raw),
-          spki: createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64') });
-      } catch (error) { finish(error); }
-    });
-  });
-}
+/** The workerd `tendril host` pins, kept in the user's cache for every state directory. @param {AbortSignal} [signal] */
+export const devHostWorkerd = signal => ensureWorkerd(join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'tendriller'), { signal });
 
 /** This opt-in preload trusts only this local certificate and refuses remote requests. */
 export function localNetworkSource({ port, cert, undiciUrl }) {
@@ -78,7 +69,7 @@ setGlobalDispatcher(new LocalAgent({ connect: {
 `;
 }
 
-export async function startDevHost(/** @type {{ release?: any, state?: any, port?: number, artifacts?: any, signal?: AbortSignal, fetcher?: typeof fetch, openBrowser?: boolean, headless?: boolean, fillImages?: boolean }} */ { release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
+export async function startDevHost(/** @type {{ release?: any, state?: any, port?: number, artifacts?: any, signal?: AbortSignal, fetcher?: typeof fetch, openBrowser?: boolean, headless?: boolean, fillImages?: boolean, readyTimeoutMs?: number }} */ { release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true, readyTimeoutMs = 60_000 }) {
   let filler = null;
   if (!/^[a-f0-9]{40}$/.test(release ?? '')) throw Error('--release requires a full 40-character source commit SHA.');
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('--port must be an integer between 1024 and 65535.');
@@ -92,11 +83,11 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
     if (error.code === 'EEXIST') throw Error('This state directory is locked. Stop its host first; after a crash, remove host.lock only after checking its recorded PID.');
     throw error;
   }
-  let host, browser, closing, stage = 'release verification';
+  let host, front, browser, closing, stage = 'release verification';
   const close = () => closing ??= (async () => {
     filler?.kill();
     try { await browser?.close(); }
-    finally { try { await host?.dispose(); } finally { await lock.close(); await rm(lockPath, { force: true }); } }
+    finally { try { await front?.close(); await host?.stop(); } finally { await lock.close(); await rm(lockPath, { force: true }); } }
   })();
   try {
     let previous;
@@ -104,16 +95,12 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (previous && (previous.source !== release || previous.serviceOrigin !== serviceOrigin))
       throw Error('This state directory belongs to another release or origin. Resume it with the original options, or choose a new --state directory.');
+    if (existsSync(join(directory, 'storage')) && !existsSync(join(directory, 'data')))
+      throw Error(`This state directory was made by an earlier dev-host, which kept its data in ${join(directory, 'storage')}. Continue it with that checkout, or choose a new --state directory.`);
     await availablePort(port);
     const selected = await prepareDevHostRelease({ release, directory, artifacts, signal, fetcher, manifestSha256: previous?.manifestSha256 });
     signal?.throwIfAborted();
-    // Wrangler's import configures a process-wide proxy dispatcher. Its SQL
-    // parser must not change the caller's networking or proxy loopback RPC.
-    const { Miniflare, convertV4MiniflareOptions } = await import('miniflare');
-    const { Agent, fetch, getGlobalDispatcher, setGlobalDispatcher } = await import('undici');
-    const dispatcher = getGlobalDispatcher();
-    const { unstable_splitSqlQuery } = await import('wrangler');
-    setGlobalDispatcher(dispatcher);
+    const { Agent, fetch } = await import('undici');
     const { manifest, manifestSha256 } = selected, engine = join(selected.directory, 'dist/engine');
     const preload = join(directory, 'local-network.mjs');
     const info = { source: release, manifestSha256, version: manifest.version, compositionId: manifest.composition.id,
@@ -132,59 +119,36 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
       attestationKey = JSON.stringify(createAttestationKey());
       await writeFile(attestationPath, attestationKey, { mode: 0o600, flag: 'wx' });
     }
-    const { ratelimits } = await json(join(engine, 'testing-ratelimits.json'));
-    const compatibilityDate = '2026-11-01';
+    const runs = await releaseConfig(selected.directory, { PUBLIC_BASE: serviceOrigin, PAGE_BASE_DOMAIN: 'pages.localhost', SERVICE_ENVIRONMENT: 'local',
+      SERVICE_SOURCE_COMMIT: release, SERVICE_COMPOSITION_ID: manifest.composition.id, LOCAL_OWNER_EMAIL: owner,
+      TEST_ACCESS_JSON: JSON.stringify({ accountId, tokenSha256: digest(token), expiresAt }), HOST_ATTESTATION_KEY: attestationKey.trim() });
+    runs.ratelimits = (await json(join(engine, 'testing-ratelimits.json'))).ratelimits;
+    const config = join(directory, 'wrangler.json'), upstreamPort = await availablePort(0);
+    await writeFile(config, JSON.stringify(runs), { mode: 0o600 });
+    await mkdir(join(directory, 'data'), { recursive: true, mode: 0o700 });
     stage = 'runtime startup';
-    const engineModules = await packedEngineModules(engine);
-    host = new Miniflare({ ...convertV4MiniflareOptions(/** @type {any} */ ({
-      host: '127.0.0.1', port, https: true, cf: false,
-      workers: [
-        { name: 'dev-host-network', modules: true, script: FIRST_APP_WEBSOCKET_PROXY_WORKER,
-          compatibilityDate, serviceBindings: { PACKED_HOST: 'dev-host-packed' } },
-        { name: 'dev-host-packed', ...engineModules,
-          compatibilityDate, compatibilityFlags: ['nodejs_compat'],
-          // The release's engine has this checkout's storage revision (prepareDevHostRelease checks it)
-          durableObjects: Object.fromEntries(Object.entries(durableObjectClasses(await requiredStorageSchema()))
-            .map(([binding, className]) => [binding, { className, useSQLite: true }])),
-          d1Databases: { ACCOUNTS: 'dev-host-accounts' }, r2Buckets: { FILES: 'dev-host-files' },
-          ratelimits: Object.fromEntries(ratelimits.map(({ name, ...value }) => [name, value])),
-          assets: { directory: join(selected.directory, 'server/public'), binding: 'ASSETS', run_worker_first: true,
-            routerConfig: { has_user_worker: true } },
-          bindings: { PUBLIC_BASE: serviceOrigin, PAGE_BASE_DOMAIN: 'pages.localhost', SERVICE_ENVIRONMENT: 'local',
-            SERVICE_SOURCE_COMMIT: release, SERVICE_COMPOSITION_ID: manifest.composition.id,
-            TEST_ACCESS_JSON: JSON.stringify({ accountId, tokenSha256: digest(token), expiresAt }), HOST_ATTESTATION_KEY: attestationKey.trim() },
-        },
-      ],
-    })), resourcePersistencePath: join(directory, 'storage'), resourceTmpPath: join(directory, 'tmp'),
-    enableDevRegistry: false, logRequests: false });
-    const listening = await host.ready;
-    if (Number(listening.port) !== port) throw Error('The requested local port was unavailable.');
-    stage = 'local database initialization';
-    const accounts = await host.getD1Database('ACCOUNTS', 'dev-host-packed');
-    const initialized = await accounts.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='service_state'").first();
-    if (!initialized) {
-      for (const file of (await readdir(join(engine, 'migrations'))).filter(name => /^\d+_[a-z0-9_]+\.sql$/.test(name)).sort()) {
-        const queries = unstable_splitSqlQuery(await readFile(join(engine, 'migrations', file), 'utf8'));
-        await accounts.batch(queries.map(query => accounts.prepare(query)));
-      }
+    const binary = await devHostWorkerd(signal);
+    const log = [];
+    host = serveWorkerd(binary, { config, data: join(directory, 'data'), port: upstreamPort, cwd: directory, log: line => { if (log.push(line) > 200) log.shift(); } });
+    // The first request brings the accounts database up to this release and adds the synthetic owner
+    for (const until = Date.now() + readyTimeoutMs; ; await new Promise(done => setTimeout(done, 100))) {
+      signal?.throwIfAborted();
+      const answer = await readiness({ port: upstreamPort, publicBase: serviceOrigin }).catch(() => null);
+      if (answer?.status === 200) break;
+      if (answer?.body.error?.code === 'storage_upgrade_failed' || host.ended !== null || Date.now() > until)
+        throw Error(`${host.ended !== null ? `workerd stopped (${host.ended})` : JSON.stringify(answer?.body ?? 'no answer')}\n${log.slice(-20).join('\n')}`);
     }
-    await accounts.batch([
-      accounts.prepare("UPDATE service_state SET mode='open' WHERE id=1"),
-      accounts.prepare('INSERT OR IGNORE INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(accountId, now, owner),
-      accounts.prepare('INSERT OR IGNORE INTO identities(provider,subject,account_id,login,email,created_at) VALUES(?,?,?,?,?,?)')
-        .bind('test', accountId, accountId, 'local-owner', owner, now),
-      accounts.prepare('INSERT OR IGNORE INTO identity_emails(provider,subject,email) VALUES(?,?,?)').bind('test', accountId, owner),
-    ]);
-    await accounts.prepare("UPDATE service_state SET account_page_cap=NULL, account_resident_cap=NULL, account_storage_cap=NULL WHERE id=1").run().catch(() => {});
     stage = 'local certificate setup';
-    const cert = await certificate(port);
+    const pair = await localhostCertificate({ days: 90 }), x509 = new X509Certificate(pair.cert);
+    const cert = { pem: x509.toString(), sha256: digest(x509.raw), spki: spkiPin(pair.cert) };
+    front = await startH2Front({ port, upstreamPort, plain: true, certificate: pair });
     stage = 'readiness verification';
     const local = new Agent({ connect: { ca: cert.pem,
       checkServerIdentity(_hostname, peer) { if (digest(peer.raw) !== cert.sha256) return Error('Local certificate changed.'); },
       lookup(_hostname, options, callback) { options?.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4); },
     } });
     try {
-      // Probe the actual listening endpoint, including the forwarding Worker.
+      // Probe the actual listening endpoint, including its TLS front.
       const ready = await fetch(serviceOrigin + '/api/readiness', { dispatcher: local, redirect: 'error', signal: AbortSignal.timeout(5000) });
       const text = await ready.text();
       let readiness;

@@ -33,6 +33,16 @@ The npm kit also carries the CLI, for developers who already run Node 24+ and pr
 [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24). Node 22 is not supported: an npm-installed
 `tendril` on an older Node refuses to start and points here.
 
+### One `tendril` per shell
+
+`tendril --version` and `command -v tendril` should name the binary you installed. An npm copy that comes
+earlier on the shell path hides it, and runs on whichever `node` that shell finds, so it fails with `node_unsupported`
+where the binary would have worked. Keep npm copies off the shell path and out of shell profiles, hooks and services.
+The installer warns about a copy that hides the binary, and the `node_unsupported` error names the binary when one is
+installed. The Claude Code session hook gives later shell commands the same CLI and runtime that ran the hook
+(launchers in the workspace's private `.tendriller/bin/`). A script that starts `tendril` again should do the same:
+start its own executable, not a name looked up on the path.
+
 ## The standalone binary
 
 - **Nothing else to install:** runs with **no Node, `npm`, `node_modules`, `tar`, or `which`**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, and `esbuild-wasm`) into a versioned private cache directory and runs directly.
@@ -104,6 +114,10 @@ See [Release administration](../RELEASE_ADMINISTRATION.md) for channel setup and
 When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
+
+## Run the whole service yourself (`tendril host`)
+
+`tendril host init|run|upgrade|status|set|caddyfile` runs a complete Tendriller service on one machine, without a Cloudflare account or Node: a verified release on a pinned workerd, with every page and account in one directory. Upgrades copy that directory first and go back if the new release does not start. See [self-hosting](../SELF_HOSTING.md#on-your-own-machine).
 
 ## Join a room or page (zero-ceremony)
 

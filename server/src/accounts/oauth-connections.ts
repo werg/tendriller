@@ -1,14 +1,15 @@
 import type { Env } from '../env';
 import { browserIdentity, consumeIntent, intent, redirect, sameOrigin, type OAuthGrant } from './oauth-data';
 import { authorizationPage, escapeHtml } from './oauth-management';
-import { form, oauthJson, reject, text, type OAuthConfig } from './oauth-support';
+import { GRANT_NEVER_EXPIRES, form, oauthJson, reject, text, type OAuthConfig } from './oauth-support';
 import { renderShell } from './ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from '../site-copy';
 
 export interface OAuthClientGrantView {
   id: string;
   clientName: string;
-  expiresAtIso: string;
+  /** Null: it lasts until revoked. */
+  expiresAtIso: string | null;
   active: boolean;
   resource: string;
   scope: string;
@@ -26,7 +27,7 @@ export function renderOAuthConnectionsBody(options: {
   return `<a class="back-link" href="/dashboard">← Back to dashboard</a><div class="page-head"><span class="eyebrow"${c('oauthClients.eyebrow', oc.eyebrow)}>${renderCopyText(oc.eyebrow)}</span><h1${c('oauthClients.title', oc.title)}>${renderCopyText(oc.title)}</h1>
     <p class="lead"${c('oauthClients.lead', oc.lead)}>${renderCopyText(oc.lead)}</p></div>
     <div class="stack">${options.grants.length ? options.grants.map(grant =>
-      `<section class="card"><div class="card-head"><div><h2>${escapeHtml(grant.clientName)}</h2><p>Expires ${escapeHtml(grant.expiresAtIso)}</p></div><span class="badge${grant.active ? ' ok' : ''}">${grant.active ? 'Active' : 'Revoked or expired'}</span></div>
+      `<section class="card"><div class="card-head"><div><h2>${escapeHtml(grant.clientName)}</h2><p>${grant.expiresAtIso === null ? 'Connected until you revoke it' : `Expires ${escapeHtml(grant.expiresAtIso)}`}</p></div><span class="badge${grant.active ? ' ok' : ''}">${grant.active ? 'Active' : 'Revoked or expired'}</span></div>
         <dl class="meta-grid"><dt>Resource</dt><dd><code>${escapeHtml(grant.resource)}</code></dd><dt>Permissions</dt><dd>${escapeHtml(grant.scope || 'Account identity only')}</dd></dl>
         ${grant.active ? `<form method="post"><input type="hidden" name="intent" value="${csrf}"><input type="hidden" name="grant_id" value="${escapeHtml(grant.id)}"><div class="actions"><button class="danger sm" type="submit">Revoke authorization</button></div><p class="fine" style="margin-top:.45rem">Revoking stops future host requests immediately. To also rotate a page’s encryption key, disconnect Hosted MCP inside that page’s <strong>Page options → Agents &amp; MCP</strong>.</p></form>` : ''}</section>`
     ).join('') : `<p class="empty"${c('oauthClients.empty', oc.empty)}>${renderCopyText(oc.empty)}</p>`}</div>`;
@@ -67,7 +68,7 @@ export async function oauthConnections(req: Request, env: Env, config: OAuthConf
     return {
       id: grant.id,
       clientName: client?.name ?? grant.client_id,
-      expiresAtIso: new Date(grant.expires_at).toISOString(),
+      expiresAtIso: grant.expires_at === GRANT_NEVER_EXPIRES ? null : new Date(grant.expires_at).toISOString(),
       active,
       resource: grant.resource,
       scope: grant.scope,

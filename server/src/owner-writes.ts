@@ -14,6 +14,7 @@ import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
 import { accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
+import type { StoredEntry } from './mcp-events';
 
 /**
  * The store key prefix of a domain's entries in the order the service stored them (Chronolog's log
@@ -41,17 +42,25 @@ const bytesHex = (bytes: unknown): string | null => {
 
 const decoder = new TextDecoder();
 
-/** The author key of a stored entry, from its envelope. Null for a withdrawn entry or a hidden author. */
-function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
+function decodeEntry(value: ArrayBuffer | Uint8Array): StoredEntry | null {
   try {
-    const entry = logWire.decode(decoder.decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as {
-      publicFact?: { author?: unknown };
-      encryptedEnvelope?: { author?: unknown };
-    };
-    return bytesHex(entry.publicFact?.author) ?? bytesHex(entry.encryptedEnvelope?.author);
+    return logWire.decode(decoder.decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as StoredEntry;
   } catch {
     return null;
   }
+}
+
+/** The author key of a stored entry, from its envelope. Null for a withdrawn entry or a hidden author. */
+function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
+  const entry = decodeEntry(value);
+  return bytesHex(entry?.publicFact?.author) ?? bytesHex(entry?.encryptedEnvelope?.author);
+}
+
+/** At most `limit` stored entries of a domain after `cursor`, in storage order (`entry` null: unreadable). */
+export async function* entriesAfter(t: Tendril, logId: string, domain: string, cursor: string, limit: number): AsyncGenerator<{ cursor: string; entry: StoredEntry | null }> {
+  const prefix = entryPrefix(logId, domain);
+  for await (const row of createPureR2LogStore(t.env, t.tid).iteratePrefix!(prefix, { after: prefix + cursor, limit }))
+    yield { cursor: row.key.slice(prefix.length), entry: decodeEntry(row.value) };
 }
 
 export interface AuthorEntry {

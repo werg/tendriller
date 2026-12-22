@@ -295,7 +295,7 @@
       "lead": "",
       "ctaPricing": "Full pricing & limits",
       "ctaSelfHost": "5-minute self-host guide",
-      "guarantee": "**No surprise bills or data lock-in:** hitting a limit never locks or deletes your data, pay-as-you-go is off by default with an editable monthly spend cap, and you can move your workspace to your own Cloudflare account anytime.",
+      "guarantee": "**No surprise bills or data lock-in:** hitting a limit never locks or deletes your data, pay-as-you-go is off by default with an editable monthly spend cap, and you can move your workspace to your own server anytime.",
       "tiers": [
         {
           "eyebrow": "Hobby",
@@ -346,14 +346,14 @@
           "eyebrow": "Open Source",
           "name": "Self-Hosted",
           "price": "$0 OSS",
-          "sub": "Your own Cloudflare account",
+          "sub": "Your own machine or Cloudflare account",
           "featured": false,
           "cta": "Self-host in 5 min",
           "href": "/self-host",
           "points": [
             "**Unlimited** pages, storage, agents & guests",
-            "One-command deploy to your own Cloudflare account",
-            "Bring your own Cloudflare video keys (**1 TB/mo** free)",
+            "Runs on a Linux machine you own, or your own Cloudflare account",
+            "Optional group video with your own Cloudflare keys (**1 TB/mo** free)",
             "Export & move existing workspaces cleanly anytime"
           ]
         }
@@ -552,7 +552,7 @@
       "eyebrow": "Account quota",
       "title": "Your account is at its page limit",
       "localSafe": "**Your local app and device data stay safe and untouched** — this prepared page simply hasn't been claimed yet.",
-      "hint": "Choose whichever path fits best: free up a slot in your dashboard, upgrade for higher limits, or run your own unlimited Tendriller host on Cloudflare."
+      "hint": "Choose whichever path fits best: free up a slot in your dashboard, upgrade for higher limits, or run your own unlimited Tendriller host."
     }
   },
   "pricing": {
@@ -563,7 +563,7 @@
       "monthlyLabel": "Monthly",
       "annualLabel": "Annual",
       "annualSave": "Save ~30%",
-      "selfHostLink": "Prefer your own cloud? Self-host free"
+      "selfHostLink": "Prefer your own server? Self-host free"
     },
     "tiers": {
       "free": {
@@ -621,15 +621,15 @@
       "eyebrow": "Open source · Zero lock-in",
       "title": "Self-Hosted",
       "badge": "$0 OSS",
-      "lead": "Run the exact same Tendriller engine on your own Cloudflare account with no platform limits.",
+      "lead": "Run the exact same Tendriller engine on your own machine or Cloudflare account, with no platform limits.",
       "points": [
         "**Unlimited** pages, agents & guests",
         "**All Pro & Team** features unlocked",
-        "**1 TB/mo** free video via Cloudflare",
+        "**1 TB/mo** free group video with your own Cloudflare keys",
         "**Clean migration** out anytime"
       ],
       "cta": "self-host guide",
-      "note": "Typical Cloudflare cost: $0–$5/mo"
+      "note": "Your own machine: $0 · Cloudflare: typically $0–$5/mo"
     },
     "compare": {
       "eyebrow": "Side-by-side",
@@ -663,7 +663,7 @@
           "icon": "terminal",
           "tone": "amber",
           "title": "Leave anytime, cleanly",
-          "body": "Tendriller is open source. Export your workspace or self-host on your own Cloudflare account in five minutes using the exact same engine. Or have your agent port it to some other engine."
+          "body": "Tendriller is open source. Export your workspace, or self-host the exact same engine on your own machine or Cloudflare account. Or have your agent port it to some other engine."
         }
       ]
     }
@@ -671,13 +671,17 @@
   "selfHost": {
     "hero": {
       "eyebrow": "Own your infrastructure",
-      "title": "Run your own Tendriller on Cloudflare in 5 minutes",
-      "lead": "Tendriller is open-source and runs on a single Cloudflare Worker + D1 + R2 + Durable Objects. When you self-host, every quota defaults to unlimited and you pay Cloudflare directly.",
+      "title": "Run your own Tendriller",
+      "lead": "Tendriller is open source. Run the whole service on a Linux machine you own, or in your own Cloudflare account. Either way every quota defaults to unlimited.",
       "ctaDoc": "Full self-hosting doc",
       "ctaCompare": "Compare with hosted Pro"
     },
+    "machine": {
+      "title": "On your own machine",
+      "body": "You need a Linux machine, two DNS names and the `tendril` command, but no Cloudflare account. Setup writes a configuration for Caddy, which handles HTTPS. Every page and account stays in one folder, and upgrades keep them."
+    },
     "costs": {
-      "title": "What it costs on your own Cloudflare account",
+      "title": "On your own Cloudflare account: what it costs",
       "items": [
         {
           "title": "Cloudflare Workers Paid — $5 / month",
@@ -690,7 +694,7 @@
       ]
     },
     "quickstart": {
-      "title": "Quickstart (5 minutes)",
+      "title": "On your own Cloudflare account: quickstart",
       "steps": [
         "Clone Tendriller and install dependencies (Node 24+):",
         "Provision fresh Worker, D1, R2, and domains with the built-in script:",
@@ -704,11 +708,11 @@
       "items": [
         {
           "title": "Choose Self-Hosted when…",
-          "body": "You want unlimited quotas on your own Cloudflare account, custom retention policies, private infrastructure compliance, or you already manage Cloudflare zones and OAuth apps."
+          "body": "You want unlimited quotas, custom retention policies or your data on infrastructure you control, and you are happy to look after a machine or a Cloudflare account."
         },
         {
           "title": "Choose Hosted Pro ($12/mo) when…",
-          "body": "You want instant zero-ops sign-in (GitHub, Google, ChatGPT/Claude MCP OAuth), managed wildcard TLS, automatic signed runtime updates, and instant TURN + SFU video without wiring up Cloudflare billing."
+          "body": "You want instant zero-ops sign-in (GitHub, Google, ChatGPT/Claude MCP OAuth), managed wildcard TLS, automatic signed runtime updates, and instant TURN + SFU video without running anything yourself."
         }
       ],
       "ctaBilling": "Open billing & usage",

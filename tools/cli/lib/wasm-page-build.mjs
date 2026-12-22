@@ -1,6 +1,7 @@
 // The compiler's log is separate from the page. Its throwaway identity has no page credentials.
 // Each build gets a fresh in-memory fork of the warm OS, including an empty VFS.
 import { createHash } from 'node:crypto';
+import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
 import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
@@ -72,6 +73,8 @@ async function linkModules(built, runtime) {
           if (spec !== mapped) edits.push([node.source.start, node.source.end, JSON.stringify(mapped)]);
           continue;
         }
+        // Emscripten output loads Node's own modules only where it runs in Node
+        if (node.type === 'ImportExpression' && isBuiltin(spec)) continue;
         const sdk = mapped.startsWith('./runtime/') && runtime.files.has(mapped.slice(2));
         const local = /^\.{1,2}\//u.test(mapped) && built.has(posix.join(dir, mapped));
         if (!sdk && !local) throw error('Missing module ' + spec + ' imported by ' + path);
@@ -153,7 +156,7 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       '--config', '/mnt/config.json', '--importmap', '/mnt/importmap.json'];
     const run = await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv } } }] });
     const state = run.states?.['os/build'];
-    const result = state?.results?.at(-1)?.result;
+    const result = run.outcomes?.[0]?.result?.result;
     if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || run.outcomes[0]?.reason || 'Compiler refused the page.');
     const report = JSON.parse(result.stdout);
     if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');

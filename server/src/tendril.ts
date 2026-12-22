@@ -20,6 +20,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
+import { endEventSubscriptions, nextEventDeadline, runPageEvents } from './mcp-events';
 import { bootstrapStewardPage } from './steward';
 import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
@@ -657,6 +658,7 @@ export class Tendril extends DurableObject<Env> {
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
           this.transaction(() => {
             this.db.run("DELETE FROM mcp_connections WHERE grant_id = ?", grantId);
+            endEventSubscriptions(this, grantId);
             reconcilePrimaryAgent(this);
             addActivity(this, { kind: "mcp_disconnected", summary: `Disconnected hosted MCP @${existing.handle}`, by });
             this.afterCommit(() => notifyRosterChanged(this));
@@ -1748,7 +1750,7 @@ export class Tendril extends DurableObject<Env> {
           limit: ent.quotas.guestsPerPage,
           resetsAt: null,
           message: `This page has reached its guest limit (${ent.quotas.guestsPerPage} guests on ${ent.plan}).`,
-          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host on Cloudflare.",
+          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host.",
         });
       }
     }
@@ -1896,6 +1898,8 @@ export class Tendril extends DurableObject<Env> {
     const anchorDue = anchorDutyDue(this); if (anchorDue !== null) times.push(anchorDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
+    // Writes to look at and events to deliver to connected assistants (mcp-events.ts)
+    const eventsDue = nextEventDeadline(this); if (eventsDue !== null) times.push(eventsDue);
     // Call SFU leases and quiet sessions (realtime.ts): media is never left running unmetered
     const sfuDue = nextSfuDeadline(this);
     if (sfuDue !== null) times.push(sfuDue);
@@ -1927,6 +1931,8 @@ export class Tendril extends DurableObject<Env> {
       catch (error) { console.error('Anchoring the page log remains pending', error); }
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
+      try { await runPageEvents(this); }
+      catch (error) { console.error('Waking connected assistants remains pending', error); }
       try { await sweepSfuSessions(this); }
       catch (error) { console.error('Closing and charging SFU sessions remains pending', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();

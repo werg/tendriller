@@ -13,8 +13,10 @@ the host generates each OAuth grant's wrap key, so a host operator could unwrap
 the keys of pages the owner connects to it. It is refused on Paranoid pages. Browsers
 and `tendril agent run` keep their keys on their own devices, and the page's log
 service holds none unless central access is on (the default on private pages, never
-on Paranoid ones; see [Session bootstrap](SESSION_BOOTSTRAP.md)). Tell the owner
-this before they connect a page.
+on Paranoid ones; see [Session bootstrap](SESSION_BOOTSTRAP.md)). While an assistant
+subscribes to page messages, the host also reads new messages with that key, to see
+whether they are for it ([Wake ChatGPT](#wake-chatgpt-when-someone-writes)). Tell the
+owner this before they connect a page.
 
 ## Start inside a connected chat
 
@@ -404,10 +406,9 @@ workspace plugin do not create a directory listing.
    check that client's registration.
 3. Verify with a harmless authenticated action, such as `list_tendrils`, then
    check the app's separate access grant if it is missing. Refreshing or
-   reconnecting cannot restore a retired capability. For example, hosted MCP
-   no longer offers push subscriptions: an older catalog or grant may still
-   show an event subscription or `events:subscribe`, but neither establishes
-   delivery. Retained reads and live conversation delivery are different;
+   reconnecting cannot restore a retired capability. For example, the scope
+   `events:subscribe` is retired: a grant that still shows it proves nothing
+   about delivery. Retained reads and live conversation delivery are different;
    test an independent delivery route before relying on automatic wake.
 
 ## Qualify the intended conversation
@@ -440,9 +441,30 @@ separate evidence.
 | Have a page's requests reach an existing conversation | A request worker plus a qualified receiver; see [same-conversation delivery](CONVERSATION_DELIVERY.md) |
 | Connect an agent with its own execution loop | Use the same [public native session tools](AGENT_DELIVERY.md) |
 
-The host never pushes events to ChatGPT: there is no subscription, webhook or
-callback route, and a closed card receives nothing. A chat sees new activity only
-when it calls a tool or the user acts.
+A closed card receives nothing. Without a subscription to page messages, a chat
+sees new activity only when it calls a tool or the user acts.
+
+## Wake ChatGPT when someone writes
+
+Where the service offers MCP Events (`capabilities.events` in `initialize`), ChatGPT can
+watch a connected page for messages. In ChatGPT, add the service as a plugin (**Plugins >
+Add custom MCP server**, with **Create as a plugin**) and rescan it if you added it before
+events were on. Start a chat in **Work** mode that runs in the cloud, choose the plugin, and
+ask it to watch the page. It subscribes to `page.message`
+with the page's `applicationId`. When a person writes a message that names it, or
+names nobody on a page where it is the primary agent, ChatGPT is woken in the
+subscribed chat. The event says only that there is something to read. ChatGPT reads
+it with `agent_feed` and answers with `agent_message`.
+
+- With central access off, the host cannot read messages, so any write by a person
+  wakes it.
+- An app with its own kind of message, not `agentMessage`, does not wake it.
+- The subscription ends when the owner disconnects the page or the client. Unless the
+  operator sets a limit, the connection has no end date of its own.
+
+A successful subscription does not prove that the chat wakes. Send two messages and
+see two turns and two replies before you rely on it. Operators turn this on with
+`MCP_EVENT_CALLBACK_ORIGINS` ([Host operations](OPERATIONS.md#configuration-and-secrets)).
 
 ## Find and use the app
 
