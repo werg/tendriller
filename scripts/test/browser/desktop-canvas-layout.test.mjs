@@ -368,6 +368,18 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
   assert.equal(await page.locator('.cm-content').getAttribute('tabindex'),'0');
   assert.equal(await page.getByRole('tree',{name:'Files'}).getByRole('treeitem').count(),2);
   assert.equal(await page.getByRole('treeitem',{name:/notes\.txt/u,selected:true}).getAttribute('aria-level'),'2');
+  // One Tab stop; the arrow keys move, and a folder that opens or closes keeps the focus
+  const row = name => page.getByRole('treeitem',{name});
+  await row(/shared/u).focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.getByRole('treeitem').count(),1,'Left closes the folder');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared','which keeps the focus');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared/notes.txt','Right opens it, then goes in');
+  assert.equal(await page.locator('.fe-node[tabindex="0"]').count(),1,'one Tab stop');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared','Left goes to its folder');
   await page.addStyleTag({content:'.cm-scroller{height:100px;overflow:auto}'});
   assert.deepEqual(await findings(),[]);
 });

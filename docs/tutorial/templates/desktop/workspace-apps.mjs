@@ -512,6 +512,39 @@ export function createFileExplorer(container, {
     delBtn.disabled = !writableMnt || !fileRevision || Boolean(savingFile);
   };
 
+  // The tree is one Tab stop: the arrow keys move inside it, and open and close folders
+  let treePath = null;
+  const treeRows = () => /** @type {HTMLElement[]} */ ([...treeEl.querySelectorAll('.fe-node')]);
+  const moveTreeStop = row => {
+    treePath = row.dataset.fePath;
+    for (const other of treeRows()) other.tabIndex = other === row ? 0 : -1;
+  };
+  treeEl.addEventListener('focusin', event => {
+    const row = /** @type {HTMLElement} */ (event.target).closest('.fe-node');
+    if (row) moveTreeStop(row);
+  });
+  treeEl.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const rows = treeRows();
+    const at = rows.findIndex(row => row === document.activeElement);
+    if (at < 0) return;
+    const row = rows[at], open = row.getAttribute('aria-expanded');
+    let to = null;
+    if (event.key === 'ArrowDown') to = rows[at + 1];
+    else if (event.key === 'ArrowUp') to = rows[at - 1];
+    else if (event.key === 'Home') to = rows[0];
+    else if (event.key === 'End') to = rows.at(-1);
+    else if (event.key === 'ArrowRight') {
+      if (open === 'false') row.click();
+      else if (open === 'true' && Number(rows[at + 1]?.ariaLevel) > Number(row.ariaLevel)) to = rows[at + 1];
+    } else if (event.key === 'ArrowLeft') {
+      if (open === 'true') row.click();
+      else to = rows.find(other => other.dataset.fePath === parentDirOf(row.dataset.fePath));
+    } else return;
+    event.preventDefault();
+    to?.focus();
+  });
+
   const renderTree = () => {
     const q = filterInput.value.trim().toLowerCase();
     const ordinary = explorerEntries(entries);
@@ -596,7 +629,14 @@ export function createFileExplorer(container, {
       empty.textContent = q ? `No matches for "${q}"` : 'Workspace VFS is empty';
       treeEl.replaceChildren(empty);
     } else {
+      // Drawing the rows again keeps the keyboard where it was, or on the nearest folder still shown
+      const held = treeEl.contains(document.activeElement);
       treeEl.replaceChildren(...rows);
+      let at = treePath ?? selectedPath;
+      while (at && at !== '/' && !rows.some(row => row.dataset.fePath === at)) at = parentDirOf(at);
+      const row = rows.find(row => row.dataset.fePath === at) ?? rows[0];
+      moveTreeStop(row);
+      if (held) row.focus();
     }
     // A tree must hold items: while loading or empty this is a plain box
     if (rows.length) {
