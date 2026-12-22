@@ -1,6 +1,7 @@
 {
   "name": "tendriller-engine",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/package-engine.mjs",
