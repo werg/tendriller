@@ -40,6 +40,9 @@ async function availablePort(port) {
   return found;
 }
 
+/** The workerd `tendril host` pins, kept in the user's cache for every state directory. @param {AbortSignal} [signal] */
+export const devHostWorkerd = signal => ensureWorkerd(join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'tendriller'), { signal });
+
 /** This opt-in preload trusts only this local certificate and refuses remote requests. */
 export function localNetworkSource({ port, cert, undiciUrl }) {
   return `import { Agent, setGlobalDispatcher } from ${JSON.stringify(undiciUrl)};
@@ -124,7 +127,7 @@ export async function startDevHost(/** @type {{ release?: any, state?: any, port
     await writeFile(config, JSON.stringify(runs), { mode: 0o600 });
     await mkdir(join(directory, 'data'), { recursive: true, mode: 0o700 });
     stage = 'runtime startup';
-    const binary = await ensureWorkerd(join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'tendriller'), { signal });
+    const binary = await devHostWorkerd(signal);
     const log = [];
     host = serveWorkerd(binary, { config, data: join(directory, 'data'), port: upstreamPort, cwd: directory, log: line => { if (log.push(line) > 200) log.shift(); } });
     // The first request brings the accounts database up to this release and adds the synthetic owner

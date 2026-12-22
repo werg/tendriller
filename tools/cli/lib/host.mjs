@@ -79,7 +79,8 @@ export async function ensureWorkerd(directory, /** @type {{ platform?: string, f
   if (actual !== integrity) throw failure('host_workerd_checksum', `${url} is ${actual}, but this tendril expects ${integrity}. Nothing was installed.`);
   const executable = unpackTarGz(archive, { maxTotalBytes: 512 * 1024 * 1024 }).get(`package/bin/${file}`);
   if (!executable?.length) throw failure('host_workerd_invalid', `${url} holds no ${file}.`);
-  await mkdir(dirname(target), { recursive: true });
+  // Private: the standalone binary keeps its own cache beside the dev host's, and refuses one others can write
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   const next = `${target}.${process.pid}`;
   await writeFile(next, executable, { mode: 0o755, flush: true });
   await chmod(next, 0o755);
