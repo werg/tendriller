@@ -140,7 +140,7 @@ async function agentLogCall(env: Env, req: Request, page: string, method: string
   headers.delete('Authorization');
   headers.delete('Cookie');
   return handleStatelessLogRoute(new Request(req, { headers }), env,
-    { id: page, key: '', base: '/', rest: `_tendril/log/${method}`, bare: true }, `/${method}`, context);
+    { id: page, key: '', base: '/', rest: `_tendril/log/${method}`, bare: true }, `/${method}`, context, true);
 }
 
 /** `/api/agents*` and `/api/agent*`. Returns null for other paths. */

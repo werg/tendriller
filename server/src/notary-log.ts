@@ -399,6 +399,8 @@ export async function handleStatelessLogRoute(
   page: PageRoute,
   subPath: string,
   context?: CacheContext,
+  /** The caller's agent grant on this page was checked, which stands where the page key does in a keyed address. */
+  granted = false,
 ): Promise<Response | null> {
   const method = subPath.slice(1) as LogServiceMethod,
     isBlob = subPath === '/getBlob',
@@ -477,7 +479,7 @@ export async function handleStatelessLogRoute(
             }
           }
           if (
-            (!page.key && m === 'hasCasNode' && !index.open_readers) ||
+            (!page.key && !granted && m === 'hasCasNode' && !index.open_readers) ||
             (['readExportedView', 'proveExportedViewLookup', 'proveExportedViewRange'].includes(m) && args[1] === 'delegation')
           ) {
             if (!req.headers.has('cookie')) {
