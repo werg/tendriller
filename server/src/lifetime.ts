@@ -8,7 +8,8 @@ import type { Tendril } from './tendril';
 
 /**
  * A page's host lifetime. `ephemeral` is a tryout that the host deletes at its expiry,
- * archived or not; `ad_hoc` expires after inactivity; `resident` is retained until deleted.
+ * archived or not. An account's `ad_hoc` and `resident` pages are both kept until deleted; one
+ * without an owner is deleted a day after its creation or release.
  * Every lifetime change ends an ephemeral expiry. Changes between ad_hoc and resident are
  * durable intents (`lifetime_pending`); a page is created ephemeral and only leaves it.
  */
@@ -56,8 +57,7 @@ export function recoverLifetimeChange(t: Tendril): Promise<void> {
     try {
       await t.env.ACCOUNTS.prepare('UPDATE tendrils SET lifetime = ?, expires_at = NULL WHERE id = ?').bind(target, t.tid).run();
       t.transaction(() => {
-        // Resident pages do not write per-request inactivity timestamps. Start
-        // a full idle window when a downgrade finally commits, also on recovery.
+        // Resident pages do not write per-request timestamps: an ad hoc one starts with the downgrade's.
         if (target === 'ad_hoc' && t.db.get<Lifetime>('lifetime', 'ad_hoc') === 'resident'
           && t.db.get<string | null>('owner_account', null))
           t.db.set('last_access', t.now());
