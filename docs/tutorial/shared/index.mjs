@@ -7,6 +7,7 @@ export { pageElement, untilLocalOpen } from './helpers/page-element.mjs';
 export { browserProfileId } from './helpers/browser-profile.mjs';
 export { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.mjs';
 export { createSubmissionState } from './helpers/submission-state.mjs';
+export { createNamlu, NamluError } from './helpers/namlu.mjs';
 export * from './helpers/operation.mjs';
 export { createOperationView } from './helpers/operation-view.mjs';
 export { mountDevices } from './helpers/devices-view.mjs';

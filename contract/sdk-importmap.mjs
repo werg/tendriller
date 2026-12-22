@@ -88,6 +88,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-vfs-bridge', '@tendriller/kit/helpers/vfs-bridge', 'kit', 'helpers/vfs-bridge'],
   ['kit-room-agents', '@tendriller/kit/helpers/room-agents', 'kit', 'helpers/room-agents'],
   ['kit-agent-connect', '@tendriller/kit/helpers/agent-connect', 'kit', 'helpers/agent-connect'],
+  ['kit-namlu', '@tendriller/kit/helpers/namlu', 'kit', 'helpers/namlu'],
   ['kit-agent-pipe', '@tendriller/kit/helpers/agent-pipe', 'kit', 'helpers/agent-pipe'],
   ['kit-boot-fetch', '@tendriller/kit/helpers/boot-fetch', 'kit', 'helpers/boot-fetch'],
   ['kit-browser-profile', '@tendriller/kit/helpers/browser-profile', 'kit', 'helpers/browser-profile'],

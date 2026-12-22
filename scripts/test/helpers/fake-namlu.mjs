@@ -1,0 +1,225 @@
+/**
+ * A Namlu service in memory, following the pages protocol (discovery, PKCE connect, rotating
+ * refresh tokens with a grace period, query, change stream, page, payments, rules, agents), and
+ * browsers to drive the page client against it.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+
+export const SERVICE = 'https://namlu.test';
+export const GATEWAY = 'https://spaces.namlu.test';
+export const TRIPS = '11111111-1111-4111-8111-111111111111';
+export const HOME = '22222222-2222-4222-8222-222222222222';
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+export function fakeNamlu() {
+  const server = {
+    spaces: [{ id: TRIPS, name: 'Trips' }, { id: HOME, name: 'Home' }],
+    codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
+    log: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
+    allowance: 0, ended: false, delay: 0, rules: [], authorizeRequests: [],
+    /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
+    decide: 'allow',
+
+    issue() {
+      const access = `at-${randomUUID()}`, refresh = `rt-${randomUUID()}`;
+      server.access.set(access, true);
+      server.refreshTokens.set(refresh, { used: 0 });
+      return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', spaces: server.spaces };
+    },
+    expireAccess() { server.access.clear(); },
+    notify(space, tables) { for (const stream of server.streams) if (stream.space === space) stream.send('changes', { tables }); },
+    dropStreams() { for (const stream of [...server.streams]) stream.end(); },
+    count(path) { return server.log.filter(entry => entry.path.endsWith(path)).length; },
+
+    async fetch(input, init = {}) {
+      const url = new URL(input);
+      const method = init.method ?? 'GET';
+      const bearer = /^Bearer (.+)$/.exec(init.headers?.authorization ?? '')?.[1];
+      const body = init.body === undefined ? undefined : init.headers['content-type'] === 'application/json' ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body));
+      server.log.push({ method, path: url.pathname, origin: url.origin, body, bearer, search: url.search });
+      if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
+      if (url.pathname === '/.well-known/namlu.json') {
+        return json(200, { issuer: SERVICE, gateway: GATEWAY, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve` });
+      }
+      if (url.pathname === '/oauth/token') return server.token(body);
+      if (url.pathname.startsWith('/agents')) return server.agents(url, method, body);
+      if (!server.access.has(bearer)) return json(401, { error: 'invalid_token' });
+      const space = /^\/spaces\/([^/]+)\/(query|changes|token)$/.exec(url.pathname);
+      if (space) {
+        const [, id, what] = space;
+        if (!server.spaces.some(item => item.id === id)) return json(404, { error: 'unknown_space' });
+        if (what === 'changes') return server.stream(id, init.signal);
+        if (what === 'token') return json(200, { access_token: `pg-${id.slice(0, 4)}`, token_type: 'Bearer', expires_in: 300, host: 'db.namlu.test', port: 5432, database: 'space', user: 'agent' });
+        if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
+        return json(200, {
+          results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? server.rows[id] })),
+          ...(body.readOnly ? { tables: server.tables } : {}),
+        });
+      }
+      if (url.pathname === '/page' && method === 'DELETE') { server.refreshTokens.clear(); server.access.clear(); return new Response(null, { status: 204 }); }
+      if (url.pathname === '/page/payments') {
+        const known = [...server.payments.values()].find(payment => payment.key === body.idempotencyKey);
+        const payment = known ?? { id: randomUUID(), key: body.idempotencyKey, status: body.amount <= server.allowance ? 'paid' : 'pending' };
+        server.payments.set(payment.id, payment);
+        return payment.status === 'paid' ? json(200, { status: 'paid', id: payment.id, entryId: 'entry' })
+          : json(202, { status: 'pending', id: payment.id, approveUrl: `${SERVICE}/approve/${payment.id}`, expiresAt: new Date().toISOString() });
+      }
+      const payment = /^\/page\/payments\/(.+)$/.exec(url.pathname);
+      if (payment) { const found = server.payments.get(payment[1]); return found ? json(200, { id: found.id, status: found.status }) : json(404, { error: 'not_found' }); }
+      if (url.pathname === '/page/rules') return json(200, { pending: server.rules, approveUrl: `${SERVICE}/approve/r_${url.searchParams.get('space')}` });
+      return json(404, { error: 'not_found' });
+    },
+
+    token(body) {
+      if (server.ended) return json(400, { error: 'invalid_grant' });
+      if (body.grant_type === 'authorization_code') {
+        const code = server.codes.get(body.code);
+        server.codes.delete(body.code);
+        const challenge = createHash('sha256').update(body.code_verifier ?? '').digest('base64url');
+        if (!code || code.challenge !== challenge || code.client !== body.client_id || code.redirect !== body.redirect_uri) return json(400, { error: 'invalid_grant' });
+        return json(200, server.issue());
+      }
+      if (body.grant_type === 'refresh_token') {
+        const token = server.refreshTokens.get(body.refresh_token);
+        // Rotation with a grace period: two refreshes at once both succeed, a late reuse ends it.
+        if (!token || token.used && Date.now() - token.used > 2_000) { server.ended = true; return json(400, { error: 'invalid_grant' }); }
+        token.used ||= Date.now();
+        return json(200, server.issue());
+      }
+      return server.agentToken ? server.agentToken(body) : json(400, { error: 'unsupported_grant_type' });
+    },
+
+    agents(url, method, body) { void url; void method; void body; return json(404, { error: 'not_found' }); },
+
+    stream(space, signal) {
+      let entry;
+      const body = new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          entry = {
+            space,
+            send(event, data) { controller.enqueue(encoder.encode(`: ping\n\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); },
+            end() { if (server.streams.delete(entry)) controller.close(); },
+          };
+          server.streams.add(entry);
+          signal?.addEventListener('abort', () => { if (server.streams.delete(entry)) controller.error(new Error('aborted')); });
+          entry.send('ready', {});
+        },
+        cancel() { server.streams.delete(entry); },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+
+    /** The window reaches `authorize` or `approve`: what the callback page would then broadcast. */
+    visit(href, browser) {
+      const url = new URL(href);
+      if (server.decide === 'wait') return null;
+      if (url.pathname.startsWith('/approve/')) {
+        const id = url.pathname.split('/').pop();
+        const approved = server.decide === 'allow';
+        const payment = server.payments.get(id);
+        if (payment && server.decide !== 'close') payment.status = approved ? 'paid' : 'declined';
+        if (approved && id.startsWith('r_')) server.rules = [];
+        return `${url.searchParams.get('return')}?approval=${id}&status=${approved ? 'approved' : 'declined'}`;
+      }
+      const q = url.searchParams;
+      server.authorizeRequests.push(Object.fromEntries(q));
+      const callback = new URL(q.get('redirect_uri'));
+      callback.searchParams.set('state', q.get('state'));
+      if (server.decide === 'deny') callback.searchParams.set('error', 'access_denied');
+      else {
+        const code = randomUUID();
+        server.codes.set(code, { challenge: q.get('code_challenge'), client: q.get('client_id'), redirect: q.get('redirect_uri') });
+        callback.searchParams.set('code', code);
+      }
+      void browser;
+      return callback.toString();
+    },
+  };
+  return server;
+}
+
+const memoryStorage = () => {
+  const items = new Map();
+  return { getItem: key => items.get(key) ?? null, setItem: (key, value) => { items.set(key, String(value)); }, removeItem: key => { items.delete(key); }, items };
+};
+
+/** One browser profile on one page origin; `tab()` gives platforms that share storage and locks. */
+export function fakeBrowser(server, { origin = 'https://page.test', locks = true } = {}) {
+  const storage = memoryStorage();
+  const channels = new Set();
+  const queues = new Map();
+  const tabs = [];
+  class Channel {
+    constructor(name) { this.name = name; this.onmessage = null; channels.add(this); }
+    postMessage(data) { for (const other of channels) if (other !== this && other.name === this.name) setTimeout(() => other.onmessage?.({ data })); }
+    close() { channels.delete(this); }
+  }
+  const lockManager = {
+    request(name, work) {
+      const next = (queues.get(name) ?? Promise.resolve()).then(() => work());
+      queues.set(name, next.catch(() => {}));
+      return next;
+    },
+  };
+  const browser = {
+    storage,
+    broadcast: data => new Channel('namlu').postMessage(data),
+    tab({ session = memoryStorage(), blocked = false, mobile = false, strict = false, href = `${origin}/s/key/#/x` } = {}) {
+      const target = () => {
+        const listeners = new Map();
+        return {
+          addEventListener(type, fn) { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)).add(fn); },
+          removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+          emit(type, event = {}) { for (const fn of listeners.get(type) ?? []) fn(event); },
+        };
+      };
+      const tab = {
+        session, window: target(), document: Object.assign(target(), { visibilityState: 'visible' }), online: true,
+        popups: [], assigned: [], blocked,
+      };
+      tab.platform = {
+        fetch: (input, init) => tab.online ? server.fetch(input, init) : Promise.reject(new TypeError('offline')),
+        storage, session,
+        location: { origin, href, assign: url => tab.assigned.push(url) },
+        open: () => {
+          if (tab.blocked) return null;
+          const popup = { closed: false, close() { popup.closed = true; }, focus() {} };
+          popup.location = {
+            set href(url) {
+              popup.url = url;
+              setTimeout(() => {
+                const callback = server.visit(url, browser);
+                if (callback && server.decide !== 'close') browser.broadcast({ type: 'namlu', url: callback });
+                if (callback) popup.closed = true;
+              }, 5);
+            },
+          };
+          tab.popups.push(popup);
+          return popup;
+        },
+        BroadcastChannel: Channel,
+        locks: locks ? lockManager : undefined,
+        online: () => tab.online,
+        window: tab.window, document: tab.document,
+        prefersRedirect: () => mobile,
+        strictPopups: () => strict,
+      };
+      tab.setOnline = value => { tab.online = value; tab.window.emit(value ? 'online' : 'offline'); };
+      tab.setHidden = value => { tab.document.visibilityState = value ? 'hidden' : 'visible'; tab.document.emit('visibilitychange'); };
+      tabs.push(tab);
+      return tab;
+    },
+  };
+  return browser;
+}
+
+export async function until(check, what = 'condition', timeout = 8_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    if (check()) return;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
