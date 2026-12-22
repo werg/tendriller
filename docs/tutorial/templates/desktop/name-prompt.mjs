@@ -36,12 +36,15 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   /** @type {(HTMLDivElement & { timer?: any, escape?: (event: KeyboardEvent) => void }) | null} */
   let hint = null;
   let asked = false;
+  let closed = false;
   let state = null;
   const changed = next => { state = next ?? state; render(); onChange(state); };
   // The line reads the state this home already holds (every `update` and choice brings a fresh
   // one), so refreshing it asks the page owner nothing again
   const lineCall = (name, ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
   const render = () => {
+    // A choice may be answered after close(): it is still reported (`onChange`), and nothing is mounted again
+    if (closed) return;
     // Visitors without an account are anonymous and cannot pick a name: nothing to show
     const show = Boolean(state && state.mode !== 'agent' && (state.signedIn || state.mode === 'member'));
     section.hidden = !show;
@@ -129,6 +132,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   return {
     /** A fresh `name.state` answer: the popover line follows it; the first time it asks, the hint shows once. */
     update(next) {
+      if (closed) return;
       state = next ?? null;
       render();
       if (asked || !asksName(state)) { if (hint && !asksName(state)) closeHint(false); return; }
@@ -136,6 +140,6 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
       asked = Boolean(hint);
     },
     get hint() { return hint; },
-    close() { closeHint(false); nameLine?.close(); nameLine = null; },
+    close() { closed = true; closeHint(false); nameLine?.close(); nameLine = null; },
   };
 }
