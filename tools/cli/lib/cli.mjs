@@ -2477,7 +2477,9 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const builds = cmd === 'up' || (cmd === 'page' && ['new', 'init', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
-    || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
+    // `session start` and `hub init` build and publish the page they create
+    || (cmd === 'session' && args[0] === 'start')
+    || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'run'].includes(args[1])));
   // `connect` waits for a person by itself (--wait), then joins and opens the page
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : cmd === 'connect' ? 1800 + intFlag(flags.wait, 'wait', 0) : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
   if (seconds < 0 || seconds > 86_400) throw invalid('--timeout must be between 0 and 86400 seconds (a day)');

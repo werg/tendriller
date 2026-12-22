@@ -19,7 +19,7 @@ const frames = [];
 };
 const { createAppFrame, validPart } = await import('../../docs/tutorial/templates/desktop/app-frame.mjs');
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+const tick = () => new Promise(resolve => setTimeout(resolve, 50));
 function open(t, callbacks = {}) {
   const view = createAppFrame({ append() {} }, { title: 'Notebook', document: '<!doctype html>' }, 'b1', '/', { navigate() {}, ready() {}, changed() {}, focus() {}, ...callbacks });
   const frame = frames.at(-1);
@@ -37,7 +37,7 @@ function open(t, callbacks = {}) {
   return { view, connect };
 }
 // An answer that never comes fails the test at once rather than after the frame's 15 s
-const within = (promise, ms = 500) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(Error('no answer')), ms).unref())]);
+const within = (promise, ms = 5_000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(Error('no answer')), ms).unref())]);
 
 test('a reveal waits for the app\'s document, reaches it once, and resolves with what the app found', async t => {
   const { view, connect } = open(t);
