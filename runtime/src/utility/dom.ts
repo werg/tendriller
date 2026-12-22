@@ -42,7 +42,7 @@ export function handleColor(handle?: string, isUser = false): string {
 /** Render text safely with highlighted @mention spans (zero innerHTML). */
 export function renderMentionText(container: HTMLElement, text: string): void {
   clearChildren(container);
-  const re = /(^|[\s([{"'])(@[a-z][a-z0-9_-]{1,31}|@all)\b/gi;
+  const re = /(^|[\s([{"'])(@[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]+)/gu;
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
