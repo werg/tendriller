@@ -186,7 +186,7 @@ test('a pin is fetched by hash without its log, and nothing tampered with gets i
   assert.deepEqual([...new Set(net.requests)].sort(), ['app.pages.test getContent', 'app.pages.test source-commit'], 'no log opened');
   await assert.rejects(fetchPinnedSource({ ...pin, tree: `cas:sha256-${'0'.repeat(64)}` }, net.context), { code: 'upstream_content_missing' });
   // A real tree of another commit does not pass for this one
-  const [older] = (await app.repo.log({ limit: 6 })).commits.slice(-1);
+  const older = (await app.repo.log({ limit: 6 })).commits.find(one => one.sha !== commit.sha);
   await assert.rejects(fetchPinnedSource({ ...pin, tree: older.treeHash }, net.context), { code: 'upstream_tree_mismatch' });
   net.tamper = async (url, response) => {
     if (!url.pathname.endsWith('source-commit')) return response;

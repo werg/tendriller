@@ -12,7 +12,8 @@ type Author = { readonly name: string; readonly email: string; readonly timestam
 /** How the operations reach other pages, and run the `source` program of their logs. */
 export interface UpstreamContext {
   readonly fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-  readonly sandbox?: QuickJsSandbox | (() => Promise<QuickJsSandbox>);
+  /** Makes the sandbox one upstream's log runs in; closing that log disposes it, so never hand out one in use. */
+  readonly sandbox?: () => QuickJsSandbox;
   readonly builtins?: unknown;
   readonly signal?: AbortSignal;
   readonly openUpstream?: typeof openUpstream;
