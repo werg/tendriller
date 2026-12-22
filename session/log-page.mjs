@@ -19,7 +19,6 @@ import {
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from './log-primitives.mjs';
-import { creatorOptions } from '../contract/log-creator.mjs';
 import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
@@ -786,7 +785,8 @@ export async function openLogPage({
       if (chosen && name !== null) initialAuthority.push({ relation: 'display_name', displayName: name });
     }
     genesis = await createLog(opener, {
-      ...creatorOptions(identity, accountId),
+      creator: identity,
+      ...(accountId ? { creatorAccountId: accountId } : {}),
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
       ...(track !== undefined ? { track } : {}),

@@ -15,6 +15,7 @@ test('updates explain connection and verification failures and allow safe retry 
       export const inspectPreviewBranch=async()=>({});
       export const promotePreviewBranch=async()=>{};
       export const rollbackToRelease=async()=>{};
+      export const verifyPinnedUpstream=async()=>{throw Error('unused here');};
       export function createUpstreamWatcher(session,{onState}) { window.emitUpdate=onState; queueMicrotask(()=>onState({phase:'error'})); return {stop(){},pullHostHints:async()=>{},async checkNow(){onState({phase:'checking'});onState(window.nextUpdate);}}; }
       export async function applyFastForwardUpgrade(){window.attempts=(window.attempts||0)+1;if(window.attempts===1)throw Error('NETWORK_INTERNAL_DETAIL');return {};}
     `}));

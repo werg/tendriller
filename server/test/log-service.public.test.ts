@@ -24,9 +24,8 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
-import { testSettlementWindows } from '../src/log-anchors';
+import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const notes = {
   hash: 'n'.repeat(64),
@@ -109,12 +108,12 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('lets only the signed-in owner open the page log, once', async () => {
     const h = await create();
     const owner = createLogIdentity();
-    await expect(createLog(client(h, true), { ...creatorOptions(owner, h.account!) })).rejects.toThrow();
+    await expect(createLog(client(h, true), { creator: owner, creatorAccountId: h.account! })).rejects.toThrow();
     // A page log trusts sign-ins from this page's service only: another issuer could attest anyone as the owner
-    await expect(createLog(client(h), { ...creatorOptions(owner, h.account!), trustedIssuers: [createLogIdentity().publicKeyHex] })).rejects.toThrow(/trusts sign-ins from this page's service only/u);
-    const genesis = await createLog(client(h), { ...creatorOptions(owner, h.account!) });
+    await expect(createLog(client(h), { creator: owner, creatorAccountId: h.account!, trustedIssuers: [createLogIdentity().publicKeyHex] })).rejects.toThrow(/trusts sign-ins from this page's service only/u);
+    const genesis = await createLog(client(h), { creator: owner, creatorAccountId: h.account! });
     expect(genesis.creatorAccountId).toBe(h.account);
-    await expect(createLog(client(h), { ...creatorOptions(owner, h.account!) })).rejects.toThrow();
+    await expect(createLog(client(h), { creator: owner, creatorAccountId: h.account! })).rejects.toThrow();
     // Every other method is open to visitors: their signatures carry the authority
     expect((await client(h, true).genesisOf(genesis.logId)).logId).toBe(genesis.logId);
   });
@@ -128,7 +127,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const key = generateEpochKey();
     const memberPseudonym = createPseudonym();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
@@ -177,7 +176,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       anonymous,
     });
     expect((await attest(false)).status).toBe(404);
-    await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
+    await createLog(client(h), { creator: createLogIdentity(), creatorAccountId: h.account! });
     expect((await attest(true)).status).toBe(401);
     const ok = await attest(false);
     expect(ok.status).toBe(200);
@@ -192,7 +191,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     await env.ACCOUNTS.prepare(`INSERT INTO identity_groups (provider, subject, account_id, group_id, display_name, verified_at, expires_at)
       VALUES ('google', ?, ?, 'google-domain:acme.com', 'Acme', ?, ?)`).bind(h.account, h.account, now, now + 86_400_000).run();
     const owner = createLogIdentity();
-    const genesis = await createLog(client(h), { ...creatorOptions(owner, h.account!) });
+    const genesis = await createLog(client(h), { creator: owner, creatorAccountId: h.account! });
     const device = createLogIdentity();
     const attested = await req(`${logBase(h)}/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
     expect(attested.status).toBe(200);
@@ -226,9 +225,20 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(before.anchorKeyHex).toBe(before.issuerPublicKeyHex);
     // A host that is not a test host names no windows of its own: pages take the default
     expect(before).not.toHaveProperty('settlementWindows');
-    const genesis = await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
+    const genesis = await createLog(client(h), { creator: createLogIdentity(), creatorAccountId: h.account! });
     expect((await page(false)).logId).toBe(genesis.logId);
     expect(await page(true)).toMatchObject({ logId: genesis.logId, accountId: null, role: null, issuerPublicKeyHex: before.issuerPublicKeyHex, anchorKeyHex: before.anchorKeyHex });
+  });
+
+  it('finds the host among weighted signers: an owners page refuses the log, and the host anchors it', () => {
+    const host = 'ab'.repeat(32), other = 'cd'.repeat(32);
+    const genesis = (keys: unknown[]) => ({ domains: [{ domain: 'app', finality: { policy: { signers: { keys }, quorum: 1 } } }] }) as unknown as Parameters<typeof hostAnchorsLog>[0];
+    for (const keys of [[host], [{ key: host, weight: 2 }], [other, { key: host, weight: 3 }]]) {
+      expect(hostAnchorsLog(genesis(keys), host)).toBe(true);
+      expect(refuseSettlement(genesis(keys), host, 'owners')).toMatch(/keeps its host out of finality/);
+    }
+    expect(hostAnchorsLog(genesis([{ key: other, weight: 2 }]), host)).toBe(false);
+    expect(refuseSettlement(genesis([other]), host, 'owners')).toBeNull();
   });
 
   it('gives page logs a test host\'s short windows only on a loopback origin: production and staging keep the default', () => {
@@ -252,7 +262,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity();
     const reader = createLogIdentity();
     const outsider = createLogIdentity();
-    const genesis = await createLog(api, { ...creatorOptions(owner, h.account!), domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: reader.publicKeyHex, role: 'reader' });
     const other = createLogIdentity();
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: other.publicKeyHex, role: 'reader' });
@@ -312,7 +322,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // Private-domain logs refuse outsider watches outright.
     const priv = await create();
     const privOwner = createLogIdentity();
-    const privGenesis = await createLog(client(priv), { ...creatorOptions(privOwner, priv.account!), domains: [{ domain: 'app', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['app'] }] });
+    const privGenesis = await createLog(client(priv), { creator: privOwner, creatorAccountId: priv.account!, domains: [{ domain: 'app', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['app'] }] });
     const refused = await watch(priv, privGenesis.logId, outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
   });
@@ -327,7 +337,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const key = generateEpochKey();
     const memberPseudonym = createPseudonym();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
@@ -393,7 +403,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity();
     const member = createLogIdentity();
     const outsider = createLogIdentity();
-    const genesis = await createLog(api, { ...creatorOptions(owner, h.account!), domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -456,7 +466,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const api = client(h);
     const owner = createLogIdentity();
     const member = createLogIdentity();
-    const genesis = await createLog(api, { ...creatorOptions(owner, h.account!), domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -494,7 +504,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(page).toMatchObject({ logId: null, accountId: `agent:${h.agent.id}`, role: 'agent', nowMs: expect.any(Number) });
     const device = createLogIdentity();
     expect((await api(h, 'POST', 'log/attest', { deviceHex: device.publicKeyHex })).status).toBe(404);
-    await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
+    await createLog(client(h), { creator: createLogIdentity(), creatorAccountId: h.account! });
     const attested = await api(h, 'POST', 'log/attest', { deviceHex: device.publicKeyHex });
     expect(attested.status).toBe(200);
     expect(await attested.json()).toMatchObject({ issuerHex: expect.stringMatching(/^[0-9a-f]+$/u) });
@@ -512,7 +522,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('opens the page for an email-bound log invite only to that address, and leaves the role to the log', async () => {
     const h = await create();
     const owner = createLogIdentity();
-    const genesis = await createLog(client(h), { ...creatorOptions(owner, h.account!) });
+    const genesis = await createLog(client(h), { creator: owner, creatorAccountId: h.account! });
     const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
       sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
     try {
@@ -576,7 +586,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const h = await create();
     const owner = createLogIdentity();
     const genesis = await createLog(client(h), {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
     });
     const html = new TextEncoder().encode('<!doctype html><html><head><title>log release</title></head><body><p>served from the page log</p></body></html>');
@@ -609,7 +619,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const api = client(h);
     const owner = createLogIdentity();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const writers = Array.from({ length: 4 }, () => createLogIdentity());
@@ -633,7 +643,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const api = client(h);
     const owner = createLogIdentity();
     const genesis = await createLog(api, {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const visitor = client(h, true);
@@ -675,7 +685,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('sweeps log content no checkpoint retains only when a checkpoint released some, from the daily cleanup', async () => {
     const h = await create();
     const owner = createLogIdentity();
-    await createLog(client(h), { ...creatorOptions(owner, h.account!), domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
+    await createLog(client(h), { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
     expect(await inDO(h.id, t => sweepPageLogContent(t))).toBe(0);
     const swept = await inDO(h.id, async t => {
       t.db.set('log_sweep_due', true);
@@ -690,7 +700,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const h = await create();
     const owner = createLogIdentity();
     const genesis = await createLog(client(h), {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const logId = genesis.logId;
@@ -718,7 +728,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(await pageInfo()).toMatchObject({ logId: null, restoreLogId: logId });
     await expect(client(h, true).genesisOf(logId)).rejects.toThrow(/LOG_NOT_FOUND/u);
     // Nobody opens a new log over the lost one
-    await expect(createLog(client(h), { ...creatorOptions(owner, h.account!) })).rejects.toThrow(/PAGE_LOG_RESTORING/u);
+    await expect(createLog(client(h), { creator: owner, creatorAccountId: h.account! })).rejects.toThrow(/PAGE_LOG_RESTORING/u);
     // Another log is never restored onto the page; Home's proxy restores nothing
     const restoreRequest = (id: string, step: 'begin' | 'complete') => signHostRequest({ action: 'restore_log', logId: id, body: { step }, issuedAtMs: Date.now(), signer: owner });
     const other = 'f'.repeat(64);
@@ -758,7 +768,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const h = await create();
     const owner = createLogIdentity();
     const genesis = await createLog(client(h), {
-      ...creatorOptions(owner, h.account!),
+      creator: owner, creatorAccountId: h.account!,
       domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const lost = genesis.logId;
@@ -775,7 +785,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(info.restoreLogId).toBeUndefined();
     expect(info).toMatchObject({ logId: null, deletedLogId: lost });
     // A new log opens; the lost one can no longer come back as this page's log
-    const fresh = await createLog(client(h), { ...creatorOptions(owner, h.account!) });
+    const fresh = await createLog(client(h), { creator: owner, creatorAccountId: h.account! });
     expect(fresh.logId).not.toBe(lost);
     expect((await pageInfo()).logId).toBe(fresh.logId);
     // Nothing left to start over

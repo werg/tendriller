@@ -529,6 +529,20 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
   );
 });
 
+test('sqlite3 opens its prompt in a terminal, keeps the image\'s interactive build when installed, and answers SQL once', async () => {
+  const { classifyEffectCommand } = await import('@chronolog/wasm-os/effect-jobs');
+  const { sqliteOnce } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+  const { withImageJob } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
+  const mode = line => sqliteOnce(classifyEffectCommand(line, ['sqlite3', 'nano'])).mode;
+  assert.deepEqual(['sqlite3', 'sqlite3 notes.db', 'nano notes.txt'].map(mode), ['job', 'job', 'job']);
+  assert.deepEqual(['sqlite3 --version', 'sqlite3 -json notes.db', 'sqlite3 /db/main.sqlite "select 1"'].map(mode), ['oneshot', 'oneshot', 'oneshot']);
+  const job = `cas:sha256-${'a'.repeat(64)}`;
+  const tool = { name: 'sqlite3', ref: `cas:sha256-${'b'.repeat(64)}` };
+  assert.deepEqual(withImageJob(tool, { jobs: { sqlite3: job } }), { ...tool, job });
+  assert.deepEqual(withImageJob(tool, { jobs: { sqlite3: { descriptor: job } } }), { ...tool, job });
+  assert.deepEqual(withImageJob(tool, { jobs: { nano: job } }), tool, 'a tool the image has no interactive build of is installed as it is');
+});
+
 test('desktop page.mjs passes lazy getters to createShellWindowMounter for all boot()-initialized bindings', () => {
   const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
   const start = pageSrc.indexOf('const mountShellBody = createShellWindowMounter({');

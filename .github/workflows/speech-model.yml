@@ -1,7 +1,6 @@
 name: Pinned speech model
 
 on:
-  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: "20 5 * * 1"

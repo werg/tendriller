@@ -305,6 +305,10 @@ test('the name hint answers Escape from its buttons and its chip only, not from 
     chip.dispatchEvent(escape());
     assert.equal(again.hint, null, 'Escape on the chip it points at');
     again.close();
+    // The answer that Escape sent arrives after the close: it is recorded, and mounts nothing again
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(chosen, ['account', 'account']);
+    assert.equal(line.children.length, 0, 'a closed home mounts no name line');
   });
 });
 

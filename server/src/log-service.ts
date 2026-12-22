@@ -41,7 +41,6 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { keyringIdentity } from '../../contract/keyring.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 import { notifyPageLogWrite } from './mcp-wait';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
@@ -886,7 +885,7 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
   const identity = await keyringOf(secretHex, saltHex);
   try {
     const genesis = await createLog(logServiceHost(tendril).service, {
-      ...creatorOptions(identity, accountId),
+      creator: identity, creatorAccountId: accountId,
       domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
       // Its one member is the host-kept keyring and nothing reads its finality: its views' cuts are
       // signed by their creator (the keyring), which is what an importing page checks

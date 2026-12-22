@@ -8,7 +8,6 @@ import {
   validateChronologView,
 } from '../../contract/view-protocol.mjs';
 import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 test('chronolog-view/v1 protocol validation and parsing', () => {
   const doc = {
@@ -1072,7 +1071,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
-    ...creatorOptions(identity, 'builder-test'),
+    creator: identity, creatorAccountId: 'builder-test',
     finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
   });

@@ -438,6 +438,16 @@ export function sessionIdentity({ id, title, repo, startedAt = new Date() }) {
 export const instancePath = (root, slug) => join(root, 'pages', slug, INSTANCE_FILE);
 export const readInstance = (root, slug) => readJson(instancePath(root, slug), true);
 
+/** The runtime a page built in this workspace now would load; undefined in one without a kit. */
+export async function workspaceRuntime(root) {
+  try { return JSON.parse(await readFile(join(root, 'composition.json'), 'utf8')).runtime; }
+  catch (error) { if (/** @type {any} */ (error).code === 'ENOENT') return undefined; throw error; }
+}
+
+/** Whether publishing an instance again would change it: its template or the runtime under it moved on. */
+export const instanceOutdated = (instance, template, runtime) =>
+  template.digest !== instance.templateDigest || (runtime !== undefined && runtime !== instance.runtime);
+
 /** Every instance in the workspace (pages/<slug>/instance.json). */
 export async function listInstances(root) {
   const entries = await readdir(join(root, 'pages'), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -589,7 +599,8 @@ export async function ejectInstance(root, slug) {
  */
 export async function describeTemplate(root, name, { repoRoot } = {}) {
   const template = await loadTemplate(root, name, { repoRoot });
+  const runtime = await workspaceRuntime(root);
   const instances = (await listInstances(root)).filter(item => item.template === name)
-    .map(item => ({ slug: item.slug, version: item.templateVersion, current: item.templateDigest === template.digest, ...(item.session ? { session: item.session.id } : {}) }));
+    .map(item => ({ slug: item.slug, version: item.templateVersion, current: !instanceOutdated(item, template, runtime), ...(item.session ? { session: item.session.id } : {}) }));
   return { ...summary(template), digest: template.digest, source: relative(root, template.codeDirectory), chain: template.chain, page: template.manifest.page, instances };
 }

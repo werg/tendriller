@@ -8,7 +8,6 @@ import { createOs, runOnOs } from '@chronolog/wasm-os';
 import { bindProcTree } from '@chronolog/wasm-os/proc-tree';
 import { runComputerTool } from '../lib/computer-tools.mjs';
 import { bindingExtensions } from '../../../session/log-bindings.mjs';
-import { creatorOptions } from '../../../contract/log-creator.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 // The page tools against a real owner session and the Chronolog OS this checkout installs
@@ -17,7 +16,7 @@ test('local computer operations on real owner', async t => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
-    ...creatorOptions(identity, 'alice'),
+    creator: identity, creatorAccountId: 'alice',
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'] }],
   });
   const app = await LogApplicationSession.open({

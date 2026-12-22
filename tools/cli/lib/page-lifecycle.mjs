@@ -31,16 +31,22 @@ export async function listPages(workspace, flags = {}, { signal } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw fail('invalid_limit', '--limit must be 1–100');
   const client = await workspace.client();
   const local = new Map((await workspace.pages()).map(page => [page.id, page.slug]));
+  const scope = flags.all ? 'account' : undefined;
   const result = await client.pages.list({ state, limit, signal,
+    ...(scope ? { scope } : {}),
     ...(flags.search ? { search: String(flags.search) } : {}), ...(flags.sort ? { sort: flags.sort } : {}), ...(flags.cursor ? { cursor: String(flags.cursor) } : {}) });
   const self = await client.self({ signal }).catch(() => null);
   // With the owner's paranoid default on, pages that are not paranoid are flagged.
   const wantParanoid = self?.account?.account_defaults?.paranoid === true;
   return {
+    ...(scope ? { scope } : {}),
     pages: result.pages.map(page => ({
-      slug: local.get(page.id) ?? page.slug ?? null, id: page.id, name: page.name ?? null, lifecycle: page.lifecycle ?? 'active',
+      slug: local.get(page.id) ?? page.slug ?? null, id: page.id, name: page.name ?? null,
+      ...(page.subdomain !== undefined ? { subdomain: page.subdomain } : {}),
+      lifecycle: page.lifecycle ?? 'active',
       pinned: Boolean(page.pinned), last_active_at: page.last_active_at ?? null, archived_at: page.archived_at ?? null,
       bytes: page.bytes ?? 0, page_url: page.page_url ?? null, local: local.has(page.id),
+      ...(page.granted !== undefined ? { granted: Boolean(page.granted) } : {}),
       paranoid: page.paranoid ?? null,
       ...(wantParanoid && page.paranoid === false ? { flag: 'not paranoid' } : {}),
     })),
@@ -93,6 +99,31 @@ export async function changePageLifecycle(workspace, action, ref, { signal, wait
   }
   return { slug: page.slug, ...restored, lifecycle,
     ...(lifecycle === 'active' ? { reseed: 'complete' } : { next: 'The running agent program is re-seeding this page; check tendril pages or the agent program log.' }) };
+}
+
+const PAGE_ID_RE = /^[a-z2-7]{12}$/u;
+
+/**
+ * `tendril page purge-rooms <slug|pageId>`: permanently delete all anonymous ephemeral
+ * transitory shared rooms forked from this page via `POST /api/agent/actions` (`page.purge_transitory_rooms`).
+ * @param {any} workspace
+ * @param {string} ref
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function purgeTransitoryRooms(workspace, ref, { signal } = {}) {
+  let pageId;
+  let slug = null;
+  try {
+    const page = await workspace.page(ref);
+    pageId = page.id;
+    slug = page.slug;
+  } catch (error) {
+    if (typeof ref === 'string' && PAGE_ID_RE.test(ref)) pageId = ref;
+    else throw error;
+  }
+  const client = await workspace.client();
+  const response = await client.actions.run('page.purge_transitory_rooms', { pageId }, { signal });
+  return { ...(slug ? { slug } : {}), pageId, ...response };
 }
 
 /**

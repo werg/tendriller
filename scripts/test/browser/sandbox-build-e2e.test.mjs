@@ -47,7 +47,6 @@ import {
   localCertificatePin,
   startPackedHost,
 } from '../../first-app-fixture.mjs';
-import { creatorOptions } from '../../../contract/log-creator.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
@@ -77,7 +76,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
     const logHost = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const alice = createLogIdentity();
     const genesis = await createLog(logHost, {
-      ...creatorOptions(alice, 'alice'),
+      creator: alice, creatorAccountId: 'alice',
       domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/commons'] }],
     });
     const app = await LogApplicationSession.open({

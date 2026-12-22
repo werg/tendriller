@@ -331,6 +331,59 @@ test('Files opens text from one snapshot and queues only the last requested save
   }
 });
 
+test('Files has a valid tree when loading, empty and full, and names its editor', async t => {
+  const { build } = await import('../../lib/esbuild.mjs');
+  const {fileURLToPath} = await import('node:url');
+  const {createRequire} = await import('node:module');
+  const {outputFiles} = await build({bundle:true,write:false,globalName:'Files',
+    alias:Object.fromEntries(['code-editor','interaction'].map(name=>['@tendriller/kit/helpers/'+name,
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/'+name+'.mjs',import.meta.url))])),
+    entryPoints:[fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs',import.meta.url))]});
+  const axe = await readFile(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8');
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.addScriptTag({content:axe});
+  const findings = () => page.evaluate(async () => (await window.axe.run(document.querySelector('main'),
+    {runOnly:{type:'rule',values:['aria-required-children','aria-required-parent','aria-allowed-attr','aria-allowed-role',
+      'aria-prohibited-attr','aria-input-field-name','scrollable-region-focusable']}}))
+    .violations.map(v=>v.id+' '+v.nodes.map(n=>n.target.join(' ')).join(', ')));
+  const open = entries => page.evaluate(entries=>{
+    Files.createFileExplorer(document.querySelector('main'),{os:{
+      file:()=>({readSnapshot:async()=>({text:'line\n'.repeat(100),expectedVersion:1})}),
+      tree:()=>({walk:()=>entries?Promise.resolve(entries):new Promise(()=>{})})}});
+  },entries);
+  await open(null);
+  assert.equal(await page.getByRole('tree').count(),0,'loading');
+  assert.deepEqual(await findings(),[]);
+  await open([]);
+  await page.locator('.fe-empty-tree').waitFor();
+  assert.equal(await page.getByRole('tree').count(),0,'empty');
+  assert.deepEqual(await findings(),[]);
+  await open([{path:'/shared',kind:'dir',name:'shared'},{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]);
+  await page.getByRole('textbox',{name:'Edit /shared/notes.txt'}).waitFor();
+  assert.equal(await page.locator('.cm-content').getAttribute('tabindex'),'0');
+  assert.equal(await page.getByRole('tree',{name:'Files'}).getByRole('treeitem').count(),2);
+  assert.equal(await page.getByRole('treeitem',{name:/notes\.txt/u,selected:true}).getAttribute('aria-level'),'2');
+  // One Tab stop; the arrow keys move, and a folder that opens or closes keeps the focus
+  const row = name => page.getByRole('treeitem',{name});
+  await row(/shared/u).focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.getByRole('treeitem').count(),1,'Left closes the folder');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared','which keeps the focus');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared/notes.txt','Right opens it, then goes in');
+  assert.equal(await page.locator('.fe-node[tabindex="0"]').count(),1,'one Tab stop');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.fePath),'/shared','Left goes to its folder');
+  await page.addStyleTag({content:'.cm-scroller{height:100px;overflow:auto}'});
+  assert.deepEqual(await findings(),[]);
+});
+
 test('welcome action has readable contrast and window text actions do not render solid squares', async t => {
   const { contrastRatio } = await import('../../../docs/tutorial/shared/ui/design.mjs');
   const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');

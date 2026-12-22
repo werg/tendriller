@@ -364,6 +364,8 @@ export async function chooseSeparateAccess(page) {
   const separate = page.getByRole('button', { name: 'Manage each page separately', exact: true });
   const skip = page.locator('a.access-skip');
   const more = page.locator('details.access-more:not([open]) > summary');
+  // The page may still be loading: whichever comes first, the choice itself or the section that holds it
+  await separate.or(skip).or(more).first().waitFor({ timeout: 30_000 });
   if (await more.count()) await more.click();
   await separate.or(skip).first().waitFor({ timeout: 30_000 });
   if (await skip.count()) return skip.click();

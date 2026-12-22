@@ -6,8 +6,12 @@ export interface ApplicationRevisionState {
   readonly digest: string;
   /** Canonical SHA-256 state root across the log's topics at this revision. */
   readonly stateRoot?: string;
-  /** `provisional` while writes made here or by peers wait for the log service; `settled` otherwise. */
-  readonly basis: { readonly state: 'provisional' | 'settled' };
+  /**
+   * A digest of what every domain's state at this revision rests on (Chronolog's `LogRevision.evidence`): it changes when a
+   * fact turns final or is refused, or a cut moves, even at an unchanged `digest`. Whether this device's own writes still wait
+   * for the log service is `ApplicationStatus.pendingOperations`.
+   */
+  readonly evidence: string;
 }
 export interface MaterializedApplicationOperation {
   readonly opId: string;
@@ -76,6 +80,7 @@ export interface ApplicationStatus {
   readonly connectedPeers?: number;
   /** Whether the session reaches the page's log service. */
   readonly online?: boolean;
+  /** Writes this device authored that the log service has not taken yet. */
   readonly pendingOperations: number;
   /** The reason local materialization failed (`database` is then `failed`); a backend that never reports one leaves it out. */
   readonly materializationError?: string | null;

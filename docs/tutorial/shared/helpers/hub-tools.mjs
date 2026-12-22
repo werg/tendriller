@@ -260,18 +260,25 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
   // A candidate can show a tool card, but cannot select executable bytes or forge the
   // publisher approval stored in ordinary application data. Ignore caller-supplied code fields.
   if (typeof session?.query !== 'function') throw Error('TOOL_VERIFIED_DESCRIPTOR_REQUIRED');
+  // The hub view rests on this device's own writes the service has not taken yet (`status.pendingOperations`):
+  // they are in its fold, and no revision says so. Count them either side of the read; a count that is no
+  // whole number, or a revision that names no evidence (`evidence`), is no basis to run code.
+  const unsentBefore = session.status?.pendingOperations;
   const verified = await session.query('hubView', null);
+  const unsentAfter = session.status?.pendingOperations;
+  const counted = [unsentBefore, unsentAfter].every(count => Number.isSafeInteger(count) && count >= 0)
+    && typeof verified?.revision?.evidence === 'string';
   let verifiedHub = null;
-  if (verified?.stale !== true && verified?.revision?.basis?.state === 'settled') {
+  if (verified?.stale !== true && counted && unsentBefore === 0 && unsentAfter === 0) {
     verifiedHub = verified.value;
   } else if (
     verified?.stale !== true
-    && verified?.revision?.basis?.state === 'provisional'
+    && counted
     && typeof session.queryFinal === 'function'
   ) {
-    // Pending offline writes on another topic (e.g. a tool draft) mark the session revision
-    // `provisional` even when `hub` already has a verified final prefix on disk. Read only the
-    // finalized prefix so offline reloads work without ever trusting provisional tool descriptors.
+    // Pending offline writes on another topic (e.g. a tool draft) leave unsent writes in the fold even when
+    // `hub` already has a verified final prefix on disk. Read only the finalized prefix so offline reloads
+    // work without ever trusting provisional tool descriptors.
     const finalized = await session.queryFinal('hub', { query: 'hubView', arguments: null });
     if (finalized?.kind === 'final') verifiedHub = finalized.value;
   }

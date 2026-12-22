@@ -26,7 +26,6 @@ import { storeContent } from '../src/files';
 import { storedFileObject } from '../src/shared-files';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../src/steward';
 import { BASE, agentReq, inDO, req, testPublicKey, testWrapKey } from './helpers';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -460,7 +459,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const fetcher = (input: string | URL | Request, init?: RequestInit) => req(String(input), {...init, headers:{...Object.fromEntries(new Headers(init?.headers)), Cookie:pageCookie, Origin:pageOrigin}});
     const logHost = connectLogService(pageOrigin + '/_tendril/log', { fetch: fetcher });
     const ownerDevice = createLogIdentity();
-    const genesis = await createLog(logHost, { ...creatorOptions(ownerDevice, owner.accountId) });
+    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId });
     const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new LogMemoryStore(), syncIntervalMs: 0,
       sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 

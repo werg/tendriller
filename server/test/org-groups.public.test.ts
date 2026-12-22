@@ -7,13 +7,12 @@ import {
 import { create, inDO, req } from './helpers';
 import { sha256Hex } from '../src/ids';
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 /** The page's log, opened by its signed-in owner, with the owner's session on it. */
 async function openPageLog(h: Awaited<ReturnType<typeof create>>) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 }

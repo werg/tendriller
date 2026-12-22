@@ -25,9 +25,7 @@
     "contract:check": "node scripts/contract.mjs",
     "test:contract": "node scripts/test-cache/run.mjs contract",
     "test:collaboration": "node scripts/test-cache/run.mjs collaboration",
-    "test:desktop-peers": "node scripts/private-tmp.mjs node scripts/test-desktop-peers.mjs",
     "test:desktop-e2e": "node scripts/private-tmp.mjs node --test scripts/verify-desktop-unified-live.mjs",
-    "test:desktop-mutations": "node scripts/private-tmp.mjs node scripts/desktop-mutations.mjs",
     "test:onboarding": "node scripts/private-tmp.mjs node --test scripts/test/onboarding.test.mjs",
     "test:first-app": "node scripts/private-tmp.mjs node scripts/test-first-app.mjs",
     "test:browser": "npm run build:artifacts && node scripts/private-tmp.mjs node scripts/test-browser.mjs",
@@ -77,9 +75,9 @@
     "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "devDependencies": {
-    "@chronolog/pack": "file:test/artifacts/external/chronolog-pack-0.2.8.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-0.2.8.tgz",
-    "@chronolog/wasm-os": "file:test/artifacts/external/chronolog-wasm-os-0.8.5.tgz",
+    "@chronolog/pack": "file:test/artifacts/external/chronolog-pack-0.2.11.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-0.2.11.tgz",
+    "@chronolog/wasm-os": "file:test/artifacts/external/chronolog-wasm-os-0.8.8.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/external/chronolog-wasm-os-apps-0.6.1.tgz",
     "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
     "@chronolog/wasm-os-tools": "file:test/artifacts/external/chronolog-wasm-os-tools-0.6.2.tgz",

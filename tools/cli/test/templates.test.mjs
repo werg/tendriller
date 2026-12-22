@@ -288,7 +288,7 @@ test('page new --no-publish initializes the page, so the suggested tendril page 
   assert.equal(page.next, 'tendril page publish later');
 });
 
-test('sync-template republishes only instances whose template changed; eject copies the source and keeps params', async t => {
+test('sync-template republishes only instances whose template or runtime changed; eject copies the source and keeps params', async t => {
   const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   globalThis.calls = [];
@@ -303,6 +303,11 @@ test('sync-template republishes only instances whose template changed; eject cop
   assert.equal(synced.action, 'synced');
   assert.equal(synced.reducers.reason, 'agent_program_required');
   assert.deepEqual(globalThis.calls.map(call => call[0]), ['build', 'publish']);
+  assert.equal((await syncTemplateInstances(workspace, {})).instances[0].action, 'current');
+  // A workspace upgrade moves the runtime under an unchanged template
+  await writeFile(join(root, 'composition.json'), JSON.stringify({ runtime: 'a'.repeat(64) }));
+  assert.equal((await syncTemplateInstances(workspace, { dryRun: true })).instances[0].action, 'would-sync');
+  assert.equal((await syncTemplateInstances(workspace, {})).instances[0].action, 'synced');
   assert.equal((await syncTemplateInstances(workspace, {})).instances[0].action, 'current');
   const described = await describeTemplate(root, 'tiny');
   assert.deepEqual(described.instances.map(item => [item.slug, item.current]), [[page.slug, true]]);

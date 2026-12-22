@@ -29,7 +29,7 @@ import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHos
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
-import { putContentBatch, type ContentBatchItem } from '../../contract/content-batch.mjs';
+import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
   discoverLogTools,
   encodeBase64Bytes,
@@ -172,7 +172,7 @@ function boundTopics(app: LogApplicationSession): Record<string, { programHash: 
  * `branches.list` extensions answer on a device, from the log's registers. A hosted connection never
  * binds the source topic, and pushes only where the log lets it publish (`bind`).
  */
-function hostedSourceSession(app: LogApplicationSession) {
+export function hostedSourceSession(app: LogApplicationSession) {
   const registers = () => app.session.authority?.latest().registers;
   const meta = () => {
     const binding = registers()?.bindings?.get('source');
@@ -181,7 +181,7 @@ function hostedSourceSession(app: LogApplicationSession) {
       log: true,
       available: app.genesis.domains.some(d => d.topics.includes('source')),
       bound,
-      privateLog: app.genesis.domains.some(d => d.privacy.content !== 'public'),
+      privateLog: (registers()?.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
       paranoid: app.admissionMode === 'approval',
       // Writers push; the first push binds the topic, which needs `bind`
       canPush: app.can('writer') && (bound || app.can('bind')),
@@ -209,8 +209,7 @@ function hostedSourceSession(app: LogApplicationSession) {
         if (name === 'source.put') {
           // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
           const domain = app.genesis.domains.find(d => d.topics.includes('source')) ?? app.genesis.domains.find(d => d.isDefaultDomain);
-          const label = domain ? domainLabel(domain) : 'public';
-          return putContentBatch(app, args[1] as ContentBatchItem[], label === 'public' ? { visibility: 'public' } : { visibility: 'private', group: label, deduplicate: true });
+          return putContentBatch(app, args[1] as ContentBatchItem[], sourceContentOptions(meta().privateLog, domain ? domainLabel(domain) : null));
         }
         if (name === 'branches.list') return branches();
         if (name === 'source.init') {

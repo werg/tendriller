@@ -20,7 +20,6 @@ import {
   checkEpochRewrap,
   checkLogProof,
 } from './unified-actions.mjs';
-import { creatorOptions } from '../../contract/log-creator.mjs';
 
 export function pageOrigin(world, slug) {
   const raw =
@@ -83,7 +82,7 @@ export const UNIFIED_EXECUTORS = {
       const k1 = generateEpochKey();
       const p1 = createPseudonym();
       const genesis = await createLog(api, {
-        ...creatorOptions(owner, `chaos-owner-${params.epoch}`),
+        creator: owner, creatorAccountId: `chaos-owner-${params.epoch}`,
         domains: [{ domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] }],
         initialGroups: [groupEpoch(group, k1, 1, [p1.publicKey])],
       });

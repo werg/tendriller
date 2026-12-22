@@ -51,6 +51,18 @@ export function extractLibZip(zipBytes) {
   return files;
 }
 
+/**
+ * A tool's install input, with the image's interactive build of the same command. An installed
+ * package stands in for the image's command whole: installed without that build, `sqlite3` in a
+ * terminal would run once on no input and end, instead of opening its prompt.
+ */
+export function withImageJob(input, osConfig) {
+  const jobs = osConfig?.jobs;
+  const entry = jobs && Object.hasOwn(jobs, input.name) ? jobs[input.name] : null;
+  const job = typeof entry === 'string' ? entry : entry?.descriptor;
+  return typeof job === 'string' ? { ...input, job } : input;
+}
+
 // Each part as a setup stores it: a tool's module and its lib tree, an app's continuation program
 export const putToolWasm = async (cas, bytes) => (await putBlobDag(cas, bytes, 'public')).hash;
 export const putToolLib = async (cas, zipBytes) => hashOf((await putTreeDag(cas, extractLibZip(zipBytes), 'public')).ref);
