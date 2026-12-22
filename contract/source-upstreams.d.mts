@@ -33,6 +33,9 @@ export declare function upstreamCopyOf(copyRaw: Uint8Array): { readonly pin: str
 export declare function readUpstreamCopy(repo: Repo, entry: UpstreamEntry): Promise<SourceFiles>;
 export declare function readBuildFiles(repo: Repo, ref?: string): Promise<Composed & { readonly commit: SourceCommit }>;
 export declare const composeBuildFiles: (repo: Repo, files: SourceFiles) => Promise<Composed>;
+export declare function composeSessionFiles(session: any, sourceFiles: Record<string, Uint8Array | string> | null, options?: { readonly head?: boolean }): Promise<Record<string, Uint8Array | string> | null>;
+export declare function readUpstreamFiles(repo: Repo, options?: { readonly ref?: string }): Promise<{ readonly commitSha: string | null; readonly files: readonly { readonly path: string; readonly size: number; readonly overridden?: true }[] }>;
+export declare function readUpstreamFiles(repo: Repo, options: { readonly ref?: string; readonly path: string }): Promise<{ readonly commitSha: string | null; readonly path: string; readonly bytes: Uint8Array; readonly overridden: boolean }>;
 export declare function fetchPinnedSource(pin: Pick<UpstreamEntry, 'from' | 'log' | 'pin' | 'tree'>, options?: UpstreamContext & { readonly raw?: Uint8Array | null; readonly budget?: { nodes: number; bytes: number } }): Promise<{
   readonly pin: string; readonly tree: string; readonly raw: Uint8Array; readonly treeSha: string;
   readonly trees: Map<string, { readonly name: string; readonly mode: string; readonly sha: string }[]>; readonly blobs: Map<string, Uint8Array>; readonly files: SourceFiles }>;

@@ -1093,7 +1093,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
           }
         } catch { /* optional manifest */ }
       }
-      const raw = manifest?.upstream && typeof manifest.upstream === 'object' ? manifest.upstream : null;
+      const raw = manifest?.upstream && typeof manifest.upstream === 'object' && !Array.isArray(manifest.upstream) ? manifest.upstream : null;
       const url = raw?.url || manifest?.upstreamUrl || null;
       if (!url) return null;
       const branch = typeof raw?.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
