@@ -94,6 +94,22 @@ Repeating `page init` on a page that is already open returns `resumed: true`; ch
 
 Reference: [/docs/CONVERSATION_DELIVERY.md#listening-starts-with-page-creation](https://tendriller.dev/docs/CONVERSATION_DELIVERY.md#listening-starts-with-page-creation)
 
+<a id="2026-12-22-invite-form"></a>
+
+### 2026-12-22 · [Security] Invites have the role, kind and duration their form shows
+
+Core `0.3.0-rc.17` · Slug `2026-12-22-invite-form` · Changelog only
+
+Since 2 December every invite made in a page's Devices view was an email invite with edit rights for one week, whatever was picked. Republish pages to fix their form, and check who was invited as "Can read".
+
+The Devices view read each choice once, when it was drawn. "Can read" therefore gave edit rights, "Administrator" gave a writer, and a one-time or public link could not be made. Invites made with `tendril page invite` were not affected.
+
+**What to do.** A page carries its own copy of the form: run `tendril workspace upgrade --republish`, or `tendril workspace upgrade` and then `tendril page publish <slug>`. Then look at the people and open invites in the page's Devices view and correct anyone who was invited as "Can read" or "Administrator" since 2 December.
+
+Also fixed: a `worker-extensions.mjs` over 512 KiB now loads on encrypted pages. It used to be left out without an error.
+
+Reference: [/docs/CHANGELOG.md](https://tendriller.dev/docs/CHANGELOG.md)
+
 <a id="2026-12-22-build-on-pages"></a>
 
 ### 2026-12-22 · [Feature] Build a page on other public pages

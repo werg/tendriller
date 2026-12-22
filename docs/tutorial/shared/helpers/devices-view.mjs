@@ -134,6 +134,7 @@ function ask(trigger, { message, yes = 'Remove', no = 'Keep', action = 'confirm'
 function segmented(name, options, value, label) {
   const group = element('div', { className: 'ds-seg', role: 'radiogroup', ariaLabel: label });
   for (const [v, text] of options) group.append(element('label', {}, element('input', { type: 'radio', name, value: v, checked: v === value }), text));
+  // Defined, not assigned: Object.assign would copy what the getter returns now
   return /** @type {HTMLDivElement & { value: string }} */ (/** @type {unknown} */ (Object.defineProperty(group, 'value', { configurable: true, get: () => /** @type {HTMLInputElement | null} */ (group.querySelector('input:checked'))?.value ?? value, set: (/** @type {string} */ v) => { const input = /** @type {HTMLInputElement | null} */ (group.querySelector(`input[value="${v}"]`)); if (input) input.checked = true; } })));
 }
 const STYLE = `
