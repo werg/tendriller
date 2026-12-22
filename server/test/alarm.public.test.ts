@@ -75,7 +75,7 @@ it.each(['account deletion', 'admission release'] as const)('does not suppress a
 });
 
 it('observes retained alarm state after final deadline persistence fails', async () => {
-  const page = await create({ listener: false });
+  const page = await create({ listener: false, claim: false });
   await inDO(page.id, async t => {
     // A pending retry exposes the original alarm timestamp. Retain the real
     // stored timestamp here while directly invoking the failed handler.
