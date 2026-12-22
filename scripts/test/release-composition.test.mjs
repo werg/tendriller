@@ -1,3 +1,4 @@
+import { packArchive } from '../archive-metadata.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -48,7 +49,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
       mkdirSync(dirname(join(directory, 'package', file)), { recursive: true });
       writeFileSync(join(directory, 'package', file), typeof content === 'string' ? content : JSON.stringify(content));
     }
-    execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
+    packArchive(destination, directory, ['package']);
   };
   pack('pack', { 'package.json': { name: '@chronolog/pack' }, 'provenance.json': chronolog }, join(root, 'pack.tgz'));
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native'].map(key => [key, './index.mjs'])) },
@@ -106,8 +107,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   packAll();
   const starterSources = join(root, '.build/starter-source');
   copyTutorialSources(root, starterSources);
-  execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf',
-    join(root, 'server/public/downloads/tendriller-first-app.tgz'), '-C', starterSources, ...TUTORIAL_FILES]);
+  packArchive(join(root, 'server/public/downloads/tendriller-first-app.tgz'), starterSources, TUTORIAL_FILES);
   return { root, version, contract, identity, runtime, files, packAll, prepare: () => prepareRelease({ root, version, contract }),
     editProof(name, changes) { const path = join(root, 'dist', name); writeJson(path, { ...readJson(path), ...changes }); } };
 }

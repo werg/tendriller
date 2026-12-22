@@ -11,7 +11,7 @@
 // `privateTmpdir(prefix)` points this process's TMPDIR (and so every process it starts) at such a
 // directory, so what tools make there (Miniflare, Chrome, workerd, a test's own child) goes with
 // the run. Caches meant to outlive a run keep their usual places outside it.
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -68,16 +68,21 @@ export function ownedTempDir(prefix, { keep = false } = {}) {
 
 /**
  * Gives this process, and every process it starts from now on, its own TMPDIR (and TMP, TEMP): an
- * owned `<TMPDIR>/<prefix><pid>-XXXXXX`, returned. The system's temporary directory stays in
+ * owned `<TMPDIR>/<prefix><pid>-XXXXXX` (on macOS under /private/tmp), returned. The system's temporary directory stays in
  * OUTER_TMPDIR (for `keep`), and Node's compile cache and Playwright's transform cache, which
  * default to it and are meant to outlive a run, stay there.
  */
 export function privateTmpdir(prefix) {
   const outer = process.env.OUTER_TMPDIR ?? tmpdir();
-  const dir = ownedTempDir(prefix);
+  // macOS's own per-user directory takes half of a Unix socket path's 104 bytes: use the short one
+  if (process.platform === 'darwin' && /^(?:\/private)?\/var\/folders\//u.test(tmpdir())) process.env.TMPDIR = '/private/tmp';
+  // By its real path: macOS reaches it through a symlink (/var), and tools report the real one back
+  const dir = realpathSync(ownedTempDir(prefix));
   process.env.OUTER_TMPDIR = outer;
   process.env.NODE_COMPILE_CACHE ??= join(outer, 'node-compile-cache');
   process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR ??= join(outer, `playwright-transform-cache-${process.geteuid?.() ?? 'user'}`);
+  // macOS tar otherwise adds a `._name` file to an archive for every file with extended attributes
+  process.env.COPYFILE_DISABLE ??= '1';
   Object.assign(process.env, { TMPDIR: dir, TMP: dir, TEMP: dir });
   return dir;
 }

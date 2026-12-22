@@ -1,5 +1,5 @@
 import { buildPlugin } from '../plugin/build.mjs';
-import { ARCHIVE_METADATA } from './archive-metadata.mjs';
+import { packArchive } from './archive-metadata.mjs';
 // Bind exact public packages and first-app inputs before release publication.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -323,8 +323,7 @@ export function prepareRelease({ root, version, contract }) {
     const localPackages = components.filter(item => UNIVERSAL_PACKAGES.includes(item.role));
     for (const item of localPackages) copyFileSync(join(dist, item.file), join(directory, 'packages', item.file));
     writeFileSync(join(directory, 'packages/SHA256SUMS'), localPackages.map(item => `${item.sha256}  ${item.file}`).join('\n') + '\n');
-    execFileSync('tar', [...ARCHIVE_METADATA,
-      '-czf', join(dist, firstAppFile), '-C', directory, ...TUTORIAL_FILES, 'composition.json', 'first-app-profile.json', KIT_FILES, 'packages']);
+    packArchive(join(dist, firstAppFile), directory, [...TUTORIAL_FILES, 'composition.json', 'first-app-profile.json', KIT_FILES, 'packages']);
     firstApp = { file: firstAppFile, profile: 'universal', packages: [...UNIVERSAL_PACKAGES], build_dependency: FIRST_APP_BUILD_DEPENDENCY };
   } finally { rmSync(directory, { recursive: true, force: true }); }
   buildPlugin(root);

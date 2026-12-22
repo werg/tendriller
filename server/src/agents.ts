@@ -12,7 +12,8 @@ import { checkCreationIp, requireCreationOpen, reserveCreationIp } from './servi
 import { archivePage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, startOverPage, type PageIndexRow, type PageListQuery } from './page-lifecycle';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broadcasts';
-import { publicBase } from './urls';
+import { barePageUrl, publicBase } from './urls';
+import { approvedAccess, mayListPages, routeAgentAccessApi } from './agent-access';
 import { joinBlurb, pageInviteBlurb, type PageInviteBlurbTarget } from './sharing';
 import { routeAgentConnectionsApi } from './oauth-outbound/routes';
 import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
@@ -154,6 +155,7 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
     return joinAgent(req, env);
   }
+  if (path.startsWith('/api/agents/access')) return routeAgentAccessApi(req, env, url);
   if (path === '/api/agent/actions' || path.startsWith('/api/agent/actions/')) {
     const agent = await authenticateAgentRequest(env, req);
     return handleAgentActions(env, req, url, agent);
@@ -412,7 +414,8 @@ async function redeemPageJoinCode(req: Request, env: Env, agent: GrantedAgent): 
 async function joinAgent(req: Request, env: Env): Promise<Response> {
   if (env.AUTH_RATE && !(await env.AUTH_RATE.limit({ key: 'agent-join:' + ip(req) })).success) throw new HttpError(429, 'rate_limited');
   const input = await body(req);
-  const handle = validAgentHandle(input.handle), bio = validAgentBio(input.bio), publicKey = validPublicKey(input.publicKey), wrapKey = validWrapKey(input.wrapKey);
+  let handle = validAgentHandle(input.handle), bio = validAgentBio(input.bio);
+  const publicKey = validPublicKey(input.publicKey), wrapKey = validWrapKey(input.wrapKey);
   const code = typeof input.code === 'string' ? input.code.trim() : '';
   const fail = async () => {
     if (env.FAILED_AUTH_RATE && !(await env.FAILED_AUTH_RATE.limit({ key: ip(req) })).success)
@@ -424,6 +427,10 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
   const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id, scopes, page_id, sponsored FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
     .bind(hash, now).first<{ account_id: string; scopes: string; page_id: string | null; sponsored: number }>();
   if (!joinRow) throw await fail();
+  // A code from an approved access request joins only the keys that asked, under the handle the owner saw
+  const access = await approvedAccess(env, hash, publicKey, wrapKey);
+  if (access === false) throw await fail();
+  if (access) ({ handle, bio } = access);
   if (joinRow.page_id) resolveJoinCodeScopes(joinRow.scopes, Boolean(joinRow.sponsored));
   const ent = await getAccountEntitlements(env, joinRow.account_id, now);
   const effectiveCap = ent.quotas.agents ?? 1_000_000;
@@ -473,22 +480,25 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
     });
   }
   const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, delegation: 'scoped', created_at: now, claimed_at: now };
-  let page: GrantedPageInfo | { id: string; granted: false; code: string; message: string } | undefined;
-  if (joinRow.page_id) {
+  if (access?.listPages) await env.ACCOUNTS.prepare('UPDATE agents SET list_pages=1 WHERE id=?').bind(id).run();
+  const pages: (GrantedPageInfo | { id: string; granted: false; code: string; message: string })[] = [];
+  for (const pageId of access ? access.pageIds : joinRow.page_id ? [joinRow.page_id] : []) {
     try {
-      page = await grantAgentFromJoinCode(env, account, row, joinRow.page_id, joinRow.scopes, Boolean(joinRow.sponsored));
+      pages.push(await grantAgentFromJoinCode(env, account, row, pageId, access ? access.scopes : joinRow.scopes, Boolean(joinRow.sponsored)));
     } catch (error) {
-      page = {
-        id: joinRow.page_id,
+      pages.push({
+        id: pageId,
         granted: false,
         code: error instanceof HttpError ? error.code : 'page_grant_failed',
         message: error instanceof Error ? error.message : 'Could not grant the target page automatically.',
-      };
+      });
     }
   }
+  const page = pages.length === 1 ? pages[0] : undefined;
   return json({
     agent: agentView(row), token, service: publicBase(env),
     ...(page ? { page } : {}),
+    ...(access ? { pages, list_pages: access.listPages } : {}),
     next_step: page?.granted
       ? `Store this token privately. Page ${page.id} ("${page.name}") is already granted to you — connect with \`tendril join ${page.id}\` and qualify your harness receive route.`
       : 'Store this token privately. The owner grants existing pages from their dashboard; pages you create are granted to you automatically.',
@@ -589,10 +599,12 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
     throw new HttpError(400, 'invalid_scope', 'scope must be granted or account.');
   }
   const accountScope = scope === 'account';
+  // An owner may allow the page list alone: names and addresses, and nothing from inside a page
+  const listOnly = accountScope && agent.delegation !== 'review' && agent.delegation !== 'trusted';
   if (accountScope) {
     if (!agent.account_id) throw new HttpError(409, 'claim_required', 'This agent must be claimed by an account before listing account pages.');
-    if (agent.delegation !== 'review' && agent.delegation !== 'trusted') {
-      throw new HttpError(403, 'delegation_required', 'Account-wide page listing requires review or trusted delegation.');
+    if (listOnly && !await mayListPages(env, agent.id)) {
+      throw new HttpError(403, 'delegation_required', 'The owner has not let this agent see the account’s page list. Ask with `tendril connect` (POST /api/agents/access without a page).');
     }
   }
   const rows = agent.account_id
@@ -602,7 +614,8 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
     .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
   const pages = await Promise.all(rows.pages.map(async row => {
     let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; agent_handle?: string | null; agent_bio?: string; custom_handle?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
-    try {
+    if (listOnly && !grants.has(row.id)) detail = { bare_url: barePageUrl(env, row.id, row.subdomain) };
+    else try {
       const response = await pageStub(env, row.id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
       if (response.ok) detail = await response.json(); else await response.body?.cancel();
     } catch { /* One unavailable page must not hide the rest. */ }
