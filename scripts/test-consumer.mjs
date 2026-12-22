@@ -239,7 +239,7 @@ export default {
   for (let attempt = 1; ; attempt++) {
     try {
       run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-        '--cache', join(directory, 'npm-cache'), resolve(root, sessionSource.slice(5))]);
+        '--cache', join(directory, 'npm-cache'), resolve(root, sessionSource.slice(5)), `@types/node@${packageJson.devDependencies['@types/node']}`]);
       break;
     } catch (error) {
       if (attempt >= 2 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN/i.test(String(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? /** @type {Error} */ (error)?.message ?? ''))) throw error;
@@ -267,7 +267,6 @@ assert.match(createNativeAttachmentKey(), /^td_n_[a-f0-9]{64}$/);
 import type {} from '@tendriller/core/browser';
 import { openBrowserOwner, type BrowserOwnerOptions } from '@tendriller/core/browser-owner';
 import { serveBrowserOwner, type BrowserOwnerConfiguration } from '@tendriller/core/worker-owner';
-import { createNativeSessionSupervisor, attachNativeSession, type NativeSessionOwner } from '@tendriller/core/native-owner';
 import { diagnosePageSession, type DiagnosticReport } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics, type TransportDiagnosticReport } from '@tendriller/core/transport-diagnostics';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
@@ -277,7 +276,6 @@ import { watchApplicationSetup } from '@tendriller/core/setup';
 const agentPage = createAgentClient({service:'https://service.example',token:'ta_'}).page('aaaaaaaaaaaa');
 const setupWatch = watchApplicationSetup({page:agentPage,onChange(){}});
 void setupWatch.close;
-declare const owner: NativeSessionOwner;
 declare const browser: BrowserOwnerOptions;
 declare const worker: BrowserOwnerConfiguration;
 declare const app: LogApplicationSession;
@@ -306,11 +304,17 @@ window.tendril.transport.install(attached.session);
 void transportReport;void oneShot;inspector.close();
 await attached.detach();
 const serving = serveBrowserOwner(worker);
+void report; void serving;
+`);
+  // The native owner runs in Node: it alone needs Node's types (an optional peer of the package).
+  writeFileSync(join(directory, 'native.mts'), `
+import { createNativeSessionSupervisor, attachNativeSession, type NativeSessionOwner } from '@tendriller/core/native-owner';
+declare const owner: NativeSessionOwner;
 const supervisor = await createNativeSessionSupervisor({directory:'/private',profileId:'consumer',openOwner:()=>owner});
-void attachNativeSession;
-void report; void serving; void supervisor;
+void attachNativeSession; void supervisor;
 `);
   run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,esnext.disposable,dom','session.mts']);
+  run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,esnext.disposable,dom','--types','node','native.mts']);
   console.log('Independent SDK/runtime/engine/tools and owned page session consumer passed runtime imports and strict declarations using only public artifacts.');
 } catch(error) {
   if(/** @type {import('node:child_process').ExecException} */ (error).stdout) process.stderr.write(/** @type {import('node:child_process').ExecException} */ (error).stdout);

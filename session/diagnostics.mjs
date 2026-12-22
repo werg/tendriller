@@ -50,7 +50,7 @@ export { transportCauseSummary } from './transport-causes.mjs';
  * `endpoint` and `endpoints`), or the bare log session (which describes no definition).
  * @typedef {{
  *   readonly applicationId?: string,
- *   readonly identity?: { readonly publicKey?: string },
+ *   readonly identity?: { readonly publicKey?: string | Uint8Array, readonly publicKeyHex?: string },
  *   readonly status: object,
  *   describe?(): unknown,
  *   readonly endpoint?: object | null,
@@ -172,7 +172,7 @@ const missingCapabilityAction = (/** @type {readonly string[]} */ names) => {
  */
 export async function diagnosePageSession(session, { mode = 'own', signal } = {}) {
   signal?.throwIfAborted();
-  const endpoint=endpointOf(/** @type {Fields} */ (session.endpoint)),scope=pick({applicationId:session.applicationId,publicKey:session.identity?.publicKey,...endpoint,...endpoint?.identity,...endpoint?.context},scopeKeys);
+  const endpoint=endpointOf(/** @type {Fields} */ (session.endpoint)),scope=pick({applicationId:session.applicationId,publicKey:session.identity?.publicKeyHex??session.identity?.publicKey,...endpoint,...endpoint?.identity,...endpoint?.context},scopeKeys);
   const findings=/** @type {DiagnosticFinding[]} */ ([]);
   let /** @type {DiagnosticState} */ status={},/** @type {DiagnosticDefinition | null} */ definition=null,/** @type {(DiagnosticEndpoint | null)[] | undefined} */ endpoints;
   const add=(/** @type {unknown} */ code,/** @type {DiagnosticSeverity} */ severity='error')=>findings.push(diagnosticFinding(code,{scope:{...scope,...status},state:status,severity}));

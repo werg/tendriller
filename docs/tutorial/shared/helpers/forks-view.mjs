@@ -70,7 +70,7 @@ const STYLE = `
  * @typedef {object} PageForksOptions
  * @property {HTMLElement} root
  * @property {Pick<import('@tendriller/core/page-session').PageSession, 'extensions'> & Partial<Pick<import('@tendriller/core/page-session').PageSession, 'status' | 'onStatus'>>} session
- * @property {import('@tendriller/core/browser-forks').BrowserForkConfiguration & { privateLog?: boolean }} [configuration]
+ * @property {(import('@tendriller/core/browser-forks').BrowserForkConfiguration | import('./boot-fetch.mjs').PageConfiguration) & { privateLog?: boolean }} [configuration]
  * @property {(request: BrowserForkRequest) => Promise<{ page_url: string }>} [onFork]
  * @property {(options: { title: string, includePrivatePrograms: boolean }) => unknown} [onBlueprintExport]
  * @property {Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>} [storage]
@@ -84,7 +84,8 @@ const STYLE = `
  * @param {PageForksOptions} options
  */
 export function mountPageForks({ root, session, configuration, onFork, onBlueprintExport, storage }) {
-  onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
+  const page_url = configuration?.page_url;
+  onFork ??= configuration && page_url ? createBrowserPageForkProvider({ session, configuration: { ...configuration, page_url } }) : undefined;
   storage ??= configuration ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : undefined;
   adoptDesign(document, { page: false });
   useStyle('bv-style', STYLE);
