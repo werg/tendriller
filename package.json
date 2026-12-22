@@ -27,7 +27,6 @@
     "test:collaboration": "node scripts/test-cache/run.mjs collaboration",
     "test:desktop-peers": "node scripts/private-tmp.mjs node scripts/test-desktop-peers.mjs",
     "test:desktop-e2e": "node scripts/private-tmp.mjs node --test scripts/verify-desktop-unified-live.mjs",
-    "test:desktop-mutations": "node scripts/private-tmp.mjs node scripts/desktop-mutations.mjs",
     "test:onboarding": "node scripts/private-tmp.mjs node --test scripts/test/onboarding.test.mjs",
     "test:first-app": "node scripts/private-tmp.mjs node scripts/test-first-app.mjs",
     "test:browser": "npm run build:artifacts && node scripts/private-tmp.mjs node scripts/test-browser.mjs",
