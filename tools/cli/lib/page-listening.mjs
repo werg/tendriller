@@ -15,7 +15,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readHistoryEvents } from '@tendriller/core/history-events';
 import { pageConversationPolicy } from './conversation-delivery.mjs';
 import { ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, touchLease } from './session-leases.mjs';
 
@@ -221,6 +220,8 @@ export function heardEvent(command, ignored) {
 
 /** Read everything after `cursor` once: what people did, and where the next read starts. */
 async function readHeard(session, cursor, ignored, signal) {
+  // Creating a page loads this module too, and reads nothing
+  const { readHistoryEvents } = await import('@tendriller/core/history-events');
   const events = [];
   let next = cursor ?? undefined;
   for (;;) {
