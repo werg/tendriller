@@ -13,6 +13,7 @@ const words = value => value.toLowerCase().replaceAll('_', ' ');
 export const EXACT = Object.freeze({
   // Newer Chronolog runtime codes (page observations, outbox, ML-DSA, genesis and submit)
   BEFORE_GENESIS: "The write is dated before the page log was created, so the service will not store it. Check this device's clock, then author the write again; it is dated now.",
+  IPC_PATH_TOO_LONG: 'The local socket path is longer than this operating system allows. Use a state directory with a shorter path, then start the program again.',
   PAGE_OBSERVATION_REPLAY_REFUSED: "This result is declared to be shared only with a proof, so it is never shared by replaying its facts, which would show what the proof keeps hidden. Attach the proof (the owner's agent makes it), then share it again.",
   OWN_WRITES_STORE_UNDELETABLE: "The local store this page was given cannot delete entries, and following this device's own writes until the log's verdict needs that. Open the page with a store that can delete (the built-in browser and Node stores can).",
   OWN_WRITES_STORE_UNLISTABLE: "The local store this page was given cannot list its entries, so this device cannot find the writes it left open to follow them again after a reopen. Open the page with a store that lists keys by prefix (the built-in browser and Node stores do).",
