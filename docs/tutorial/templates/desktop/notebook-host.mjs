@@ -168,6 +168,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   // Counts the changes of what this browser checked (`kernelFor.trustChanged`): the status it pushes carries
   // it, and a notebook that sees it move asks for the trust badges it holds again
   let trustEpoch = 0;
+  // Runs a notebook named whose record had not reached this tab: a notebook's text and its kernel's
+  // record come in separate facts, in either order. The badge is asked for again when one arrives.
+  const awaitedRuns = new Map(); // `${mode}:${pid}:${request}` -> { mode, pid, request }
+  const AWAITED_RUNS_KEPT = 256;
+  const runOf = async (mode, pid, request) => {
+    const runs = (await read(mode, pid))?.proc?.kernelRuns;
+    return (Array.isArray(runs) ? runs : []).find(item => item?.id === request) ?? null;
+  };
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).
   const activeRuns = new Map(); // `${mode}:${pid}` or `${mode}:win:${winId}` -> { by, cell, at, starting }
   const remoteRuns = new Map(); // pid or `win:${winId}` -> { peerId, by, cell, at, starting }
@@ -872,6 +880,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   kernelFor.notifyProcessChange = (pid = null) => {
     // The log changed: what this browser checked may have too (looked at once it is quiet)
     trustWatch?.poke();
+    if (awaitedRuns.size > 0) void lookForAwaitedRuns(pid).catch(error => onError(error, 'Reading a cell run'));
     const pushedPids = new Set();
     for (const key of statusListeners.keys()) {
       const idx = key.indexOf(':');
@@ -902,6 +911,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     trustEpoch++;
     kernelFor.notifyProcessChange();
   };
+  async function lookForAwaitedRuns(pid) {
+    const found = await Promise.all([...awaitedRuns].filter(([, wait]) => !pid || wait.pid === pid).map(async ([key, wait]) =>
+      (await runOf(wait.mode, wait.pid, wait.request)) !== null && awaitedRuns.delete(key)));
+    if (found.includes(true)) kernelFor.trustChanged();
+  }
   const trustWatch = checks ? createTrustWatch({ costs: checks.costs, onChange: () => kernelFor.trustChanged(), delayMs: checks.delayMs }) : null;
   checks?.onChecked?.(() => trustWatch?.checked());
   const warming = new Map();
@@ -952,8 +966,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       if (request.op === 'trust') {
         // Who ran a cell, and what it printed, is the process tree's record of the run (kernel-runs.mjs):
         // the notebook only names the run, and its outputs are compared with the run's reply
-        const proc = (await read(mode, request.pid))?.proc ?? null;
-        const run = (Array.isArray(proc?.kernelRuns) ? proc.kernelRuns : []).find(item => item?.id === request.request) ?? null;
+        let run = await runOf(mode, request.pid, request.request);
+        if (!run) {
+          const key = `${mode}:${request.pid}:${request.request}`;
+          awaitedRuns.delete(key);
+          awaitedRuns.set(key, { mode, pid: request.pid, request: request.request });
+          if (awaitedRuns.size > AWAITED_RUNS_KEPT) awaitedRuns.delete(awaitedRuns.keys().next().value);
+          // It may have arrived between the read and the wait for it
+          run = await runOf(mode, request.pid, request.request);
+          if (run) awaitedRuns.delete(key);
+        }
         if (!run) return { state: 'unknown', label: 'No signed run found', tone: 'warning',
           detail: 'The notebook names a run its kernel does not record (it may not have reached this browser yet).' };
         const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
