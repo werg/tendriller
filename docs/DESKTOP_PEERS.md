@@ -23,7 +23,7 @@ The runner writes TAP logs, failure screenshots and the result to `--out`. Set `
 
 ## The browser e2e matrix in CI
 
-`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.mjs` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly, on demand (`workflow_dispatch`), and on a push that changes `docs/tutorial/templates/desktop/`, `docs/tutorial/shared/` or `scripts/test/browser/`. One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
+`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.mjs` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly and on demand (`workflow_dispatch`). One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
 
 ```sh
 node scripts/desktop-e2e-ci.mjs inputs --variant notebook

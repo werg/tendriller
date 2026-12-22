@@ -1,9 +1,8 @@
 name: Desktop e2e matrix
 
 # The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.mjs, one variant per
-# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly, on
-# demand, and when the Desktop, the shared page helpers or the browser tests change. Work lands on
-# main directly, so a pull_request trigger would never run it.
+# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly and on
+# demand. A run per push took the runners a deploy was waiting for.
 #
 # A variant passes only on positive evidence (scripts/desktop-e2e-ci.mjs): a TAP summary that says
 # every test the file declares passed, none failed, skipped, todo or cancelled, the variant's own
@@ -19,14 +18,6 @@ on:
   schedule:
     - cron: '31 4 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'docs/tutorial/templates/desktop/**'
-      - 'docs/tutorial/shared/**'
-      - 'scripts/test/browser/**'
-      - 'scripts/desktop-e2e-ci.mjs'
-      - '.github/workflows/desktop-e2e.yml'
 
 permissions:
   contents: read
