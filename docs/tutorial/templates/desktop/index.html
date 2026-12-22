@@ -1832,6 +1832,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
 /* Private/Shared mode visibility splits */
 :root[data-os-mode=private] [data-shared-only] { display: none !important; }
+/* Signed in, Tendriller's own dock in the tray has Chat */
+:root[data-host-dock] #taskbar [data-launch=open-room-chat] { display: none; }
 :root[data-os-mode=shared] [data-private-only] { display: none !important; }
 #settings-pop[data-panel=customize] [data-panel-only=settings] { display: none !important; }
 #settings-pop[data-panel=settings] [data-panel-only=customize] { display: none !important; }
