@@ -31,6 +31,7 @@
       "@tendriller/core/source": ["../../contract/source.d.mts"],
       "@tendriller/core/upstream": ["../../session/upstream.d.mts"],
       "@tendriller/core/source-tools": ["../../contract/source-tools.d.mts"],
+      "@tendriller/core/source-upstreams": ["../../contract/source-upstreams.d.mts"],
       "@tendriller/core/publication": ["../../session/publication.d.mts"],
       "@tendriller/core/release-url": ["../../session/release-url.mjs"],
       "@tendriller/core/private-publication": ["../../session/private-publication.d.mts"],

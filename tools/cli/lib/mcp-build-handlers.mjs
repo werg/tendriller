@@ -182,7 +182,8 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
       if (!input.branch || input.branch === 'main' || input.branch === branches.defaultBranch) {
         throw Object.assign(Error('Select a non-default preview branch.'), { code: 'preview_branch_required' });
       }
-      const { files: commitFiles, commit } = await repo.readAllFiles(input.commitSha);
+      const { readBuildFiles } = await import('@tendriller/core/source-upstreams');
+      const { files: commitFiles, commit } = await readBuildFiles(repo, input.commitSha);
       if (commit.sha !== input.commitSha) throw Object.assign(Error('Commit changed.'), { code: 'preview_commit_mismatch' });
       const dec = new TextDecoder();
       const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
@@ -237,7 +238,8 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal })
   let commitSha = null;
   if (sourceFiles === undefined && typeof args.ref === 'string' && args.ref.trim()) {
     const { createSourceRepo } = await import('@tendriller/core/source');
-    const { files: commitFiles, commit } = await createSourceRepo(session).readAllFiles(args.ref.trim());
+    const { readBuildFiles } = await import('@tendriller/core/source-upstreams');
+    const { files: commitFiles, commit } = await readBuildFiles(createSourceRepo(session), args.ref.trim());
     commitSha = commit.sha;
     const dec = new TextDecoder();
     sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(/** @type {any} */ (v).bytes ?? v)]));
