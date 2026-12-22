@@ -104,7 +104,9 @@ export function sharedGui({
       recovery,
       retryTimer,
       // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
-      shown = visible;
+      shown = visible,
+      // A merge of a recovered edit needs the app open, on stage or not
+      wanted = false;
     // White and Black (Chess): a writer takes a free side by itself when the board opens, or when it
     // gains write access with the board open; never after it left its side, and never later for
     // someone who already watched with write access (sim-lobby `turnSeatClaim`)
@@ -510,8 +512,8 @@ export function sharedGui({
     }
     function sync() {
       if (closed) return;
-      if (!app) return shown ? ensureApp() : undefined;
-      if (!shown && app.runtime !== 'fixed') return;
+      if (!app) return shown || wanted ? ensureApp() : undefined;
+      if (!shown && !wanted && app.runtime !== 'fixed') return;
       if (app.runtime === 'fixed') {
         if (!simulation) {
           // Take over: a new shared window continues the match from a sealed tick
@@ -690,9 +692,13 @@ export function sharedGui({
     }
     sync();
     async function reconcile(recovered) {
-      for (let tries = 80; tries && !closed && !(controller && app); tries--) await new Promise(resolve => setTimeout(resolve, 250));
-      if (!controller?.mergeRecovery || !app || closed) throw Error('The original shared app did not open. The recovered copy is still available in Apps.');
-      return controller.mergeRecovery(recovered);
+      wanted = true;
+      try {
+        sync();
+        for (let tries = 80; tries && !closed && !(controller && app); tries--) await new Promise(resolve => setTimeout(resolve, 250));
+        if (!controller?.mergeRecovery || !app || closed) throw Error('The original shared app did not open. The recovered copy is still available in Apps.');
+        return await controller.mergeRecovery(recovered);
+      } finally { wanted = false; }
     }
     reconcilers.set(win.id,reconcile);
     return {
