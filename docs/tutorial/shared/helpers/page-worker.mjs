@@ -445,6 +445,9 @@ export function servePageWorker({
                 } else if (res?.files && typeof res.files === 'object' && Object.hasOwn(res.files, extName)) {
                   extEntry = res.files[extName];
                 }
+                // A release opens with its small files only: a larger extension is read on demand
+                const large = extEntry ? null : res?.lazy?.find(f => f.path.replace(/^\.\//u, '') === extName);
+                if (large && !loadedPlugins.has(res.treeRoot ?? extName)) extEntry = await methods['privatePub.readFile']({ ...args[0], path: large.path });
                 if (extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
                   loadedPlugins.add(res.treeRoot ?? extName);
                   const bytes = extEntry instanceof Uint8Array ? extEntry : extEntry?.bytes instanceof Uint8Array ? extEntry.bytes : null;
