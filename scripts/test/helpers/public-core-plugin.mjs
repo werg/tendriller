@@ -11,7 +11,7 @@ export const publicCorePlugin = {
     builder.onResolve({ filter: /^@tendriller\/core(\/.*)?$/ }, ({path}) => {
       const key = path === '@tendriller/core' ? '.' : '.' + path.slice('@tendriller/core'.length);
       const entry = entries[key];
-      const target = typeof entry === 'string' ? entry : entry?.import;
+      const target = typeof entry === 'string' ? entry : entry?.default;
       return target ? {path:fileURLToPath(new URL(target, root))}
         : {errors:[{text:'No runtime export for ' + path}]};
     });
