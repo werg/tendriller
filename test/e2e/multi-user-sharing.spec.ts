@@ -127,7 +127,7 @@ test('multi-user host invites: email lock, wrong-account recovery, pending appro
   }
 });
 
-test('public starter /fork: unauthenticated redirect preserves fork intent, styled confirmation creates 24h ephemeral tryout, and Keep makes it permanent', async ({ browser }) => {
+test('public starter /fork: unauthenticated redirect preserves fork intent, and the styled confirmation makes an ordinary copy in Home', async ({ browser }) => {
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true });
   const forkCtx = await browser.newContext({ ignoreHTTPSErrors: true });
   const anonCtx = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -140,20 +140,19 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
 
     // Unauthenticated /fork redirects to /auth?next=... and /auth honors ?next= after sign-in!
     const anonPage = await anonCtx.newPage();
-    await anonPage.goto(`${SERVICE}/fork?from=${handle.id}&lifetime=ephemeral`);
+    await anonPage.goto(`${SERVICE}/fork?from=${handle.id}`);
     await expect(anonPage).toHaveURL(/\/auth\?next=/);
     await signInFixture(forkCtx, PRO_TOKEN);
     const authRes = await forkCtx.request.get(anonPage.url(), { maxRedirects: 0 });
     expect(authRes.status()).toBe(302);
-    expect(authRes.headers().location).toBe(`/fork?from=${handle.id}&lifetime=ephemeral`);
+    expect(authRes.headers().location).toBe(`/fork?from=${handle.id}`);
 
-    // Signed-in owner forks via styled /fork page into a named 24-hour tryout.
+    // Signed-in owner forks via styled /fork page into a named copy.
     const forkPage = await forkCtx.newPage();
-    await forkPage.goto(`${SERVICE}/fork?from=${handle.id}&lifetime=ephemeral`);
-    await expect(forkPage.getByRole('heading', { name: 'Start a 24-hour Tendril' })).toBeVisible();
+    await forkPage.goto(`${SERVICE}/fork?from=${handle.id}`);
+    await expect(forkPage.getByRole('heading', { name: 'Create a Tendril copy' })).toBeVisible();
     await expect(forkPage.locator('body')).toContainText('E2E page');
-    await forkPage.locator('#fork-name').fill('My 24h Tryout');
-    await expect(forkPage.locator('input[name="lifetime"]')).toBeChecked();
+    await forkPage.locator('#fork-name').fill('My Recipe Copy');
 
     // Intercept the post-303 navigation to /auth/page so the browser doesn't follow a port-less pages.localhost redirect.
     await forkPage.route('**/auth/page**', async route => {
@@ -163,23 +162,18 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     // Submit form -> 303 redirect to new page's open URL.
     const [res] = await Promise.all([
       forkPage.waitForResponse(r => r.url().includes('/fork') && r.request().method() === 'POST'),
-      forkPage.getByRole('button', { name: 'Start a 24-hour Tendril' }).click(),
+      forkPage.getByRole('button', { name: 'Create a Tendril copy' }).click(),
     ]);
     expect(res.status()).toBe(303);
     await forkPage.unroute('**/auth/page**');
 
-    // Verify tryout appears in Home Tendril with "24h Tryout", open ⋯ manage sheet and click "Keep this page"!
+    // The copy is a page of the account like any other
     await provisionFixtureHome(forkCtx);
     await forkPage.goto(`${SERVICE}/dashboard`);
-    const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
+    const cardRow = forkPage.locator('li.has-action', { hasText: 'My Recipe Copy' });
     await expect(cardRow).toBeVisible({ timeout: 15_000 });
-    const tryoutBadge = cardRow.getByText('24h Tryout', { exact: true });
-    await expect(tryoutBadge).toBeVisible();
     forkedId = await cardRow.locator('a.ds-item').getAttribute('data-ds-item');
-    await cardRow.locator('[data-action="manage-page"]').click();
-    await forkPage.getByRole('button', { name: 'Keep this page' }).click();
-    await expect(cardRow).toBeVisible();
-    await expect(tryoutBadge).toHaveCount(0);
+    expect(forkedId).toMatch(/^[a-z2-7]{12}$/);
   } finally {
     if (forkedId) {
       await forkCtx.request.post(`${SERVICE}/dashboard/t/${forkedId}/delete`, {
