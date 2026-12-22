@@ -270,7 +270,7 @@ async function run(session, key, args, entry, signal) {
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length };
     entry.changes.push(change);
-    return { ...out, branchId, ...change, ...(key === 'page_branch_run' ? { result: state?.results?.at(-1)?.result ?? null } : {}) };
+    return { ...out, branchId, ...change, ...(key === 'page_branch_run' ? { result: result.outcomes[0]?.result?.result ?? null } : {}) };
   }
   return out;
 }
