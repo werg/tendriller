@@ -44,7 +44,16 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
 /** @typedef {{ readonly reader: boolean, readonly writer: boolean, readonly administrator: boolean, readonly publisher: boolean }} OwnerGrant */
 /** @typedef {string | { readonly administrator?: boolean, readonly writer?: boolean, readonly reader?: boolean, readonly inherit?: boolean }} RoleInput A role by name, or the CLI's approve flags. */
 /** @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }} AdmissionNotice */
-/** @typedef {import('./log-approval.mjs').ApprovalNeeded} ApprovalNeeded */
+/**
+ * What still has to happen before a waiting device is in.
+ * @typedef {object} ApprovalNeeded
+ * @property {string | null} proposalId The request the approvers confirm, once there is one.
+ * @property {number} missing How many approvers have to confirm still.
+ * @property {number} threshold How many have to in all. A person counts once, whatever devices they have.
+ * @property {'confirmed' | 'device' | null} own The waiting device's own person: they confirmed, can on a device that is in, or neither.
+ * @property {boolean} code They can confirm with a recovery code.
+ * @property {boolean} confirmed This device's person confirmed.
+ */
 /** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly admits: boolean, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device; `admits`: it may let devices in, so only its person or an owner takes it back. */
 /** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
 /** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
