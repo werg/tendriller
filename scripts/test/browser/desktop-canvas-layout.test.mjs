@@ -334,6 +334,34 @@ test('Files opens text from one snapshot and queues only the last requested save
   }
 });
 
+test('Files shows a folder whose path it is asked to open, and still opens a file', async t => {
+  const { build } = await import('../../lib/esbuild.mjs');
+  const {fileURLToPath} = await import('node:url');
+  const {outputFiles} = await build({bundle:true,write:false,globalName:'Files',
+    alias:Object.fromEntries(['code-editor','interaction'].map(name=>['@tendriller/kit/helpers/'+name,
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/'+name+'.mjs',import.meta.url))])),
+    entryPoints:[fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs',import.meta.url))]});
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    const file = path => ({
+      readSnapshot:async()=>{ if (!path.endsWith('.txt')) throw Error('vfs:unreadable_file:'+path); return {text:'in '+path,expectedVersion:1}; },
+      stat:async()=>({version:1,opId:'1'}) });
+    window.files = Files.createFileExplorer(document.querySelector('main'),{os:{file,
+      tree:()=>({walk:async()=>[{path:'/shared/chaos',kind:'dir',name:'chaos'},{path:'/shared/chaos/a.txt',kind:'file',name:'a.txt'},{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]})}});
+  });
+  await page.locator('.cm-content',{hasText:'in /shared/notes.txt'}).waitFor();
+  await page.evaluate(()=>files.openPath('/mnt/shared/chaos'));
+  assert.equal(await page.locator('[data-fe-path="/shared/chaos"]').getAttribute('aria-expanded'),'true');
+  assert.equal(await page.locator('.fe-file-sub',{hasText:'Open failed'}).count(),0);
+  await page.evaluate(()=>files.openPath('/shared/chaos/a.txt'));
+  await page.locator('.cm-content',{hasText:'in /shared/chaos/a.txt'}).waitFor();
+});
+
 test('Files has a valid tree when loading, empty and full, and names its editor', async t => {
   const { build } = await import('../../lib/esbuild.mjs');
   const {fileURLToPath} = await import('node:url');
