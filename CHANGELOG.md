@@ -64,6 +64,9 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   time, steps and instructions it took so far, and offers *Keep running* and *Stop*; `tendril shell` takes Enter or Ctrl-C. An endless loop gets there after
   20 minutes to 3 hours; the longest silent work we measured takes about 60 steps.
 
+- **Fix: what a program prints last stays in the shell.** A program that ran for more than one step
+  took its output with it when it ended, so an answer printed at the end was never seen.
+
 - **Fix: files that a program in the terminal writes after running for a while are saved.** So are
   those it writes in its first moments, after input, or while it is being ended, in private and shared
   windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
