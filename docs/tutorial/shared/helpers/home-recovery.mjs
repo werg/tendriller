@@ -371,6 +371,7 @@ export async function openHomeRecoveryDialog(options) {
   if (!dialog.open) return closed;
   accountInfo.textContent = methods?.hosted
     ? branded('Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.')
+    : opening && !methods?.accountStorage ? 'Enter the recovery code you saved. It opens Home on this device.'
     : !methods?.accountStorage ? 'Save a recovery code to open this Home on a new device.'
     : branded('Account recovery lets Tendriller restore full Home management and read the private content linked to recovery. Use a passkey or a saved code to keep the recovery key private.');
   if (opening) {
