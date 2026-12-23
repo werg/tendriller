@@ -5,7 +5,7 @@
  * No `node:*` import, and of Chronolog OS only the portable reader of a run's output: operates purely
  * against the session contract.
  */
-import { readRunOutput } from '@chronolog/wasm-os/run-output';
+import { readRunOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxBranchResult} SandboxBranchResult */
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxUpdate} SandboxUpdate */
@@ -2081,7 +2081,7 @@ export async function notebookSandboxOp(session, {
     const tree = /** @type {{ procs?: Readonly<Record<string, ProcRecord>> } | null} */ (await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null));
     const procs = tree?.procs && typeof tree.procs === 'object' ? tree.procs : {};
     const kernels = Object.entries(procs)
-      .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).some(f => f.type === 'ready'))
+      .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).length > 0)
       .map(([id, p]) => summarizeKernelProc(p, id, deviceKey));
     return { kernels };
   }
@@ -2093,7 +2093,8 @@ export async function notebookSandboxOp(session, {
       cell: f.cell, requestId: f.id, executionCount: f.execution_count, status: f.status, outputs: f.outputs,
     }));
     const cells = Object.fromEntries(runs.map(r => [r.cell, r]));
-    return { pid, cells, runs };
+    // Of a kernel that printed much the record holds only the end: these are its latest replies
+    return { pid, cells, runs, earlierNotKept: proc?.stdoutBytes !== undefined };
   }
   if (op === 'fork') {
     const proc = await getProc(pid);
@@ -2159,7 +2160,8 @@ export async function notebookSandboxOp(session, {
       steps += 1;
       after = await getProc(pid);
     }
-    const reply = parseKernelFramesLocal(after?.stdout).findLast(f => f.type === 'execute_reply' && f.id === requestId) ?? null;
+    const replyIn = (/** @type {string | undefined} */ text) => parseKernelFramesLocal(text).findLast(f => f.type === 'execute_reply' && f.id === requestId);
+    const reply = replyIn(after?.stdout) ?? replyIn(await readStepOutput(/** @type {Parameters<typeof readStepOutput>[0]} */ (/** @type {unknown} */ (session)), after)) ?? null;
     return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey), reply };
   }
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });

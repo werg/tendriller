@@ -29,7 +29,14 @@ const openNotice = async tab => {
 
 /** @param {{ ada: import('@playwright/test').Page, bob: import('@playwright/test').Page, openGuest: () => Promise<import('@playwright/test').Page>, shots?: string }} tabs */
 export async function checkStopped({ ada, bob, openGuest, shots }) {
-  const shot = (tab, name) => (shots ? tab.screenshot({ path: join(shots, `stopped-${name}.png`) }) : null);
+  const shot = async (tab, name) => {
+    if (!shots) return;
+    await tab.screenshot({ path: join(shots, `stopped-${name}.png`) });
+    const theme = await tab.evaluate(() => { const was = document.documentElement.dataset.theme ?? ''; document.documentElement.dataset.theme = 'dark'; return was; });
+    await tab.waitForTimeout(400); // colours fade over
+    await tab.screenshot({ path: join(shots, `stopped-${name}-dark.png`) });
+    await tab.evaluate(was => { if (was) document.documentElement.dataset.theme = was; else delete document.documentElement.dataset.theme; }, theme);
+  };
   const write = (tab, name) => tab.evaluate(path => window.fixtureWrite(path, 'here').then(() => 'written', error => error.code), `/shared/${name}`);
   await expect(ada.locator('#sb-stopped')).toBeHidden();
   assert.equal(await ada.evaluate(cmd => window.fixtureRecord(cmd), STOPS), 'FOLD_STOPPED');
@@ -37,7 +44,7 @@ export async function checkStopped({ ada, bob, openGuest, shots }) {
   // 1. Ada: told once, then the notice stays in the status bar with the button
   await expect(ada.locator('.os-toast', { hasText: STOPS })).toBeVisible({ timeout: 30_000 });
   const mine = await openNotice(ada);
-  await expect(mine).toContainText(/you sent on \d{4}-\d\d-\d\d/u);
+  await expect(mine).toContainText(/you sent today at \d/u);
   await expect(mine.locator('[data-action="take-back"]')).toBeVisible();
   await expect(ada.locator('.os-toast', { hasText: STOPS })).toHaveCount(0);
   await shot(ada, 'administrator');
