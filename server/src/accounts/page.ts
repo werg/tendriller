@@ -7,6 +7,7 @@ import { PAGE_KEY_RE, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { pageOriginForHost, pageOriginForLabel } from "../urls";
 import { isAllowedPageHost } from "../hostnames";
 import { serviceSession } from "./auth";
+import { MEMBERSHIP_DAYS } from "../groups/org-groups";
 import { LOGIN_PROVIDERS } from "./providers";
 import { authFormAction, configuredAuthProviders, pageSessionCookieHeader, readLastProvider, renderAuthControls } from "./local-auth";
 import { renderShell, servicePage } from "./ui";
@@ -311,7 +312,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       const role = claimData.page_role === "owner" ? "owner" : "guest";
       return issuePageCode(env, id, key, session.accountId, role, customHost);
     }
-    await teamClaim.body?.cancel();
+    if (await refusedCode(teamClaim) === "account_removed") return removedPage();
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
     return html(`<section class="card"><span class="eyebrow">Access</span><h1>Team membership required</h1><p class="lead">${signedInAs} You are not an active member of this team.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
   }
@@ -326,7 +327,9 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       await orgClaim.body?.cancel();
       return issuePageCode(env, id, key, session.accountId, "guest", customHost);
     }
-    await orgClaim.body?.cancel();
+    const refused = await orgClaim.json().catch(() => null) as { error?: { code?: string; reason?: string; group?: string; group_name?: string } } | null;
+    if (refused?.error?.code === "org_membership_ended") return endedMembershipPage(refused.error, returnTo);
+    if (refused?.error?.code === "account_removed") return removedPage();
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
     return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   }
@@ -351,6 +354,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       if (err?.error?.code === "wrong_guest_email") {
         return html(`<section class="card"><span class="eyebrow">Guest invitation</span><h1>This invitation is for another email address</h1><p class="lead">${info.expected ? `This link is restricted to <code>${escape(info.expected)}</code>.` : "Your signed-in account does not match the invited email address."} Sign in with a matching account to join.</p>${renderAuthControls(env, returnTo, { expectedEmail: info.expected, compact: true })}</section>`, 403, "", env, customOrigin);
       }
+      if (err?.error?.code === "account_removed") return removedPage();
       if (err?.error?.code === "declined") {
         return html(`<section class="card"><span class="eyebrow">Guest invitation</span><h1>Invitation unavailable</h1><p class="lead">This invitation was revoked.</p></section>`, 403);
       }
@@ -358,6 +362,20 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     return claim;
   }
   return issuePageCode(env, id, key, session.accountId, "guest", customHost);
+}
+
+const refusedCode = async (response: Response) => (await response.json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code;
+/** An administrator removed this person: only an administrator lets them in again. */
+const removedPage = () => html(`<section class="card"><span class="eyebrow">Access</span><h1>You were removed from this page</h1><p class="lead">An administrator removed you. Ask them to let you back in; then open the page again.</p><div class="actions"><a class="button secondary" href="/dashboard">Go to My Home</a></div></section>`, 403);
+
+/** An organization let this person in, and the membership ended: one that ran out is confirmed again by one sign-in. */
+function endedMembershipPage(ended: { reason?: string; group?: string; group_name?: string }, returnTo: string): Response {
+  const name = escape(ended.group_name ?? "the organization"), google = ended.group?.startsWith("google-domain:") === true, provider = google ? "Google" : "GitHub";
+  const confirm = `${google ? "/auth/link/google?" : "/auth/link/github?org_sync=1&"}return_to=${encodeURIComponent(returnTo)}`;
+  const left = ended.reason === "left";
+  const said = left ? `${provider} says you are no longer a member of ${name}, which gave you access to this page.`
+    : `You have access to this page as a member of ${name}. A sign-in with ${provider} confirms that for ${MEMBERSHIP_DAYS} days, and the last one is longer ago.`;
+  return html(`<section class="card"><span class="eyebrow">Access</span><h1>${left ? `You are no longer in ${name}` : "Confirm your membership"}</h1><p class="lead">${said}${left ? " If you are a member again, sign in once more." : ""}</p><div class="actions"><a class="button${left ? " secondary" : ""}" href="${escape(confirm)}">Sign in with ${provider} again</a><a class="button secondary" href="/dashboard">Go to My Home</a></div></section>`, 403);
 }
 
 export async function redeemPageCode(env: Env, id: string, key: string, code: string, customHost?: string | null, bare = false): Promise<Response> {

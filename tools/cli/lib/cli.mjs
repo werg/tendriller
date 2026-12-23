@@ -187,7 +187,8 @@ Workspace (one agent credential and signing key for many pages):
                                         accounts Home's list does not name); --inherit: its role follows its account's
                                         sources (Home's list), the default for listed accounts on pages that follow Home
   page remove-device <slug> <public-key>  Remove a device or agent (or deny a pending one) and rotate the page key
-  page remove-account <slug> <account-id>  Remove every device of an account (its role ends) and rotate the page key
+  page remove-account <slug> <account-id>  Remove a person: every device and role of the account; it stays out until let back in
+  page let-back-in <slug> <account-id> [--role reader|writer|admin]  Let a removed account back in (writer unless --role)
   page access <slug> [private|read|write|write-anonymous]   Who reads and writes without an invite: read = anyone reads,
                                         write = signed-in visitors write as guests (no join), write-anonymous = no sign-in
                                         needed; changeable any time
@@ -1736,7 +1737,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'let-back-in', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
     if (action === 'purge-rooms' && args.length === 2) return purgeTransitoryRooms(workspace, slug, { signal });
@@ -2289,7 +2290,7 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
 /**
  * What the `admission.*` methods answer: the members read here.
  * @typedef {Partial<Record<'phase' | 'paranoid' | 'ownerGrant' | 'administrator' | 'members' | 'keyrings' | 'pending' | 'invites' | 'role' | 'binding' | 'expiresAtMs', unknown>> &
- *   { access?: string, guests?: { limits?: Record<string, number> }, inviteId?: string, link?: string, fragment?: string }} AdmissionAnswer
+ *   { access?: string, guests?: { limits?: Record<string, number> }, inviteId?: string, link?: string, fragment?: string, removed?: unknown }} AdmissionAnswer
  */
 /** The chat program's `agentFeed` answer. @typedef {{ messages?: ChatMessage[], rooms?: unknown } | null} ChatFeed */
 /** A log session's own presence has `start`; an owner's client may not. @typedef {{ start?(): unknown }} OwnPresence */
@@ -2317,7 +2318,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, removed: state.removed, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 3904-hex public key (see page devices)`);
@@ -2328,6 +2329,11 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (action === 'remove-account') {
     if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page remove-account requires the account id (see page devices)');
     return call('admission.removeAccount', value);
+  }
+  if (action === 'let-back-in') {
+    if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page let-back-in requires the account id (see page devices)');
+    if (flags.role !== undefined && !['reader', 'writer', 'admin'].includes(String(flags.role))) throw invalid('--role takes reader, writer or admin');
+    return call('admission.letBackIn', value, flags.role ?? 'writer');
   }
   if (action === 'paranoid') {
     if (value !== undefined && !['on', 'off'].includes(value)) throw invalid('page paranoid takes on or off');

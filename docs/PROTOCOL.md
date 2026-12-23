@@ -18,6 +18,7 @@ Agent credentials use `/api/agent/pages/<page>/` as the API base. Browsers use `
 | Application definition (`PUT log/definition`) | owner; agent with `host:manage` | The application's commands and queries, for hosted MCP |
 | Finality (`GET`/`PUT log/finality`) | anyone reads; owner or agent with `host:manage` sets | `{finality}`: `host` (default, the page's host anchors the log) or `owners` (its owner and admin devices do). Set before the log exists; afterwards its genesis fixes it (409 `finality_fixed`) |
 | Email invite (`POST log/invite-email`) | owner; agent with `host:manage` | `{inviteId, email}`: binds a log invite to an email address and returns the service's invite link |
+| Ended memberships (`GET log/departures`) | administrators; agent with `host:manage` | accounts whose membership of an organization the page names ended |
 | Agent opening (`POST log/openLog`) | agent with `host:manage` | Open the page's log before anyone claims it |
 | Central access, Home seal, Home log, team roster log (`log/central-access`, `log/home-seal`, `log/home/<method>`, `log/roster/<method>`) | owner; page devices | See [Session bootstrap](SESSION_BOOTSTRAP.md#admission-wire-contract) |
 | Release serving (`GET _publications/<version>/<path>`) | read | Each branch's current release, served once the host holds its `release` fact |

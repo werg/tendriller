@@ -9,6 +9,7 @@
 // view, Home acting on a page) works the same either way.
 import { isQuorumRequired } from './log-primitives.mjs';
 import { registersOf } from './log-grants.mjs';
+import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
@@ -72,7 +73,8 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
     case 'guest_limits': return 'Change how much guests may write';
     case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
-    case 'group_member': return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
+    case 'group_member': if (a.group === REMOVED_GROUP) return a.remove ? `Let ${subject(a.member)} back in` : `Keep ${subject(a.member)} out until an administrator lets them back in`;
+      return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
     case 'admission_mode': return a.mode === 'approval' ? 'Require approval for new devices' : 'Let signed-in devices join without approval';
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
     case 'approve_join': return `Let ${name(a.principalHex)} in${a.role ? ` as ${role(a.role)}` : ' with the role its account is given'}`;

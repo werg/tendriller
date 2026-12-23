@@ -1,7 +1,7 @@
 // The types of session/log-page.mjs, which exports each of them under the same name.
 import type { BytesStore } from '@chronolog/peer-session';
 import type { LogApplicationSession, LogPrincipalIdentity, LogServiceApi, OpenLogApplicationOptions, SettlementPolicy, connectLogService, notaryPolicy } from '@chronolog/peer-session/log-service';
-import type { InviteEmail } from './log-admission.mjs';
+import type { FetchDepartures, InviteEmail } from './log-admission.mjs';
 import type { CentralAccessOffer } from './log-central-access.mjs';
 import type { ForkIdentity, ForkSeed } from './log-forks.mjs';
 import type { HomeSealRef, HomeSealRoute } from './log-home-keyring.mjs';
@@ -119,6 +119,8 @@ export interface OpenLogPageOptions {
   readonly deferHandover?: boolean;
   /** Binds a log invite to an email address on the host (default: the page origin's `_tendril/log/invite-email`). */
   readonly inviteEmail?: InviteEmail;
+  /** Whose membership of an organization ended, for administrators (default: the page origin's `_tendril/log/departures`). */
+  readonly departures?: FetchDepartures;
   /** Reads or replaces the page's Home seal (default: the page origin's `_tendril/log/home-seal`). */
   readonly homeSeal?: HomeSealRoute;
   /** Where Home's delegation and the roster are read from (default: the page origin's routes). */
@@ -197,6 +199,8 @@ export interface OpenedLogPage {
   finishHandover?(): Promise<void>;
   /** Binds a log invite to an email address on the host (`admission.invite` with an email binding). */
   readonly inviteEmail: InviteEmail;
+  /** Whose membership of an organization ended (`pageOwnerExtensions` takes it). */
+  readonly departures: FetchDepartures;
   /**
    * The housekeeping the open left running once the device was open: on a device that kept the
    * page, its catch-up sync; then its name, the agents' and owner's roles, the Home link and cuts,
