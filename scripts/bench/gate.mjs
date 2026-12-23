@@ -135,6 +135,15 @@ export function budgetsFrom(result, /** @type {{ scenarios?: string[] }} */ { sc
   return { format: 'tendriller-perf-budgets/v1', newCounterAllowance: NEW_COUNTER_ALLOWANCE, scenarios };
 }
 
+const FACT_VERIFY = /^mldsa65\.verify:chronolog\/(?:fact|enc-fact-outer)\//u;
+/**
+ * The large page's facts its last checkpoint does not cover. How many there are depends on when the owner
+ * published last (at most `publishEvery`), and a device may check each of them once, also when it reopens
+ * the page before it did.
+ */
+const afterCheckpoint = (/** @type {{ checkpoints?: { bulk?: { status?: readonly { tip?: number, checkpointed?: number }[] } } }} */ result) =>
+  (result.checkpoints?.bulk?.status ?? []).reduce((sum, { tip = 0, checkpointed = 0 }) => sum + Math.max(0, tip - checkpointed), 0);
+
 /** Every budget check for `result`: { scenario, kind, metric, value, budget, ok, enforced }. */
 export function check(result, budgets, { enforceTimes = false } = {}) {
   const failures = new Set([...(result.failures ?? []), ...Object.entries(result.scenarios ?? {})
@@ -187,7 +196,8 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     for (const [metric, limit] of Object.entries(pinned)) {
       if (metric.startsWith('//')) continue;
       const value = seen[metric]?.max ?? 0;
-      rows.push({ scenario: name, kind: 'counter', metric, value, budget: limit, ok: value <= limit, enforced: true, pinned: true });
+      const budget = limit + (name.startsWith('large') && FACT_VERIFY.test(metric) ? afterCheckpoint(result) : 0);
+      rows.push({ scenario: name, kind: 'counter', metric, value, budget, ok: value <= budget, enforced: true, pinned: true });
     }
   }
   rows.push(...checkCheckpointCost(result, budgets));
