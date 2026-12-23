@@ -73,9 +73,10 @@ async function waits(page: Page): Promise<string> {
 }
 const isIn = async (page: Page) => {
   await expect(waitingTitle(page)).toHaveCount(0, { timeout: 60_000 });
-  await expect(page.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 60_000 }); // A sheet opened before the page is there closes with it
-  await openDevices(page);
-  await expect(sheet(page).locator('.admission-members .you')).toBeVisible({ timeout: 30_000 });
+  await expect(async () => { // The sheet that asked closes by itself once the device is in
+    await openDevices(page);
+    await expect(sheet(page).locator('.admission-members .you')).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 45_000 });
 };
 /** Confirms the one waiting device after comparing the fingerprint it shows. */
 async function confirm(page: Page, shown: string, name: 'Approve this device' | 'Confirm this device' = 'Confirm this device'): Promise<void> {
