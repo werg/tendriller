@@ -192,8 +192,8 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 - **Local MCP (`tendril mcp-stdio`)** works with or without a workspace: pass a
   registered page slug, a saved context name, or a public `https://…` room URL
   directly as `page` (enrolled pages auto-start the on-demand daemon on first
-  attach). Use `desktop_snapshot` or `page_env_inspect` first. Environment
-  installation, scratch branch handles, `page_presence_announce`, and
+  attach). Use `desktop_snapshot` first, and
+  `page_env {"page":"…","add":["nixpkgs:figlet"]}` to install packages. Scratch branch handles, `page_presence_announce`, and
   `page_os_preview` all run over this local attachment.
 - **Hosted MCP** uses `applicationId`. Inspect `describe_application` and
   select an approved route in `computerRoutes`. Check the advertised tools

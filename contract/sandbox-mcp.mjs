@@ -3,6 +3,7 @@
 // so argument normalization, read/write access classification, and invocation semantics never drift.
 import {
   desktopDrawExcalidraw,
+  desktopInstallApp,
   desktopNotebookRun,
   desktopOpenApp,
   desktopSnapshot,
@@ -10,16 +11,15 @@ import {
   forkAndTestSandbox,
   invokeLogTool,
   notebookSandboxOp,
-  pageEnvApply,
   pageFsOp,
-  pagePackageInstall,
   runSourceCheck,
 } from './sandbox-tools.mjs';
+import { pageEnv } from './page-env.mjs';
 import { runSandboxTestSuite } from './sandbox-test-runner.mjs';
 import { runSpeculativeMachineForks } from './machine-fork-compare.mjs';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.mjs';
 
-/** @import { EnvLock, SandboxSession, SandboxSourceFiles } from './sandbox-tools-types.mjs' */
+/** @import { EnvLock, EnvManifest, PageEnvKit, SandboxSession, SandboxSourceFiles } from './sandbox-tools-types.mjs' */
 /**
  * A tool as both MCP servers list it.
  * @typedef {object} DevBoxMcpToolSpec
@@ -42,8 +42,8 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'desktop_open_app',
   'desktop_draw_excalidraw',
   'desktop_notebook_run',
-  'page_env_apply',
-  'page_package_install',
+  'page_env',
+  'desktop_install_app',
   'source_check',
   'page_test',
   'page_machine_fork',
@@ -60,6 +60,40 @@ export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
  * @type {readonly DevBoxMcpToolSpec[]}
  */
 export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[]} */ ([
+  {
+    name: 'page_env',
+    description: 'Set up what a page\'s Linux has installed, in one call: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. With no change it lists what is installed; search finds packages. nixpkgs:<name> works everywhere; a program built on the page installs as page:/shared/tool.wasm (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or its local MCP server. manifest takes a whole chronolog.env.json or its lock. Changes need an administrator; for others the error says how to ask the page\'s members.',
+    scope: 'applications:write',
+    readOnly: false,
+    properties: {
+      add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 1024 }, maxItems: 64 },
+      remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from.' },
+      search: { type: 'string', maxLength: 128, description: 'Words to find in names, commands and descriptions; empty lists everything.' },
+      manifest: { type: 'object' },
+      prune: { type: 'boolean', description: 'With manifest: also remove what it does not list.' },
+      preview: { type: 'boolean' },
+      topic: { type: 'string', maxLength: 128 },
+      operationId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    required: [],
+  },
+  {
+    name: 'desktop_install_app',
+    description: 'Install, upgrade or remove (remove: true) a Desktop window app: a Wasm GUI program of at most 1 MiB from the page\'s drive (vfsPath) or packageBase64. Needs an administrator. Commands for the terminal install with page_env.',
+    scope: 'applications:write',
+    readOnly: false,
+    properties: {
+      name: { type: 'string', minLength: 1, maxLength: 64 },
+      title: { type: 'string', maxLength: 80 },
+      vfsPath: { type: 'string', maxLength: 512 },
+      packageBase64: { type: 'string' },
+      base: { type: 'string', maxLength: 128, description: 'The build being replaced.' },
+      remove: { type: 'boolean' },
+      preview: { type: 'boolean' },
+      operationId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    required: ['name'],
+  },
   {
     name: 'page_test',
     description: 'Run deterministic in-log tests & typechecks (JS node:test/assert in QuickJS, Oxc --lint, Python unittest, or C wcc+wasm-tools) inside an isolated branch and return a canonical tendriller/test-receipt/v1.',
@@ -158,6 +192,8 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
   },
 ]));
 
+/** The strings of a list argument. @param {unknown} v @returns {string[]} */
+const list = v => (Array.isArray(v) ? v.filter(item => typeof item === 'string') : []);
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -186,7 +222,8 @@ export function sandboxMcpToolAccess(name, params = {}) {
   if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug') return 'read';
   if (name === 'page_test') return p.preview !== false ? 'read' : 'write';
   if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw' || name === 'desktop_notebook_run') return 'write';
-  if (name === 'page_env_apply' || name === 'page_package_install') return p.preview !== false ? 'read' : 'write';
+  if (name === 'page_env') return p.preview !== true && (list(p.add).length > 0 || list(p.remove).length > 0 || isPlainObject(p.manifest)) ? 'write' : 'read';
+  if (name === 'desktop_install_app') return p.preview === true ? 'read' : 'write';
   return 'write';
 }
 
@@ -195,10 +232,10 @@ export function sandboxMcpToolAccess(name, params = {}) {
  * @param {SandboxSession} session
  * @param {string} name
  * @param {unknown} [params] the caller's arguments, checked here
- * @param {{ deviceKey?: string | null }} [options]
+ * @param {{ deviceKey?: string | null, envKit?: () => Promise<PageEnvKit> }} [options] `envKit`: Chronolog OS for `page_env`
  * @returns {Promise<object>}
  */
-export async function dispatchSandboxMcpTool(session, name, params = {}, { deviceKey = null } = {}) {
+export async function dispatchSandboxMcpTool(session, name, params = {}, { deviceKey = null, envKit } = {}) {
   const p = isPlainObject(params) ? params : {};
   /** An argument, if it is a string. @template {string} K @param {K} key @returns {{ [P in K]?: string }} */
   const str = (key) => (typeof p[key] === 'string' ? /** @type {{ [P in K]?: string }} */ ({ [key]: p[key] }) : {});
@@ -329,34 +366,29 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     });
   }
 
-  if (name === 'page_env_apply') {
-    return pageEnvApply(session, {
-      lock: isPlainObject(p.lock) ? /** @type {EnvLock} */ (p.lock) : null,
-      ...str('topic'),
-      ...str('drive'),
-      ...str('sqlTopic'),
-      ...str('domain'),
+  if (name === 'page_env') {
+    if (!envKit) throw Object.assign(new Error('This connection cannot read the package catalogue.'), { code: 'os_unavailable' });
+    return pageEnv(session, await envKit(), {
+      add: list(p.add),
+      remove: list(p.remove),
+      manifest: isPlainObject(p.manifest) ? /** @type {EnvManifest | EnvLock} pageEnv checks its format */ (/** @type {unknown} */ (p.manifest)) : null,
       prune: p.prune === true,
-      preview: p.preview !== false,
+      search: typeof p.search === 'string' ? p.search : null,
+      preview: p.preview === true,
+      ...str('topic'),
       ...str('operationId'),
     });
   }
 
-  if (name === 'page_package_install') {
-    return pagePackageInstall(session, {
-      kind: p.kind === 'gui' ? 'gui' : 'cli',
+  if (name === 'desktop_install_app') {
+    return desktopInstallApp(session, {
       name: typeof p.name === 'string' ? p.name : '',
       ...str('title'),
-      ...str('description'),
       ...str('vfsPath'),
-      ...str('wasmBase64'),
       ...str('packageBase64'),
-      ...(typeof p.strip === 'boolean' ? { strip: p.strip } : {}),
-      ...(p.base !== undefined ? { base: typeof p.base === 'string' ? p.base : null } : {}),
+      ...str('base'),
       remove: p.remove === true,
-      ...str('topic'),
-      ...str('domain'),
-      preview: p.preview !== false,
+      preview: p.preview === true,
       ...str('operationId'),
     });
   }

@@ -7,6 +7,7 @@ export {
   CHRONOLOG_TOOL_FORMAT,
   SOURCE_CHECK_FORMAT,
   desktopDrawExcalidraw,
+  desktopInstallApp,
   desktopNotebookRun,
   desktopOpenApp,
   desktopSnapshot,
@@ -18,12 +19,11 @@ export {
   forkAndTestSandbox,
   invokeLogTool,
   notebookSandboxOp,
-  pageEnvApply,
   pageFsOp,
-  pagePackageInstall,
   runSourceCheck,
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
+export { pageEnv } from '../contract/page-env.mjs';
 export {
   DEVBOX_MCP_TOOL_SPECS,
   SANDBOX_MCP_TOOL_NAMES,

@@ -37,6 +37,8 @@ const contractCodecImports = new Map([
   ['contract/source-upstreams-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // CAS-backed VFS write planner loads putBlobDag/readBlobDag lazily from the portable kernel codec
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
+  // An own program is held to the runtime's admission check before it is installed
+  ['contract/page-env.mjs', new Set(['@chronolog/peer-session/kernel'])],
   // Types only
   ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
@@ -71,6 +73,10 @@ const portablePeerSession = new Set([
 ]);
 // workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
 const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/mldsa65.wasm']);
+// Hosted `page_env`: Chronolog OS's portable planner and its catalogue format, never its Node modules
+// (the Worker bundle may name no `node:` module, checked below).
+const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
+const isPortableOsModule = input => /^node_modules\/@chronolog\/wasm-os\/src\/[^/]+\.mjs$/.test(input);
 const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
@@ -86,6 +92,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       // targets, grant keys, the evaluator) only from the portable package root
       (rel === 'server/src/log-authority.ts' && match[1] === '@chronolog/peer-session') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1])) ||
+      (rel === 'server/src/page-env-kit.ts' && pageEnvKitImports.has(match[1])) ||
       (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }
@@ -118,7 +125,7 @@ while (sharingHelpers.length) {
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));
 for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
 for (const input of engine) assert.ok(!/rich-doc\.wasm/.test(input), `Worker must never include client-only rich-doc.wasm: ${input}`);
-for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
+for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || isPortableOsModule(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
 const engineWasmAssetsPath = join(root, 'dist/engine/wasm-assets.json');
 if (existsSync(engineWasmAssetsPath)) {
   for (const asset of JSON.parse(readFileSync(engineWasmAssetsPath, 'utf8'))) {

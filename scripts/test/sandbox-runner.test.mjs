@@ -9,7 +9,8 @@ import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { runSpeculativeMachineForks } from '../../contract/machine-fork-compare.mjs';
 import { replayProcFromFrame } from '../../contract/proc-debugger.mjs';
 import { runSandboxTestSuite } from '../../contract/sandbox-test-runner.mjs';
-import { createIncrementalHmrSession, pagePackageInstall } from '../../contract/sandbox-tools.mjs';
+import { pageEnv } from '../../contract/page-env.mjs';
+import { createIncrementalHmrSession } from '../../contract/sandbox-tools.mjs';
 import { checkReducerModule } from '../../contract/source-tools.mjs';
 import { parseGitCommit } from '../../contract/source.mjs';
 
@@ -195,16 +196,24 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
   assert.deepEqual((await rebuild({}, [])).reads, []);
 });
 
-test('a CLI package is not installed on a page whose content is encrypted', async t => {
+test('an own program is not installed on a page whose content is encrypted', async t => {
   const app = await openLog(t, [{ domain: 'app', privacy: { content: { group: 'c'.repeat(64) } }, isDefaultDomain: true, topics: ['vfs', 'os/desktop'] }]);
   const submitted = [];
-  const session = ({ genesis: app.genesis, query: async () => null, content: app.content,
+  const session = ({ genesis: app.genesis, query: async () => ({ packages: {}, envRevision: 0 }), content: app.content,
     async submit(submission) { submitted.push(submission); return { materialized: async () => ({ outcome: 'accepted' }) }; } });
   // Exports `memory` and `_start`, as a WASI command does
-  const wasmBase64 = Buffer.from('0061736d01000000010401600000030201000503010001071302066d656d6f72790200065f737461727400000a040102000b', 'hex').toString('base64');
-  const options = { kind: 'cli', name: 'tool', wasmBase64, topic: 'os/desktop', domain: 'app' };
-  assert.equal((await pagePackageInstall(session, options)).preview, true);
-  await assert.rejects(pagePackageInstall(session, { ...options, preview: false }), { code: 'content_unsupported' });
+  const bytes = new Uint8Array(Buffer.from('0061736d01000000010401600000030201000503010001071302066d656d6f72790200065f737461727400000a040102000b', 'hex'));
+  /** @type {import('../../contract/sandbox-tools-types.mjs').PageEnvKit} */
+  const kit = {
+    catalogue: async () => ({ packages: [] }), search: async () => [],
+    lockSpecs: async () => assert.fail('nothing to resolve'), lockManifest: async () => assert.fail('no manifest'),
+    program: async () => ({ name: 'tool', bytes }),
+    diffEnv: async (_app, { lock }) => ({ changed: true, packages: lock.packages, remove: [], updates: [] }),
+  };
+  const request = { add: ['./tool.wasm'], topic: 'os/desktop', domain: 'app' };
+  const plan = await pageEnv(session, kit, { ...request, preview: true });
+  assert.ok('installed' in plan && plan.installed[0].name === 'tool');
+  await assert.rejects(pageEnv(session, kit, request), { code: 'content_unsupported' });
   assert.deepEqual(submitted, []);
 });
 

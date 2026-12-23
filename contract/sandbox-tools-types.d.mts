@@ -119,20 +119,99 @@ export interface OsTopicState {
   readonly driveOutput?: { readonly commands?: DriveCommand[] } | null;
   readonly staged?: { readonly topics?: Readonly<Record<string, unknown>> } | null;
 }
-/** A package of an OS or of a lock: its ref, or an object holding it. */
-export type EnvPackage = string | { readonly ref?: string; readonly root?: string; readonly description?: string } | null;
+/** A package an OS has installed (`/pkg/<name>`). */
+export interface OsPackage { readonly ref: string; readonly description?: string | null; readonly schema?: unknown }
+/** An OS's own settings: `env` reaches every run, and names the installed Python and JavaScript libraries. */
+export interface OsPolicy { readonly env?: Readonly<Record<string, string>>; readonly [field: string]: unknown }
 /** An OS topic's `environment`. */
 export interface OsEnvironment {
-  readonly packages?: Readonly<Record<string, EnvPackage>>;
+  readonly packages?: Readonly<Record<string, OsPackage>>;
+  readonly policy?: OsPolicy;
   readonly envRevision?: number;
 }
-/** A `chronolog-env/v1` manifest or lock. */
-export interface EnvLock {
-  readonly packages?: Readonly<Record<string, EnvPackage>>;
-  readonly seeds?: Readonly<Record<string, unknown>>;
-  readonly sql?: unknown[];
-  readonly policy?: unknown;
+/** A resolved package. `catalogue` names the nixpkgs catalogue it is in, which the page's host may hold. */
+export interface EnvPackage extends OsPackage {
+  readonly source?: string;
+  readonly version?: string;
+  readonly catalogue?: string;
 }
+/** What else a manifest or its lock sets up, beside packages. */
+export interface EnvSettings {
+  readonly seeds?: Readonly<Record<string, string>>;
+  readonly sql?: readonly string[];
+  readonly daemons?: Readonly<Record<string, { readonly descriptorRef: string }>>;
+  readonly policy?: OsPolicy;
+  /** The policy adds to the page's; otherwise it replaces it. */
+  readonly mergePolicy?: boolean;
+}
+/** A lock: `format` is `chronolog-env-lock/v1`. */
+export interface EnvLock extends EnvSettings {
+  readonly format: string;
+  readonly packages: Readonly<Record<string, EnvPackage>>;
+}
+/** A `chronolog.env.json`: `format` is `chronolog-env/v1`. */
+export interface EnvManifest extends EnvSettings {
+  readonly format: string;
+  readonly packages?: Readonly<Record<string, string>>;
+}
+export interface EnvSearchResult { readonly spec: string; readonly version: string | null; readonly description: string; readonly commands: readonly string[] }
+/** The nixpkgs catalogue's list, as far as naming what is installed needs it. */
+export interface EnvCatalogue {
+  readonly packages: readonly { readonly attr: string; readonly version: string; readonly commands: readonly { readonly name: string; readonly ref: string }[] }[];
+}
+/** What a change of an OS's environment writes (`diffEnv` of `@chronolog/wasm-os/converge`). */
+export interface EnvDiff {
+  readonly changed: boolean;
+  readonly packages: Readonly<Record<string, { readonly ref: string }>>;
+  readonly remove: readonly string[];
+  readonly updates: readonly SandboxUpdate[];
+}
+/** Chronolog OS as the caller has it: the Worker bundles the portable part, the CLI loads the installed package. */
+export interface PageEnvKit {
+  diffEnv(app: { query(topic: string, input?: unknown): Promise<unknown>; readonly applicationId?: string },
+    options: { lock: EnvLock; osName: string; prune: boolean }): Promise<EnvDiff>;
+  catalogue(): Promise<EnvCatalogue>;
+  search(query: string): Promise<readonly EnvSearchResult[]>;
+  /** Resolve `nixpkgs:`, `pypi:`, … specs. `installed` is what the page has. */
+  lockSpecs(specs: readonly string[], installed: OsEnvironment): Promise<EnvLock>;
+  /** A program built on this machine (`./tool.wasm`, a project's folder, a flake); null when `spec` names none. */
+  program?(spec: string, name: string | null): Promise<{ readonly name: string; readonly bytes: Uint8Array } | null>;
+  lockManifest(manifest: EnvManifest): Promise<EnvLock>;
+  /** Bring these packages into the page's content, as far as this kit resolved them. Absent where it only names what the host holds. */
+  provide?(refs: readonly string[]): Promise<void>;
+  /** Run a request the page's members approved, as root (`@chronolog/wasm-os/root-run`). */
+  runApproved?(request: { readonly id: string; readonly name: string; readonly domain: string }): Promise<{ readonly outcome: string; readonly code: string | null }>;
+}
+export interface PageEnvRequest {
+  /** What to install: `nixpkgs:figlet`, `pypi:rich`, `page:/shared/tool.wasm` (a program on the page's drive), each optionally `name=…`. */
+  readonly add?: readonly string[];
+  /** Installed names, or the specs they came from. */
+  readonly remove?: readonly string[];
+  /** A `chronolog.env.json` or a lock. */
+  readonly manifest?: EnvManifest | EnvLock | null;
+  /** With a manifest: remove what it does not list. */
+  readonly prune?: boolean;
+  /** Find packages; changes nothing. */
+  readonly search?: string | null;
+  readonly preview?: boolean;
+  readonly topic?: string | null;
+  readonly domain?: string | null;
+  readonly operationId?: string | null;
+}
+export interface InstalledPackage { readonly name: string; readonly ref: string; readonly spec?: string; readonly version?: string; readonly description?: string }
+/** What `pageEnv` answers: what was found, what is installed, or what it changed. */
+export type PageEnvResult =
+  | { readonly found: readonly EnvSearchResult[]; readonly next?: string }
+  | { readonly topic: string; readonly revision: number; readonly packages: readonly InstalledPackage[]; readonly policy: OsPolicy }
+  | {
+    readonly topic: string; readonly changed: boolean; readonly preview: boolean;
+    readonly installed: readonly InstalledPackage[]; readonly removed: readonly string[];
+    /** The topics written, and the settings among them (seed files, SQL, daemons, policy). */
+    readonly writes: readonly string[];
+    readonly operationId?: string;
+    /** The approved request (`pkg add` in the terminal) it ran. */
+    readonly approvedBy?: string;
+  };
 
 /** A topic that describes itself as a tool (`chronolog-tool/v1`), with the rest of its description. */
 export interface LogTool {
@@ -396,30 +475,18 @@ export interface DesktopPreviewStatus {
   readonly updatedAt?: number;
   readonly by?: string;
 }
-/** What `pagePackageInstall` would install (`preview`) or installed. */
-export interface PackageInstall {
-  kind: 'gui' | 'cli';
-  name: string;
-  /** Bytes to install; 0 when removing. */
-  bytes: number;
-  remove: boolean;
-  preview: boolean;
+/** What `desktopInstallApp` would install (`preview`), installed or removed. */
+export interface DesktopAppInstall {
+  readonly name: string;
+  readonly title: string;
+  /** The SHA-256 of the app's bytes, null when removing. */
+  readonly build: string | null;
+  readonly bytes: number;
+  readonly remove: boolean;
+  readonly preview: boolean;
   /** The drive file it was read from. */
-  vfsPath?: string;
-  installed?: true;
-  operationId?: string;
-  /** A GUI package's title and the SHA-256 of its bytes. */
-  title?: string;
-  build?: string | null;
-  /** A CLI binary: its OS topic, path there, digest, and what its imports ask for. */
-  topic?: string;
-  targetPath?: string;
-  sha256?: string | null;
-  ref?: string | null;
-  /** Before custom sections were stripped, and what that saved. */
-  rawBytes?: number;
-  savedBytes?: number;
-  abi?: { format: 'wasi-proc-v3'; posixExt: boolean; importCount: number; exportCount: number };
+  readonly vfsPath?: string;
+  readonly operationId?: string;
 }
 /** A shape to draw; what it leaves out has a default. */
 export interface ExcalidrawShape {

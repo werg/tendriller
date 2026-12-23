@@ -1,0 +1,114 @@
+// Chronolog OS on this machine for `tendril os env` and the local MCP server's `page_env`
+// (contract/page-env.mjs): packages resolve here, from the nixpkgs catalogue, PyPI and npm, or from a
+// local program or project. What the page's host already holds is named, never sent.
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { resolveWasiPackageSpec } from './nix-wasi.mjs';
+import { importWasmOsModule } from './wasm-os-runtime.mjs';
+
+/** @import { PageEnvKit } from '../../../contract/sandbox-tools-types.mjs' */
+/** @import { LogApplicationSession } from '@chronolog/peer-session' */
+/** @import { ContentAddressedStore } from '@chronolog/peer-session/kernel' */
+
+/** Most bytes of packages one message to the page's owner carries. */
+const BATCH_BYTES = 32 * 1024 * 1024;
+
+/** @returns {Promise<typeof import('@chronolog/wasm-os/env')>} */
+const osEnv = () => importWasmOsModule('env.mjs');
+/** @returns {Promise<typeof import('@chronolog/wasm-os/converge')>} */
+const osConverge = () => importWasmOsModule('converge.mjs');
+/** @returns {Promise<typeof import('@chronolog/wasm-os/nix-catalogue-node')>} */
+const osCatalogue = () => importWasmOsModule('nix-catalogue-node.mjs');
+/** @returns {Promise<typeof import('@chronolog/wasm-os/root-run')>} */
+const osRootRun = () => importWasmOsModule('root-run.mjs');
+/** @returns {Promise<typeof import('../../../node_modules/@chronolog/wasm-os/types/env-edit.mjs')>} */
+const osEdit = () => importWasmOsModule('env-edit.mjs');
+/** @returns {Promise<typeof import('../../../node_modules/@chronolog/wasm-os/types/python-libs.mjs')>} */
+const osPython = () => importWasmOsModule('python-libs.mjs');
+
+/** What a page can be asked to install without naming the page: the catalogue and the built-in tools. @param {string} query */
+export async function searchPagePackages(query) {
+  return (await osEdit()).searchPackages(query);
+}
+
+/** Whether `spec` names a program to build or read here, rather than a package. @param {string} spec */
+async function isLocalProgram(spec) {
+  if (/^(?:nixpkgs[:#]|pypi:|npm:|starter:|oci:)/u.test(spec)) return false;
+  if (/^(?:\.{0,2}\/|\.{1,2}$|~\/)|\.wasm$/u.test(spec)) return true;
+  if (/^(?:github|gitlab|sourcehut|git\+[a-z]+|path|flake|tarball):|#/u.test(spec)) return true;
+  return !spec.includes(':') && Boolean((await stat(resolve(spec)).catch(() => null))?.isDirectory()) && spec.includes('/');
+}
+
+/**
+ * @param {Pick<LogApplicationSession, 'query' | 'submit' | 'sync'> & { extensions?: { call(name: string, args: unknown[]): Promise<unknown> } | null }} session
+ * @param {{ app?: { cas: ContentAddressedStore } | null, cargo?: boolean, convert?: boolean, signal?: AbortSignal }} [options]
+ *   `app`: the page opened in this process (`--url`), whose store takes packages directly; otherwise its owner
+ *   does. `convert`: a nixpkgs package outside the catalogue may be converted with this machine's Nix (minutes).
+ * @returns {Promise<PageEnvKit>}
+ */
+export async function localPageEnvKit(session, { app = null, cargo = false, convert = false, signal } = {}) {
+  const [{ diffEnv, copyDags }, { loadNixCatalogue, provideNixPackages }, { ContentAddressedStore, MemoryBytesStore, parseCasRef }] = await Promise.all([
+    osConverge(), osCatalogue(), import('@chronolog/peer-session/kernel')]);
+  const source = await loadNixCatalogue();
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const lockOptions = { cas, hostRoots: [source.catalogue.root], nixCatalogue: source, convertNix: convert };
+  const inCatalogue = new Set(source.catalogue.packages.flatMap(pkg => pkg.commands.map(command => command.ref)));
+
+  /** Send what this machine resolved. @param {readonly string[]} refs */
+  const provide = async refs => {
+    const absent = [];
+    for (const ref of refs) if (inCatalogue.has(ref) && await cas.getRaw(parseCasRef(ref), 'public') === null) absent.push(ref);
+    if (absent.length) await provideNixPackages(cas, source, absent);
+    const held = [];
+    for (const ref of refs) if (await cas.getRaw(parseCasRef(ref), 'public') !== null) held.push(ref);
+    if (!held.length) return;
+    signal?.throwIfAborted();
+    if (app) { await copyDags(app.cas, held, cas); return; }
+    if (!session.extensions) throw Object.assign(new Error('This connection cannot send packages. Name the page with --page or --url.'), { code: 'content_unsupported' });
+    // `log.bind` without topics stores public package nodes and changes no binding
+    /** @type {{ hash: string, bytes: Uint8Array }[]} */
+    let nodes = [];
+    let size = 0;
+    const send = async () => {
+      if (nodes.length) await session.extensions?.call('log.bind', [{ packages: [{ specifier: '@sandbox/' + nodes[0].hash, ref: 'cas:sha256-' + nodes[0].hash, nodes }], topics: {} }]);
+      nodes = []; size = 0;
+    };
+    // Children before parents, so that what a message leaves behind is always whole
+    for (const hash of [...await cas.reachable(held.map(ref => parseCasRef(ref)))].reverse()) {
+      const bytes = await cas.getRaw(hash, 'public');
+      if (!bytes) throw Object.assign(new Error(`A package is incomplete here: ${hash}`), { code: 'package_incomplete' });
+      if (size + bytes.byteLength > BATCH_BYTES) await send();
+      nodes.push({ hash, bytes });
+      size += bytes.byteLength;
+      signal?.throwIfAborted();
+    }
+    await send();
+  };
+
+  return {
+    diffEnv,
+    provide,
+    catalogue: async () => source.catalogue,
+    search: searchPagePackages,
+    async program(spec, name) {
+      if (!await isLocalProgram(spec)) return null;
+      const built = await resolveWasiPackageSpec(spec, { useCargo: cargo, ...(name ? { name } : {}), signal });
+      return { name: name ?? built.name, bytes: built.bytes };
+    },
+    async lockSpecs(specs, installed) {
+      const [{ addPackages }, { lockEnv }, { pythonPackages }] = await Promise.all([osEdit(), osEnv(), osPython()]);
+      // Python libraries the image or the page already has are not installed again as requirements
+      const own = (installed.policy?.env?.CHRONOLOG_PYTHON_LIBDIRS ?? '').split(':').filter(Boolean).map(path => [path.split('/')[2], `pypi:${path.split('/')[2]}==0`]);
+      const { added } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...Object.fromEntries(own) } }, specs);
+      return lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added }, lockOptions);
+    },
+    lockManifest: async manifest => (await osEnv()).lockEnv(manifest, lockOptions),
+    async runApproved({ id, name, domain }) {
+      const { requestedPackages, runApproved } = await osRootRun();
+      const first = await runApproved(session, { id, name, domain, sudo: 'sudo' });
+      if (first.code !== 'CONTENT_UNAVAILABLE') return first;
+      const request = /** @type {{ argv: string[] } | null} */ (await session.query('sudo', { query: 'get', arguments: { id } }));
+      return runApproved(session, { id, name, domain, sudo: 'sudo', provide: () => provide(requestedPackages(request?.argv ?? [])) });
+    },
+  };
+}
