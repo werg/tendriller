@@ -9,7 +9,7 @@
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
 import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
 import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
-import { accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
+import { SIGNED_IN, accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
@@ -39,7 +39,7 @@ export { rosterDelegationSource };
  * @typedef {object} HomeRosterAccount
  * @property {string | null} accountId Null for a device without an account.
  * @property {string} homeRole
- * @property {'home' | 'roster'} source Where its role comes from (`homeRoster`).
+ * @property {'home' | 'roster' | 'organization'} source Where its role comes from (`homeRoster`).
  * @property {string[]} devices
  * @property {string | null} pageRole The role it holds on the pages Home links.
  * @property {string} [rosterRole]
@@ -109,14 +109,27 @@ export { rosterDelegationSource };
  * The role a member holds on Home through Home's own log: what its delegations (the team's roster)
  * do not give it. A delegation-free view of the registers, so `pageRoleOf` reads the same rules.
  * @param {LogApplicationSession} app
- * @returns {(principalHex: string) => string | null}
+ * An account a rule for its organization let in (a device of it was attested for a group the log
+ * names) holds of its own only what names it otherwise: `@signed-in` counts for whom Home invited.
+ * @returns {(principalHex: string) => { readonly role: string | null, readonly organization: boolean }}
  */
 function ownRoles(app) {
   const regs = registersOf(app);
-  if (!regs) return () => null;
-  // One view of the registers without the delegations, for every member asked about
-  const own = new Proxy(regs, { get: (target, prop) => (prop === 'delegations' ? new Map() : Reflect.get(target, prop, target)) });
-  return principalHex => pageRoleOf(app.genesis, own, principalHex);
+  if (!regs) return () => ({ role: null, organization: false });
+  const without = (/** @type {Partial<Record<string | symbol, unknown>>} */ replaced) => new Proxy(regs, { get: (target, prop) => (prop in replaced ? replaced[prop] : Reflect.get(target, prop, target)) });
+  const own = without({ delegations: new Map() });
+  const named = new Set([...regs.grants.values()].map(g => g.subject).concat([...regs.groupMembers.values()].map(m => m.member)).filter(s => s.startsWith('org:')));
+  const accountOf = (/** @type {string} */ key) => regs.accounts.get(key) ?? regs.settledJoins.get(key);
+  const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(key)] : [])));
+  const personal = throughOrganization.size === 0 ? own : without({
+    delegations: new Map(), joinGroups: new Map(),
+    grants: new Map([...regs.grants].filter(([, g]) => g.subject !== SIGNED_IN)),
+    groupMembers: new Map([...regs.groupMembers].filter(([, m]) => m.member !== SIGNED_IN)),
+  });
+  return principalHex => {
+    const account = accountOf(principalHex), organization = account !== undefined && throughOrganization.has(account);
+    return { role: pageRoleOf(app.genesis, organization ? personal : own, principalHex), organization };
+  };
 }
 
 /**
@@ -137,6 +150,9 @@ function ownRoles(app) {
  *   server/src/team-roster.ts, as Home's log imported it) names it, device or not, with the role
  *   the roster gives on Home and on pages (`rosterRole`). Pages follow the roster themselves, so
  *   Home's view does not repeat it.
+ * - `source: 'organization'`: only a rule for its organization or team (`org:<group>`) lets it into
+ *   Home. That holds while it is a member, which each page's host checks for the page's own rules;
+ *   a list would outlast it, so it is on Home and not on the list.
  * @param {LogApplicationSession} app @param {HomeLinks} [links]
  */
 export function homeRoster(app, links = {}) {
@@ -144,10 +160,13 @@ export function homeRoster(app, links = {}) {
   /** @type {Map<string, Omit<HomeRosterAccount, 'pageRole' | 'rosterRole'>>} */
   const byAccount = new Map();
   const ownRole = ownRoles(app);
+  // The team's roster, as Home's log imported it: its members are on the list with no Home device too
+  const roster = rosterDelegationOf(app);
+  const rosterRole = new Map((roster?.grants ?? []).filter(g => PERSON_ACCOUNT(g.accountId)).map(g => /** @type {[string, string]} */ ([g.accountId, g.role])));
   for (const m of app.members().filter(people)) {
     const key = m.accountId ?? `pk:${m.principalHex}`;
-    const own = ownRole(m.principalHex);
-    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role ?? '', source: own ? 'home' : 'roster', devices: [] };
+    const { role: own, organization } = ownRole(m.principalHex);
+    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role ?? '', source: own ? 'home' : organization && !rosterRole.has(key) ? 'organization' : 'roster', devices: [] };
     if (own && entry.source !== 'home') Object.assign(entry, { homeRole: own, source: 'home' });
     entry.devices.push(m.principalHex);
     byAccount.set(key, entry);
@@ -155,16 +174,13 @@ export function homeRoster(app, links = {}) {
   for (const [accountId, role] of accountRoles(registersOf(app))) {
     if (role === 'owner' && PERSON_ACCOUNT(accountId) && !byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'home', devices: [] });
   }
-  // The team's roster, as Home's log imported it: its members are on the list with no Home device too
-  const roster = rosterDelegationOf(app);
-  const rosterRole = new Map((roster?.grants ?? []).filter(g => PERSON_ACCOUNT(g.accountId)).map(g => /** @type {[string, string]} */ ([g.accountId, g.role])));
   for (const [accountId, role] of rosterRole) if (!byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'roster', devices: [] });
   /** @type {HomeRosterAccount[]} */
   const accounts = [...byAccount.values()].map(e => ({
     ...e,
     // A roster member holds the roster's role on pages (they follow the roster directly); Home's own
     // people the role theirs maps to
-    pageRole: e.source === 'roster' ? (rosterRole.get(e.accountId ?? '') ?? null) : (PAGE_ROLE_OF[e.homeRole] ?? null),
+    pageRole: e.source !== 'home' ? (rosterRole.get(e.accountId ?? '') ?? null) : (PAGE_ROLE_OF[e.homeRole] ?? null),
     ...(rosterRole.has(e.accountId ?? '') ? { rosterRole: rosterRole.get(e.accountId ?? '') } : {}),
     devices: e.devices.sort(),
   })).sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
