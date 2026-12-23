@@ -331,7 +331,7 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
     const branch = await app.branch({ domain: 'app' });
     try {
       // The nearest refusal: a list that does not link a file it names
-      const tree = facts[0].updates[0].input.arguments.tree;
+      const { tree } = /** @type {{ tree: string }} */ (facts[0].updates[0].input.arguments);
       const text = await readDriveListText(app.cas, tree);
       const names = JSON.parse(new TextDecoder().decode(text)).files.map((/** @type {[string, string, number]} */ file) => file[1]);
       const short = await uploader.putList(text, names.slice(1));

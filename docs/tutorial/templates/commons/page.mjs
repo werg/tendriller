@@ -536,7 +536,7 @@ async function boot() {
         const simState = /** @type {OsSimState} */ (sim.states?.[topic]);
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
         // What this run staged: the topic keeps an earlier command's until another stages something
-        const { opId } = sim.outcomes?.[0]?.result ?? {};
+        const { opId } = /** @type {{ opId?: string }} */ (sim.outcomes?.[0]?.result ?? {});
         const modified = allAccepted && (
           (simState?.driveOutput?.opId === opId && (simState?.driveOutput?.commands?.length ?? 0) > 0) ||
           (simState?.staged?.opId === opId && Object.keys(simState?.staged?.topics ?? {}).length > 0)

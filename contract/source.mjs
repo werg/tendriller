@@ -766,9 +766,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         let files = 0, bytes = 0;
         const resolved = entries.map(entry => {
           if (entry.mode === GITLINK_MODE) return { ...entry, ref: null };
-          // Every blob was stored above, and `ready` waits for the subtrees
+          // Every blob was stored above, and `ready` waits for the subtrees, which bring their size along
           const held = /** @type {{ readonly ref: SourceObjectRef, readonly files?: number, readonly bytes?: number }} */ (known.get(entry.sha));
-          const { ref, files: subFiles = 1, bytes: subBytes = ref.bytes } = held;
+          const { ref, files: subFiles = 1, bytes: subBytes = /** @type {SourceContentRef} */ (ref).bytes } = held;
           files += subFiles; bytes += subBytes;
           return { ...entry, ref };
         });
