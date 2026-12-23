@@ -442,6 +442,7 @@ const implementation = {
           }
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
+          gui.openedBy = tx.author;
           gui.sim = simLedger.open(input.appName, origin);
           if (!gui.sim) return {ok:false,code:'wm:gui_invalid'};
         } else if (input.source) {
