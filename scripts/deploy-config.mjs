@@ -68,6 +68,7 @@ export function writeDeployConfig(
       !rpc.pathname.endsWith('/_tendril/log')
     )
       throw Error('Invalid release channel RPC URL');
+    if (rpc.origin !== new URL(vars.PUBLIC_BASE).origin) throw Error(`${vars.PUBLIC_BASE} follows its own release logs, not ${logUrl}`);
     Object.assign(vars, {
       OFFICIAL_RELEASE_CHANNEL_LOG_ID: logId,
       OFFICIAL_RELEASE_CHANNEL_LOG_URL: logUrl,

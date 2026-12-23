@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { releasePins } from '../release-pins.mjs';
+import { deploymentChannel, releasePins } from '../release-pins.mjs';
 import { deployConfigPath, builtIdentity, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
 import { deploymentConfig } from '../provision.mjs';
@@ -18,6 +18,7 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
     // comments and trailing commas are accepted
     "name": "w", "main": "../dist/engine/worker.mjs",
     "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*"], },
+    "vars": { "PUBLIC_BASE": "https://release.example" },
   }`);
   const id = 'a'.repeat(64);
   const identity = { sourceCommit: 'c'.repeat(40), compositionId: 'd'.repeat(64) };
@@ -29,7 +30,7 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
   const config = JSON.parse(readFileSync(path, 'utf8'));
   assert.equal(config.main, '../dist/engine/worker.mjs');
   // The build's identity is a config var of the deployed config, so every deploy of it reports it
-  assert.deepEqual(config.vars, { SERVICE_SOURCE_COMMIT: identity.sourceCommit, SERVICE_COMPOSITION_ID: identity.compositionId });
+  assert.deepEqual(config.vars, { PUBLIC_BASE: 'https://release.example', SERVICE_SOURCE_COMMIT: identity.sourceCommit, SERVICE_COMPOSITION_ID: identity.compositionId });
   assert.deepEqual(config.assets, { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting(id) });
   const channel = { logId: '1'.repeat(64), logUrl: 'https://release.example/_tendril/log' };
   const configure = channel => writeDeployConfig(source, { runtimeId: id, identity, channel });
@@ -122,6 +123,34 @@ test('Team Home public configuration selects the distinct signed host channel', 
   assert.deepEqual(releasePins(JSON.stringify({base,pins})).sources.host, {logId:pins.tendriller,logUrl:base+'/_tendril/log'});
   assert.throws(() => releasePins(JSON.stringify({base,pins:{...pins,chronolog:pins.tendriller}})),/RELEASE_CHANNELS/);
   assert.throws(() => releasePins(JSON.stringify({base:base.replace('.dev','.example'),pins})),/RELEASE_CHANNELS/);
+});
+
+test('a deployment by hand names its release logs or says it has none', async () => {
+  const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
+  const pins = { tendriller: '1'.repeat(64), chronolog: '2'.repeat(64), 'chronolog-os': '3'.repeat(64) };
+  const host = { logId: pins.tendriller, logUrl: base + '/_tendril/log' };
+  const never = async () => { throw Error('asked the network'); };
+  await assert.rejects(deploymentChannel({}, { env: {}, fetcher: never }), /RELEASE_CHANNELS.*--channel-base.*--no-channel/s);
+  assert.equal(await deploymentChannel({ noChannel: true }, { env: {}, fetcher: never }), undefined);
+  assert.deepEqual(await deploymentChannel({}, { env: { RELEASE_CHANNELS: JSON.stringify({ base, pins }) }, fetcher: never }), host);
+  assert.deepEqual(await deploymentChannel({ channelBase: base + '/' }, { env: {}, fetcher: async url => {
+    assert.equal(url, base + '/status'); return Response.json({ pins });
+  } }), host);
+  for (const [fetcher, reason] of /** @type {[typeof fetch, RegExp][]} */ ([
+    [async () => { throw TypeError('no connection'); }, /no connection/],
+    [async () => new Response('', { status: 503 }), /answered 503/],
+    [async () => new Response('<p>Not JSON</p>'), /JSON/],
+    [async () => Response.json({ pins: { tendriller: 'short' } }), /Invalid RELEASE_CHANNELS/],
+  ])) await assert.rejects(deploymentChannel({ channelBase: base }, { env: {}, fetcher }), error => error.message.includes(base + '/status') && reason.test(error.message));
+});
+
+test('a deployment follows the release logs of its own service', t => {
+  const dir = tempDir(t, 'own-release-logs-'), path = join(dir, 'wrangler.staging.jsonc');
+  writeFileSync(path, JSON.stringify({ name: 'w', assets: { directory: './public', binding: 'ASSETS' }, vars: { PUBLIC_BASE: 'https://staging.tendriller.dev' } }));
+  const deploy = origin => writeDeployConfig(path, { runtimeId: 'a'.repeat(64), identity: { sourceCommit: 'c'.repeat(40), compositionId: 'd'.repeat(64) },
+    channel: { logId: '1'.repeat(64), logUrl: `${origin}/team/releases/aaaaaaaaaaaa/_tendril/log` } });
+  assert.throws(() => deploy('https://tendriller.dev'), /follows its own release logs/);
+  assert.ok(deploy('https://staging.tendriller.dev').path);
 });
 
 test('builtIdentity refuses a stale dist/manifest.json whose runtime does not match the built runtime', t => {

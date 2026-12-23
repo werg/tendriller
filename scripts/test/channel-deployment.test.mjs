@@ -164,8 +164,13 @@ test('owner-approved installation validates every target before creation and res
   data.clear();
   await assert.rejects(run(), /interrupted/);
   interrupt = false;
-  assert.equal((await run()).created, 2);
+  assert.equal((await run()).created, 1);
   assert.equal((await run()).created, 0);
-  assert.equal(data.size, 4);
+  assert.deepEqual([...data.keys()].sort(), ['chronolog-os/environments/release', 'chronolog/environments/release', 'tendriller/environments/production'].map(at => `repos/werg/${at}/variables`));
   assert.deepEqual(JSON.parse(data.get(production)), result);
+  // Staging's logs concern staging alone
+  data.clear();
+  const own = { ...result, base: 'https://staging.tendriller.dev/team/releases/bbbbbbbbbbbb' };
+  assert.equal((await installChannels({ ...receipt, result: own }, 'example', store, active)).created, 1);
+  assert.deepEqual([...data.keys()], ['repos/werg/tendriller/environments/staging/variables']);
 });
