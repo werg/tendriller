@@ -289,11 +289,15 @@ export function createXtermTerminal(container, {
     const pfxText = `${prompt()} `;
     const pfx = formatAnsiPrompt();
     const cols = Math.max(term.cols || 80, 1);
-    const totalCols = pfxText.length + lineBuf.length;
-    const cursorCols = pfxText.length + cursor;
-    const endRow = Math.floor(Math.max(0, totalCols - 1) / cols);
-    const targetRow = Math.floor(cursorCols / cols);
-    const targetCol = cursorCols % cols;
+    // A pasted command may have several lines: each before the last fills its rows
+    const place = (/** @type {string} */ text) => {
+      const lines = text.split('\n'), last = /** @type {string} */ (lines.pop());
+      return { above: lines.reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / cols)), 0), length: last.length };
+    };
+    const end = place(pfxText + lineBuf), at = place(pfxText + lineBuf.slice(0, cursor));
+    const endRow = end.above + Math.floor(Math.max(0, end.length - 1) / cols);
+    const targetRow = at.above + Math.floor(at.length / cols);
+    const targetCol = at.length % cols;
     const up = endRow > targetRow ? `\x1b[${endRow - targetRow}A` : '';
     const moveCursor = cursor < lineBuf.length ? `${up}\x1b[${targetCol + 1}G` : '';
     term.write(`${rewindToPromptStart()}${pfx}${lineBuf}${moveCursor}`);
@@ -329,7 +333,7 @@ export function createXtermTerminal(container, {
   const paintRunningLine = () => {
     const status = `${SPINNER_FRAMES[0]} running ${runningLabel}… (Ctrl+C to stop)`;
     // The end of what waits, on the one row this line has
-    const typed = [...ahead.join('').replace(/\r/gu, ' ⏎ ')].slice(-Math.max(0, term.cols - status.length - 3)).join('');
+    const typed = [...ahead.join('').replace(/[\r\n]/gu, ' ⏎ ')].slice(-Math.max(0, term.cols - status.length - 3)).join('');
     const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
     runningFrame += 1;
     runningVisible = true;
@@ -399,7 +403,7 @@ export function createXtermTerminal(container, {
   }) : null;
 
   const insertInlineText = (/** @type {string} */ text) => {
-    const clean = String(text ?? '').replace(/[\r\n]+/gu, ' ');
+    const clean = String(text ?? '').replace(/\r\n?/gu, '\n');
     if (!clean) return;
     lineBuf = lineBuf.slice(0, cursor) + clean + lineBuf.slice(cursor);
     cursor += clean.length;
@@ -439,7 +443,8 @@ export function createXtermTerminal(container, {
     ev.stopImmediatePropagation();
     if (!text) return;
     if (rawKeys && onRawData) void onRawData(text);
-    else if (isInlineShell) (busy ? typeAhead : insertInlineText)(text.replace(/[\r\n]+/gu, ' '));
+    // Several lines are one command, which runs on Enter and not before
+    else if (isInlineShell) (busy ? typeAhead : insertInlineText)(text.replace(/\r\n?/gu, '\n').replace(/^\n+|\n+$/gu, ''));
   };
   wrap.addEventListener('paste', onPaste, true);
 
