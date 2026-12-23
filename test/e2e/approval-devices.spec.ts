@@ -78,6 +78,7 @@ const isIn = async (page: Page) => {
     await expect(sheet(page).locator('.admission-members .you')).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 45_000 });
   await expect(page.getByText(/^(?:Admitted\. Waiting for|Waiting for access to)/u)).toHaveCount(0, { timeout: 60_000 }); // The page's keys have come too
+  await expect(page.getByText('Your pages have not heard of the latest change')).toHaveCount(0, { timeout: 30_000 });
 };
 /** Confirms the one waiting device after comparing the fingerprint it shows. */
 async function confirm(page: Page, shown: string, name: 'Approve this device' | 'Confirm this device' = 'Confirm this device'): Promise<void> {
