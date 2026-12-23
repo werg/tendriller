@@ -53,6 +53,26 @@ The Desktop `--preset demo` also selects anonymous writing. For a private page u
 (the default for `notes`, `session`, and `project-hub`). In each case verify the
 returned page URL and try the intended access level in a fresh profile.
 
+## Install packages
+
+```sh
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # MCP: page_env {"page":"<slug>","add":["nixpkgs:figlet","pypi:rich"]}
+```
+
+Every member's terminal has them at once. `tendril os env search <words>` finds packages. A whole environment is a
+`chronolog.env.json`, applied with `tendril os env apply`:
+
+```json
+{ "format": "chronolog-env/v1", "packages": { "figlet": "nixpkgs:figlet", "rich": "pypi:rich" } }
+```
+
+All kinds of packages, own programs included, are in the
+[CLI guide](tools/CLI.md#set-up-what-a-page-has-installed).
+
+In a Shared VM's terminal, `pkg search`, `pkg add`, `pkg list` and `pkg remove` use the same catalogue. Installing
+changes the VM for everyone, so another member has to approve it: the Desktop asks them, and installs it in the browser
+that asked once they do. The request is open for two minutes. An administrator can also install at once, without the vote.
+
 ## Check an existing Desktop
 
 1. Confirm the page ID and access. Inspect `tendril --page <slug> reducers inspect`.
