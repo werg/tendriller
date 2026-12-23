@@ -236,7 +236,7 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   const cas = scratchCas();
   const files = new Map([
     ['importmap.json', Buffer.from(JSON.stringify({ imports: { '@tendriller/kit': './runtime/sdk.mjs' } }))],
-    ['runtime/sdk.mjs', Buffer.from('export const title = "nested";')],
+    ['runtime/sdk.mjs', Buffer.from('export const syncState = "nested";')],
   ]);
   const sdk = { files, imports: { '@tendriller/kit': './runtime/sdk.mjs' }, treeRoot: await putOutputTree(cas, files) };
   const manifest = { format: 'tendriller-page/v1', name: 'sample',
@@ -246,8 +246,8 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   put('tendril.json', JSON.stringify(manifest));
   put('index.html', 'unused');
   put(manifest.html, '<head><title>{{pageName}}</title></head><script type="module" src="./page.mjs"></script>');
-  put(manifest.entry, 'import { title } from "@tendriller/kit"; document.title = title;');
-  put(manifest.worker, 'import { value } from "../data.ts"; import { title } from "@tendriller/kit"; postMessage(title + value);');
+  put(manifest.entry, 'import { syncState } from "@tendriller/kit"; document.title = syncState;');
+  put(manifest.worker, 'import { value } from "../data.ts"; import { syncState } from "@tendriller/kit"; postMessage(syncState + value);');
   put('src/data.ts', 'export const value: number = 42;');
   const context = { page: { applicationId: 'abc', name: 'Nested', id: 'id', pageUrl: 'https://sample.example/' },
     signer: { publicKey: 'key' }, readPrivate: async () => ({ applicationId: 'abc', publisherKey: 'key' }), service: 'https://example/' };
@@ -255,6 +255,8 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   const { built, inputs } = await buildPublicSnapshot(snapshot);
   assert.match(Buffer.from(built.get('index.html')).toString(), /<title>Nested<\/title>/u);
   for (const path of ['page.mjs', 'worker.mjs']) assert.match(Buffer.from(built.get(path)).toString(), /\.\/runtime\/sdk\.mjs/u);
+  const unknown = new Map(commitFiles).set(manifest.entry, { bytes: Buffer.from('import { mountDevices } from "@tendriller/kit"; mountDevices();') });
+  await assert.rejects(buildPublicSnapshot({ ...snapshot, commitFiles: unknown }), { code: 'kit_import_unknown', message: /^page\.mjs imports mountDevices from/u });
   assert.equal(built.has(manifest.html), false);
   assert.equal(inputs.files.get('page/index.html').toString(), 'unused');
   const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
