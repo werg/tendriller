@@ -86,6 +86,7 @@
       "@tendriller/core/timeline": ["../../session/timeline.mjs"],
       "@tendriller/core/tunnel": ["../../session/tunnel.mjs"],
       "@tendriller/core/publication-blobs": ["../../session/publication-blobs.mjs"],
+      "@tendriller/core/process-writes": ["../../contract/process-writes.mjs"],
       // @tendriller/kit: this directory's shared/ (scripts/build.mjs copies it to dist/kit).
       "@tendriller/kit": ["./shared/index.mjs"],
       "@tendriller/kit/starter-bar": ["./shared/ui/public-starter-bar.mjs"],
