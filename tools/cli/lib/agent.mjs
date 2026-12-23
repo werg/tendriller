@@ -632,7 +632,7 @@ export async function runAgent(workspace, {
         const waits = Boolean(owner.awaitingRestore);
         void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: (/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }) })
           .then(result => { if (!waits) reseeding.delete(id); report({ page: id, slug: entry.slug, state: waits ? 'reseed_waiting' : 'reseeded', republished: result.republished, ...(waits ? { next: ownerRestores(context.page.pageUrl) } : {}) }); },
-            error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) }));
+            error => pageSignal.aborted ? undefined : report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) }));
       }
       // Only a session opened with an application definition names one; a joined page without a scaffold has none
       const { definition } = /** @type {{ definition?: import('@chronolog/peer-session/browser').ApplicationDefinition }} */ (/** @type {unknown} */ (owner.session));
