@@ -41,7 +41,10 @@ test('the owner copies a notes page with its notes into a new page that goes on 
     await page.locator('details.options > summary').click();
     await expect(page.getByLabel('Starting data')).toHaveValue('state');
     // Listed on this page: its name and origin, never its keyed link
+    // Who may write the listed copy is offered only with listing, and starts as anyone
+    await expect(page.getByLabel('Allow anonymous shared participation')).toBeHidden();
     await page.getByLabel('List as a public fork on this page').check();
+    await expect(page.getByLabel('Allow anonymous shared participation')).toBeChecked();
     const popup = ctx.waitForEvent('page');
     await page.getByRole('button', { name: 'Fork', exact: true }).click();
     const copy = await popup;
