@@ -15,7 +15,7 @@ import { agentReq, create, req } from './helpers';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2027-01-01T12:00:00Z');
-const release = runtimeRelease as { osImages?: string[]; kitContent?: string[]; osImageBuilds?: string[] };
+const release = runtimeRelease as { osImages?: string[]; kitContent?: string[]; nixCatalogue?: string[]; osImageBuilds?: string[] };
 
 interface Node { readonly hash: string; readonly bytes: Uint8Array }
 const node = (bytes: Uint8Array, links: readonly Node[] = []): Node => {
@@ -89,7 +89,7 @@ beforeEach(async () => {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
 });
-afterEach(() => { delete release.osImages; delete release.kitContent; });
+afterEach(() => { delete release.osImages; delete release.kitContent; delete release.nixCatalogue; });
 
 describe('shared OS image store', () => {
   it('deleting one page releases only its references in one batch without reading every image', async () => {
@@ -330,6 +330,27 @@ describe('the kit\'s content', () => {
     await releasePageSharedRoots(env, h.id);
     expect(await refs(kit.root.hash)).toEqual([]);
     expect((await sweepSharedRoots(env, { current: new Set(), now: later })).collecting).toContain(kit.root.hash);
+  });
+});
+
+describe('the nixpkgs catalogue', () => {
+  it('outlives its release, and a page taking a package of it writes no reference; an image goes as before', async () => {
+    const catalogue = image(), img = image();
+    release.nixCatalogue = [catalogue.root.hash];
+    release.osImages = [img.root.hash];
+    await fill(catalogue);
+    await fill(img);
+    clearSharedContentCaches();
+    const counted = countingWrites();
+    const source = sharedContentSource(counted.env, () => T0, 'page-one');
+    expect(await source.holdsManyWhole([catalogue.a.hash, catalogue.b.hash])).toEqual([true, true]);
+    const snapshotOnly = counted.writes();
+    expect(await source.holdsManyWhole([catalogue.a.hash])).toEqual([true]);
+    expect(counted.writes()).toBe(snapshotOnly);
+    expect((await env.FILES.list({ prefix: 'shared/refs/v1/' })).objects).toEqual([]);
+    const swept = await sweepSharedRoots(env, { current: new Set(), now: T0 + 4000 * DAY });
+    expect(swept.kept).toEqual([catalogue.root.hash]);
+    expect(swept.collecting).toEqual([img.root.hash]);
   });
 });
 

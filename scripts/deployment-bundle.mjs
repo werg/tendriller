@@ -46,10 +46,10 @@ export function osInventory(root) {
       throw Error('Invalid OS archive pin for ' + name);
     return { name, version, integrity };
   });
-  const { osImages, osImageBuilds } = json(join(root, 'server/src/runtime-release.json'));
+  const { osImages, osImageBuilds, nixCatalogue } = json(join(root, 'server/src/runtime-release.json'));
   if (!Array.isArray(osImages) || osImages.length !== 2 || !Array.isArray(osImageBuilds) || !osImageBuilds.length ||
-      ![...osImages, ...osImageBuilds].every(value => /^[0-9a-f]{64}$/u.test(value))) throw Error('Invalid OS image roots');
-  return { archives, images: { default: osImages[0], 'wasm-eh-v1': osImages[1] }, builds: osImageBuilds };
+      !Array.isArray(nixCatalogue) || nixCatalogue.length !== 1 || ![...osImages, ...osImageBuilds, ...nixCatalogue].every(value => /^[0-9a-f]{64}$/u.test(value))) throw Error('Invalid OS image roots');
+  return { archives, images: { default: osImages[0], 'wasm-eh-v1': osImages[1] }, builds: osImageBuilds, nixCatalogue: nixCatalogue[0] };
 }
 
 export function sealDeployment(root) {
