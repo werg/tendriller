@@ -3,7 +3,7 @@
  * the change stream behind it. How to reach Namlu and who asks comes from namlu.mjs (`SpaceAccess`):
  * nothing here knows of windows, tokens or storage.
  *
- * Rows and stream are asked for at the same time. Each answer names the position it was read at and
+ * The first rows come first, then the stream, so nothing holds them up. Each answer names the position it was read at and
  * the tables it read, and the stream names the position of each change. So a session tells of a change
  * exactly when something it has shown may lack it.
  */
@@ -31,7 +31,7 @@
  */
 /** An answer as it was given, without its rows once they may no longer be handed out again. @typedef {{ asked: number, at: string | null, tables: string[] | null, json: string | null, rowCount: number }} Answer */
 /** The last change heard of at a table, and when. @typedef {{ at: string, when: number }} Heard */
-/** @typedef {{ start(): void, stop(): void, restart(): void, nudge(): void, readonly ready: boolean, readonly heard: ReadonlyMap<string | symbol, Heard>, readonly sessions: Set<Session> }} Stream */
+/** @typedef {{ start(): void, stop(): void, restart(): void, nudge(): void, readonly ready: boolean, readonly started: boolean, readonly heard: ReadonlyMap<string | symbol, Heard>, readonly sessions: Set<Session> }} Stream */
 /** @typedef {{ check(): void, doubt(): void, again(): void, wrote(): void, status(): void }} Session */
 
 /** The gateway pings every 20 seconds; a stream this quiet is dead. */
@@ -134,7 +134,7 @@ export function createSpaces(names, access) {
 
   /** @param {string} id @returns {Stream} */
   function openStream(id) {
-    let generation = 0, ready = false, running = false;
+    let generation = 0, ready = false, running = false, started = false;
     /** @type {AbortController | null} */
     let controller = null;
     /** @type {(() => void) | null} */
@@ -155,11 +155,12 @@ export function createSpaces(names, access) {
       for (const session of [...following]) session.check();
     }
 
-    /** What is shown is asked for beside the stream, whose `ready` says whether something was missed. After a failure it waits for that. @param {number} current @param {number} failures */
+    /** The stream's `ready` says whether something was missed. What is shown is asked for again beside it, but not the first time, and after a failure only then. @param {number} current @param {number} failures */
     async function listen(current, failures) {
       heard.clear();
       // Access can end without a notice, so an earlier answer is not taken as good
-      for (const session of [...following]) { if (failures) session.doubt(); else session.again(); }
+      if (started) for (const session of [...following]) { if (failures) session.doubt(); else session.again(); }
+      started = true;
       const stream = controller = new AbortController();
       let silence = setTimeout(() => stream.abort(), STREAM_SILENCE_MS);
       try {
@@ -191,7 +192,7 @@ export function createSpaces(names, access) {
     async function loop(current) {
       let failures = 0;
       while (current === generation) {
-        const started = Date.now();
+        const since = Date.now();
         try { await listen(current, failures); }
         catch (error) {
           if (current !== generation) return;
@@ -204,7 +205,7 @@ export function createSpaces(names, access) {
         }
         if (current !== generation) return;
         // A healthy stream that ended (its token expired) comes straight back; failures back off
-        failures = ready && Date.now() - started > 5_000 ? 0 : failures + 1;
+        failures = ready && Date.now() - since > 5_000 ? 0 : failures + 1;
         ready = false;
         for (const session of [...following]) session.status();
         const delay = (failures ? Math.min(30_000, 500 * 2 ** failures) : 400) * (0.5 + Math.random() / 2);
@@ -216,6 +217,7 @@ export function createSpaces(names, access) {
     const stream = {
       sessions: following, heard,
       get ready() { return ready; },
+      get started() { return started; },
       start() {
         if (running || !following.size || access.hidden()) return;
         running = true;
@@ -333,8 +335,11 @@ export function createSpaces(names, access) {
       if (!wanted || id === null) { kept.clear(); if (changeListeners.size && !closed) session.again(); return; }
       streams.set(id, wanted);
       wanted.sessions.add(session);
-      wanted.start();
+      if (wanted.started) wanted.start(); else setTimeout(begin);
     }
+
+    /** The first time, the stream waits until nothing is being asked: opened beside a question, it slows that down. */
+    function begin() { if (!asking && stream && !stream.started) stream.start(); }
 
     // --- reading ---
     /** @param {string} asked @param {Answer} answer */
@@ -376,7 +381,7 @@ export function createSpaces(names, access) {
       } finally {
         asking -= 1;
         // Once whoever asked has drawn the answer: what came meanwhile, and whether it is all
-        setTimeout(session.check);
+        setTimeout(() => { begin(); session.check(); });
       }
     }
 

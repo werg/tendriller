@@ -33,8 +33,8 @@ trips.onStatus(status => { banner.textContent = syncState(status).text; });
 **A Space is a session** like the page's own log, so `createLiveView`, `syncState` and `zeroRecordState`
 work the same for both.
 
-- **A live view** asks for its rows and for changes at the same time, and asks again only when a table
-  it read has changed. Nothing is drawn again while the rows stay the same,
+- **A live view** asks for its rows first, then to be told of changes, and asks again only when a table
+  it read has changed or something was missed in between. Nothing is drawn again while the rows stay the same,
   and Namlu sends them only when they are others.
 - **`view.sql`** only reads. Statements asked in one go (`Promise.all`) are read in one transaction.
 - **`await trips.sql`…``** is done once it resolves: the Space has committed it, or it throws.

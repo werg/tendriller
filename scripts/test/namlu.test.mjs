@@ -299,7 +299,7 @@ test('what a view asks in one go is one transaction; the revision covers all of 
   assert.notEqual(await digest(), two);
 });
 
-test('rows go out beside the stream, and once is enough when nothing changed meanwhile', async t => {
+test('once is enough when nothing changed between the rows and the stream', async t => {
   const { server, trips, connection } = setup(t);
   await connection.connect();
   const stream = gate(), said = [];
@@ -314,6 +314,26 @@ test('rows go out beside the stream, and once is enough when nothing changed mea
   await settled();
   assert.equal(server.count('/query'), 1);
   assert.deepEqual(said, ['catching-up', 'current']);
+});
+
+test('the stream opens once the first questions are answered, also if one of them fails', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const order = () => server.log.map(entry => entry.path.split('/').at(-1)).filter(what => what === 'query' || what === 'changes');
+  const three = async () => { for (let i = 0; i < 3; i += 1) { const view = await trips.readView(); await view.sql`select * from trips.bookings where id = ${i}`; } };
+  t.after(trips.onChange(() => undefined));
+  await three();
+  await until(() => server.streams.size === 1);
+  assert.deepEqual(order(), ['query', 'query', 'query', 'changes']);
+  // Nothing was missed meanwhile, so nothing is asked again
+  await settled();
+  assert.equal(server.count('/query'), 3);
+  const other = setup(t);
+  await other.connection.connect();
+  other.server.failQuery = { status: 400, body: { error: 'query_failed' } };
+  t.after(other.trips.onChange(() => undefined));
+  await assert.rejects((await other.trips.readView()).sql`select nonsense`);
+  await until(() => other.server.streams.size === 1);
 });
 
 test('a change between the answer and the stream is not lost', async t => {
@@ -333,6 +353,34 @@ test('a change between the answer and the stream is not lost', async t => {
   assert.equal(server.count('/query'), 2);
   assert.deepEqual(drawn, [2], 'current only once it shows that row');
 });
+
+for (const listening of [true, false]) {
+  test(`a change after the answer and before the stream is asked for is not lost, ${listening ? 'with' : 'without'} a position in the answer`, async t => {
+    const { server, trips, connection } = setup(t);
+    await connection.connect();
+    server.listening = listening;
+    // Of three questions in turn the first is about the bookings; they change while the last is on its way
+    const last = gate(), { seen } = follow(t, trips, async view => {
+      const rows = await view.sql`select * from trips.bookings`;
+      await view.sql`select 2`;
+      if (server.count('/query') === 2) server.held.query = last.wait;
+      await view.sql`select 3`;
+      return rows;
+    });
+    await until(() => server.count('/query') === 3);
+    await settled();
+    assert.equal(server.count('/changes'), 0, 'nobody listens yet');
+    server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+    server.notify(TRIPS, ['trips.bookings']);
+    server.held.query = undefined;
+    last.open();
+    await until(() => seen.at(-1) === 2, 'the row written in between');
+    await until(() => trips.status.extensions.history === 'current');
+    const asked = server.count('/query');
+    await settled();
+    assert.equal(server.count('/query'), asked, 'and then it rests');
+  });
+}
 
 test('an answer without a position is asked for again once, when the stream is ready', async t => {
   const { server, trips, connection } = setup(t);
