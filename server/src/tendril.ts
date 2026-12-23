@@ -45,13 +45,12 @@ import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomStyle } from './page-forks';
-import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { endOrgVisit, endedVisit, endedVisitError, accountVerifiedGroups, invitedAccounts, matchingPageGroupRule, namedOrgGroups, noteLetIn } from './groups/org-groups';
@@ -1928,9 +1927,8 @@ export class Tendril extends DurableObject<Env> {
   async cleanup(): Promise<void> {
     const now = this.now();
     pruneActivity(this);
-    // Page-log content that thinned checkpoints released (log-service.ts)
-    try { await sweepPageLogContent(this); } catch (error) { console.error('Page log sweep remains pending', error); }
-    await sweepNotaryGarbage(this.env,this.tid);
+    // The page log keeps what its store has retired until every worker runs Chronolog 0.3.7: then
+    // sweepNotaryGarbage (log-r2-store.ts) and sweepPageLogContent (log-service.ts) run here again.
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
     await enforceVersionRetention(this).catch(() => {});
