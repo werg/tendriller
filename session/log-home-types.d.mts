@@ -1,8 +1,11 @@
 // Types of session/log-home.mjs, which exports them under the same names: a type-only file, so that the
 // declarations of other packages name `@tendriller/core/log-home` for them.
-import type { JoinAttestation } from '@chronolog/peer-session/log-service';
+import type { LogApplicationSession } from './log-primitives.mjs';
 import type { HomeSeal, PageAccessSummary } from './log-home.mjs';
 import type { HomeSealAnswer } from './log-home-keyring.mjs';
+
+/** The host's word that a device is an account's. */
+type JoinAttestation = NonNullable<NonNullable<Parameters<LogApplicationSession['requestRecovery']>[0]>['attestation']>;
 
 /** What the host answers on each route of an account's page Home reads. */
 export interface HomePageAnswers {
