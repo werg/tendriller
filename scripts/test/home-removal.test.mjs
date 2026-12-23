@@ -3,8 +3,8 @@
 // browser holds which key, and pages that do not answer.
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
-import { membersOf, pageRoleOf } from '@chronolog/peer-session';
+import { LogApplicationSession, LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, connectLogService, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { bytesToHex, membersOf, pageRoleOf } from '@chronolog/peer-session';
 import { deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
 import { openHomeSeal } from '../../session/log-home-keyring.mjs';
 import { accountSubject, registersOf } from '../../session/log-grants.mjs';
@@ -18,19 +18,21 @@ import { fake } from './helpers/fake.mjs';
 import { present } from './helpers/present.mjs';
 
 const OWNER = 'acct:owner', HOME_ID = 'homehomehome', builtins = createBuiltinRuntime();
-const LAPTOP = 'a'.repeat(32), PHONE = 'b'.repeat(32);
+const LAPTOP = 'a'.repeat(32), PHONE = 'b'.repeat(32), TABLET = 'd'.repeat(32);
 /** @typedef {{ account: string, browser: string | null }} Visitor */
 
 /** The account's host: Home and pages by id, the browsers it noted, and its answers to Home (server/src/log-service.ts, home-account-api.ts). */
-function account() {
+function account({ central = false } = {}) {
   /** @type {Map<string, any>} */
   const pages = new Map();
-  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, asked: string[], afterMark: (() => void) | null }} */
-  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], afterMark: null };
+  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, asked: string[], closed: Set<string | null>, before: ((sub: string, page: string | null) => void) | null, afterMark: (() => void) | null }} */
+  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], closed: new Set(), before: null, afterMark: null };
   const add = (/** @type {string} */ id) => {
     const identity = createLogIdentity(), service = new LogService({ identity, store: new MemoryBytesStore() });
     const handler = createLogServiceHandler(fake({ call: (/** @type {string} */ method, /** @type {any[]} */ args) => /** @type {any} */ (service)[method](...args) }), { prefix: '/_tendril/log' });
     const seal = homeSealSlot(), browsers = new Map(), base = `https://${id}.test/`;
+    // The key the host keeps for a page with central access (server/src/central-access.ts)
+    const courier = createLogIdentity(), offer = central ? { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) } : null;
     /** @type {string | null} */
     let logId = null;
     const attest = (/** @type {string} */ deviceHex, /** @type {string} */ accountId) => service.issueJoinAttestation(/** @type {string} */ (logId), { deviceHex, accountId, issuedAtMs: Date.now() });
@@ -46,9 +48,9 @@ function account() {
     const note = (/** @type {string} */ key, /** @type {Visitor} */ who) => { const browser = state.noted(who.browser, id); if (browser && !browsers.has(key)) browsers.set(key, browser); };
     const as = (/** @type {Visitor} */ who) => async (/** @type {any} */ input, /** @type {RequestInit} */ init = {}) => {
       const request = new Request(input instanceof URL ? input.href : input, init), url = new URL(request.url), sub = url.pathname.replace('/_tendril/log/', '');
-      if (state.down.has(id)) throw TypeError('fetch failed');
+      if (state.down.has(id) || state.closed.has(who.browser)) throw TypeError('fetch failed');
       state.asked.push(`${id}/${sub}`);
-      if (sub === 'page') return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: who.account, role: who.account === OWNER ? 'owner' : 'guest', ...(who.account === OWNER ? { homeInbox: id === HOME_ID ? null : state.inbox, homeSeal: seal.hint(), agents: [] } : {}) });
+      if (sub === 'page') return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: who.account, role: who.account === OWNER ? 'owner' : 'guest', ...(who.account === OWNER ? { homeInbox: id === HOME_ID ? null : state.inbox, homeSeal: seal.hint(), centralAccess: offer, agents: [] } : {}) });
       if (sub === 'home-seal') return seal.respond(request);
       if (sub === 'attest') { const { deviceHex } = await request.json(); note(deviceHex, who); return Response.json(attest(deviceHex, who.account)); }
       if (sub.startsWith('home/')) return pages.get(HOME_ID).handler(new Request(`${pages.get(HOME_ID).base}_tendril/log/${sub.slice(5)}${url.search}`, init));
@@ -56,12 +58,19 @@ function account() {
       if (sub === 'openLog' && response.ok) { logId ??= JSON.parse(await response.clone().text()).result?.logId ?? null; }
       return response;
     };
-    const page = { id, base, as, access, attest, handler, seal, service, browsers, note, get logId() { return logId; } };
+    /** The host hands the page's keys to who has joined, with nobody else there. */
+    const handOut = async () => {
+      const host = connectLogService(`${base}_tendril/log`, { fetch: async (/** @type {any} */ input, /** @type {any} */ init) => handler(new Request(input, init)), signals: false });
+      const session = await LogApplicationSession.open({ genesis: await host.genesisOf(/** @type {string} */ (logId)), identity: courier, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+      try { await session.sync(); await session.sync(); } finally { await session.close(); }
+    };
+    const page = { id, base, handOut, as, access, attest, handler, seal, service, browsers, note, get logId() { return logId; } };
     pages.set(id, page);
     return page;
   };
   /** Home's own routes to the account and its pages, as the browser that has Home open. */
   const fromHome = (/** @type {string} */ browser) => async (/** @type {any} */ input, /** @type {RequestInit} */ init = {}) => {
+    if (state.closed.has(browser)) throw TypeError('fetch failed');
     state.calls += 1;
     const url = new URL(input), at = /^\/_tendril\/account\/t\/([a-z2-7]{12})\/log\/([a-zA-Z-]+)$/u.exec(url.pathname);
     if (url.pathname === '/_tendril/account/devices/sign-out') {
@@ -69,6 +78,8 @@ function account() {
       if (of === browser) return Response.json({ error: { code: 'this_browser' } }, { status: 409 });
       return Response.json({ browser: of, pages: [...pages.keys()].map(id => ({ id, title: id, url: `https://${id}.test/` })), others: [] });
     }
+    state.before?.(at?.[2] ?? '', at?.[1] ?? null);
+    if (state.closed.has(browser)) throw TypeError('fetch failed');
     if (!at) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
     const page = pages.get(at[1]);
     if (state.down.has(at[1])) throw TypeError('fetch failed');
@@ -96,7 +107,7 @@ async function openOn(/** @type {any} */ page, /** @type {Visitor} */ who, /** @
   opened.push(session.app);
   await session.background;
   page.note(session.app.publicKeyHex, who);
-  return session;
+  return { ...session, store };
 }
 /** Home on one of the person's devices, with its methods. */
 async function openHome(/** @type {Account} */ world, /** @type {string} */ browser, store = new MemoryBytesStore()) {
@@ -304,4 +315,54 @@ test('a device that may not sign Home’s list yet says so, and the recovery cod
   assert.equal(phone.methods['homeDelegation.failure'](), null);
   assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null]);
   assert.equal((await phone.methods['homeRemoval.state']()).cameBack, true);
+});
+
+test('closed at any moment of a removal, Home finishes it when it opens again, and until then counts no page that still has the device', { timeout: 300_000 }, async t => {
+  // How many requests on the page still arrive: with none, the laptop is not out of Home yet either
+  for (const last of [0, 1, 5, 9, 13, 16]) {
+    const { world, id, homes, onPage } = await twoDevices(PHONE, { privateLog: true });
+    let seen = 0;
+    world.state.before = (_sub, page) => { if (page === id && (seen += 1) > last) world.state.closed.add(PHONE); };
+    const cut = await homes[PHONE].methods['homeRemoval.start'](homes[LAPTOP].app.publicKeyHex, 'Old laptop');
+    assert.equal(world.state.closed.has(PHONE), true, `request ${last + 1} comes`);
+    const claimed = cut.done || cut.pages.some((/** @type {any} */ p) => p.pageId === id && p.state === 'done');
+    if (claimed) assert.equal(await onPage(LAPTOP), false, `after ${last} requests: nothing is said to be done that is not`);
+    await homes[PHONE].app.close();
+    world.state.before = null; world.state.closed.clear();
+    const again = await openHome(world, PHONE, homes[PHONE].store);
+    await until(async () => (await again.methods['homeRemoval.state']()).removals.length === 0, `Home to finish after ${last} requests`);
+    assert.deepEqual([await onPage(LAPTOP), await onPage(PHONE)], [false, true]);
+    assert.equal(again.app.members().some(m => m.principalHex === homes[LAPTOP].app.publicKeyHex), false);
+    t.diagnostic(`closed after ${last} requests: ${JSON.stringify(states(cut))}`);
+  }
+});
+
+test('after a removal, the person’s other device and a new one open Home and a private page with everybody else offline', { timeout: 200_000 }, async () => {
+  const world = account({ central: true }), id = 'privateaaaaa';
+  world.add(HOME_ID); const page = world.add(id);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const mine = await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true });
+  const laptop = await openHome(world, LAPTOP);
+  await openOn(page, { account: OWNER, browser: LAPTOP }, { privateLog: true });
+  await phone.app.sync(); await phone.app.sync();
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex);
+  assert.deepEqual([removed.done, states(removed)], [true, { [id]: 'done' }]);
+  await mine.app.sync(); await add(mine.app, 'after');
+  // Everybody goes offline
+  for (const app of opened.splice(0).reverse()) await app.close();
+
+  const tablet = await openOn(page, { account: OWNER, browser: TABLET }, { privateLog: true });
+  await page.handOut();
+  await until(async () => { await tablet.app.sync(); return texts(tablet.app).includes('after'); }, 'the new device to read the page');
+  await add(tablet.app, 'from the tablet');
+  await tablet.app.close();
+  const tabletHome = await openHome(world, TABLET);
+  await world.pages.get(HOME_ID).handOut();
+  await until(async () => { await tabletHome.app.sync(); return Object.keys(tabletHome.app.topic('homeAccess') ?? {}).length > 0; }, 'the new device to read Home');
+  // Home manages the page from there, with the keyring the removal made
+  assert.ok((await tabletHome.methods['homePages.invite'](id, { role: 'reader' })).fragment);
+  await tabletHome.app.close();
+  const back = await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true }, mine.store);
+  await until(async () => { await back.app.sync(); return texts(back.app).includes('from the tablet'); }, 'the phone to read the page alone');
 });
