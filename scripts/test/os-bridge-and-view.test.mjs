@@ -364,7 +364,7 @@ test('a run or process write given an AbortSignal hands it to the preview and th
   const stop = new AbortController();
   await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto', signal: stop.signal });
   await os.job.submitBatch([{ topic: 'procs', command: 'step', input: { command: 'step', arguments: { pid: 'p' } } }], { signal: stop.signal });
-  assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
+  assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['simulate', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
   stop.abort();
   seen.length = 0;
   await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), (/** @type {Error} */ error) => error.name === 'AbortError',
@@ -406,6 +406,7 @@ test('os.job.deliver defaults to attest: true for instant local provisional fold
   const submissions = [];
   const mockSession = {
     async readView() { return { async query() { return null; }, release() {} }; },
+    async simulate(/** @type {{ updates: readonly unknown[] }} */ sub) { return { accepted: true, outcomes: sub.updates.map(() => ({ outcome: 'accepted' })), states: {} }; },
     async submit(sub) {
       submissions.push(sub);
       return { async materialized() { return { outcome: 'accepted' }; } };

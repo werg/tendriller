@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -28,7 +28,7 @@ import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
 import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, unsavedFiles, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
@@ -529,12 +529,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
         }
         const tools = rawRead ? await discoverLogTools(app).catch(() => []) : [];
-        const members = app.members();
+        const members = app.members(), registers = app.session.authority?.latest().registers;
         return {
           topics: bound,
           tools,
           stopped: await summarizeStops(await withStops(app).stopped.list()),
-          mayTakeBack: app.can('moderate'),
+          // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
+          mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
@@ -544,7 +545,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             canRead: app.can('read'),
           },
         };
-      })).catch(() => null);
+      })).catch((error: { code?: unknown }) => {
+        console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
+        return null;
+      });
       if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; ({ stopped, mayTakeBack } = inspected); }
     }
     const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
@@ -1084,8 +1088,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const route = definition?.commands[commandName];
           if (!route || !bound) throw new HttpError(404, 'command_not_found');
           try {
-            const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            return json({ value: { preview: true, route: commandName, outcomes,
+            const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
+            const notSaved = unsavedFiles(states?.[route.topic]);
+            return json({ value: { preview: true, route: commandName, outcomes, ...(notSaved ? { notSaved } : {}),
               accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
         });

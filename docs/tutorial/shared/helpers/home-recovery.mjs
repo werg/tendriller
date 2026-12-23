@@ -166,7 +166,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     setEyebrow('Private key');
   }
   function privateMethods() {
-    screen('Only you hold the key',
+    screen('Keep the recovery key yourself',
       el('p.ds-muted', canPasskey
         ? 'Protect your pages with a synced passkey (Face ID, Touch ID, or password manager), or save a recovery code yourself.'
         : 'Save a recovery code to unlock your private pages on another device.'));
@@ -248,8 +248,8 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
           option('Trusted contacts', 'Let people you trust help you back in if you lose your devices.', trustedContacts, {compact:true}),
           el('div.home-access-notes',
             el('p', el('strong', 'Automatic: '), branded('Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though the service itself could theoretically open that backup.')),
-            el('p', el('strong', 'Only I hold the key: '), branded('Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.')),
-            el('p', el('strong', 'Trusted contacts: '), 'Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data.')))));
+            el('p', el('strong', 'Only I hold the key: '), branded('The key that recovers your Home stays with you (passkey or recovery code). Tendriller still keeps keys to your Home and your private pages, so that they open on new devices, and could read them. You can turn that off in Home, for Home itself and for each page; after that, Tendriller cannot help if you lose your devices and your key.')),
+            el('p', el('strong', 'Trusted contacts: '), branded('Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data. Tendriller holds their parts of the recovery key only encrypted to them.'))))));
   }
   /** @returns {Promise<void>} */
   async function load() {

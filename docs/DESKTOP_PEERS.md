@@ -43,6 +43,7 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | mobile | `DESKTOP_MOBILE` | a phone: one window at a time, swipes and the key bar |
 | direct | `DESKTOP_DIRECT` | direct previews, durable edits, reconnect |
 | shell | `DESKTOP_SHELL` | one shell across two browsers |
+| files | `DESKTOP_FILES` | what a program writes from a terminal is saved, watched, left or private |
 | life | `DESKTOP_LIFE` | Life offline, reconnect and take-over |
 | excalidraw | `DESKTOP_GUI_RECONCILE` | merged drawings and a recovered conflict |
 | nethack | `DESKTOP_DUNGEON` | a shared dungeon |
