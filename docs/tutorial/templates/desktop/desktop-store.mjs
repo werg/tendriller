@@ -74,7 +74,8 @@ export { slimProcessRecord, slimProcessTree, slimStepHistory, stepHasContent };
  * @property {Record<string, ProcMap>} trees by proc-tree topic
  * @property {Journal[] | null} journals shared terminals' results
  * @property {import('./startup.mjs').FileVersions | null} processReads
- * @property {{ packages?: Record<string, { job?: unknown } | undefined> } | null} os the OS topic's `environment` answer
+ * @property {{ packages?: Record<string, { ref?: string, job?: unknown } | undefined> } | null} os the OS topic's `environment` answer
+ * @property {import('./root-runs.mjs').RootRequest[]} sudo the newest root requests, when asked for (`needVotes`)
  * @property {string[]} jobs
  * @property {Record<string, string>} jobDescriptors
  * @property {string | null} dbRoot
@@ -143,7 +144,7 @@ function wantedTreesFor(/** @type {DesktopView} */ view, /** @type {WmState} */ 
 }
 
 /** @typedef {{ osTopic?: string, draftCache?: FileVersionCache | null, session?: import('@chronolog/wasm-os/shapes').TopicReader | null, onError?: (error: unknown, label: string) => unknown }} ReaderOptions */
-/** @typedef {{ inspect?: boolean, needFileVersions?: boolean, allTrees?: boolean }} ReadOptions */
+/** @typedef {{ inspect?: boolean, needFileVersions?: boolean, needVotes?: boolean, allTrees?: boolean }} ReadOptions */
 
 /**
  * Create a stateful incremental desktop snapshot reader backed by upstream `createTopicReader`.
@@ -186,6 +187,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
   let activeInspect = false;
   let activeNeedFileVersions = false;
   let activeAllTrees = false;
+  let activeNeedVotes = false;
   /** @type {Set<string>} */
   let activeTreeTopics = new Set();
   /** @type {string | null} */
@@ -203,7 +205,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
   ];
 
   const reader = /** @type {typeof createTopicReader<DesktopSnapshot>} */ (createTopicReader)({
-    localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}:${activeAllTrees ? 1 : 0}`,
+    localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}:${activeAllTrees ? 1 : 0}:${activeNeedVotes ? 1 : 0}`,
     queries: view => {
       const specs = baseSpecs.slice();
       if (activeInspect) {
@@ -212,6 +214,10 @@ function snapshotState(osTopic, draftCache, session, onError) {
           return null;
         } });
       }
+      if (activeNeedVotes) specs.push({ topic: 'sudo', key: 'sudo', input: { query: 'recent', arguments: {} }, optional: true, cacheFallback: false, fallback: (/** @type {unknown} */ error) => {
+        if (/** @type {Error | undefined} */ (error)?.message !== 'UNKNOWN_TOPIC:sudo') onError(error, 'Reading root requests');
+        return [];
+      } });
       // Query only currently active windows' proc-tree topics in the first pass. On cold boot
       // or when `wm` changes, `followUp` queries the exact `wantedTreesFor(view, wm)` open
       // windows — never hydrating closed historical `proc-tree/*` topics or dormant templates!
@@ -279,6 +285,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
         journals,
         processReads: processReadsVal,
         os: osState,
+        sudo: /** @type {DesktopSnapshot['sudo']} */ (values.get('sudo') ?? []),
         jobs: jobs.names,
         jobDescriptors: jobs.descriptors,
         dbRoot,
@@ -292,10 +299,11 @@ function snapshotState(osTopic, draftCache, session, onError) {
     get stats() {
       return reader.stats;
     },
-    async read(/** @type {DesktopView} */ view, /** @type {ReadOptions} */ { inspect = false, needFileVersions = false, allTrees = false } = {}) {
+    async read(/** @type {DesktopView} */ view, /** @type {ReadOptions} */ { inspect = false, needFileVersions = false, needVotes = false, allTrees = false } = {}) {
       activeInspect = Boolean(inspect);
       activeNeedFileVersions = Boolean(needFileVersions);
       activeAllTrees = Boolean(allTrees);
+      activeNeedVotes = Boolean(needVotes);
       // Views without a real stateRoot (synthetic mocks in unit tests) bypass root-level memoization.
       const hasRoot = typeof view?.stateRoot === 'string' && view.stateRoot;
       const normalized = hasRoot

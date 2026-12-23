@@ -75,6 +75,7 @@ const loadSimulationView = lazyModule(() => import('./simulation-view.mjs'));
 const loadTogether = lazyModule(() => import('./together.mjs'));
 const loadModeration = lazyModule(() => import('./moderation.mjs'));
 const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
+const loadRootRuns = lazyModule(() => import('./root-runs.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
 const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 
@@ -134,7 +135,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcMap} ProcMap */
 /**
  * What the page renders from: the snapshot reader's answer, or the empty one before the first read.
- * @typedef {Partial<import('./desktop-store.mjs').DesktopSnapshot> & Pick<import('./desktop-store.mjs').DesktopSnapshot, 'wm' | 'trees'> & { mail?: unknown[], sudo?: unknown[] }} PageSnapshot
+ * @typedef {Partial<import('./desktop-store.mjs').DesktopSnapshot> & Pick<import('./desktop-store.mjs').DesktopSnapshot, 'wm' | 'trees'> & { mail?: unknown[] }} PageSnapshot
  */
 /**
  * A mounted window body. Each kind implements what it can.
@@ -650,7 +651,7 @@ const boot = async () => {
   let lastWelcomeVfsKey = null;
   const derive = (/** @type {Parameters<ReturnType<Runtime['createDesktopSnapshotReader']>['read']>[0]} */ view) => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
-    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, allTrees: showAllProcesses });
+    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, needVotes: member, allTrees: showAllProcesses });
   };
 
   // A refused shared write is told once, where followRefusals tells it (toast and tray)
@@ -3355,6 +3356,15 @@ const boot = async () => {
       launcher?.addEventListener('pointerenter', warmPi);
       launcher?.addEventListener('focus', warmPi);
     }
+    /** @type {ReturnType<Awaited<ReturnType<typeof loadRootRuns>>['desktopRootRuns']> | null} */
+    let rootRuns = null;
+    // `sudo` and `pkg add` in a terminal ask this page's members (root-runs.mjs)
+    const watchRootRequests = async () => {
+      const { desktopRootRuns } = await loadRootRuns();
+      rootRuns ??= desktopRootRuns({ session, os, domain: resolveDesktopDomain(session), osTopic: OS_TOPIC,
+        me: () => ({ principals: [names?.account, session.publicKeyHex], administrator }) });
+      await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
+    };
     live = createLiveView({
       onChange: listener => session.onChange(listener),
       onStatus: listener => session.onStatus(listener),
@@ -3394,6 +3404,7 @@ const boot = async () => {
         snapshot = /** @type {PageSnapshot} what `derive` answered */ (snap.value);
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
+        if (snapshot.sudo?.length) void watchRootRequests().catch(warnOn('Following root requests'));
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();

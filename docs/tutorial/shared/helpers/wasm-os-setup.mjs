@@ -89,6 +89,7 @@ const traceSpan = /** @type {<T>(name: string, run: () => T) => T} */ ((name, ru
  * @property {boolean} [claimedAccounts]
  * @property {string} [anonymousNames]
  * @property {string} [exceptions]
+ * @property {string} [sudo] the topic whose passed votes run a command as root (`pkg add` in the terminal)
  * @property {{ readonly guests?: string }} [derivationDeciders]
  */
 
@@ -322,12 +323,14 @@ function resolveSandboxDomain(/** @type {App} */ app, /** @type {string | null |
  * When neither the host nor this device has the image, nothing changes: `{ upgraded: false,
  * skipped }` says why, and the OS keeps its image.
  *
+ * With `sudo`, an OS bound before root votes ran anything names that topic too.
+ *
  * @param {App} app
- * @param {{ name?: string, domain?: string | null, drive?: string, exceptions?: string }} [options]
+ * @param {{ name?: string, domain?: string | null, drive?: string, exceptions?: string, sudo?: string }} [options]
  * @param {{ callerDir?: string | null, host?: SharedImageHost | null }} [options2]
  * @returns {Promise<{ upgraded: boolean, skipped?: string, procTreeDescriptorsAdded?: number }>}
  */
-export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', exceptions } = {}, { callerDir = null, host = null } = {}) {
+export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', exceptions, sudo } = {}, { callerDir = null, host = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = /** @type {Os} */ (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href));
   const osTopicName = os.osTopic(name);
@@ -352,6 +355,17 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
       if (!String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
       return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
     }
+  }
+  const before = app.session.authority?.latest().registers.bindings;
+  const boundOs = before?.get(osTopicName);
+  const boundOsConfig = /** @type {OsConfig | undefined} */ (boundOs?.config);
+  if (sudo && boundOs && before?.has(sudo) && boundOsConfig?.sudo !== sudo) {
+    const done = await app.session.bindTopic({ domain: boundOs.domain ?? resolvedDomain, topic: osTopicName, module: boundOs.module,
+      exportName: boundOs.exportName ?? 'default', imports: boundOs.imports, builtins: boundOs.builtins ?? {},
+      initialState: boundOs.initialState ?? null, config: { ...boundOsConfig, sudo } });
+    if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${osTopicName}:${done.code ?? 'refused'}`);
+    await app.sync?.();
+    result = { ...result, upgraded: true };
   }
   // Ensure prefix-bound `proc-tree/` (stored under authority topic `proc-tree`) grants every job
   // descriptor currently configured on `os/<name>` so interactive programs (`python3`, `nano`,
@@ -447,7 +461,7 @@ async function preparePackages(/** @type {App} */ app, /** @type {string} */ was
 
 /**
  * @param {App} app
- * @param {{ name?: string, procs?: string, domain?: string, drive?: string, claimedAccounts?: boolean, anonymousNames?: string, installBuilder?: boolean, installSdk?: boolean, sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'], tools?: readonly ToolRequest[], exceptions?: string, callerDir?: string | null, host?: SharedImageHost | null, allowMinimalShell?: boolean, alsoBind?: ((config: OsConfig) => BindTopicParams[] | Promise<BindTopicParams[]>) | null, policy?: import('@chronolog/wasm-os/shapes').OsPolicy }} options
+ * @param {{ name?: string, procs?: string, domain?: string, drive?: string, claimedAccounts?: boolean, anonymousNames?: string, installBuilder?: boolean, installSdk?: boolean, sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'], tools?: readonly ToolRequest[], exceptions?: string, sudo?: string | null, callerDir?: string | null, host?: SharedImageHost | null, allowMinimalShell?: boolean, alsoBind?: ((config: OsConfig) => BindTopicParams[] | Promise<BindTopicParams[]>) | null, policy?: import('@chronolog/wasm-os/shapes').OsPolicy }} options
  * @param {{ preparedPackages?: PackageInput[], preparedImage?: string | null }} [options2]
  */
 async function prepareWasmOsTopic(app, {
@@ -461,6 +475,7 @@ async function prepareWasmOsTopic(app, {
   sdkReleaseChannel = null,
   tools = [],
   exceptions,
+  sudo = null,
   callerDir = null,
   host = null,
   allowMinimalShell = false,
@@ -489,22 +504,22 @@ async function prepareWasmOsTopic(app, {
     // ~150 MiB of Nixpkgs directly into the page log during `tendril page new`.
     if (allowMinimalShell && !image) {
       const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
-      await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+      await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
     } else {
       try {
-        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
+        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
           ...(alsoBind ? { alsoBind } : {}) });
       } catch (error) {
         if (!allowMinimalShell || !String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
         const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
-        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
       }
     }
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
     await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, image, ...(exceptions ? { exceptions } : {}) });
   } else if (!allowMinimalShell) {
-    await upgradeWasmOsTopic(app, { name, domain, exceptions }, { callerDir });
+    await upgradeWasmOsTopic(app, { name, domain, exceptions, ...(sudo ? { sudo } : {}) }, { callerDir });
   }
   // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
   // shares them holds them for the page, and this device sends only their package nodes
@@ -814,6 +829,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',
     ...packageOptions,
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
+    sudo: spec.sudo ?? null,
     callerDir,
     host,
     allowMinimalShell,

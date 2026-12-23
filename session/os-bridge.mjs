@@ -17,6 +17,7 @@
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 export { shellQuote };
+import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
@@ -647,7 +648,8 @@ export function createOsBridge(page, {
     if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
 
-    const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
+    const fullEnv = { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...(env && typeof env === 'object' ? env : {}) };
+    const envOpt = Object.keys(fullEnv).length > 0 ? { env: fullEnv } : {};
     /**
      * @param {string[]} topics
      * @returns {{ topic: string, command: string, input: unknown }[]}
