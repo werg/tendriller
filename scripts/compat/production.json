@@ -1,5 +1,5 @@
 {
-  "note": "The commit production runs. Update it with each production deploy: every later deploy must open the page logs that commit's code writes (scripts/test/production-log-compat.test.mjs) and upgrade the page and account databases it holds (scripts/test/storage-upgrade.test.mjs). There is no way to skip either. Its Chronolog and its storage revision are read from the commit. Production's `/.well-known/tendriller.json` names the source its build came from (`firstApp.release`).",
+  "note": "The commit production runs. Update it with each production deploy: every later deploy must upgrade the page and account databases it holds (scripts/test/storage-upgrade.test.mjs). Its storage revision is read from the commit. Production's `/.well-known/tendriller.json` names the source its build came from (`firstApp.release`).",
   "deployed": {
     "tendriller": "a3a5cbbdf65ee14d90db08ebe5436b0accfb605c"
   }

@@ -49,9 +49,8 @@ column away only after the deployed release has stopped using it, and say so und
 
 - `scripts/test/storage-upgrade.test.mjs` builds the page and accounts databases with the code production runs, fills every
   table, upgrades them with this checkout and compares every row.
-- `scripts/test/production-log-compat.test.mjs` opens page logs written by production's Chronolog.
-- Both read the deployed commit from `scripts/compat/production.json`. Update `deployed` there after each production
-  deploy. There is no setting that skips them or starts a deployment empty.
+- It reads the deployed commit from `scripts/compat/production.json`. Update `deployed` there after each production
+  deploy. There is no setting that skips it or starts a deployment empty.
 
 ### Before and after an upgrade
 
