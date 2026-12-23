@@ -18,7 +18,6 @@ const documents = [
   ['/docs/SESSION_BOOTSTRAP.md', 'text/markdown'],
   ['/docs/MCP_AGENT_GUIDE.md', 'text/markdown'],
   ['/docs/TROUBLESHOOTING.md', 'text/markdown'],
-  ['/docs/AGENT_ONBOARDING_TEST.md', 'text/markdown'],
   ['/docs/CAPABILITIES.md', 'text/markdown'],
   ['/docs/AGENT_DELIVERY.md', 'text/markdown'],
   ['/docs/CONVERSATION_DELIVERY.md', 'text/markdown'],

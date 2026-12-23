@@ -1,12 +1,10 @@
 # Network qualification lab
 
 This lab uses a disposable Linux Docker network namespace. It never changes the
-host firewall, publishes a host port, or touches permanent reviewer/idle-soak
-processes. `NET_ADMIN` is granted only to that container. Run it on a disposable
+host firewall, publishes a host port, or touches other processes. `NET_ADMIN` is granted only to that container. Run it on a disposable
 CI worker if local Docker policy prohibits that capability.
 
 ```sh
-node --test test/e2e/network-qualification/*.test.mjs
 docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
 node test/e2e/network-qualification/run.mjs --output /absolute/new-evidence-directory
 node test/e2e/network-qualification/run.mjs --browser-controls --output /absolute/new-browser-evidence-directory
@@ -87,16 +85,15 @@ Playwright focus emulation can suppress visibility and freeze transitions. Actua
 freeze/resume event handlers and paused timer counts are checked by the browser
 control probe. The lab creates no persistent browser profile.
 
-`.github/workflows/network-controls.yml` runs unit and real control probes on
-changes. `.github/workflows/network-qualification.yml` is the application CI job:
-`service.yml` calls it after `artifacts`; a failure fails the run, and a deployment does not wait for it.
+The nightly chaos workflow (`.github/workflows/chaos.yml`) calls
+`.github/workflows/network-qualification.yml` with the packages it has built.
 It receives the exact product `source` and artifact job's `manifest_sha256`.
 Alternatively dispatch it with the artifact run ID, exact source and manifest hash.
-It restores that run's `public-packages`,
+It restores that run's packages,
 binds the manifest source, and runs `--profile suite`; it never builds product
 bytes. Harness checkout source and restored product source are distinct. The
 graph must include the recovery API for it to succeed.
-Both workflows are unprivileged and receive no deployment credentials.
+The workflow is unprivileged and receives no deployment credentials.
 
 Application execution is bounded to 25 minutes plus the requested idle interval
 for each selected profile (six intervals for `suite`).
