@@ -1,7 +1,8 @@
 // Where a shared window goes when it arrives on this desktop. The stage shows at most two windows
 // (one on a phone). A window this person opens, or a link they follow, takes the stage as before.
 // A window someone else opens (a new app, a fork, a take-over) takes a stage place only if one is
-// free, or held by a window this person is not using. A window they are using is the focused
+// free, or held by someone else's window that this person is not using: what they opened themselves
+// stays where it is until they move it. A window they are using is the focused
 // one, one they play in, one focused in the last two minutes, or one typed or clicked into in the
 // last 30 seconds. Otherwise the new window waits in the taskbar, and one calm notice says who
 // opened what, with Show. Windows that were already in the room when this person got in (catching
@@ -25,15 +26,15 @@ export function windowInUse({ now, playing = false, focusedAt = -Infinity, input
  * taskbar; `notice`: say who opened it). `own`: this person opened it. `followed`: they followed a
  * link to it. `caughtUp`: it was in the room before this person got in (admission). `stage`:
  * the windows on stage before it came, `places` how many fit (2, or 1 on a phone). `focused`: the
- * window in use now. `inUse(id)`: `windowInUse` for a window on stage.
- * @param {{ id: string, own?: boolean, followed?: boolean, caughtUp?: boolean, stage?: (string | null | undefined)[], places?: number, focused?: string | null, inUse?: (id: string) => unknown }} options
+ * window in use now. `inUse(id)`: `windowInUse` for a window on stage. `mine(id)`: this person opened it.
+ * @param {{ id: string, own?: boolean, followed?: boolean, caughtUp?: boolean, stage?: (string | null | undefined)[], places?: number, focused?: string | null, inUse?: (id: string) => unknown, mine?: (id: string) => unknown }} options
  */
-export function arrivalPlace({ id, own = false, followed = false, caughtUp = false, stage = [], places = 2, focused = null, inUse = () => false }) {
+export function arrivalPlace({ id, own = false, followed = false, caughtUp = false, stage = [], places = 2, focused = null, inUse = () => false, mine = () => false }) {
   const shown = /** @type {string[]} */ ([...new Set(stage)].filter(x => x && x !== id)).slice(0, places);
   if (shown.length < places) return { stage: true, replaces: null };
   if (caughtUp && !own && !followed) return { stage: false, notice: false };
   if (own || followed || id === focused) return { stage: true, replaces: shown.find(x => x !== focused) ?? shown.at(-1) };
-  const idle = shown.find(x => x !== focused && !inUse(x));
+  const idle = shown.find(x => x !== focused && !mine(x) && !inUse(x));
   return idle ? { stage: true, replaces: idle } : { stage: false, notice: true };
 }
 
