@@ -57,12 +57,11 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.deepEqual(config.d1_databases.map(d => [d.database_name, d.database_id]), [[identity.database, dbId]]);
   assert.deepEqual(config.r2_buckets.map(b => b.bucket_name), [identity.bucket]);
   assert.equal(config.main, '../dist/engine/worker.mjs');
-  // The permanent classes, created by one migration: no earlier class or tombstone
+  // Only the classes the engine exports: none the hosted service deletes
   assert.deepEqual(config.durable_objects.bindings, Object.entries(classes).map(([name, class_name]) => ({ name, class_name })));
-  assert.deepEqual(config.migrations, [{ tag: 'storage-23', new_sqlite_classes: Object.values(classes) }]);
-  assert.throws(() => previewConfig(identity, { ...template, migrations: template.migrations.filter(step => step.tag !== 'storage-23') }, dbId, account, runtimeId),
-    /no migration that creates its bound Durable Object classes/);
-  assert.equal(Reflect.get(config, 'exports'), undefined, 'canonical tombstones cannot enter a fresh preview Worker');
+  assert.deepEqual(config.exports, Object.fromEntries(Object.values(classes).map(name => [name, { type: 'durable-object', storage: 'sqlite' }])));
+  for (const exports of [undefined, { ...template.exports, Page: { type: 'durable-object', state: 'deleted' } }])
+    assert.throws(() => previewConfig(identity, { ...template, exports }, dbId, account, runtimeId), /binds a Durable Object class that its exports don't keep/);
   assert.ok(template.triggers.crons.length > 0, "staging has scheduled maintenance");
   assert.deepEqual(config.triggers, { crons: [] }, "preview never consumes account-wide cron quota");
   assert.ok(config.routes.every(r => identity.routes.includes(r.pattern) && !r.custom_domain));
@@ -76,9 +75,9 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.throws(() => previewConfig(identity, { ...template, durable_objects: { bindings: [
     { name: "TENDRIL", class_name: "Tendril", script_name: "tendriller-production" },
   ] } }, dbId, account, runtimeId));
-  assert.throws(() => previewConfig(identity, { ...template, migrations: [{ tag: "v3", transferred_classes: [
-    { from_script: "tendriller-production", from: "Tendril", to: "Tendril" },
-  ] }] }, dbId, account, runtimeId), /cannot transfer/);
+  assert.throws(() => previewConfig(identity, { ...template, exports: { ...template.exports,
+    Page: { type: 'durable-object', storage: 'sqlite', state: 'expecting-transfer', transfer_from: 'tendriller-production' },
+  } }, dbId, account, runtimeId), /come from another Worker/);
 });
 
 test('preview routing uses the selected source runtime rather than the deployment controller checkout', async t => {
@@ -118,9 +117,9 @@ test("the deployment template supports actual Wrangler JSONC", async () => {
     await writeFile(resolve(source, "server/wrangler.staging.jsonc"), `{
       // The deployment template may contain comments and trailing commas.
       "durable_objects": { "bindings": [{"name":"TENDRIL","class_name":"Tendril",}], },
-      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tendril"], }],
+      "exports": { "Tendril": { "type": "durable-object", "storage": "sqlite", }, },
     }`);
-    assert.equal((await readPreviewTemplate(source)).migrations[0].tag, "v1");
+    assert.equal((await readPreviewTemplate(source)).exports.Tendril.storage, "sqlite");
   } finally { await rm(source, { recursive: true, force: true }); }
 });
 

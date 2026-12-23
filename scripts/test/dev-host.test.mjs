@@ -206,8 +206,8 @@ test('a failed database initialization pins partial state to its source and mani
   const entry = await readFile(join(f.directory, 'self-host.mjs'));
   f.files.set('dist/engine/self-host.mjs', entry); f.proof.files['self-host.mjs'] = hash(entry);
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS23 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AgentHubS23 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class Page extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class AgentRoom extends DurableObject { fetch() { return new Response('fixture'); } }
     export default { fetch() { return new Response('fixture'); } };`);
   f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker); f.seal();
   const port = await freePort();
@@ -232,8 +232,8 @@ test('a failed database initialization pins partial state to its source and mani
 test('the listening host forwards to the packed Worker, serves assets and resumes its synthetic owner database', { timeout: 90_000 }, async t => {
   const f = await fixture(t), port = await freePort();
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS23 extends DurableObject {}
-    export class AgentHubS23 extends DurableObject {
+    export class Page extends DurableObject {}
+    export class AgentRoom extends DurableObject {
       fetch() { return Response.json({ hub: 'ok' }); }
     }
     export default { async fetch(request, env) {

@@ -44,7 +44,7 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
   assert.throws(() => assetRouting('not-an-id'), /runtime identity/);
 });
 
-test('every Worker config binds exactly the live, exported Durable Object classes; every other migrated class is deleted and unexported', async () => {
+test('every Worker config binds and keeps exactly the exported Durable Object classes; any other class is deleted', async () => {
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
@@ -52,34 +52,25 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...current].sort(), Object.values(DURABLE_OBJECT_CLASSES).sort());
   // Stored pages belong to these names: another name would start every page empty
-  assert.deepEqual(DURABLE_OBJECT_CLASSES, { TENDRIL: 'TendrilS23', AGENT_HUB: 'AgentHubS23' });
+  assert.deepEqual(DURABLE_OBJECT_CLASSES, { TENDRIL: 'Page', AGENT_HUB: 'AgentRoom' });
   const configs = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''))]);
   configs.push(['scripts/provision.mjs', deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')]);
   for (const [file, config] of configs) {
-    const live = new Set(), tags = new Set();
-    for (const step of config.migrations) {
-      assert.ok(!tags.has(step.tag), `${file} repeats migration tag ${step.tag}`);
-      tags.add(step.tag);
-      for (const name of step.new_sqlite_classes ?? []) { assert.ok(!live.has(name), `${file} creates ${name} twice`); live.add(name); }
-      for (const name of step.deleted_classes ?? []) assert.ok(live.delete(name), `${file} deletes ${name}, which no earlier migration created`);
+    assert.equal(Reflect.get(config, 'migrations'), undefined, `${file}: Cloudflare takes exports or migrations, never both`);
+    assert.deepEqual(config.durable_objects.bindings, Object.entries(DURABLE_OBJECT_CLASSES).map(([name, class_name]) => ({ name, class_name })), file);
+    const hosted = file === 'wrangler.staging.jsonc' || file === 'wrangler.production.jsonc';
+    for (const [name, entry] of Object.entries(config.exports)) {
+      if (current.has(name)) assert.deepEqual(entry, { type: 'durable-object', storage: 'sqlite' }, `${file} keeps ${name}`);
+      else assert.ok(hosted && entry.state === 'deleted', `${file} names ${name}, which server/src/index.ts does not export`);
     }
-    for (const binding of config.durable_objects.bindings) {
-      assert.ok(live.has(binding.class_name), `${file} binds ${binding.class_name}, which no migration keeps alive`);
-      assert.ok(current.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export as a current class`);
-    }
-    assert.deepEqual([...live].sort(), [...current].sort(), `${file} must keep only the current classes`);
-    if (file === 'wrangler.staging.jsonc' || file === 'wrangler.production.jsonc') {
-      assert.deepEqual(config.migrations.at(-1), {
-        tag: 'storage-23-drop-old', deleted_classes: ['TendrilS21', 'AdmissionS21', 'AgentHubS21'],
-      });
-    }
+    assert.ok([...current].every(name => config.exports[name]), `${file} must keep every current class`);
   }
 });
 
 const EXPECTED_STORAGE = {
-  staging: ['tendriller-staging-s11', 'FILES=tendriller-staging-s11-files'],
-  production: ['tendriller-production-s11', 'FILES=tendriller-production-s11-files'],
+  staging: ['tendriller-staging-s11', 'FILES=tendriller-staging-files'],
+  production: ['tendriller-production-s11', 'FILES=tendriller-production-files'],
 };
 test('deployed Workers keep their accounts database and file bucket: an upgrade migrates them, never replaces them', () => {
   const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
@@ -90,18 +81,6 @@ test('deployed Workers keep their accounts database and file bucket: an upgrade 
     assert.deepEqual(config.d1_databases.map(({ binding, database_name }) => [binding, database_name]), [['ACCOUNTS', `tendriller-${stage}-s22-accounts`]]);
     assert.deepEqual([config.name, ...config.r2_buckets.map(({ binding, bucket_name }) => `${binding}=${bucket_name}`)], EXPECTED_STORAGE[stage]);
   }
-});
-
-test('the creation gate has no Durable Object: revision 23 uses D1', async () => {
-  const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  const configs = [read('wrangler.jsonc'), read('wrangler.public-test.jsonc'), read('wrangler.staging.jsonc'), read('wrangler.production.jsonc'),
-    deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')];
-  for (const config of configs) {
-    assert.ok(config.durable_objects.bindings.every(binding => binding.name !== 'ADMISSION' && !binding.class_name.startsWith('Admission')));
-    const step = config.migrations.find(m => m.tag === 'storage-23');
-    assert.deepEqual(step.new_sqlite_classes, ['TendrilS23', 'AgentHubS23']);
-  }
-  assert.equal('ADMISSION' in DURABLE_OBJECT_CLASSES, false);
 });
 
 test('deployed hosts keep the default page-log windows: no deployment config names the test windows, and none is a loopback origin', () => {

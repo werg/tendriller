@@ -36,19 +36,18 @@ function validateTemplate(template) {
   if (!Array.isArray(bindings) || !bindings.length || bindings.some(b => b.script_name || b.environment)) {
     throw new Error("Preview Durable Objects must be defined in the preview Worker");
   }
-  if (template.migrations?.some(migration => migration.transferred_classes?.length)) {
-    throw new Error("Preview migrations cannot transfer Durable Objects from another Worker");
+  if (Object.values(template.exports ?? {}).some(entry => entry.state && entry.state !== 'deleted')) {
+    throw new Error("Preview Durable Objects cannot be renamed or come from another Worker");
   }
   if ((template.ratelimits?.length ?? 0) > 15) throw new Error("Too many preview rate limit bindings");
 }
 
-/** The source's current Durable Object bindings, and the migration of its template that created their classes. */
+/** The source's current Durable Object bindings, and the live classes they name. */
 function previewDurableObjects(template) {
   const bindings = template.durable_objects.bindings.map(({ name, class_name }) => ({ name, class_name }));
-  const classes = bindings.map(binding => binding.class_name);
-  const created = template.migrations?.find(step => classes.every(name => step.new_sqlite_classes?.includes(name)));
-  if (!created) throw new Error("The deployment template has no migration that creates its bound Durable Object classes");
-  return { durable_objects: { bindings }, migrations: [{ tag: created.tag, new_sqlite_classes: classes }] };
+  const exports = Object.fromEntries(bindings.map(({ class_name }) => [class_name, template.exports?.[class_name]]));
+  if (Object.values(exports).some(entry => !entry || entry.state)) throw new Error("The deployment template binds a Durable Object class that its exports don't keep");
+  return { durable_objects: { bindings }, exports };
 }
 
 export function previewConfig(identity, template, databaseId, accountId, runtimeId) {
@@ -65,9 +64,8 @@ export function previewConfig(identity, template, databaseId, accountId, runtime
     workers_dev: false,
     preview_urls: false,
     assets: { directory: "./public", binding: "ASSETS", run_worker_first: assetRouting(runtimeId) },
-    // A preview Worker binds the classes the source's engine exports (its staging config's
-    // bindings), created by that storage revision's one migration. Earlier revisions' classes and
-    // the canonical service's tombstones belong only to the service's Workers.
+    // A preview Worker binds the classes the source's engine exports. Classes the hosted service
+    // deletes concern only its own Workers.
     ...previewDurableObjects(template),
     d1_databases: [{ binding: "ACCOUNTS", database_name: identity.database,
       database_id: databaseId, migrations_dir: "migrations" }],

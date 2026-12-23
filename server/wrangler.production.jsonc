@@ -23,36 +23,20 @@
     "bindings": [
       {
         "name": "TENDRIL",
-        "class_name": "TendrilS23"
+        "class_name": "Page"
       },
       {
         "name": "AGENT_HUB",
-        "class_name": "AgentHubS23"
+        "class_name": "AgentRoom"
       }
     ]
   },
-  "migrations": [
-    { "tag": "baseline", "new_sqlite_classes": ["Tendril", "Admission"] },
-    { "tag": "agent-hub", "new_sqlite_classes": ["AgentHub"] },
-    { "tag": "storage-13", "new_sqlite_classes": ["TendrilS13", "AdmissionS13", "AgentHubS13"] },
-    { "tag": "storage-14", "new_sqlite_classes": ["TendrilS14", "AdmissionS14", "AgentHubS14"] },
-    { "tag": "storage-15", "new_sqlite_classes": ["TendrilS15", "AdmissionS15", "AgentHubS15"] },
-    { "tag": "storage-16", "new_sqlite_classes": ["TendrilS16", "AdmissionS16", "AgentHubS16"] },
-    { "tag": "storage-18", "new_sqlite_classes": ["TendrilS18", "AdmissionS18", "AgentHubS18"] },
-    { "tag": "storage-19", "new_sqlite_classes": ["TendrilS19", "AdmissionS19", "AgentHubS19"] },
-    { "tag": "storage-21", "new_sqlite_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] },
-    { "tag": "storage-21-drop-old", "deleted_classes": [
-      "Tendril", "Admission", "AgentHub",
-      "TendrilS13", "AdmissionS13", "AgentHubS13",
-      "TendrilS14", "AdmissionS14", "AgentHubS14",
-      "TendrilS15", "AdmissionS15", "AgentHubS15",
-      "TendrilS16", "AdmissionS16", "AgentHubS16",
-      "TendrilS18", "AdmissionS18", "AgentHubS18",
-      "TendrilS19", "AdmissionS19", "AgentHubS19"
-    ] },
-    { "tag": "storage-23", "new_sqlite_classes": ["TendrilS23", "AgentHubS23"] },
-    { "tag": "storage-23-drop-old", "deleted_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] }
-  ],
+  "exports": {
+    "Page": { "type": "durable-object", "storage": "sqlite" },
+    "AgentRoom": { "type": "durable-object", "storage": "sqlite" },
+    "TendrilS23": { "type": "durable-object", "state": "deleted" },
+    "AgentHubS23": { "type": "durable-object", "state": "deleted" }
+  },
   "ai": { "binding": "AI" },
   "d1_databases": [
     {
@@ -65,7 +49,7 @@
   "r2_buckets": [
     {
       "binding": "FILES",
-      "bucket_name": "tendriller-production-s11-files"
+      "bucket_name": "tendriller-production-files"
     }
   ],
   "triggers": {

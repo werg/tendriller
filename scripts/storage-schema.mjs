@@ -14,8 +14,14 @@ export async function requiredStorageSchema() {
 /**
  * The Durable Object classes every Worker binds and exports, by binding. The names are permanent:
  * Cloudflare and workerd find a page's stored data by its class name, so a new name starts every
- * page empty. (They end in 23 because classes were once named for the storage revision.)
+ * page empty.
  */
-export const DURABLE_OBJECT_CLASSES = Object.freeze({ TENDRIL: 'TendrilS23', AGENT_HUB: 'AgentHubS23' });
+export const DURABLE_OBJECT_CLASSES = Object.freeze({ TENDRIL: 'Page', AGENT_HUB: 'AgentRoom' });
+
+/** The part of a Worker's configuration that binds these classes and keeps each one's storage in SQLite. */
+export const durableObjectConfig = () => ({
+  durable_objects: { bindings: Object.entries(DURABLE_OBJECT_CLASSES).map(([name, class_name]) => ({ name, class_name })) },
+  exports: Object.fromEntries(Object.values(DURABLE_OBJECT_CLASSES).map(name => [name, { type: 'durable-object', storage: 'sqlite' }])),
+});
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) console.log(await requiredStorageSchema());

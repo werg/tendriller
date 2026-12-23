@@ -59,10 +59,10 @@ export default selfHost(worker, ${JSON.stringify(statements)});` },
   outfile: join(engine, 'self-host.mjs'), bundle: true, platform: 'neutral', format: 'esm', target: 'es2022', external: ['./worker.mjs'], logLevel: 'warning' });
   // What the Worker needs from its host, as a freshly provisioned Cloudflare Worker gets it. `tendril host` adds the names and
   // places of this machine's own storage, so no release can move them.
-  const { compatibility_date, compatibility_flags, assets, durable_objects, migrations: classes, triggers, ratelimits } =
+  const { compatibility_date, compatibility_flags, assets, durable_objects, exports: classes, triggers, ratelimits } =
     deploymentConfig({ worker: 'self-host', service: 'localhost', pages: 'localhost', suffix: '', database: 'accounts', bucket: 'files' }, '', '');
   writeFileSync(join(engine, 'self-host.json'), JSON.stringify({ format: 'tendriller-self-host/v1', main: 'self-host.mjs',
-    config: { compatibility_date, compatibility_flags, assets: { binding: assets.binding, run_worker_first: assets.run_worker_first }, durable_objects, migrations: classes, triggers, ratelimits } }, null, 2) + '\n');
+    config: { compatibility_date, compatibility_flags, assets: { binding: assets.binding, run_worker_first: assets.run_worker_first }, durable_objects, exports: classes, triggers, ratelimits } }, null, 2) + '\n');
 }
 // Independent workerd consumers must create the same host traffic bindings.
 const testRateLimits = JSON.parse(readFileSync(join(root, 'server/wrangler.public-test.jsonc'), 'utf8')).ratelimits;

@@ -17,13 +17,13 @@ inside them.
 
 | What | Where it lives | How a release changes it |
 | --- | --- | --- |
-| A page's own database | Durable Object class `TendrilS23` | Steps in `server/src/storage-migrations.ts`, taken in one transaction when the page next opens |
+| A page's own database | Durable Object class `Page` | Steps in `server/src/storage-migrations.ts`, taken in one transaction when the page next opens |
 | Accounts, agents, teams, billing | the accounts database (`ACCOUNTS`) | SQL files in `server/migrations/`, applied in order before the new code runs |
 | Page logs, releases, files | the file bucket (`FILES`) | Chronolog's own formats, which stay readable |
-| An agent's live connections | Durable Object class `AgentHubS23` | Rebuilt when the agent reconnects |
+| An agent's live connections | Durable Object class `AgentRoom` | Rebuilt when the agent reconnects |
 
-`node scripts/storage-schema.mjs` prints the page database revision of this checkout. The class names end in 23 because
-they were once named for the revision. They never change again: stored pages belong to the class name.
+`node scripts/storage-schema.mjs` prints the page database revision of this checkout. The class
+names never change: stored pages belong to them.
 
 ### Change a page's database
 
