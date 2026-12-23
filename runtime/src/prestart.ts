@@ -4,7 +4,7 @@
 // tendriller-boot.json): the page Worker's module URL and the WASM it compiles at start. As soon
 // as the runtime script runs, this
 // - starts that Worker (it fetches its module graph meanwhile), and
-// - fetches each WASM file, consuming the document's `Link: rel=preload; as=fetch; crossorigin`
+// - fetches each WASM file, consuming the document's `Link: rel=preload; as=fetch`
 //   for it, compiles it (`WebAssembly.compileStreaming`) and posts the compiled module to the
 //   Worker, which uses it instead of downloading and compiling its own copy.
 // The page takes the Worker explicitly with `tendril.takeWorker(url)` and hands it to Chronolog's
@@ -29,7 +29,8 @@ export const PRESTART_PROTOCOL = "tendriller/prestart";
 export const ADOPTION_WINDOW_MS = 60_000;
 
 async function compileFromDocument(url: string): Promise<WebAssembly.Module> {
-  const response = await fetch(url);
+  // The page's own files, asked for as the document preloads them (server/src/boot-hints.ts `bootLinks`)
+  const response = await fetch(url, { mode: "no-cors", credentials: "include" });
   if (!response.ok) throw new Error(`WASM ${url}: ${response.status}`);
   // Streaming needs the exact media type; the host serves every published .wasm with it.
   if (typeof WebAssembly.compileStreaming === "function" && /^application\/wasm\b/i.test(response.headers.get("Content-Type") ?? "")) {

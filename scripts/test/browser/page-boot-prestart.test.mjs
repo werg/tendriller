@@ -31,7 +31,7 @@ test('the page Worker and its WASM load from the document before page.mjs; nothi
   // way openBrowserOwner does, and the real starter page Worker with SQLite.
   const files = {
     'page.mjs': `import { shared } from './shared.mjs';
-      const configuration = await (await fetch(new URL('./configuration.json', import.meta.url))).json();
+      const configuration = await (await fetch(new URL('./configuration.json', import.meta.url), { mode: 'no-cors', credentials: 'include' })).json();
       const workerUrl = new URL('./worker.mjs', import.meta.url);
       const taken = window.tendril.takeWorker(workerUrl);
       const worker = taken ?? new Worker(workerUrl, { type: 'module', name: 'tendriller-tab-test' });

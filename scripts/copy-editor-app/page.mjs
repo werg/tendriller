@@ -12,7 +12,7 @@ import { deriveCopyState } from './domain.mjs';
 const $ = (s) => document.querySelector(s);
 
 const [cfgRes, siteRes] = await Promise.all([
-  fetch(new URL('./configuration.json', import.meta.url)),
+  fetch(new URL('./configuration.json', import.meta.url), { mode: 'no-cors', credentials: 'include' }), // As index.html preloads it: loaded once
   fetch(new URL('./site-pages.json', import.meta.url)),
 ]);
 if (!cfgRes.ok) throw Error('Application configuration is unavailable');
