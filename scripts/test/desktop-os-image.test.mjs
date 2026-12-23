@@ -115,7 +115,7 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo image-root-ok | rg -c ok' }));
       assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
 
-      // A job, run as a process to its exit: a C program's job build
+      // A job, run as a process to its exit: the job build of a C program that both images have
       const { execOnOs, processTreeTopic } = await importWasmOsModule('jobs.mjs');
       const proc = async pid => app.query(processTreeTopic(pid), { query: 'get', arguments: { pid } });
       const job = async (pid, argv) => {
@@ -135,9 +135,7 @@ for (const exceptions of OS_IMAGE_PROFILES) {
         assert.equal(cur?.status, 'exited', JSON.stringify({ argv, status: cur?.status, exitCode: cur?.exitCode, out }));
         return out;
       };
-      assert.match(await job('job-bc', ['bc', '--version']), /bc/u);
-      // Not a CPython job here: at the pinned chronolog-os (4e3d521) its start takes over 14 GB and
-      // fails "engine stack exhausted" in either profile when memory is short (filed upstream)
+      assert.match(await job('job-sqlite', ['sqlite3', '--version']), /^3\./u);
     } finally {
       await app.close?.();
     }

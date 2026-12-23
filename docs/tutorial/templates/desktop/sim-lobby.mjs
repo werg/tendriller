@@ -109,6 +109,15 @@ export function seatsItself(/** @type {{ canWrite: boolean, could?: boolean, mou
 }
 
 /**
+ * Whether an open canvas (Life) seats this device with no press: the device that opened the window,
+ * or whoever first finds every seat free. Anyone else sits by drawing. `openedBy` is a device key:
+ * the window's `owner` is an account where its opener signed in.
+ */
+export function openCanvasSeatsItself(/** @type {{ openedBy?: string, seats: Places }} */ win, /** @type {string} */ device) {
+  return win.openedBy === device || win.seats.every(s => !s);
+}
+
+/**
  * Whether a turn-based window (Chess's White and Black) claims a side for this device now: the
  * rule of `seatsItself`, where `could` is whether it could write at the window's last look (null
  * before its first look, which is the window opening), and only while this device holds no side

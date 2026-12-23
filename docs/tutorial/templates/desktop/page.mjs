@@ -6,7 +6,7 @@ import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './star
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.mjs';
-import { createVmHubController, widgetScopeText } from './vm-hub-controller.mjs';
+import { createVmHubController } from './vm-hub-controller.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
@@ -726,21 +726,23 @@ const boot = async () => {
   // job, or someone may have closed it and opened a new window with the same ID.
   const procRunning = (/** @type {{ status?: string } | null | undefined} */ proc) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
   const myPrincipal = () => names?.account || session?.publicKeyHex;
+  // What the room may know this person by: a member admitted by device key owns windows as that key, signed in or not
+  /** @returns {Set<unknown>} */
+  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   function closeRestriction(/** @type {PageWindow} */ win) {
     if (win.isLocal) return '';
     if (!canWrite()) return 'You need write access to close a shared window';
     if (administrator) return '';
     if (win.pinned) return 'Only a room administrator can close a pinned window';
     if (win.guests === 'read' && !member) return 'Guests can only watch this window';
-    if (!snapshot.wm?.demoMode && win.owner && win.owner !== myPrincipal())
+    if (!snapshot.wm?.demoMode && win.owner && !myKeys().has(win.owner))
       return 'Only the person who opened this window or a room administrator can close it';
     return '';
   }
   function ownsWindowAndJob(/** @type {PageWindow} */ win) {
     const proc = procOf(win);
-    const me = myPrincipal();
-    return Boolean(me && win.owner === me && proc &&
-      (proc.owner === me || proc.ownerKey === session.publicKeyHex));
+    const mine = myKeys();
+    return Boolean(mine.has(win.owner) && proc && (mine.has(proc.owner) || proc.ownerKey === session.publicKeyHex));
   }
   async function closeWindowAndProcess(/** @type {PageWindow} */ clicked) {
     const plan = windowClosePlan(allWindows(), clicked.id, procOf, procRunning);
@@ -952,7 +954,6 @@ const boot = async () => {
     });
     if ($('sb-agent')?.hidden && $('agent-pop')?.matches?.(':popover-open')) $('agent-pop').hidePopover();
     // The desktop card's "Connect an agent" is an empty state: gone while an agent is here
-    if ($('widget-connect-agent')) $('widget-connect-agent').hidden = people.some(p => p.kind === 'agent');
   }
 
   // After an agent changes files or apps, one toast offers Review (go there) and Rewind (time travel).
@@ -1386,7 +1387,7 @@ const boot = async () => {
   /** @type {boolean | null} */
   let readsRoom = null;
   // A shared window someone else opens (an app, a fork, a take-over) takes a stage place only when
-  // one is free or held by a window this person is not using: the focused one, one they play in,
+  // one is free or held by someone else's window this person is not using: the focused one, one they play in,
   // or one focused or typed into lately (stage-arrivals.mjs). Otherwise it waits in the taskbar,
   // minimized until shown, and one notice says who opened what. Windows this person opens, and
   // links they follow (both focus the window), take the stage as before. Arrivals count only once
@@ -1410,7 +1411,6 @@ const boot = async () => {
       if (id) inputAt.set(id, performance.now());
     }, true);
   }
-  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   const ownWindow = (/** @type {PageWindow} */ win) => win.isLocal || !win.owner || myKeys().has(win.owner);
   const playingIn = (/** @type {PageWindow | null | undefined} */ win) => Array.isArray(win?.seats) && win.seats.some(seat => seat && myKeys().has(seat.author));
   // One notice at a time: arrivals while it shows join it ("Ada opened Chess and 1 more")
@@ -1469,12 +1469,13 @@ const boot = async () => {
       const places = layout === 'focus' || narrowViewport || mounted.get(was ?? '')?.el?.classList.contains('wide') ? 1 : 2;
       const inUse = (/** @type {string} */ id) => windowInUse({ now, playing: playingIn(before.find(w => w.id === id)), focusedAt: focusedAt.get(id) ?? -Infinity,
         inputAt: inputAt.get(id) ?? -Infinity });
+      const mine = (/** @type {string} */ id) => before.some(w => w.id === id && ownWindow(w));
       let stage = lastStage.filter(id => before.some(w => w.id === id));
       /** @type {PageWindow[]} */
       const waiting = [];
       for (const win of live) {
         // A link this person follows focuses its window
-        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, caughtUp, stage, places, focused: was, inUse });
+        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, caughtUp, stage, places, focused: was, inUse, mine });
         // Off stage until shown (minimized: the stage's fallback focus passes it by too)
         if (!place.stage) {
           minimized.add(win.id);
@@ -1924,7 +1925,7 @@ const boot = async () => {
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview, activity });
-        }, 'Loading File Explorer…', activity);
+        }, 'Loading Files…', activity);
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview, privatePreviewOs } = await loadLivePreview();
           const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
@@ -2032,7 +2033,7 @@ const boot = async () => {
         const restriction = closeRestriction(win);
         entry.closeBtn.disabled = Boolean(restriction);
         // The job may still be syncing when the terminal first appears.
-        const leavesJob = win.pid ? !ownsWindowAndJob(win) : win.kind === 'terminal' && win.owner !== myPrincipal();
+        const leavesJob = win.pid ? !ownsWindowAndJob(win) : win.kind === 'terminal' && !myKeys().has(win.owner);
         entry.closeBtn.title = restriction || (win.isLocal ? 'Close window'
           : leavesJob
             ? 'Close shared window for everyone. Any running job stays in Process Manager.'
@@ -2087,8 +2088,6 @@ const boot = async () => {
     renderPackages?.();
     const isShared = vmScope === 'shared';
     document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
-    const widgetDesc = $('widget-desc');
-    if (widgetDesc && widgetDesc.dataset.custom !== 'true') widgetDesc.textContent = widgetScopeText(vmScope);
     const scopeNote = $('welcome-scope');
     const note = isShared ? 'New windows open for everyone in this Shared VM. Right-click an app to open it privately.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
@@ -2097,26 +2096,16 @@ const boot = async () => {
     if (drawerNote) {
       const nextDrawerNote = isShared
         ? 'Apps open in this Shared VM. Right-click (or long-press) an app to open it privately in this browser.'
-        : 'Private VM mode — apps and files stay in this browser. Launch a Shared VM to collaborate live.';
+        : '';
       // Written when the scope changes only: local-apps.mjs reports results and errors in this line too
       if (drawerNoteShown !== nextDrawerNote) drawerNote.textContent = drawerNoteShown = nextDrawerNote;
     }
-    const ctxText = $('settings-context-text');
-    if (ctxText) {
-      ctxText.textContent = isShared
-        ? 'Shared VM · Customizations & edits sync for everyone here'
-        : 'Private VM · Saved locally in this browser';
-    }
     const nameLbl = $('instance-name-label');
     if (nameLbl) nameLbl.textContent = isShared ? 'VM name' : 'Desktop name';
-    const saveBtn = $('instance-save');
-    if (saveBtn) saveBtn.textContent = isShared ? 'Save for VM' : 'Save locally';
     const resetPrivateBtn = $('instance-reset-private');
     if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
     const visBtn = $('instance-vis-toggle');
     if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
-    const copyInvBtn = $('instance-copy-invite');
-    if (copyInvBtn) copyInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
     // Keeping a private desktop or a temporary Shared VM as an owned VM (vm-hub-controller.mjs)
     const claimVmBtn = $('instance-claim-vm');
     if (claimVmBtn) claimVmBtn.hidden = !(isPrivateMode() || isTransitoryRoom());
@@ -2500,7 +2489,7 @@ const boot = async () => {
       await mounted.get(id)?.controller.openPath?.(clean);
       return;
     }
-    openLocalWorkspaceApp(id, 'File Explorer', 'file-explorer');
+    openLocalWorkspaceApp(id, 'Files', 'file-explorer');
     await mounted.get(id)?.controller?.openPath?.(clean);
   }
 
@@ -2871,9 +2860,6 @@ const boot = async () => {
   });
 
   // Standby card quick actions & desktop right-click context menu
-  if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
-  if ($('widget-connect-agent')) $('widget-connect-agent').onclick = () => openConnectAgent();
-  if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => openSharedVms();
   // The desktop name opens its details (name, description, look)
   if ($('sb-desktop-name')) $('sb-desktop-name').onclick = openCustomizePanel;
   // Session popover: Share (private), switch or launch, chat
@@ -3384,7 +3370,7 @@ const boot = async () => {
       pauseWhenHidden: true,
       onError(/** @type {unknown} */ caught) {
         const err = /** @type {Error | undefined} */ (caught);
-        if (!workspaceReady && /UNKNOWN_TOPIC:/u.test(String(err?.message ?? err))) return;
+        if (!workspaceReady && /(?:UNKNOWN_TOPIC|SESSION_TOPIC_NOT_QUERYABLE):/u.test(String(err?.message ?? err))) return;
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }

@@ -12,7 +12,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
 import { createPredictiveEcho, predictTerminalInput } from './predictive-echo.mjs';
-import { refocusAfterCommand } from './terminal-focus.mjs';
+import { followsLink, refocusAfterCommand } from './terminal-focus.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -118,12 +118,13 @@ function stripAnsi(text) {
  * @typedef {object} TerminalWidget
  * @property {HTMLDivElement} el
  * @property {TerminalSurface} terminal
- * @property {(block?: { command?: string | null, text?: string | null, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
+ * @property {(block?: { command?: string | null, text?: string | null, errorText?: string, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
  * @property {(text: string | null | undefined, options?: { force?: boolean, historical?: boolean, dropped?: number }) => void} setAnsiText `dropped`: how much went from the start of the text shown before
  * @property {(data: string | null | undefined) => boolean} predictRawInput
  * @property {(data: string) => void} feedbackRawInput
  * @property {() => void} clear
  * @property {(command: string) => Promise<void>} runCommand
+ * @property {() => string} takeTyped What was typed or pasted while a command ran, which then is no longer run here
  * @property {() => void} focus
  * @property {() => void} fit
  * @property {() => TerminalSize} getSize
@@ -193,6 +194,8 @@ export function createXtermTerminal(container, {
   let cursor = 0;
   let busy = false;
   let promptActive = false;
+  /** What was typed while a command ran, key by key: the prompt or the program it opened gets it. @type {string[]} */
+  let ahead = [];
 
   const wrap = doc.createElement('div');
   wrap.className = 'xt-wrap cterm';
@@ -287,11 +290,15 @@ export function createXtermTerminal(container, {
     const pfxText = `${prompt()} `;
     const pfx = formatAnsiPrompt();
     const cols = Math.max(term.cols || 80, 1);
-    const totalCols = pfxText.length + lineBuf.length;
-    const cursorCols = pfxText.length + cursor;
-    const endRow = Math.floor(Math.max(0, totalCols - 1) / cols);
-    const targetRow = Math.floor(cursorCols / cols);
-    const targetCol = cursorCols % cols;
+    // A pasted command may have several lines: each before the last fills its rows
+    const place = (/** @type {string} */ text) => {
+      const lines = text.split('\n'), last = /** @type {string} */ (lines.pop());
+      return { above: lines.reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / cols)), 0), length: last.length };
+    };
+    const end = place(pfxText + lineBuf), at = place(pfxText + lineBuf.slice(0, cursor));
+    const endRow = end.above + Math.floor(Math.max(0, end.length - 1) / cols);
+    const targetRow = at.above + Math.floor(at.length / cols);
+    const targetCol = at.length % cols;
     const up = endRow > targetRow ? `\x1b[${endRow - targetRow}A` : '';
     const moveCursor = cursor < lineBuf.length ? `${up}\x1b[${targetCol + 1}G` : '';
     term.write(`${rewindToPromptStart()}${pfx}${lineBuf}${moveCursor}`);
@@ -325,13 +332,25 @@ export function createXtermTerminal(container, {
   };
 
   const paintRunningLine = () => {
+    const status = `${SPINNER_FRAMES[0]} running ${runningLabel}… (Ctrl+C to stop)`;
+    // The end of what waits, on the one row this line has
+    const typed = [...ahead.join('').replace(/[\r\n]/gu, ' ⏎ ')].slice(-Math.max(0, term.cols - status.length - 3)).join('');
     const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
     runningFrame += 1;
     runningVisible = true;
     term.write(runningInterrupting
       ? `\r\x1b[2K\x1b[33m^C stopping ${runningLabel}…\x1b[0m`
-      : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
+      : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m${typed && `  ${typed}`}`);
   };
+
+  /** Keeps a key for later; the keys that edit a line edit what waits of it. */
+  const typeAhead = (/** @type {string} */ data) => {
+    if (data === '\x7f' || data === '\b') { if (ahead.length && ahead.at(-1) !== '\r') ahead.pop(); }
+    else if (data === '\x15') ahead = ahead.slice(0, ahead.lastIndexOf('\r') + 1);
+    else if (data === '\r' || (!data.startsWith('\x1b') && data >= ' ')) ahead.push(data);
+    if (runningVisible) paintRunningLine();
+  };
+  const takeTyped = () => { const typed = ahead.join(''); ahead = []; return typed; };
 
   const startRunningLine = (/** @type {string} */ cmd) => {
     if (!isInlineShell) return;
@@ -345,6 +364,7 @@ export function createXtermTerminal(container, {
   };
 
   const triggerInterrupt = () => {
+    ahead = [];
     if (isInlineShell && busy && !runningInterrupting) {
       runningInterrupting = true;
       paintRunningLine();
@@ -352,7 +372,7 @@ export function createXtermTerminal(container, {
     if (onInterrupt) void onInterrupt();
   };
 
-  // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
+  // File paths and addresses open with Ctrl+click (⌘ on a Mac), or a tap: (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
   const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home)\/[A-Za-z0-9._/@-]+)/gu;
   const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
     provideLinks(lineNumber, callback) {
@@ -369,7 +389,10 @@ export function createXtermTerminal(container, {
         links.push({
           text: value,
           range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
-          activate(/** @type {MouseEvent} */ _event, /** @type {string} */ linkText) {
+          hover() { wrap.title = `${/Mac/u.test(navigator.platform) ? '⌘' : 'Ctrl+'}click to open`; },
+          leave() { wrap.removeAttribute('title'); },
+          activate(/** @type {MouseEvent} */ event, /** @type {string} */ linkText) {
+            if (!followsLink(event, { touch: Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches) })) return;
             if (/^https?:\/\//u.test(linkText)) {
               window.open(linkText, '_blank', 'noopener,noreferrer');
             } else if (onOpenPath) {
@@ -384,7 +407,7 @@ export function createXtermTerminal(container, {
   }) : null;
 
   const insertInlineText = (/** @type {string} */ text) => {
-    const clean = String(text ?? '').replace(/[\r\n]+/gu, ' ');
+    const clean = String(text ?? '').replace(/\r\n?/gu, '\n');
     if (!clean) return;
     lineBuf = lineBuf.slice(0, cursor) + clean + lineBuf.slice(cursor);
     cursor += clean.length;
@@ -424,7 +447,8 @@ export function createXtermTerminal(container, {
     ev.stopImmediatePropagation();
     if (!text) return;
     if (rawKeys && onRawData) void onRawData(text);
-    else if (isInlineShell && !busy) insertInlineText(text);
+    // Several lines are one command, which runs on Enter and not before
+    else if (isInlineShell) (busy ? typeAhead : insertInlineText)(text.replace(/\r\n?/gu, '\n').replace(/^\n+|\n+$/gu, ''));
   };
   wrap.addEventListener('paste', onPaste, true);
 
@@ -537,7 +561,7 @@ export function createXtermTerminal(container, {
   };
 
   /** @type {TerminalWidget['appendBlock']} */
-  const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
+  const appendBlock = ({ command, text, errorText = '', error = false, meta = '', promptLabel = null } = {}) => {
     clearRunningLine();
     const wasPrompt = promptActive;
     if (wasPrompt) clearInlinePrompt();
@@ -552,10 +576,11 @@ export function createXtermTerminal(container, {
       }
       added += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
     }
-    if (text !== undefined && text !== null && text !== '') {
-      const body = error ? `\x1b[38;2;240;123;77m${text}\x1b[0m\r\n` : `${text}\r\n`;
-      term.write(body);
-      added += `${text}\n`;
+    const red = (/** @type {string} */ said) => `\x1b[38;2;240;123;77m${said}\x1b[0m`;
+    const shown = text ?? '';
+    if (shown !== '' || errorText) {
+      term.write(`${error && shown ? red(shown) : shown}${errorText ? red(errorText) : ''}\r\n`);
+      added += `${shown}${errorText}\n`;
     }
     appendPlainDelta(added);
     if (wasPrompt && !busy) redrawInlinePrompt();
@@ -794,6 +819,7 @@ export function createXtermTerminal(container, {
       if (isInlineShell) redrawInlinePrompt();
       // The person may have moved on while it ran (the taskbar, the palette): leave the caret there
       if (refocusAfterCommand(doc?.activeElement, wrap, doc?.body)) term.focus();
+      while (ahead.length && !busy) onKey(/** @type {string} */ (ahead.shift()));
     }
   };
 
@@ -819,7 +845,7 @@ export function createXtermTerminal(container, {
   };
 
   // Native xterm key handling
-  const dataSub = term.onData(data => {
+  const onKey = (/** @type {string} */ data) => {
     if (rawKeys && onRawData) {
       if (data === '\x03' && onInterrupt) { void onInterrupt(); return; }
       void onRawData(data);
@@ -827,6 +853,7 @@ export function createXtermTerminal(container, {
     }
     if (!isInlineShell || busy) {
       if (data === '\x03' && onInterrupt) triggerInterrupt();
+      else if (isInlineShell) typeAhead(data);
       return;
     }
     if (data === '\x03') {
@@ -920,7 +947,8 @@ export function createXtermTerminal(container, {
     if (!data.startsWith('\x1b') && data >= ' ') {
       insertInlineText(data);
     }
-  });
+  };
+  const dataSub = term.onData(onKey);
 
   // The command line as typed, for live presence ("Calm Otter is typing: ls"): after each key,
   // a bubbling `terminal-line` event with the line (helpers run after the handler above)
@@ -940,6 +968,8 @@ export function createXtermTerminal(container, {
     feedbackRawInput,
     clear,
     runCommand: (/** @type {string} */ cmd) => submitLine(cmd, { echoed: false }),
+    /** What was typed while the command still ran, once: for the program that takes the keyboard over */
+    takeTyped,
     focus: () => term.focus(),
     fit: doFit,
     getSize: () => ({ cols: term.cols, rows: term.rows }),

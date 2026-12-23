@@ -82,7 +82,7 @@ export function mountSharedRooms({
     head.className = 'os-panel-head';
     const title = document.createElement('h2');
     title.id = 'sr-title';
-    title.textContent = 'Shared Chronolog OS VMs';
+    title.textContent = 'Shared VMs';
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = 'os-btn sm';
@@ -101,7 +101,7 @@ export function mountSharedRooms({
 
     const intro = document.createElement('p');
     intro.className = 'sr-intro';
-    intro.textContent = 'Your personal desktop is a private VM saved locally in this browser. Launch a Shared VM to collaborate in real time with up to 10 people, or join an open public Shared VM below.';
+    intro.textContent = 'Work in one VM with up to 10 people, live. Your private VM stays as it is.';
 
     // --- Optional: Current Shared VM quick peer actions ---
     let currentCard = null;
@@ -162,30 +162,13 @@ export function mountSharedRooms({
       currentCard.append(copy, btns);
     }
 
-    // --- Quick-launch: 1-click Instant Shared Sandbox ---
-    const instantCard = document.createElement('div');
-    instantCard.className = 'sr-instant';
-    const instantCopy = document.createElement('div');
-    instantCopy.className = 'sr-instant-copy';
-    const instantTitle = document.createElement('strong');
-    instantTitle.textContent = 'Instant Shared VM';
-    const instantSub = document.createElement('small');
-    instantSub.textContent = 'Spin up a live multiplayer VM in one click — share a POSIX terminal, Python, Excalidraw, or Doom Clone right away.';
-    instantCopy.append(instantTitle, instantSub);
-    const instantBtn = document.createElement('button');
-    instantBtn.type = 'button';
-    instantBtn.className = 'os-btn primary';
-    instantBtn.id = 'sr-instant-start';
-    instantBtn.textContent = 'Launch Instant Shared VM';
-    instantCard.append(instantCopy, instantBtn);
-
-    // --- Section 1: Public Shared VMs ---
+    // --- Shared VMs anyone may join ---
     const publicSec = document.createElement('section');
     publicSec.className = 'sr-section';
     const pubHead = document.createElement('div');
     pubHead.className = 'sr-sec-head';
     const pubTitle = document.createElement('h3');
-    pubTitle.textContent = 'Open public Shared VMs';
+    pubTitle.textContent = 'Join an open one';
     statusEl = document.createElement('small');
     statusEl.className = 'sr-status';
     pubHead.append(pubTitle, statusEl);
@@ -193,18 +176,18 @@ export function mountSharedRooms({
     listEl.className = 'sr-list';
     publicSec.append(pubHead, listEl);
 
-    // --- Section 2: Start Your Own Shared OS ---
+    // --- Launch one: a name is there already, so one click is enough ---
     const createSec = document.createElement('section');
     createSec.className = 'sr-section sr-create';
     const createTitle = document.createElement('h3');
-    createTitle.textContent = 'Configure your own Shared VM';
+    createTitle.textContent = 'Launch your own';
 
     const form = document.createElement('form');
     form.className = 'sr-form';
 
     const nameRow = document.createElement('label');
     nameRow.className = 'sr-field';
-    nameRow.textContent = 'VM name';
+    nameRow.textContent = 'Name';
     nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.maxLength = 100;
@@ -224,7 +207,7 @@ export function mountSharedRooms({
     const visField = document.createElement('fieldset');
     visField.className = 'sr-vis';
     const visLegend = document.createElement('legend');
-    visLegend.textContent = 'Access & visibility';
+    visLegend.textContent = 'Who can join';
     const makeRadio = (/** @type {string} */ val, /** @type {string} */ labelText, /** @type {string} */ hintText, /** @type {boolean} */ checked) => {
       const wrap = document.createElement('label');
       wrap.className = 'sr-radio';
@@ -242,8 +225,8 @@ export function mountSharedRooms({
       wrap.append(inp, txt);
       return { wrap, inp };
     };
-    const openOpt = makeRadio('open', 'Open (Public)', 'Listed here so anyone can join · up to 10 online', true);
-    const closedOpt = makeRadio('closed', 'Invite-only (Private link)', 'Unlisted · only people with your invite link can join', false);
+    const openOpt = makeRadio('open', 'Anyone', 'Listed here', true);
+    const closedOpt = makeRadio('closed', 'People with the link', 'Not listed', false);
     visClosedRadio = closedOpt.inp;
     visField.append(visLegend, openOpt.wrap, closedOpt.wrap);
 
@@ -252,6 +235,7 @@ export function mountSharedRooms({
     createBtn = document.createElement('button');
     createBtn.type = 'submit';
     createBtn.className = 'os-btn primary';
+    createBtn.id = 'sr-launch';
     createBtn.textContent = 'Launch Shared VM';
     createStatusEl = document.createElement('span');
     createStatusEl.className = 'sr-create-status';
@@ -268,12 +252,9 @@ export function mountSharedRooms({
     inviteResultEl.hidden = true;
 
     form.append(nameRow, descRow, visField, actions, createProgressEl);
-    async function launchRoom(/** @type {{ name: string, description: string, visibility: 'open' | 'closed', triggerBtn: HTMLButtonElement }} */ { name, description, visibility, triggerBtn }) {
+    async function launchRoom(/** @type {{ name: string, description: string, visibility: 'open' | 'closed' }} */ { name, description, visibility }) {
       const style = currentStyle?.() ?? undefined;
       createBtn.disabled = true;
-      instantBtn.disabled = true;
-      const prevLabel = triggerBtn?.textContent;
-      if (triggerBtn === instantBtn) instantBtn.textContent = 'Launching VM…';
       createStatusEl.textContent = 'Allocating Shared VM…';
       createProgressEl.hidden = false;
       inviteResultEl.hidden = true;
@@ -346,30 +327,18 @@ export function mountSharedRooms({
         roomActivity?.done();
         createProgressEl.hidden = true;
         createBtn.disabled = false;
-        instantBtn.disabled = false;
-        if (triggerBtn === instantBtn && prevLabel) instantBtn.textContent = prevLabel;
       }
     }
-    instantBtn.onclick = () => {
-      const roomName = pickInstantName();
-      if (nameInput) nameInput.value = roomName;
-      void launchRoom({
-        name: roomName,
-        description: 'Quick multiplayer Shared VM — open two tabs or invite friends!',
-        visibility: 'open',
-        triggerBtn: instantBtn,
-      });
-    };
     form.addEventListener('submit', event => {
       event.preventDefault();
       const name = nameInput.value.trim() || pickInstantName();
       const description = descInput.value.trim();
       const visibility = visClosedRadio.checked ? 'closed' : 'open';
-      void launchRoom({ name, description, visibility, triggerBtn: createBtn });
+      void launchRoom({ name, description, visibility });
     });
 
     createSec.append(createTitle, form);
-    body.append(...(currentCard ? [currentCard] : []), intro, instantCard, inviteResultEl, publicSec, createSec);
+    body.append(...(currentCard ? [currentCard] : []), intro, createSec, inviteResultEl, publicSec);
 
     if (isInSharedRoom()) {
       const meta = getRoomMeta?.();
@@ -410,7 +379,7 @@ export function mountSharedRooms({
     if (!publicRooms.length) {
       const empty = document.createElement('p');
       empty.className = 'sr-empty';
-      empty.textContent = 'No public Shared VMs are open right now. Launch one above or below to invite others!';
+      empty.textContent = 'No public Shared VMs are open right now. Launch one to invite others.';
       listEl.replaceChildren(empty);
       return;
     }

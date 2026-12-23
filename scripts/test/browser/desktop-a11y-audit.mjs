@@ -61,11 +61,11 @@ export async function axeFindings(target, name) {
   return all.filter(f => (f.impact === 'serious' || f.impact === 'critical'));
 }
 
-/** Visible controls of the chrome that are off screen or covered at their centre by something else. */
+/** Visible controls of the chrome that are off screen, covered at their centre by something else, cut off, or whose icon has no size. */
 export const layoutProblems = page => page.evaluate(() => {
   const controls = document.querySelectorAll('#computer-chassis :is(button, a[href], input, select, textarea, [role=button], [role=tab], [role=separator][tabindex])');
   const out = [];
-  const name = el => (el.getAttribute('aria-label') || el.textContent || el.id || el.className || el.tagName).trim().slice(0, 40);
+  const name = el => (el.getAttribute('aria-label') || el.textContent || el.id || el.getAttribute('class') || el.tagName).trim().slice(0, 40);
   for (const el of controls) {
     if (el.closest('[inert], iframe, .os-sr-only, .os-skip, [hidden]')) continue;
     const r = el.getBoundingClientRect();
@@ -81,9 +81,13 @@ export const layoutProblems = page => page.evaluate(() => {
       continue;
     }
     if (scroller && (r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom)) continue;
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) ?? document.elementFromPoint(x, y);
-    if (hit && !el.contains(hit) && !hit.contains(el) && !hit.closest('dialog[open], [popover]:popover-open, .os-toast'))
+    // At the middle of what its scroller shows of it
+    const hit = document.elementFromPoint(x, y);
+    if (hit && !el.contains(hit) && !hit.contains(el) && !hit.closest('dialog[open], [popover]:popover-open, .os-toast, #sidebar.dock-open'))
       out.push({ problem: 'covered', control: name(el), by: name(hit) });
+    // An icon is a masked ::before; inline, it has no size and the control is blank
+    const icon = getComputedStyle(el, '::before');
+    if (icon.maskImage !== 'none' && icon.content !== 'none' && icon.display === 'inline') out.push({ problem: 'blank', control: name(el) });
     // Text cut off without an ellipsis
     const style = getComputedStyle(el);
     if (el.scrollWidth > el.clientWidth + 2 && style.overflowX === 'hidden' && style.textOverflow !== 'ellipsis' && !el.querySelector('input, textarea'))
@@ -94,6 +98,8 @@ export const layoutProblems = page => page.evaluate(() => {
 
 async function theme(page, value) {
   await page.locator('#sb-settings').click();
+  // It opens on the tab it was left on
+  await page.locator('#tab-customize').click();
   await page.getByRole('radio', { name: value }).check();
   await page.keyboard.press('Escape');
   await expect(page.locator('html')).toHaveAttribute('data-theme', value.toLowerCase());
@@ -146,6 +152,15 @@ export async function auditA11y(a, { launch }) {
     const problems = await layoutProblems(a);
     for (const p of problems) console.log('DESKTOP_A11Y layout', label, JSON.stringify(p));
     layout.push(...problems.map(p => ({ label, ...p })));
+    if (label === 'zoom-200') {
+      // More windows than the taskbar holds: a mouse wheel alone reaches the last one
+      const strip = a.locator('#window-tabs');
+      const last = strip.locator('.wtab').last();
+      await expect(last).not.toBeInViewport({ ratio: 1 });
+      await strip.hover();
+      await a.mouse.wheel(0, 2000);
+      await expect(last).toBeInViewport({ ratio: 0.99 });
+    }
     // The shortcut help and Settings at this size
     await a.keyboard.press('Alt+Shift+Slash');
     await expect(a.locator('dialog.os-dialog[open]')).toBeVisible();
@@ -159,5 +174,5 @@ export async function auditA11y(a, { launch }) {
   assert.deepEqual(findings.map(f => `${f.where}: ${f.rule} (${f.impact}) at ${f.target.join(' ')}`), [],
     'serious or critical axe findings');
   assert.deepEqual(layout.map(p => `${p.label}: ${p.problem} ${p.control}${p.by ? ' by ' + p.by : ''}`), [],
-    'controls off screen, covered or cut off');
+    'controls off screen, covered, cut off or blank');
 }
