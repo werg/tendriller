@@ -24,6 +24,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
+import { knownPageBuiltins } from "./log-builtins";
 import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
@@ -924,9 +925,13 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // so even already-published pages hand the Worker an already-compiled WebAssembly.Module instead
   // of starting a cold WASM fetch after its script loads.
   const rawRuntimeBoot = boot ? runtimeBoot(boot) : undefined;
-  const sharedQuickJsWasm = `/_tendril/runtime/${runtimeRelease.id}/wasm/quickjs-ng.wasm`;
+  const sharedWasm = (name: string) => `/_tendril/runtime/${runtimeRelease.id}/wasm/${name}.wasm`;
+  // A page whose programs use SQL (its log's boot answer names it, log-builtins.ts) needs SQLite-CAS
+  // before it can show anything. Asked for only when the log names it, it arrives last of all; asked
+  // for with the document, it shares the line with the program files.
+  const sharedRuntimeWasm = [sharedWasm("quickjs-ng"), ...(knownPageBuiltins(t).includes("chronolog:sqlite") ? [sharedWasm("sqlite-cas")] : [])];
   const runtimeBootHints = rawRuntimeBoot
-    ? (rawRuntimeBoot.wasm.length > 0 ? rawRuntimeBoot : { ...rawRuntimeBoot, wasm: [sharedQuickJsWasm] })
+    ? (rawRuntimeBoot.wasm.length > 0 ? rawRuntimeBoot : { ...rawRuntimeBoot, wasm: sharedRuntimeWasm })
     : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
@@ -968,7 +973,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
   if (boot?.modules.includes("shell.mjs")) preloadLinks.push("</_tendril/sdk/kit-private-shell.mjs>; rel=preload; as=script; crossorigin");
   if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0) {
-    preloadLinks.push(`<${sharedQuickJsWasm}>; rel=preload; as=fetch`);
+    preloadLinks.push(...sharedRuntimeWasm.map(path => `<${path}>; rel=preload; as=fetch`));
   }
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });

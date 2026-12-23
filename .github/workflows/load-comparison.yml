@@ -1,0 +1,109 @@
+name: Page loads against the live release
+
+# Whether this commit opens pages slower than the release production runs, measured on one runner:
+# both builds, visit by visit in turns (scripts/bench/paired.mjs), with this commit's bench. Times
+# differ more between GitHub's machines than a regression does, so only this pairing is compared.
+# Red (compare.mjs --gate): a headline time, the requests or their bytes are worse by more than 5%
+# and beyond the noise. No deployment waits for it.
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: This run's artifact with the candidate's release packages (empty builds them here)
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      self:
+        description: Compare the live release with itself (shows the noise)
+        type: boolean
+        default: false
+      against:
+        description: Commit of an earlier published release to compare with (empty takes what production runs)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.pages }} pages, ${{ matrix.candidate }}
+    # The scenarios are split so each job ends within about half an hour; both releases are in each
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    strategy:
+      fail-fast: false
+      matrix:
+        pages: [public, private, large, slow-line]
+        candidate: ["${{ inputs.self && 'the live release' || 'this commit' }}"]
+    env:
+      SELF: ${{ matrix.candidate == 'the live release' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: git config --global --add safe.directory '*'
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+          flavor: playwright-v1.65.0-noble
+      - name: The commit to compare with
+        id: live
+        env:
+          AGAINST: ${{ inputs.against }}
+        run: |
+          commit=${AGAINST:-$(node scripts/bench/live-release.mjs commit)}
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.live.outputs.commit }}
+          path: live-release
+          persist-credentials: false
+      - uses: ./.github/actions/external-artifacts
+        with:
+          directory: live-release
+      - name: The live release's published packages
+        run: node scripts/bench/live-release.mjs fetch live-release
+      - uses: actions/download-artifact@v4
+        if: env.SELF == '' && inputs.packages != ''
+        with:
+          name: ${{ inputs.packages }}
+          path: dist
+      - name: Restore the candidate from its packages
+        if: env.SELF == '' && inputs.packages != ''
+        run: |
+          TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.mjs
+          npm --prefix tools ci
+      - name: Build the candidate
+        if: env.SELF == '' && inputs.packages == ''
+        run: npm run build && npm run build:tools
+      - name: Measure both in turns
+        env:
+          PAGES: ${{ matrix.pages }}
+        run: |
+          candidate=$([ -n "$SELF" ] && echo live-release || echo .)
+          measure() { node scripts/bench/paired.mjs --live live-release --candidate "$candidate" --out .results/load-comparison "$@"; }
+          # Pairs (runs x rounds) chosen from the measured noise: scripts/bench/README.md
+          case "$PAGES" in
+            public) measure --runs 25 --rounds 2 -- --scenarios cold,warm,fresh-large ;;
+            private) measure --runs 30 --rounds 2 -- --scenarios private ;;
+            # 150 ms of round trip and 1.6 Mbit/s: where the number of requests and bytes shows
+            slow-line) measure --runs 15 -- --scenarios cold,warm,private --latency 150 --bandwidth 1600 ;;
+            large) measure --rounds 1 -- --scenarios large --large-runs 20 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object ;;
+          esac
+      - name: Judge the candidate
+        env:
+          TITLE: ${{ matrix.pages }} pages, ${{ matrix.candidate }} against the live release ${{ steps.live.outputs.commit }}
+        run: |
+          files() { ls .results/load-comparison/$1-*.log | sed 's/\.log$/.json/' | paste -sd,; }
+          node scripts/bench/compare.mjs --gate "$(files live)" "$(files candidate)" --title "$TITLE" --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-comparison-${{ matrix.pages }}-${{ matrix.candidate }}
+          path: .results/load-comparison/
+          include-hidden-files: true
+          if-no-files-found: ignore

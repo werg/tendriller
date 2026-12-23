@@ -4,8 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http2 from 'node:http2';
 import https from 'node:https';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { localhostCertificate, startH2Front } from '../harness/h2-front.mjs';
+import { localhostCertificate, precompressedFiles, startH2Front } from '../harness/h2-front.mjs';
 
 test('the front counts request and response bodies each way, and a refused upstream adds nothing', async t => {
   const { key, cert } = await localhostCertificate();
@@ -59,4 +62,50 @@ test('the bench measures its own memory after a full collection, with the bytes 
   assert.deepEqual([metrics.hostFrontToHostMiB, metrics.hostFrontFromHostMiB], [3, 96]);
   assert.equal(kept.length, 8 * 2 ** 20);
   assert.equal((await hostMemory()).hostFrontToHostMiB, undefined);
+});
+
+test('a slow line delays every reply by its round trip and makes them share its rate', async t => {
+  const { key, cert } = await localhostCertificate();
+  const upstream = https.createServer({ key, cert }, (req, res) => { req.resume(); res.end(Buffer.alloc(25_000, 7)); });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const front = await startH2Front({ upstreamPort: upstream.address().port });
+  const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
+  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); });
+  const get = async () => {
+    const stream = client.request({ ':path': '/' }); stream.end();
+    let length = 0;
+    for await (const chunk of stream) length += chunk.length;
+    return length;
+  };
+  front.setLine({ kbps: 1000, latencyMs: 100 }); // 125 bytes a millisecond
+  const started = performance.now();
+  assert.deepEqual(await Promise.all([get(), get()]), [25_000, 25_000]);
+  // 50 000 bytes at 125 a millisecond, after one round trip
+  assert.ok(performance.now() - started >= 495, `${performance.now() - started}`);
+  front.setLine(null);
+  const again = performance.now();
+  assert.equal(await get(), 25_000);
+  assert.ok(performance.now() - again < 200, `${performance.now() - again}`);
+});
+
+test('brotli is asked for first only where the measured build holds a copy, as production sends it', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'h2-precompressed-'));
+  await mkdir(join(directory, '_tendril/runtime/abc/sdk/chunks'), { recursive: true });
+  await writeFile(join(directory, '_tendril/runtime/abc/sdk/chunks/x.mjs.br'), 'x');
+  const { key, cert } = await localhostCertificate();
+  const upstream = https.createServer({ key, cert }, (req, res) => res.end(String(req.headers['accept-encoding'])));
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const front = await startH2Front({ upstreamPort: upstream.address().port, precompressed: precompressedFiles(directory) });
+  const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
+  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); await rm(directory, { recursive: true, force: true }); });
+  const asked = async (path, accept = 'gzip, deflate, br') => {
+    const stream = client.request({ ':path': path, 'accept-encoding': accept }); stream.end();
+    let text = '';
+    for await (const chunk of stream) text += chunk;
+    return text;
+  };
+  assert.equal(await asked('/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
+  assert.equal(await asked('/s/abc/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
+  assert.equal(await asked('/_tendril/sdk/chunks/y.mjs'), 'gzip, deflate, br');
+  assert.equal(await asked('/_tendril/sdk/chunks/x.mjs', 'gzip'), 'gzip');
 });
