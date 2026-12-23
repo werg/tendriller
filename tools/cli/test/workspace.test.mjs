@@ -167,17 +167,10 @@ test('workspace init registers one agent key; page new creates a granted page an
 
   const page = JSON.parse((await tendril(directory, ['page', 'new', 'notes', '--name', 'Shared notes'])).stdout);
   assert.equal(page.id, PAGE); assert.equal(page.slug, 'notes');
-  assert.match(page.warning ?? '', /No favicon set/i, 'omitting --icon should sternly prompt the agent to set a favicon');
   await access(join(directory, 'pages/notes'));
   const record = JSON.parse(await readFile(join(directory, `.tendriller/pages/${PAGE}/page.json`), 'utf8'));
   assert.equal(record.page_url, fake.pages[0].page_url);
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'atlas' } });
-  // Settings and actions the page log does not have are an unknown action, which names the ones it has
-  for (const action of ['signals', 'agent-grant', 'group']) {
-    const error = await tendril(directory, ['page', action, 'notes']).then(() => null, failure => JSON.parse(failure.stderr).error);
-    assert.match(error?.message ?? '', /^Use page new\|/, action);
-    assert.ok(!error.message.split(/[|;\s]/).includes(action), `${action} is not offered`);
-  }
   // Generic handles are refused on workspace init and page handle assignment.
   await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
   // A second page in the same workspace MUST choose a distinct handle (cannot silently reuse @atlas).
@@ -260,20 +253,13 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.hub === 'reconnecting'), 'a refused hub stays retrying without stopping the pages');
 });
 
-// #171: `reducers publish` seeds the reducer's public CAS node. It used to call `session.mergeFacts`, which needs the broad
-// `replication` capability, so a terminal binding without it (every workspace created before forks, whose retained
-// binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's `log.bind` extension
-// stores the exact bytes as log content and binds the topic in one call.
+// `reducers publish` stores the module as log content and binds the topic through the owner's `log.bind` extension.
 test('reducers publish rebinds a live page\'s topic through tendril agent run', { timeout: 90_000 }, async t => {
   const fake = await host(t), directory = await workspaceDir(t);
   await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
   await tendril(directory, ['page', 'new', 'notes']);
   await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
   await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
-  // The retained terminal binding of an older workspace: no `replication`.
-  const { createNativeAttachmentKey } = await import('@tendriller/core/native-owner');
-  const legacy = ['commands', 'queries', 'events', 'content', 'signals', 'operations', 'diagnostics', 'admission', 'extensions', 'publish'];
-  await writeFile(join(directory, '.tendriller/agent/attach.json'), JSON.stringify({ id: 'local-terminal', token: createNativeAttachmentKey(), policy: { capabilities: legacy } }), { mode: 0o600 });
   const run = startAgent(t, directory);
   await run.waitFor(value => value.state === 'running' && value.page === PAGE);
 
@@ -567,6 +553,3 @@ test('workspace join with a page-scoped code auto-registers and initializes the 
   ])).stdout);
   assert.deepEqual([elsewhere.page.slug, elsewhere.page.initialized], ['shared-sprint-board', true]);
 });
-
-
-

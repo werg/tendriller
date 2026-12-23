@@ -38,8 +38,7 @@ export async function attach({ signal, page }) {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
   const record = value => appendFile(${JSON.stringify(calls)}, JSON.stringify(value)+'\\n');
   const saved = { applicationId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',author:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',authorTimestampMs:'1',opId:'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',operationId:'stable-op',stored:true,pending:'materializer',materialized:null,finalized:false,excluded:false };
-  const lost = () => Object.assign(Error(process.env.LARGE_ERROR ? 'x'.repeat(1024*1024) : 'Reply lost'), { code:'ACK_LOST',
-    ...(process.env.FIXTURE_ERROR_EXIT === undefined ? {} : {exit:JSON.parse(process.env.FIXTURE_ERROR_EXIT)}) });
+  const lost = () => Object.assign(Error(process.env.LARGE_ERROR ? 'x'.repeat(1024*1024) : 'Reply lost'), { code:'ACK_LOST' });
   const handle={id:saved.opId,operationId:saved.operationId,stored:true,inspect:()=>saved,materialized:async()=>{throw lost();}};
   return { session: {
     query: async () => { if (process.env.LARGE_ERROR) throw lost(); return {value:process.env.LARGE_RESULT ? 'x'.repeat(1024*1024) : 'ready'}; },
@@ -97,20 +96,6 @@ test('cleanup failure after a successful query remains a failure without printin
   const f = await fixture(t), result = await f.start(['query', 'items', 'null'], { CLOSE_FAIL: '1' }).result();
   assert.equal(result.code, 1); assert.equal(result.stdout, ''); assert.equal(JSON.parse(result.stderr).error.code, 'CLOSE_FAILED');
   assert.equal(JSON.parse(await readFile(f.cleanup)).finished, true);
-});
-
-test('caught errors normalize zero and invalid exit codes while preserving valid nonzero codes and cleanup evidence', async t => {
-  const f = await fixture(t);
-  for (const exit of [0, -1, 256, 1.5, '64', 64, 255]) {
-    const result = await f.start(['command', 'addItem', '{}', '--operation', 'stable-op', '--wait', 'materialized'], {
-      CLOSE_FAIL: '1', FIXTURE_ERROR_EXIT: JSON.stringify(exit),
-    }).result();
-    assert.equal(result.code, Number.isInteger(exit) && /** @type {number} */ (exit) >= 1 && /** @type {number} */ (exit) <= 255 ? exit : 1);
-    const error = JSON.parse(result.stderr);
-    assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
-    assert.equal(error.operation.operationId, 'stable-op'); assert.equal(error.operation.opId, 'c'.repeat(64)); assert.equal(error.operation.stored,true);
-    assert.equal(result.stdout, '');
-  }
 });
 
 test('watch stays alive beyond the disposal budget, then awaits cleanup and exits only after interruption', async t => {

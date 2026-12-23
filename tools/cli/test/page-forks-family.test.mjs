@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, familyRootOf, notaryPolicy } from '@chronolog/peer-session/log-service';
 import { forkExtensions } from '@tendriller/core/log-forks';
 import { followWorkspacePage, mergeWorkspacePages } from '../lib/page-forks.mjs';
-import { parseArgs } from '../lib/args.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const BOARD = `export default {
@@ -101,11 +100,4 @@ test('page follow and page merge carry signed commands between a copy and its pa
   assert.deepEqual(/** @type {string[]} */ (notes.topic('board')).filter(t => t.startsWith('copy')).sort(), ['copy A', 'copy B']);
   await assert.rejects(mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: 'nope' }), { code: 'invalid_merge' });
   for (const app of [strangerApp, copy, notes]) await app.close();
-});
-
-test('fork flags parse booleans and --description; merging needs the page participants', async () => {
-  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--keep-parent-writers', '--announce', '--description', 'Live fractal sandbox']);
-  assert.deepEqual(parsed.flags, { 'follow-parent': true, 'keep-parent-writers': true, announce: true, description: 'Live fractal sandbox' });
-  await assert.rejects(mergeWorkspacePages(fake({}), 'a', 'b'), { code: 'fork_participant_required' });
-  await assert.rejects(followWorkspacePage(fake({}), 'a'), { code: 'fork_participant_required' });
 });

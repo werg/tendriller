@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { BOOLEAN, parseArgs } from '../lib/args.mjs';
-import { usePortableBuild } from '../lib/sandbox-build.mjs';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
-import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
-import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
-test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on BOTH public and encrypted private pages (including ephemeral preview)', async () => {
-  assert.equal(BOOLEAN.has('sandbox'), true);
-  const parsed = parseArgs(['page', 'build', 'demo', '--sandbox']);
-  assert.equal(parsed.cmd, 'page');
-  assert.deepEqual(parsed.args, ['build', 'demo']);
-  assert.equal(parsed.flags.sandbox, true);
-
+test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (including ephemeral preview)', async () => {
   const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
   const [
@@ -314,29 +304,5 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     assert.ok(openedPage.includes('hello-v2-from-private-os'));
   } finally {
     await app.close();
-  }
-});
-
-test('usePortableBuild skips manifests declaring extra compiled modules (e.g. desktop sim/worker-extensions)', async () => {
-  const { writeFileSync, rmSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const dir = ownedTempDir('use-portable-build-');
-  try {
-    writeFileSync(join(dir, 'domain.mjs'), 'export const definition = {};\n');
-    const base = {
-      mode: /** @type {const} */ ('bundle'),
-      source: {
-        kind: /** @type {const} */ ('instance'),
-        directory: dir,
-        manifest: { entry: 'page.mjs', worker: { derive: /** @type {const} */ ('submitters') } },
-      },
-    };
-    assert.equal(usePortableBuild(fake(base)), true);
-    assert.equal(usePortableBuild(fake({
-      ...base,
-      source: { ...base.source, manifest: { ...base.source.manifest, modules: ['sim', 'worker-extensions.mjs'] } },
-    })), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });

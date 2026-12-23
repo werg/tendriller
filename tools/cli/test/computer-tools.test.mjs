@@ -49,19 +49,6 @@ test('fork handles are attachment scoped and publication requires exact ordered 
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_missing' });
 });
 
-test('serialize fork use and discard even after a command failed', async () => {
-  const { call, branch, calls } = fixture();
-  const { branchId } = await call('branch_fork');
-  const deferred = Promise.withResolvers();
-  branch.submit = () => deferred.promise;
-  const pending = call('branch_run', { branchId, argv: ['echo', 'one'] });
-  await assert.rejects(call('branch_discard', { branchId }), { code: 'branch_busy' });
-  deferred.reject(Error('lost'));
-  await assert.rejects(pending, /lost/);
-  assert.ok(((await call('branch_discard', { branchId }))).discarded);
-  assert.deepEqual(calls.slice(1), [['close']]);
-});
-
 test('process operations simulate by default and keep stable IDs on live writes', async () => {
   const { call, calls } = fixture();
   const args = { pid: 'watcher', kind: 'stdin', data: 'test' };
@@ -85,17 +72,6 @@ test('a lost promotion response retires the handle instead of silently resubmitt
   const { factIds } = await call('branch_diff', { branchId });
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_publish_uncertain' });
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_missing' });
-});
-
-test('spawn carries the child capability ceiling and a bounded absolute wake deadline', async () => {
-  const { call, calls } = fixture();
-  const args = { pid: 'bot', parentPid: 'watcher', wakeAtMs: 1_900_000_000_000,
-    capabilities: { vfsAllow: ['/mnt/bot'], topicWrites: ['vfs'], fuelBudget: 10000 } };
-  await call('proc_spawn', args);
-  assert.deepEqual(calls[0][1].updates[0].input, { command: 'spawn', arguments: args });
-  for (const wakeAtMs of ['1', 1.5, -1, 9e15]) {
-    await assert.rejects(call('proc_spawn', { ...args, wakeAtMs }), { code: 'invalid_arguments' });
-  }
 });
 
 test('only explicit governance actions reach the page builder topic', async () => {

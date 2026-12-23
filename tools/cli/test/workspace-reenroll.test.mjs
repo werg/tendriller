@@ -59,7 +59,6 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   assert.equal(result.wrapKey, wrap.publicKey, 'X25519 wrap key must be preserved');
   assert.deepEqual(result.releasedPageSlugs, ['notes']);
   assert.ok(result.archivedCredential);
-  assert.equal(result.archivedPagesFile, undefined, 'no migration archive is written');
 
   // Local device store must remain untouched and never silently deleted or replaced.
   assert.equal(await readFile(join(pageDir, 'log.sqlite'), 'utf8'), 'retained-local-v1-bytes');

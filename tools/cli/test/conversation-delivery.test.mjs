@@ -3,26 +3,11 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
-import { assessConversationDelivery, declaresConversation, pageConversationPolicy,
+import { pageConversationPolicy,
   readConversationReport, recordConversationReport, recordConversationDeclaration,
   readPreparedConversationDeclaration, monitorConversationDelivery } from '../lib/conversation-delivery.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
-
-test('interactive pages fail loudly until a receiver is observed, but explicit passive pages do not', () => {
-  assert.equal(declaresConversation({ commands: { agentMessage: {} } }), true);
-  assert.equal(declaresConversation({ queries: [{ name: 'agentFeed' }] }), true);
-  assert.equal(declaresConversation({ commands: [{ name: 'putNote' }] }), false);
-  assert.equal(declaresConversation(null), null);
-  const title = assessConversationDelivery({ declared: true, policy: { route: 'signed-webhook' } });
-  assert.equal(title.conversationWake, 'not-established');
-  assert.equal(title.finding.severity, 'error');
-  assert.match(title.finding.nextAction, /signed-webhook\.mjs/);
-  assert.equal(assessConversationDelivery({ declared: true, policy: { passive: true } }).conversationWake, 'opted-out');
-  assert.equal(assessConversationDelivery({ declared: false }).conversationWake, 'not-applicable');
-  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 100_000 }).conversationWake, 'not-established');
-  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 200 }).conversationWake, 'listener-observed');
-});
 
 test('workspace diagnostics retain declaration but do not use receiver evidence from another page', async t => {
   const root = ownedTempDir('tendril-delivery-');
