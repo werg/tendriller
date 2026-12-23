@@ -208,7 +208,35 @@ async function world(directory) {
       const source = await readFile(page, 'utf8');
       const marker = source.match(/^[ \t]*session = [^\n]*timeTravel\.guard\(attachment\.session\)[^\n]*;[ \t]*$/m)?.[0];
       assert.ok(marker, 'page.mjs assigns its session from timeTravel.guard(attachment.session) in one statement');
-      let fixture = source.replace(marker,marker + `
+      // Scenarios about saved GUI points hold one device's next save back and read the last one. The hold
+      // wraps the page's session itself, so it needs nothing from how the page hands it on
+      const holdSaves = !(controlsFile || reconcileGui || packageFile || chessTest) ? '' : `
+        let guiGate;
+        window.fixtureGuiHold = () => {
+          window.fixtureGuiQueued = false;
+          guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
+        };
+        const pageSession = session;
+        const holdingSubmit = async (update, ...rest) => {
+          const savedPoint = update.updates?.find(item => item.topic === 'wm')?.input?.arguments?.point;
+          if (savedPoint?.content) window.fixtureLastGuiSave = { point: savedPoint, read: () => pageSession.content.get(savedPoint.content, { cache: true }) };
+          // What an app window saves: a checkpoint, or a package's committed step
+          if (guiGate && (savedPoint || update.updates?.some(item => item.input?.command === 'commitStep'))) {
+            const gate = guiGate;
+            guiGate = null;
+            window.fixtureGuiQueued = true;
+            await gate;
+          }
+          const op = await pageSession.submit(update, ...rest);
+          window.fixtureOperations.push(op);
+          return op;
+        };
+        session = new Proxy(pageSession, { get(target, key) {
+          if (key === 'submit') return holdingSubmit;
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });`;
+      let fixture = source.replace(marker,marker + holdSaves + `
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
         // A command recorded without this device trying it first
@@ -284,33 +312,6 @@ async function world(directory) {
         await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
         await writeFile(catalog,(await readFile(catalog,'utf8')) +
           "\ncatalog.push({id:'offline-form',title:'Sum',runtime:'controls',project:'json'});\n");
-      }
-      if (controlsFile || reconcileGui || packageFile || chessTest) {
-        const guiMarker = 'gui = sharedGui({os,session,tabId';
-        assert.ok(fixture.includes(guiMarker));
-        fixture = fixture.replace(guiMarker, `
-          let guiGate;
-          window.fixtureGuiHold = () => {
-            window.fixtureGuiQueued = false;
-            guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
-          };
-          const guiSession = {
-            identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
-            sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
-            async submit(update) {
-            const savedPoint = update.updates.find(item => item.topic === 'wm')?.input.arguments.point;
-            if (savedPoint?.content) window.fixtureLastGuiSave = { point: savedPoint, read: () => session.content.get(savedPoint.content, { cache: true }) };
-            if (guiGate) {
-              const gate = guiGate;
-              guiGate = null;
-              window.fixtureGuiQueued = true;
-              await gate;
-            }
-            const op = await session.submit(update);
-            window.fixtureOperations.push(op);
-            return op;
-          }};
-          gui = sharedGui({os,session:guiSession,tabId`);
       }
       await writeFile(page,fixture);
     }
