@@ -33,7 +33,10 @@ registerHooks({
     const kit = /^@tendriller\/kit\/(.+)$/u.exec(specifier);
     if (kit && existsSync(join(SHARED, `${kit[1]}.mjs`))) return { url: pathToFileURL(join(SHARED, `${kit[1]}.mjs`)).href, shortCircuit: true };
     const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
-    if (core) return { url: pathToFileURL(join(ROOT, 'session', `${core[1]}.mjs`)).href, shortCircuit: true };
+    if (core) {
+      const session = join(ROOT, 'session', `${core[1]}.mjs`);
+      return { url: pathToFileURL(existsSync(session) ? session : join(ROOT, 'contract', `${core[1]}.mjs`)).href, shortCircuit: true };
+    }
     return next(specifier, context);
   },
 });

@@ -63,7 +63,7 @@ test('feedback, os and source --repo are registered: the executable accepts the 
   const refusals = /Unknown command|does not accept|Invalid arguments/;
   for (const argv of [
     ['os', 'env', 'inspect', '--page', 'desktop'],
-    ['os', 'pkg', 'add', 'tool.wasm', '--page', 'desktop', '--cargo', '--install', '--preview', '--force', '--kind', 'gui', '--name', 'tool'],
+    ['os', 'env', 'add', 'tool.wasm', '--page', 'desktop', '--cargo', '--preview', '--name', 'tool'],
     ['os', 'app', 'open', 'chess', '--page', 'desktop', '--id', 'w1', '--seed', 'x'],
     ['os', 'snapshot', '--context', 'vm'],
     ['os', 'chat', 'send', 'Hello!', '--page', 'desktop', '--handle', 'antigravity', '--channel', 'chat', '--reply-to', `${'a'.repeat(3904)}:op-1`],

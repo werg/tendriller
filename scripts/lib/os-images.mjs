@@ -69,7 +69,13 @@ export async function nixCatalogue() {
   return { ref: source.catalogue.root, store: async () => {
     const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-    await storeNixCatalogue(cas, { source });
+    // One dropped connection to the release's archive must not fail a deploy
+    for (let attempt = 1; ; attempt++) {
+      try { await storeNixCatalogue(cas, { source }); break; } catch (error) {
+        if (attempt >= 5 || !String(/** @type {Error} */ (error).message).startsWith('NIX_CATALOGUE_UNAVAILABLE')) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+      }
+    }
     return cas;
   } };
 }

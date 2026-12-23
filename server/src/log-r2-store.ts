@@ -42,8 +42,6 @@ const bucketOf = (env: Env) => env.FILES as unknown as ObjectStorageBucket;
 function r2StoreOptions(onStats?: (stats: R2TransactStats) => void): ObjectLogStoreOptions {
   return {
     maxBytes: ACCOUNT_STORAGE_LIMIT,
-    // The release before this one cannot read a manifest that carries a tail; the next release drops this line
-    tailBytes: 0,
     onStorageLimit: () => new HttpError(413, 'quota', 'Page log storage limit reached'),
     onContention: (kind) => new HttpError(503, 'notary_busy', kind === 'cas' ? 'Concurrent CAS pack writes; retry' : 'Concurrent log writes; retry'),
     ...(onStats ? { onStats } : {}),

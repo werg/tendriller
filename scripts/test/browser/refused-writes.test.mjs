@@ -100,6 +100,8 @@ test('a note written offline that comes too late is told once, and Dismiss takes
   await write(here.tab, 'Written online');
   await elsewhere.tab.locator('#notes li', { hasText: 'Written online' }).waitFor({ timeout: 60_000 });
 
+  // The page opens offline once its Service Worker is active: the release is saved
+  await here.tab.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated', null, { timeout: 60_000 });
   await here.context.setOffline(true);
   await write(here.tab, 'Written on the train');
   await here.tab.locator('#notes li', { hasText: 'Written on the train' }).waitFor({ timeout: 30_000 });

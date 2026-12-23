@@ -58,7 +58,9 @@ Desktop captures the process incarnation, step, checkpoint and state roots
 alongside the process and VFS topic versions. It simulates a single frozen
 batch with the operation ID and timestamp it will submit.
 When the process stages drive writes, Desktop adds `vfs.applyFrom` to that
-same batch and simulates the final batch before submission.
+same batch and simulates the final batch before submission. Starts, steps and
+signals get theirs from one function, `withProcessWrites`
+(`@tendriller/core/process-writes`): a batch without it loses the files.
 
 Live previews expire and can be superseded. A preview dependent on a refused
 predecessor is discarded. Independent canvas operations can be probed as a
