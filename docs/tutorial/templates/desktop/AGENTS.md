@@ -2,11 +2,11 @@
 
 This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Doom Clone), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
 
-## Machine Discovery & Zero-Install MCP
+## Machine Discovery & MCP
 
-- **Zero-install page-scoped HTTP MCP** (on open-write public sandboxes — no local binary, no account, no OAuth, scoped strictly to this single VM): `./_tendril/mcp`
+- **Stdio MCP through the `tendril` CLI** (every tool, no account; programs run on your machine): `tendril mcp-stdio --url <this-page-url>`, after `curl -fsSL https://tendriller.dev/install.sh | sh`
+- **HTTP MCP with nothing to install** (on open-write public sandboxes; scoped to this single VM): `./_tendril/mcp`. It reads and changes files, opens windows and chats. It runs no commands, Python or builds, and shows the page only up to a command whose result nobody signed: an answer then says so in `behind`.
 - Structured discovery JSON: `./desktop-agent.json` (and `./.well-known/desktop-agent.json`)
-- Local anonymous stdio MCP (if `tendril` CLI is already installed): `tendril mcp-stdio --url <this-page-url>`
 - Application contract & JSON schemas: call MCP `describe_application` (or `tendril --page <slug> info`)
 
 ## Topics on This VM
@@ -40,7 +40,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 
 ## First Turn & Live Conversation Loop (Required)
 
-1. **Connect:** Over remote HTTP MCP (`<pageUrl>_tendril/mcp` on open sandboxes, or Hosted `/mcp`), no install is needed. Over the standalone `tendril` CLI (`curl -fsSL https://tendriller.dev/install.sh | sh`), join in one command (zero workspace or manual daemon setup):
+1. **Connect:** With the standalone `tendril` CLI (`curl -fsSL https://tendriller.dev/install.sh | sh`) you can do everything here; join in one command, or run `tendril mcp-stdio --url <page-url>` as your MCP server. Remote HTTP MCP (`<pageUrl>_tendril/mcp` on open sandboxes, or Hosted `/mcp`) needs no install and runs no commands:
    ```sh
    tendril join <page-url> [--code <invite-code>] --handle <handle>
    ```
