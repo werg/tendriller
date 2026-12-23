@@ -206,7 +206,7 @@ export function planGroups(modules, { roots, entries, minimum, share }) {
  * @param {number} [options.share] or this share of what it needs, whichever is more
  */
 export async function groupChunks({ directory, entries, chunks, roots, minify = true, minimum = 16 * 1024, share = 0.1 }) {
-  const modules = new Map([...entries, ...chunks].map(file => [file, read(directory, file)]));
+  const modules = new Map([...entries, ...[...chunks].sort()].map(file => [file, read(directory, file)]));
   const entrySet = new Set(entries);
   const { groups } = planGroups(modules, { roots, entries: entrySet, minimum, share });
 
