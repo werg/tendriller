@@ -19,7 +19,7 @@ import {
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from './log-primitives.mjs';
-import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
+import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.mjs';
@@ -144,6 +144,17 @@ export function pageSettlement(page, timing = {}) {
 const awaitingRestore = (/** @type {string | undefined} */ logId) => Object.assign(
   Error("This page's host lost its log. It is waiting for a device or agent of an administrator that holds the page's history to open it and restore it."),
   { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
+
+/**
+ * Take the session off the network once the host says the page or its log was deleted: nothing it
+ * could ask for comes back. What the device holds stays readable; `app.network.resume()` asks again.
+ * @param {Pick<LogApplicationSession, 'onStatus' | 'network'>} app
+ */
+export function stopWhenGone(app) {
+  return app.onStatus(status => {
+    if (status.network !== 'paused' && goneInAnswer(status.syncError)) void app.network.pause().catch(() => {});
+  });
+}
 
 /** A host answer's JSON, or its refusal thrown with a code. @param {Response} response @returns {Promise<unknown>} */
 async function readJson(response) {
@@ -922,6 +933,7 @@ export async function openLogPage({
     await dropWarm();
     app = await openSessionInstance(genesis, identity, anonymousColdBoot);
   }
+  stopWhenGone(app);
   try {
     // open() schedules boot immediately. Install the keys we just persisted
     // before yielding to a storage read, so boot never asks for our own keys.

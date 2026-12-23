@@ -75,9 +75,11 @@ export function installBootRetry(): () => void {
   };
   const onOnline = () => retryNow?.();
 
-  const reachable = async (): Promise<boolean> => {
-    try { return (await fetch(location.href, { cache: "no-store", credentials: "same-origin" })).ok; }
-    catch { return false; }
+  const reachable = async (): Promise<boolean | "gone"> => {
+    try {
+      const { ok, status } = await fetch(location.href, { cache: "no-store", credentials: "same-origin" });
+      return status === 404 || status === 410 ? "gone" : ok;
+    } catch { return false; }
   };
 
   const requestPublicationRefresh = (): Promise<void> => new Promise(resolve => {
@@ -112,7 +114,14 @@ export function installBootRetry(): () => void {
       script.after(next);
       return;
     }
-    if (await reachable()) {
+    const answer = await reachable();
+    // Deleted, or its link withdrawn: another try finds nothing either
+    if (answer === "gone") {
+      clearAttempt();
+      notice.show("This page is no longer here.");
+      return;
+    }
+    if (answer) {
       writeAttempt(attempt);
       await requestPublicationRefresh();
       location.reload();

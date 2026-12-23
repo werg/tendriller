@@ -38,13 +38,14 @@ function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
   const identity = createLogIdentity();
   let service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler(({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }), { prefix: '/_tendril/log' });
-  let logId = null, restoreLogId = null, deletedLogId = null;
+  let logId = null, restoreLogId = null, deletedLogId = null, gone = false;
   const calls = [];
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     const method = url.pathname.slice('/_tendril/log/'.length);
     calls.push(method);
+    if (gone) return Response.json({ error: 'LOG_GONE: this page was deleted' }, { status: 410 });
     if (method === 'page') {
       return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), ...(pageOwner ? { owner: pageOwner } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
@@ -62,6 +63,8 @@ function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
   };
   return {
     fetchAs, calls,
+    /** The page is deleted: nothing of it exists on the host any more. */
+    deletePage() { gone = true; },
     get logId() { return logId; },
     get service() { return service; },
     loseLog({ forget = false } = {}) {
@@ -373,4 +376,32 @@ test('deferHandover keeps creator governance across background housekeeping unti
   await opened.finishHandover();
   assert.equal(opened.app.isAdministrator(), false, 'finishHandover relinquishes creator owner role');
   assert.equal(opened.app.can('administrator'), true, 'creating agent keeps admin role after handover');
+});
+
+test('an open page stops asking once its host says it was deleted, and keeps asking for a log the host only lost', { timeout: 120_000 }, async t => {
+  const builtins = createBuiltinRuntime();
+  const opened = async () => {
+    const host = pageHost();
+    const page = await openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 20 });
+    t.after(() => page.app.close());
+    await page.background;
+    await (await page.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).materialized();
+    return { host, app: page.app };
+  };
+  const until = async check => { for (let i = 0; !check(); i++) { assert.ok(i < 1_000, 'it happens in time'); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  const callsWithin = async (host, ms) => { const before = host.calls.length; await new Promise(resolve => setTimeout(resolve, ms)); return host.calls.length - before; };
+
+  const deleted = await opened();
+  deleted.host.deletePage();
+  await until(() => deleted.app.status.network === 'paused');
+  assert.match(deleted.app.status.syncError, /^LOG_GONE/u);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await callsWithin(deleted.host, 1_000), 0);
+  assert.deepEqual(notesOf(deleted.app), ['kept']);
+
+  const lost = await opened();
+  lost.host.loseLog();
+  await until(() => lost.app.status.hostMissing);
+  assert.equal(lost.app.status.network, 'online');
+  assert.ok(await callsWithin(lost.host, 1_000) > 0);
 });

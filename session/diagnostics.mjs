@@ -1,5 +1,6 @@
 import { transportCauseSummary } from './transport-causes.mjs';
 import { OUTCOME_CODE, specificNextAction } from './diagnostic-actions.mjs';
+import { goneInAnswer } from '../contract/limits.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
 /** @typedef {import('./transport-causes.mjs').TransportCauseSummary} TransportCauseSummary */
 /** @typedef {'info' | 'warning' | 'error'} DiagnosticSeverity */
@@ -81,6 +82,7 @@ const actions = {
   READING_WAITS_FOR_CONTENT: 'This page stopped before a change whose content no source could send yet, and shows what came before it. Every sync tries again: reconnect to the host or to a device that holds the content. Do not clear this device’s store or resubmit work.',
   READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again inspect status.interruptedFolds for the cause. Do not clear this device’s store or resubmit work.',
   HOST_LOG_MISSING: 'The host no longer holds this page’s log. Keep this device’s store: an administrator device holding the whole verified history gives the host its log back when it next opens the page.',
+  HOST_LOG_GONE: 'The page or its log was deleted, so this device no longer syncs. What it holds stays readable here; reload the page to see what the host serves now.',
   SYNC_FAILED: 'This device could not sync with the page log host; local writes stay saved and are sent when it reconnects. Inspect status.syncError if it persists.',
   RECIPIENT_UNAVAILABLE: 'Inspect authorized membership and the selected recipient’s current route before retaining or redirecting the request.',
   RECIPIENT_AMBIGUOUS: 'Select one named recipient or create explicit contribution slots.',
@@ -122,7 +124,7 @@ const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.
   ...Object.fromEntries(flags.flatMap(key => { const flag = value?.[key]; return typeof flag === 'boolean' ? [[key,flag]] : []; })),
   ...(typeof value?.pendingOperations === 'number' && Number.isSafeInteger(value.pendingOperations) && value.pendingOperations >= 0 ? {pendingOperations:value.pendingOperations} : {}),
   // A write waiting for new access keys is pending (`keysUpdating`), not a failed sync
-  ...(typeof value?.syncError === 'string' && value.syncError ? (/^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(value.syncError) ? {keysUpdating:true} : {syncFailed:true}) : {}),
+  ...(typeof value?.syncError === 'string' && value.syncError ? (/^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(value.syncError) ? {keysUpdating:true} : goneInAnswer(value.syncError) ? {hostGone:true} : {syncFailed:true}) : {}),
   ...(readingStopped(value?.interruptedFolds) ? {readingStopped:/** @type {string} */ (readingStopped(value?.interruptedFolds))} : {}),
   // Chronolog's `authorityCheckpointWarnings` hold its reasons; only their presence is reported
   ...(Array.isArray(value?.authorityCheckpointWarnings) && value.authorityCheckpointWarnings.length > 0 ? {checkpointReplaced:true} : {}) });
@@ -186,7 +188,8 @@ export async function diagnosePageSession(session, { mode = 'own', signal } = {}
   else{
     if(status.awaitingKeys)add('KEYS_UNAVAILABLE');
     if(status.readingStopped)add(status.readingStopped==='host-fault'?'READING_FAILED':'READING_WAITS_FOR_CONTENT');
-    if(status.hostMissing)add('HOST_LOG_MISSING');
+    if(status.hostGone)add('HOST_LOG_GONE');
+    else if(status.hostMissing)add('HOST_LOG_MISSING');
     else if(status.syncFailed)add('SYNC_FAILED','warning');
     if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
     if(status.checkpointReplaced)add('AUTHORITY_CHECKPOINT_REPLACED','warning');

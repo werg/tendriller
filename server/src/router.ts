@@ -58,7 +58,7 @@ import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./file
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
-import { handleStatelessLogRoute, invalidateNotaryPage, relayAuthorityMark } from "./notary-log";
+import { handleStatelessLogRoute, invalidateNotaryPage, logGone, pageGone, relayPage } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { holdGuestWait } from "./mcp-wait-hold";
 import { TtlCache } from "./isolate-cache";
@@ -426,7 +426,9 @@ async function routeInner(
       // so probes against unknown IDs fail closed with 404 and zero DO invocations.
       if (pageHost.hostKind === "id") {
         const id = pageHost.id;
-        if (!await timing.time("exists", () => pageIdExists(env, id))) return errorResponse(404, "not_found", "Not found");
+        if (!await timing.time("exists", () => pageIdExists(env, id))) {
+          return url.pathname.startsWith("/_tendril/log/") && await pageGone(env, id) ? logGone() : errorResponse(404, "not_found", "Not found");
+        }
       }
       page = parseBarePagePath(url, pageHost.id);
     }
@@ -491,9 +493,12 @@ async function routeInner(
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
       // A device behind a proxy that drops upgrades keeps asking: answered here, without the page's object
       if (RELAY_SUB_PATHS.has(subPath) && req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorResponse(426, "upgrade_required", "The signal stream is a WebSocket");
+      // A deleted page's devices are told so here: asking its object would wake it each time
+      const relay = RELAY_SUB_PATHS.has(subPath) ? await relayPage(env, page.id) : undefined;
+      if (relay === null) return logGone();
       const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
         // The relay's calls name the authority the Worker last committed (the object reloads on a change)
-        ...(RELAY_SUB_PATHS.has(subPath) ? { "x-tendril-authority": await relayAuthorityMark(env, page.id) } : {}),
+        ...(relay !== undefined ? { "x-tendril-authority": relay.authority_mark ?? "" } : {}),
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,
@@ -501,6 +506,10 @@ async function routeInner(
         "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
       }));
       if (subPath === "/openLog" && res.ok) invalidateNotaryPage(page.id);
+      if (subPath === "/page" && res.status === 404 && await pageGone(env, page.id)) {
+        await res.body?.cancel();
+        return logGone();
+      }
       if (originHeader && originHeader !== url.origin && !logCookieGated) {
         const headers = new Headers(res.headers);
         headers.set("Access-Control-Allow-Origin", originHeader);

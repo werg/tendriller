@@ -30,7 +30,7 @@ test('doctor stays protocol-only and redacts unknown endpoint, state and definit
   assert.notEqual(report.endpoints[0],value.endpoint);
 });
 test('missing keys, a page that stopped reading, a lost host copy and owner loss have distinct actions without inventing a coordinator',async()=>{
-  for(const [state,code] of /** @type {[State,string][]} */ ([[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{interruptedFolds:[{domain:'app',reason:'missing-content',missing:['c'.repeat(64)],message:'x'}]},'READING_WAITS_FOR_CONTENT'],[{interruptedFolds:[{domain:'app',reason:'host-fault',missing:[],message:'x'}]},'READING_FAILED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']])){
+  for(const [state,code] of /** @type {[State,string][]} */ ([[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{syncError:'LOG_GONE: this page was deleted'},'HOST_LOG_GONE'],[{interruptedFolds:[{domain:'app',reason:'missing-content',missing:['c'.repeat(64)],message:'x'}]},'READING_WAITS_FOR_CONTENT'],[{interruptedFolds:[{domain:'app',reason:'host-fault',missing:[],message:'x'}]},'READING_FAILED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']])){
     const report=await diagnosePageSession(session(state)),finding=report.findings.find(item=>item.code===code);
     assert.ok(finding);assert.equal(finding.scope.applicationId,'a'.repeat(64));assert.equal(finding.scope.publicKey,'b'.repeat(64));
     assert.equal(finding.retrySafe,false);assert.ok(finding.nextAction.length>40);

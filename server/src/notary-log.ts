@@ -221,7 +221,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
               (state?.lost ? 'this page lost another log' : 'this page has another log or deleted this log'),
           );
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
-        throw new Error('LOG_NOT_FOUND');
+        throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
       const invoke = () =>
         Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
@@ -327,6 +327,20 @@ const pageIndex = new TtlCache<PageIndex | null>(10_000, 0);
 const keyedLinks = new TtlCache<boolean>(10_000);
 export const invalidateNotaryPage = (tid: string) => pageIndex.delete(tid);
 
+const pageRows = new TtlCache<boolean>(10_000, 10_000, 4096);
+/**
+ * Whether no page of this id exists: it was deleted, or never was. An archived, held or suspended
+ * page exists. A read that fails throws: it says nothing about the page.
+ */
+export async function pageGone(env: Env, tid: string): Promise<boolean> {
+  return !(await pageRows.get(tid, async () => (await env.ACCOUNTS.prepare('SELECT 1 FROM tendrils WHERE id=?').bind(tid).first()) !== null, env.ACCOUNTS));
+}
+/**
+ * The log is gone for good: a device that hears this stops asking (Chronolog `LOG_GONE`). A log the
+ * host lost, which a device may restore, is `LOG_NOT_FOUND` instead.
+ */
+export const logGone = (what: 'page' | 'log' = 'page') => json({ error: `LOG_GONE: this ${what} was deleted` }, 410);
+
 async function loadPageIndex(env: Env, tid: string): Promise<PageIndex | null> {
   return pageIndex.get(
     tid,
@@ -364,7 +378,11 @@ async function resolvePublicParents(env: Env, tid: string, firstParentId: string
  * of the log's head when it differs, so a removed member is refused on its next call.
  */
 export async function relayAuthorityMark(env: Env, tid: string): Promise<string> {
-  return (await env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<string | null>('authority_mark')) ?? '';
+  return (await relayPage(env, tid))?.authority_mark ?? '';
+}
+/** The same read for the router: null when no page of this id exists, so its object is not woken. */
+export function relayPage(env: Env, tid: string): Promise<{ authority_mark: string | null } | null> {
+  return env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<{ authority_mark: string | null }>();
 }
 export async function setSignalLease(env: Env, tid: string, until: number) {
   await env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=? WHERE id=?').bind(until, tid).run();
@@ -408,7 +426,10 @@ export async function handleStatelessLogRoute(
   if (internalOnly.has(method)) throw new HttpError(404, 'not_found');
   if (subPath !== '/capabilities' && !isBlob && !notaryMethods.includes(method)) return null;
   const index = await loadPageIndex(env, tid);
-  if (!index) throw new HttpError(403, 'disabled');
+  if (!index) {
+    if (await pageGone(env, tid)) return logGone();
+    throw new HttpError(403, 'disabled');
+  }
   const headers = new Headers({
     'x-tendril-id': tid,
     'x-tendril-key': page.key,
@@ -473,8 +494,9 @@ export async function handleStatelessLogRoute(
               effectiveLogId = state.logId;
               invalidateNotaryPage(tid);
             } else {
-              const lost = state?.lost === id || state?.deleted === id;
-              denied = json({ error: lost ? 'LOG_NOT_FOUND' : 'FORBIDDEN: not the page log' }, lost ? 404 : 403);
+              denied = typeof id === 'string' && state?.deleted === id ? logGone('log')
+                : typeof id === 'string' && state?.lost === id ? json({ error: 'LOG_NOT_FOUND' }, 404)
+                : json({ error: 'FORBIDDEN: not the page log' }, 403);
               return null;
             }
           }

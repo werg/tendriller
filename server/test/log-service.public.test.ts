@@ -762,7 +762,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const deleted = await client(h, true).deleteLog(signHostRequest({ action: 'delete_log', logId, body: {}, issuedAtMs: Date.now(), signer: owner }));
     expect(deleted.deletedLogId).toBe(logId);
     expect(await pageInfo()).toMatchObject({ logId: null, deletedLogId: logId });
-    await expect((await replica(owner, ownerStore)).restoreHost()).rejects.toThrow(/RESTORE_REFUSED/u);
+    await expect((await replica(owner, ownerStore)).restoreHost()).rejects.toThrow(/^LOG_GONE: this log was deleted$/u);
+    await expect(client(h, true).beginRestore({ genesis, request: restoreRequest(logId, 'begin') })).rejects.toThrow(/RESTORE_REFUSED/u);
   });
   it('starts a page over with a new log when its owner gives up on a lost log no device holds', async () => {
     const h = await create();
