@@ -1,8 +1,7 @@
 // Joining split chunks (scripts/lib/group-chunks.mjs) changes which files are fetched and nothing
 // a module can tell: one instance each, the same order, lazy stays lazy, cycles keep working.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -11,6 +10,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { parse } from 'acorn';
 import { groupChunks } from '../lib/group-chunks.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const log = (/** @type {string} */ name) => `(globalThis.ran ??= []).push('${name}');`;
@@ -51,8 +51,7 @@ async function realm(/** @type {string} */ directory, /** @type {string} */ file
 }
 
 async function fixture(/** @type {import('node:test').TestContext} */ t) {
-  const root = await mkdtemp(join(tmpdir(), 'group-chunks-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'group-chunks-');
   const source = join(root, 'source');
   await mkdir(source);
   for (const [name, text] of Object.entries(SOURCES)) await writeFile(join(source, name), text);
