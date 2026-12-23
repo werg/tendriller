@@ -18,6 +18,7 @@ import { useStyle } from '../ui/foundation.mjs';
 /** @typedef {AdmissionState['members'][number]} AdmittedMember */
 /** @typedef {AdmissionState['notices'][number]} Notice */
 /** @typedef {AdmissionState['departures'][number]} Departure */
+/** @typedef {AdmissionState['pending'][number]} PendingRequest A device that asks to come in. */
 /** What the view's owner calls answer, as far as it reads them. @typedef {Partial<AdmissionState> & { state?: AdmissionState, note?: unknown, proposed?: unknown, pendingRotations?: unknown[], pendingAccess?: unknown[], awaitsOwner?: true, fragment?: string, link?: string, carriesKeys?: boolean }} CallAnswer */
 const short = (/** @type {string} */ key) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = (/** @type {AdmittedMember} */ member) => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
@@ -396,6 +397,24 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   };
   /** Devices this one cannot remove, because they came in later with the person's recovery code or through their Home: their rows say where to do it. @type {Set<string>} */
   const elsewhere = new Set();
+  /** Confirmations that did not reach the page: why, for as long as the request stands as it did (`at`). @type {Map<string, { readonly why: string, readonly at: string }>} */
+  const unconfirmed = new Map();
+  const standing = (/** @type {PendingRequest} */ item) => JSON.stringify(item.approval ?? null);
+  /** Let a waiting device in, or confirm it as one of several; answers what came of it, or null when it failed (its row says why). @param {PendingRequest} item */
+  const approve = async item => {
+    if (unconfirmed.delete(item.publicKey) && state) render(state);
+    try {
+      const result = await call('admission.approve', item.publicKey);
+      const left = result?.state?.pending?.find(p => p.publicKey === item.publicKey)?.approval;
+      return { admitted: !result?.proposed, words: !result?.proposed ? 'Approved: that device is in' : left ? confirmationsText(left) : 'Confirmed. Other approvers have to confirm too.' };
+    } catch (error) {
+      // The request may have moved on meanwhile: what this device knows now is what the reason is about
+      const now = state?.pending?.find(p => p.publicKey === item.publicKey) ?? item;
+      unconfirmed.set(item.publicKey, { why: accessFeedback(error), at: standing(now) });
+      if (state) render(state);
+      return null;
+    }
+  };
   /** Keyed list rendering: nodes keep identity (and focus) by stable public key. */
   /**
    * @template T
@@ -629,26 +648,24 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       // An account that already holds a role here is known to administrators (the host names it); anyone
       // else is who they chose to be, or anonymous
       const who = item.displayName ?? `Anonymous · ${item.publicKey.slice(0, 4)}`;
-      const approval = item.approval, asks = item.own ? 'Your new device wants in' : null;
-      const confirm = () => void call('admission.approve', item.publicKey).then(result => {
-        const left = result?.state?.pending?.find(p => p.publicKey === item.publicKey)?.approval;
-        toast(result?.proposed ? left ? confirmationsText(left) : 'Confirmed. Other approvers have to confirm too.' : 'Approved: that device is in');
-      }).catch(() => {});
-      return person({ key: item.publicKey, name: asks ?? (item.accountRole ? `${item.displayName ?? item.accountId ?? 'Someone'} wants to add a new device` : who),
-        detail: approval || item.own
+      const approval = item.approval, asks = item.own ? 'A new device of yours wants in' : null;
+      const confirm = () => void approve(item).then(done => { if (done) toast(done.words); });
+      const failure = unconfirmed.get(item.publicKey), why = failure?.at === standing(item) ? `Your confirmation did not go through. ${failure.why} ` : '';
+      return person({ key: item.publicKey, name: asks ?? (item.accountRole ? `${item.displayName ?? 'Somebody without a name'} wants to add a new device` : who),
+        detail: why + (approval || item.own
           ? `Compare the fingerprint on the new device: ${item.fingerprint ?? short(item.publicKey)}${item.accountRole ? ` · joins ${ROLE_WORDS[item.accountRole]}` : ''}${approval ? ` · ${confirmationsText(approval)}` : ''}`
           : item.accountRole
           ? `fingerprint ${item.fingerprint ?? short(item.publicKey)} · joins ${ROLE_WORDS[item.accountRole]} · compare the fingerprint on the new device`
           : item.throughHome
-            ? `${item.accountId} · key ${short(item.publicKey)} · on your Home's list: joins with the role your Home gives this account, and loses it if Home removes the account`
-            : `${item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}`,
+            ? `key ${short(item.publicKey)} · on your Home's list: joins with the role your Home gives this account, and loses it if Home removes the account`
+            : `key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}`),
         acts: value.administrator || approval
-          ? [approval?.confirmed ? null : button(approval ? 'Confirm this device' : 'Approve this device', confirm, { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'approve' } }), deny]
+          ? [approval?.confirmed || approval?.ownerFirst ? null : button(approval ? 'Confirm this device' : 'Approve this device', confirm, { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'approve' } }), deny]
           : [element('span', { className: 'dv-status', textContent: 'Pending with an administrator.' })],
         dataset: { accountRole: item.accountRole ?? '' } });
     });
     // A new device waiting for this administrator: bring the view forward once per new request.
-    const pendingKeys = value.administrator || value.pending.some(item => item.approval) ? value.pending.filter(item => !item.approval?.confirmed).map(item => item.publicKey).sort().join() : '';
+    const pendingKeys = value.administrator || value.pending.some(item => item.approval) ? value.pending.filter(item => !item.approval?.confirmed && !item.approval?.ownerFirst).map(item => item.publicKey).sort().join() : '';
     if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) {
       if (!root.closest('dialog[open].ds-sheet')) { pendingAttention = true; writePendingAttention(true); }
       attention();
@@ -922,7 +939,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         }
         if (entry) {
           const publicKey = entry.publicKey;
-          const who = [entry.label, entry.accountId].filter(Boolean).join(', ') || 'this device';
+          const who = entry.own ? 'your new device' : entry.displayName ? `a new device of ${entry.displayName}` : 'this device';
           // The one security question: the codes on both screens must match.
           const answer = await new Promise(resolve => {
             const yes = button('Yes, let it in', () => resolve(true), { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'confirm-admit' } });
@@ -932,7 +949,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           });
           if (!answer) { setBanner('Not let in.'); return; }
           setBanner('Letting it in…');
-          await call('admission.approve', publicKey).then(() => { setBanner('Done: that device is in.'); }).catch(() => { setBanner('Could not let that device in; ask it to reload and scan again.'); });
+          const done = await approve(entry);
+          setBanner(done === null ? 'Could not let that device in. Its request below says why.' : done.admitted ? 'Done: that device is in.' : done.words);
           return;
         }
         await sleep(1500); // Its sign-in may still be reaching the host.

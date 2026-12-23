@@ -155,7 +155,7 @@ test('a person whose recovery code was taken back is told so and offered a new o
   assert.doesNotMatch((await mounted(t, state, undefined, options)).text(), /no longer works/, 'dismissed once, it stays away');
 });
 
-const need = { proposalId: 'p1', missing: 2, threshold: 2, own: 'device', code: false, confirmed: false };
+const need = { proposalId: 'p1', missing: 2, threshold: 2, own: 'device', code: false, confirmed: false, ownerFirst: false };
 
 test('where several approve, a waiting device says who confirms it next', async t => {
   const says = async (/** @type {object | null} */ approval) => (await mounted(t, { phase: 'waiting-approval', access: 'private', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false,
@@ -174,13 +174,40 @@ test('an approver confirms their own new device by its fingerprint, once', async
   const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false, members: [], invites: [], notices: [], keyrings: [], access: 'private' };
   const request = { publicKey: 'c'.repeat(64), accountId: 'acct-me', own: true, displayName: null, accountRole: 'administrator', fingerprint: 'cccc cccc', approval: need };
   const root = await mounted(t, { ...state, pending: [request] }, (name, args) => { calls.push([name, ...args]); });
-  assert.match(root.text(), /Your new device wants in.*cccc cccc.*0 of 2 approvers confirmed.*Confirm this device/s);
+  assert.match(root.text(), /A new device of yours wants in.*cccc cccc.*0 of 2 approvers confirmed.*Confirm this device/s);
   assert.ok(root.click('approve'));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.filter(([name]) => name === 'admission.approve'), [['admission.approve', request.publicKey]]);
   const after = await mounted(t, { ...state, pending: [{ ...request, approval: { ...need, missing: 1, own: 'confirmed', confirmed: true } }] });
   assert.match(after.text(), /You confirmed\. One more approver/);
   assert.equal(after.click('approve'), null);
+});
+
+test('a confirmation that fails says why on the request, which can be confirmed again', async t => {
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, members: [], invites: [], notices: [], keyrings: [], access: 'private' };
+  const request = { publicKey: 'c'.repeat(64), accountId: 'dc6370b6-e858', own: false, displayName: null, accountRole: 'administrator', fingerprint: 'cccc cccc', approval: { ...need, missing: 1 } };
+  let refuses = true;
+  const root = await mounted(t, { ...state, pending: [request] }, name => { if (name === 'admission.approve' && refuses) throw Object.assign(Error('offline'), { code: 'LOG_SERVICE_UNREACHABLE' }); });
+  assert.match(root.text(), /Somebody without a name wants to add a new device/);
+  assert.doesNotMatch(root.text(), /dc6370b6|did not go through/);
+  assert.ok(root.click('approve'));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.match(root.text(), /Your confirmation did not go through\. We could not finish connecting.*Confirm this device/s);
+  refuses = false;
+  assert.ok(root.click('approve'));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.doesNotMatch(root.text(), /did not go through/);
+});
+
+test('an administrator is offered an owner\'s new device to confirm once an owner confirmed it', async t => {
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, members: [], invites: [], notices: [], keyrings: [], access: 'private' };
+  const request = { publicKey: 'c'.repeat(64), accountId: 'acct-ada', own: false, displayName: 'Ada', accountRole: 'administrator', fingerprint: 'cccc cccc' };
+  const before = await mounted(t, { ...state, pending: [{ ...request, approval: { ...need, proposalId: null, ownerFirst: true } }] });
+  assert.match(before.text(), /Ada wants to add a new device.*An owner confirms this device first/s);
+  assert.equal(before.click('approve'), null);
+  const after = await mounted(t, { ...state, pending: [{ ...request, approval: { ...need, missing: 1, own: 'confirmed' } }] });
+  assert.match(after.text(), /1 of 2 approvers confirmed\. Yours lets it in/);
+  assert.ok(after.click('approve'));
 });
 
 test('a recovery code made on a device that is gone is named, with a new one offered to its person and taking it back to an owner', async t => {
