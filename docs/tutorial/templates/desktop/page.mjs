@@ -25,6 +25,7 @@ import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
@@ -3124,6 +3125,7 @@ const boot = async () => {
       readFile: async (mode, path) => mode === 'private'
         ? localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
+      printed: mode => stepOutputReader(/** @type {Parameters<typeof stepOutputReader>[0]} what reads content */ (/** @type {unknown} */ (mode === 'private' ? ensureLocalSandboxBranch() : session)), { domain: resolveDesktopDomain(session) }),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
