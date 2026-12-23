@@ -12,7 +12,6 @@ import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { stepUpdate, submitPrivate } from './process-submit.mjs';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.mjs';
@@ -213,7 +212,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
  * @property {(branch?: DesktopBranch | Promise<DesktopBranch> | null, options?: { prefetchOnly?: boolean }) => void} scheduleShellWarm
  * @property {(priority?: 'idle' | 'high') => void} scheduleWarmTemplatePrefetch
  * @property {(appName: string, options: { kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }, report?: unknown) => Promise<unknown>} startProcApp
- * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { prepared?: boolean, authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
+ * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
  * @property {() => unknown} syncWindows
  * @property {(win: Pick<DesktopWindow, 'pid' | 'kind' | 'isLocal' | 'procTopic'> & Partial<DesktopWindow>, step?: import('@chronolog/wasm-os/shapes').ProcStep | null) => Promise<unknown>} forkProcWindow
  * @property {() => unknown[]} runningIndex the room's index of shared processes
@@ -550,11 +549,10 @@ const boot = async () => {
   async function dispatchWake(/** @type {Record<string, unknown>} */ args,/** @type {boolean} */ isLocal,/** @type {string} */ topic){
     const updates=[stepUpdate(topic,args)], options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
     const key=silenceKey({isLocal,procTopic:topic},String(args.pid));
-    if(isLocal)silence.stepped(key,await submitLocalProcBatch(updates,options));
-    else {
-      silence.stepped(key,await os.job.submitBatch(updates,options));
-      await live.refresh();
-    }
+    if(isLocal)await submitLocalProcBatch(updates,options);
+    else await os.job.submitBatch(updates,options);
+    silence.stepped(key);
+    if(!isLocal)await live.refresh();
   }
   const localClock = processScheduler({
     dispatch:(args,_signal,topic)=>dispatchWake(args,true,/** @type {string} the scheduler names a process's tree */ (topic)),
@@ -673,8 +671,7 @@ const boot = async () => {
   async function submitShared(updates, { expected = null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const { submission } = await withProcessWrites({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates }, session);
-      const op = await session.submit({ ...submission, attest: true }, { expected });
+      const op = await session.submit({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates, attest: true }, { expected });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();
@@ -3125,7 +3122,7 @@ const boot = async () => {
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
       simulate: /** @type {NotebookOptions['simulate']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }))),
-      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, { ...options, prepared: true }) : os.job.submitBatch(updates, { ...options, prepared: true })), { detail: 'Saving output…' }))),
+      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }))),
       permissions: async () => roomProcessPermissions(await /** @type {NonNullable<typeof admissionCache>} made with the session */ (admissionCache).guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'

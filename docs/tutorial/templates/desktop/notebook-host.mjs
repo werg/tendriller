@@ -9,7 +9,6 @@ import { KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate,
 import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
 import { failsAlways } from '@chronolog/wasm-os/step-refusals';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { downloadProgress } from './download-progress.mjs';
 import { friendlyError } from './friendly-failures.mjs';
 
@@ -699,8 +698,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         // and an aborted preview or write leaves nothing behind.
         const abortable = signal ? { signal } : {};
         const run = (/** @type {{ updates: typeof all }} */ one) => simulate(mode, { selectProcess, ...options, ...abortable, ...one });
-        const checked = await withProcessWrites({ updates: all }, { simulate: run });
-        let preview = checked.preview ?? await run({ updates: all });
+        const preview = await run({ updates: all });
         const refused = (/** @type {Preview} */ result) => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
         const throwRefused = (/** @type {Preview} */ result) => {
           const rejected = result?.outcomes?.find(item => item?.outcome !== 'accepted' &&
@@ -721,12 +719,6 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           });
         };
         if (refused(preview)) throwRefused(preview);
-        // A cell that wrote files under /mnt publishes them in the same operation.
-        if (checked.submission.updates !== all) {
-          all = checked.submission.updates;
-          preview = await run({ updates: all });
-          if (refused(preview)) throwRefused(preview);
-        }
         const procs = preview?.states?.[topic]?.procs ?? {};
         // A preview may keep no blob: a long reply is then read once the run is written
         check(await wholeOf(procs, selectProcess.pid, { localOnly: true }));

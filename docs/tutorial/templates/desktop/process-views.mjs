@@ -8,7 +8,6 @@ import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { processManifestOf } from './app-manifest.mjs';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { processWake } from '@tendriller/kit/helpers/process-scheduler';
 import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
@@ -137,8 +136,7 @@ export function desktopProcessViews({
     const mode = win.isLocal ? 'private' : 'shared';
     const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
-    // Its planner (`prepareOperation`) simulated the input and applies the files it writes
-    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true, prepared: true });
+    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
@@ -561,9 +559,8 @@ export function desktopProcessViews({
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
         if (prior) return check(prior);
         const topic = win.procTopic;
-        const { submission: { updates } } = await withProcessWrites({ ...options, updates: [{ topic, command, input: { command, arguments: args } }] },
-          { simulate: one => simulateSubmission(win.isLocal ? 'private' : 'shared', one) });
-        if (win.isLocal) await jobFor(win).submitBatch(updates, { ...options, prepared: true });
+        const updates = [{ topic, command, input: { command, arguments: args } }];
+        if (win.isLocal) await jobFor(win).submitBatch(updates, options);
         else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
@@ -845,9 +842,9 @@ export function desktopProcessViews({
             const wake = processWake(curProc, Date.now());
             if (!wake?.args || !silence.mayStep(silenceKey(win, win.pid), curProc)) return { stepped: false, yielded: false, proc: curProc };
             try {
-              const done = await jobFor(win).submitBatch([stepUpdate(win.procTopic, wake.args)],
+              await jobFor(win).submitBatch([stepUpdate(win.procTopic, wake.args)],
                 { operationId: `wake.${crypto.randomUUID()}`, authorTimeMs: Date.now(), signal });
-              silence.stepped(silenceKey(win, win.pid), /** @type {{ savedFiles?: boolean }} */ (done));
+              silence.stepped(silenceKey(win, win.pid));
             } catch (error) {
               // Interrupted by other work of this page, not by this window: tried again like a step another device took
               const { name, code } = /** @type {Error & { code?: string }} */ (error);

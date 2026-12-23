@@ -487,7 +487,7 @@ try {
     });
     record({ ...r3b, meta: r3b.value });
 
-    // Preview-mode (ephemeral branch, zero VFS applyFrom, zero VFS readback RPCs!)
+    // Preview-mode (ephemeral branch, the drive left as it was, zero VFS readback RPCs!)
     const r3d = await timed('w3d:Desktop UI PREVIEW in-VM build (zero-VFS-apply branch)', async () => {
       const built = await buildPageOnSandbox(session, {
         topic: 'os/desktop',
