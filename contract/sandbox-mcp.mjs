@@ -316,7 +316,9 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       ...str('topic'),
       ...str('domain'),
       ...str('operationId'),
-      ...(typeof p.expectedVersion === 'string' || (typeof p.expectedVersion === 'number' && Number.isSafeInteger(p.expectedVersion)) ? { expectedVersion: p.expectedVersion } : {}),
+      ...(p.expectedVersion === null ? { expectedVersion: null } : {}),
+      ...str('expectedVersion'),
+      ...(typeof p.expectedVersion === 'number' && Number.isSafeInteger(p.expectedVersion) ? { expectedVersion: p.expectedVersion } : {}),
     });
   }
 

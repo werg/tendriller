@@ -33,6 +33,7 @@ import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
 import { checkPrograms, SILENT_STEPS_KEY } from './desktop-programs-scenario.mjs';
+import { checkChaos } from './desktop-chaos-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
@@ -65,13 +66,15 @@ const mobileTest = process.env.DESKTOP_MOBILE === '1';
 // Long pastes and silent programs (desktop-programs-scenario.mjs), then files a program writes
 // over several steps, whoever steps it (desktop-files-scenario.mjs)
 const filesTest = process.env.DESKTOP_FILES === '1';
+// Two people, a seed and a host that restarts: what was confirmed stays (desktop-chaos-scenario.mjs)
+const chaosTest = process.env.DESKTOP_CHAOS === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
 // The owner kicks, bans, undoes and unbans an anonymous guest from Who can do what (desktop-moderation-scenario.mjs)
 const moderationTest = process.env.DESKTOP_MODERATION === '1';
 // A public page stopped at a command: who sees it, who may take it back (desktop-stopped-scenario.mjs)
 const stoppedTest = process.env.DESKTOP_STOPPED === '1';
-const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || process.env.DESKTOP_COOP === '1');
+const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || chaosTest || process.env.DESKTOP_COOP === '1');
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -174,7 +177,7 @@ async function world(directory) {
       assert.ok(code.includes(methods));
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
-          finality:['authority','os'].map(domain => app.session.finality(domain)),
+          finality:['authority',...app.genesis.domains.map(d => d.domain)].map(domain => app.session.finality(domain)),
           pending: app.status.pendingOperations,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
@@ -185,7 +188,34 @@ async function world(directory) {
       const source = await readFile(page, 'utf8');
       const marker = source.match(/^[ \t]*session = [^\n]*timeTravel\.guard\(attachment\.session\)[^\n]*;[ \t]*$/m)?.[0];
       assert.ok(marker, 'page.mjs assigns its session from timeTravel.guard(attachment.session) in one statement');
-      let fixture = source.replace(marker,marker + `
+      // Scenarios about saved GUI points hold one device's next save back and read the last one. The hold
+      // wraps the page's session itself, so it needs nothing from how the page hands it on
+      const holdSaves = !(reconcileGui || chessTest) ? '' : `
+        let guiGate;
+        window.fixtureGuiHold = () => {
+          window.fixtureGuiQueued = false;
+          guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
+        };
+        const pageSession = session;
+        const holdingSubmit = async (update, ...rest) => {
+          const savedPoint = update.updates?.find(item => item.topic === 'wm')?.input?.arguments?.point;
+          // What an app window saves: a checkpoint, or a package's committed step
+          if (guiGate && (savedPoint || update.updates?.some(item => item.input?.command === 'commitStep'))) {
+            const gate = guiGate;
+            guiGate = null;
+            window.fixtureGuiQueued = true;
+            await gate;
+          }
+          const op = await pageSession.submit(update, ...rest);
+          window.fixtureOperations.push(op);
+          return op;
+        };
+        session = new Proxy(pageSession, { get(target, key) {
+          if (key === 'submit') return holdingSubmit;
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });`;
+      let fixture = source.replace(marker,marker + holdSaves + `
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
         // A command recorded without this device trying it first
@@ -213,11 +243,12 @@ async function world(directory) {
         window.fixtureAdmit = principalHex => session.admitMember({principalHex,role:'writer'});
         window.fixtureReader = () => session.isReader();
         window.fixtureWriter = () => session.can('write');
-        // The forks the page log's history lists: the child, its fold outcome and whether it is final
+        // The forks the page log's history lists: the child, its fold outcome and whether it is final. Every
+        // topic, as each process has its own (proc-tree/<pid>)
         window.fixtureForks = async () => {
           const forks = [];
           for (let cursor, page; !page || page.more; cursor = page.next) {
-            page = await session.history({ topics: ['procs'], limit: 200, ...(cursor ? { cursor } : {}) });
+            page = await session.history({ limit: 200, ...(cursor ? { cursor } : {}) });
             for (const command of page.commands ?? []) for (const part of command.parts ?? []) {
               const args = part.input?.arguments ?? part.input;
               if (!command.withdrawn && part.command === 'fork' && args?.childPid) forks.push({ childPid: args.childPid, outcome: part.outcome ?? null, final: command.final });
@@ -249,31 +280,6 @@ async function world(directory) {
         const watch = 'createSilenceWatch({';
         assert.ok(fixture.includes(watch));
         fixture = fixture.replace(watch, `${watch}\n    limit: Number(localStorage.getItem('${SILENT_STEPS_KEY}')) || undefined,`);
-      }
-      if (reconcileGui || chessTest) {
-        const guiMarker = 'gui = sharedGui({os,session,tabId';
-        assert.ok(fixture.includes(guiMarker));
-        fixture = fixture.replace(guiMarker, `
-          let guiGate;
-          window.fixtureGuiHold = () => {
-            window.fixtureGuiQueued = false;
-            guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
-          };
-          const guiSession = {
-            identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
-            sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
-            async submit(update) {
-            if (guiGate) {
-              const gate = guiGate;
-              guiGate = null;
-              window.fixtureGuiQueued = true;
-              await gate;
-            }
-            const op = await session.submit(update);
-            window.fixtureOperations.push(op);
-            return op;
-          }};
-          gui = sharedGui({os,session:guiSession,tabId`);
       }
       await writeFile(page,fixture);
     }
@@ -346,6 +352,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [filesTest, 'Desktop programs: a long paste arrives, a silent program asks, and the files one writes are saved, watched, left or private'],
+  [chaosTest, 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ]).find(([enabled]) => enabled)[1];
@@ -702,7 +709,8 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     // Ada lets Bob in while his fork is still on its way to the host. The host judges a guest's write
     // by who it was at the write's author time, so an admission after it takes nothing back (Chronolog
     // 6df87076; before it, the fork vanished from both tabs and from history): the fork lands in both
-    // tabs and in the page's history, final, and nothing is refused (refused-writes.mjs).
+    // tabs and in the page's history, and nothing is refused (refused-writes.mjs). Everything goes on
+    // from there; that it also became final is checked at the end.
     const bobKey = await tabB.evaluate(() => window.fixtureKey);
     assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await forkButton.click();
@@ -711,10 +719,11 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     await forkedWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
     const guestForkPid = await forkedWinB.getAttribute('data-pid');
     await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
+    // Not waitForFunction: it takes a promise for a yes
+    const guestFork = (tab, final, timeout) => expect.poll(() => tab.evaluate(async pid => (await window.fixtureForks()).filter(f => f.childPid === pid), guestForkPid),
+      { timeout }).toEqual([{ childPid: guestForkPid, outcome: 'accepted', final }]);
     for (const tab of [tabA, tabB]) {
-      // Not waitForFunction: it takes a promise for a yes
-      await expect.poll(() => tab.evaluate(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final), guestForkPid),
-        { timeout: 90_000 }).toBe(true);
+      await guestFork(tab, expect.any(Boolean), 30_000);
       // In Ada's tab Bob's fork waits in her taskbar: she plays in Life and works in her Pi
       await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ state: 'attached', timeout: 30_000 });
     }
@@ -841,6 +850,12 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     await (await inWelcome(tabA, '#launch-demo')).click();
     await tabB.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: 'total = 100  # live in memory' })
       .waitFor({ state: 'attached', timeout: 60_000 });
+
+    mark("11. The guest's fork is final in both tabs");
+    // 11. The host settles a Desktop's writes two minutes behind (osSettlement) and signs at most every
+    // 10 s; nothing above waited for it. Bob's fork from 3b, written as a guest, is final and still accepted.
+    for (const tab of [tabA, tabB]) await guestFork(tab, true, 180_000);
+
     // TENDRIL_SCREENSHOTS=<dir> saves how the desktop looks, for design review.
     if (process.env.TENDRIL_SCREENSHOTS) for (const [i, tab] of [tabA, tabB].entries()) await tab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/desktop-${i}.png` });
 
@@ -1013,6 +1028,7 @@ async function exercisePeers(owner,visitor) {
     await checkPrograms(owner,{launch,launchPrivately});
     return await checkFiles(owner,visitor,{launch,launchPrivately});
   }
+  if(chaosTest)return await checkChaos({ada:owner,bob:visitor},{host:w.host,launch});
   return await checkCoop(owner, visitor);
 }
 
@@ -1222,7 +1238,9 @@ async function checkLifeTogether(a, b) {
     await b.mouse.click(padBox.x + padBox.width * 0.5, padBox.y + padBox.height * 0.5);
   }
   await holdsSeat(b, at);
-  assert.notEqual(await seatOf(a), await seatOf(b), 'each player sits at its own seat');
+  // Each tab shows its own join at once; two joins made together take their places in log order, which
+  // both tabs learn a moment later
+  await expect.poll(async () => new Set([await seatOf(a), await seatOf(b)]).size, { message: 'each player sits at its own seat', timeout: 30000 }).toBe(2);
   await view(a).locator('[data-sim="pause"]').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.paused === 'true', at, { timeout: 20000 });
   await clearLife(view(b));

@@ -28,7 +28,8 @@ export { slimProcessRecord, slimProcessTree, slimStepHistory, stepHasContent };
  * @property {string | null} [path]
  * @property {string} [pid]
  * @property {string} [procTopic]
- * @property {string} [owner]
+ * @property {string} [owner] the opener's account, or its key without one
+ * @property {string} [openedBy] the key of the device that opened a simulation window
  * @property {boolean} [pinned]
  * @property {'read' | 'write'} [guests] 'read': watch-only for guests
  * @property {number} [order]

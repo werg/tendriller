@@ -180,7 +180,7 @@ const A11Y_CSS = `
   .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
   .wm-titlebar .wm-sync-pill { max-width: 88px; }
   .wm-titlebar button:is([data-action=invite], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
-  .wm-titlebar button[data-action]:not([data-action=invite], [data-action=fork], [data-action=maximize], [data-action=close]) {
+  .wm-titlebar button[data-action]:not([data-action=invite], [data-action=fork], [data-action=minimize], [data-action=maximize], [data-action=close]) {
     min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 }`;
 

@@ -83,6 +83,7 @@ function makeSurfaceOverview(/** @type {string} */ kind) {
       const count = (/** @type {string} */ label) => changes.filter(change => change.label === label).length;
       status.textContent = `${count('Added')} added · ${count('Changed')} changed · ${count('Removed')} removed`;
     } else status.textContent = message;
+    root.hidden = !changes.length && !message;
     list.replaceChildren(...changes.slice(0, 20).map(({ label, key }) => {
       const row = document.createElement('li');
       const description = Array.isArray(key) ? JSON.stringify(key) : String(key);
@@ -241,7 +242,7 @@ export function createFileExplorer(container, {
   onPreview = null,
   activity = null,
 }) {
-  const trackFiles = (/** @type {string} */ detail, /** @type {(report: (detail: string, progress?: { fraction: number }) => unknown) => Promise<unknown>} */ fn) => (activity ? activity.track('File Explorer', fn, { detail }) : fn(() => {}));
+  const trackFiles = (/** @type {string} */ detail, /** @type {(report: (detail: string, progress?: { fraction: number }) => unknown) => Promise<unknown>} */ fn) => (activity ? activity.track('Files', fn, { detail }) : fn(() => {}));
   const root = document.createElement('div');
   root.className = 'fe-wrap';
 
@@ -746,7 +747,7 @@ export function createFileExplorer(container, {
     }
     const fileCount = listed.filter(e => e.kind === 'file').length;
     const dirCount = listed.filter(e => e.kind === 'dir').length;
-    treeFoot.textContent = `${fileCount} files · ${dirCount} folders · drop files to upload`;
+    treeFoot.textContent = `${fileCount} files · ${dirCount} folders${matchMedia('(pointer: coarse)').matches ? '' : ' · drop files to upload'}`;
   };
 
   /** @typedef {{ editor: import('@tendriller/kit/helpers/code-editor').CodeEditor, queued?: string }} Saving */
@@ -764,7 +765,7 @@ export function createFileExplorer(container, {
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
       const pending = savingFile = /** @type {Saving} */ ({ editor: active });
-      const saveHandle = activity?.start('File Explorer', { detail: `Committing /src/${relPath}…` }) ?? null;
+      const saveHandle = activity?.start('Files', { detail: `Committing /src/${relPath}…` }) ?? null;
       syncWriteButtons();
       try {
         fileSubEl.textContent = 'Committing to /src…';
@@ -805,7 +806,7 @@ export function createFileExplorer(container, {
     }
     const pending = savingFile = /** @type {Saving} */ ({ editor: active });
     const file = os.file(selectedPath);
-    const saveHandle = activity?.start('File Explorer', { detail: `Saving ${selectedPath.split('/').pop() || selectedPath}…` }) ?? null;
+    const saveHandle = activity?.start('Files', { detail: `Saving ${selectedPath.split('/').pop() || selectedPath}…` }) ?? null;
     syncWriteButtons();
     try {
       for (;;) {
@@ -847,12 +848,22 @@ export function createFileExplorer(container, {
 
   /** @returns {Promise<void>} */
   const openFile = async (/** @type {string} */ path) => {
+    // A folder's path (from a terminal, say) shows the folder
+    const folder = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+    if (entries.some(entry => entry.path === folder && entry.kind === 'dir')) {
+      for (let at = folder; at && at !== '/'; at = parentDirOf(at)) expanded.add(at);
+      currentDir = treePath = folder;
+      renderCrumbs();
+      renderTree();
+      treeRows().find(row => row.dataset.fePath === folder)?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const seq = ++opening;
     const before = editor?.getValue();
     if (activeMount !== 'mnt') {
       const loader = virtualFiles.get(path);
       if (!loader) return;
-      const openHandle = activity?.start('File Explorer', { detail: `Reading /${activeMount}${path}…` }) ?? null;
+      const openHandle = activity?.start('Files', { detail: `Reading /${activeMount}${path}…` }) ?? null;
       /** @type {string} */
       let text;
       /** @type {Awaited<ReturnType<typeof loadCodeEditor>>} */
@@ -917,7 +928,7 @@ export function createFileExplorer(container, {
     let snap;
     /** @type {Awaited<ReturnType<typeof loadCodeEditor>> | undefined} */
     let editorModule;
-    const openHandle = activity?.start('File Explorer', { detail: `Opening ${path.split('/').pop() || path}…` }) ?? null;
+    const openHandle = activity?.start('Files', { detail: `Opening ${path.split('/').pop() || path}…` }) ?? null;
     try {
       const file = os.file(path);
       if (isBin || (isImg && !(isSvg && svgSourceMode))) {
@@ -1179,13 +1190,15 @@ export function createFileExplorer(container, {
       if (read.observed) {
         treeComparison = workspaceComparison(observedTree, read.observed, treeComparison);
         observedTree = read.observed;
-        overview.render(treeComparison, 'No changes since you opened Files.');
+        overview.render(treeComparison, '');
       }
       entries = read.entries;
       renderCrumbs();
       renderTree();
       if (!dirty && (!keepSelection || !selectedPath || !entries.some(e => e.path === selectedPath))) {
-        const preferred = ['/shared/app/page.tsx', '/shared/notes.txt', '/shared/assets/logo.svg']
+        const pane = left.offsetParent === null ? null : left.parentElement;
+        const beside = pane !== null && left.getBoundingClientRect().width < pane.getBoundingClientRect().width * .9;
+        const preferred = !beside ? null : ['/shared/app/page.tsx', '/shared/notes.txt', '/shared/assets/logo.svg']
           .find(p => entries.some(e => e.path === p))
           ?? explorerEntries(entries).find(e => e.kind === 'file')?.path;
         if (preferred) await openFile(preferred);

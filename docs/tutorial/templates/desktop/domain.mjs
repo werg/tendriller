@@ -1,6 +1,7 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.mjs';
-import { catalog } from './gui-catalog.mjs';
+import { catalog, simulationBuildText } from './gui-catalog.mjs';
+import { DESKTOP_PACK_DIGESTS } from './desktop-assets.mjs';
 import { simulations } from './simulation-catalog.mjs';
 import { turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.mjs';
 import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
@@ -18,6 +19,12 @@ import { browserImports, browserTopics } from './shared-browser-domain.mjs';
  *   and the `proc-tree/<root>` topics (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
 const WM_FORMAT = 'chronolog-wm/v4';
+// This release's build of each catalog app, as app-assets.mjs `load` computes it: a document app's
+// pack digest, a fixed simulation's hash (taken in the reducer) of the text naming its packs
+const packDigests = /** @type {Readonly<Record<string, string>>} */ (DESKTOP_PACK_DIGESTS);
+const appBuilds = Object.fromEntries(catalog.filter(app=>app.runtime!=='fixed').map(app=>[app.id,packDigests[app.id]]));
+const simBuildTexts = Object.fromEntries(catalog.filter(app=>app.runtime==='fixed').map(app=>
+  [app.id,simulationBuildText(app,packDigests[app.id],packDigests[String(app.engine)])]));
 const wmProgramSource = `
 import { open as openImage } from 'chronolog:pages';
 import { sha256 } from 'chronolog:crypto';
@@ -26,6 +33,9 @@ const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
+const appBuilds = ${JSON.stringify(appBuilds)};
+const simBuildTexts = ${JSON.stringify(simBuildTexts)};
+const releaseBuild = name => Object.hasOwn(simBuildTexts,name) ? sha256(simBuildTexts[name]) : Object.hasOwn(appBuilds,name) ? appBuilds[name] : undefined;
 const simApps = new Set(${JSON.stringify(simulations.map(s=>s.id))});
 // Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.mjs)
 const turnSeatRule = (${turnSeatRule.toString()});
@@ -410,9 +420,11 @@ const implementation = {
       let gui = {};
       if (kind === 'gui') {
         const pkg = (input.source ? cur.windows[input.source.id]?.pkg : cur.packages[input.appName]);
-        if (typeof input.appName !== 'string' || typeof input.build !== 'string' || !/^[a-f0-9]{64}$/.test(input.build) || (!Object.hasOwn(profiles,input.appName) && (!pkg || pkg.name!==input.appName || pkg.build!==input.build)))
+        // An opener that names no build (an agent) gets the installed package's, or this release's
+        const build = input.build ?? (pkg && pkg.name===input.appName ? pkg.build : releaseBuild(input.appName));
+        if (typeof input.appName !== 'string' || typeof build !== 'string' || !/^[a-f0-9]{64}$/.test(build) || (!Object.hasOwn(profiles,input.appName) && (!pkg || pkg.name!==input.appName || pkg.build!==build)))
           return {ok:false,code:'wm:gui_invalid'};
-        gui = {build:input.build,points:[]};
+        gui = {build,points:[]};
         if (pkg && pkg.name===input.appName) {
           gui.pkg=pkg;gui.launcher=tx.author;
         }
@@ -427,7 +439,7 @@ const implementation = {
           let origin = null;
           if (input.source) {
             const src = cur.windows[input.source.id];
-            if (!src?.sim || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
+            if (!src?.sim || src.build!==build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
             const r = simLedger.fork(src, input.source.tick);
             if (!r.ok) return r;
             origin = r.origin;
@@ -440,12 +452,13 @@ const implementation = {
           }
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
+          gui.openedBy = tx.author;
           gui.sim = simLedger.open(input.appName, origin);
           if (!gui.sim) return {ok:false,code:'wm:gui_invalid'};
         } else if (input.source) {
           const src = cur.windows[input.source.id];
           const origin = src?.points?.find(p=>p.id===input.source.point);
-          if (!origin || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
+          if (!origin || src.build!==build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
           gui.points = [{...origin,id:'fork-'+id,parent:origin.id,time:at,author:who,
             action:{...(gui.pkg && {display:origin.action.display}),summary:'Forked · '+origin.label,verdict:'saved',observed:origin.action.observed ?? null}}];
         }
