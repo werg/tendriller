@@ -97,6 +97,21 @@ export function accountPageRole(regs: Pick<AuthorityRegisters, 'grants' | 'timeM
   return strongestRole(roles);
 }
 
+/**
+ * Whether an invited person may join as their account: signing in then gives them no more than the
+ * invitation does, since every signed-in account holds the `@signed-in` role too. A reader invited
+ * to a page where that is writer joins with the invitation alone. A page that follows a Home gives
+ * that role to nobody, but gets it back when it stops (`stopFollowingHome`), so there what the page
+ * was made with counts. On a page that asks for approval
+ * the request of a signed-in device names its account and not the invitation's role, so only an
+ * invitation to write, which is what an approval gives, is joined that way.
+ */
+export function inviteSignsIn(genesis: Pick<DomainLogGenesis, 'grants'>, regs: Grants & Pick<AuthorityRegisters, 'admissionMode'>, inviteRole: string): boolean {
+  if (regs.admissionMode === 'approval') return inviteRole === 'writer';
+  const base = strongestRole(pageGrantsTo(regs, SIGNED_IN)) ?? genesis.grants.find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null;
+  return base === null || (inviteRole === base || inviteRole === 'owner' || inviteRole === 'admin' || base === 'reader');
+}
+
 /** Whether device `principalHex` holds `role` on the page by a grant to its own key. */
 export function holdsPageGrant(regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked'>, principalHex: string, role: string): boolean {
   if (regs.revoked.has(principalHex)) return false;

@@ -68,7 +68,7 @@ import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centra
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { LEVEL, PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
+import { inviteSignsIn, LEVEL, PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -1204,6 +1204,22 @@ export function inviteEmail(tendril: Tendril, inviteId: string): string | null {
   return tendril.db.get<string | null>(`invite_email:${inviteId}`, null);
 }
 
+/**
+ * The invite this visit joins the page's log with, or null: the one its link was made for, unless
+ * that is used up, withdrawn or over and the account is a member. Its next device then joins as the
+ * account's, like any other, also when the person opens the invitation again. `deviceHex`: the
+ * device that asks; one the invitation let in may still say whose it is.
+ */
+async function inviteToJoinWith(tendril: Tendril, principal: { readonly role: string; readonly accountId: string | null; readonly linkId: string | null } | null, deviceHex: string | null = null): Promise<{ readonly inviteId: string; readonly signsIn: boolean } | null> {
+  const inviteId = principal?.role === 'guest' ? inviteOfLink(tendril, principal.linkId) : null, logId = pageLogId(tendril);
+  if (inviteId === null || logId === null) return null;
+  const { service } = logServiceHost(tendril), [genesis, regs] = await Promise.all([cachedGenesis(service, logId), service.authorityRegisters(logId)]), invite = regs.invites.get(inviteId);
+  const usable = invite !== undefined && !invite.revoked && invite.uses < invite.maxUses && invite.expiresAtMs > tendril.now();
+  if (!usable && principal!.accountId !== null && memberAccountIds(genesis, regs).has(principal!.accountId)) return null;
+  const accepted = invite !== undefined && deviceHex !== null && invite.redeemers.includes(deviceHex) && !regs.revoked.has(deviceHex);
+  return { inviteId, signsIn: (usable || accepted) && inviteSignsIn(genesis, regs, invite.role) };
+}
+
 /** The log invite a guest page link was made for (`claimInvite`), when it was. */
 export function inviteOfLink(tendril: Tendril, linkId: string | null | undefined): string | null {
   return linkId ? tendril.db.get<string | null>(`link_invite:${linkId}`, null) : null;
@@ -1602,12 +1618,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const owner = principal?.role === 'owner';
     const transitory = isTransitoryRoom(tendril);
     const roomInfo = roomParticipantInfo(tendril);
-    const [name, homeInbox, home, rosterLogId, centralAccess] = await Promise.all([
+    const [name, homeInbox, home, rosterLogId, centralAccess, invite] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       owner ? ownerHomeInbox(tendril) : null,
       owner ? homeOfPage(tendril).catch(() => null) : null,
       owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
       owner ? centralAccessOffer(tendril) : null,
+      inviteToJoinWith(tendril, principal),
     ]);
     return json({
       logId,
@@ -1632,7 +1649,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
       ...(principal?.accountId ? { name } : {}),
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
-      ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
+      ...(invite !== null ? { invite: invite.inviteId } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
@@ -1738,6 +1755,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     }
     if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
     const host = logServiceHost(tendril);
+    const invite = await inviteToJoinWith(tendril, principal, body.deviceHex);
+    if (invite?.signsIn === false && !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'invite_without_account', 'This invitation is joined without an account');
     // The account's verified organization groups ride along: the log's org group rules read them
     const groups = (await accountVerifiedGroups(tendril.env, principal.accountId).catch(() => [] as string[]))
       .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
