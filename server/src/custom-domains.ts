@@ -13,6 +13,7 @@ import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { cachedAccountEntitlements, getAccountEntitlements } from "./billing/entitlements";
 import { accountCanManageTeamPage } from "./teams";
 import { TtlCache } from "./isolate-cache";
+import { heldForAnother } from "./released-names";
 
 /**
  * Active custom-domain routing rows. Revocation window: another isolate keeps
@@ -500,6 +501,9 @@ export async function connectAccountCustomDomain(env: Env, accountId: string, te
   if (existingPage) {
     throw new HttpError(409, "page_already_bound", `That page is already bound to ${existingPage.hostname}. Remove it first.`);
   }
+  if (await heldForAnother(env, hostname, accountId, tendrilId)) {
+    throw new HttpError(409, "hostname_in_use", "That domain isn't available.");
+  }
   const now = Date.now();
   let status: "pending" | "active" | "error" = "pending";
   let cfHostnameId: string | null = null;
@@ -601,7 +605,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     if (url.pathname === "/dashboard/domains/subdomains/check" && req.method === "GET") {
       const name = url.searchParams.get("name") ?? "";
       const tendrilId = url.searchParams.get("tendril_id");
-      return json(await checkSubdomainAvailability(env, name, tendrilId && TENDRIL_ID_RE.test(tendrilId) ? tendrilId : null));
+      return json(await checkSubdomainAvailability(env, session.accountId, name, tendrilId && TENDRIL_ID_RE.test(tendrilId) ? tendrilId : null));
     }
 
     if (url.pathname === "/dashboard/domains/subdomains" && req.method === "POST") {

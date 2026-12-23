@@ -31,6 +31,8 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Custom page domains (`/dashboard/domains`) | — | — | Included (`app.yourteam.com`) | Included |
 | Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls | $0.08/GB media · $1.50/10k MCP calls | None (Cloudflare bills you directly for what you use there) |
 
+**Names you give up.** When you clear or change a page's name, remove a verified custom domain, or delete the page or your account, the name stays reserved for a year. You can take it back for any of your pages at any time until then; to everybody else it is not available. A page that passes to another owner of its team keeps its names.
+
 ## How media is metered
 
 One monthly media allowance covers the two things that cost the host money: the call SFU and TURN relay. Both are charged to the account that owns the page, whoever is in the call. Direct peer-to-peer media (the page mesh, and calls that stay a mesh) never passes through either and is never charged.

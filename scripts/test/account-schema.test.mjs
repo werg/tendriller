@@ -35,7 +35,7 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
     'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
     'subscriptions', 'billing_events', 'usage_periods',
     'premium_grants', 'service_usage_daily', 'service_inventory_daily',
-    'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules', 'page_org_members']) {
+    'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules', 'page_org_members', 'released_names']) {
     assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', table)?.name, table);
   }
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'account_setup%'").get(), undefined);
@@ -109,4 +109,34 @@ test('account migrations are append-only, and one that takes something away says
   assert.deepEqual(MIGRATIONS.filter(name => !recorded.includes(name)).map(name => `"${name}": "${digest(name)}"`), [], 'record new migrations in scripts/compat/account-migrations.json');
   assert.deepEqual(recorded, [...recorded].sort());
   for (const [name, why] of Object.entries(record.dropped)) assert.ok(typeof why === 'string' && why.length > 20, `${name} says why it may go`);
+});
+
+test('every way a page gives up an address records who had it', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const file of MIGRATIONS) db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
+  db.exec("INSERT INTO accounts(id,created_at,email) VALUES('ann',1,'ann@example.test'),('bea',1,'bea@example.test')");
+  db.exec("INSERT INTO tendrils(id,owner_account,created_at) VALUES('p1','ann',1),('p2','ann',1),('p3','ann',1)");
+  const bind = (name, page, account = 'ann') => db.prepare('INSERT INTO page_subdomains(subdomain,account_id,tendril_id,created_at,updated_at) VALUES(?,?,?,1,1)').run(name, account, page);
+  const domain = (host, page, verified) => db.prepare("INSERT INTO custom_domains(hostname,account_id,tendril_id,status,created_at,verified_at,updated_at) VALUES(?,'ann',?,'pending',1,?,1)").run(host, page, verified);
+  const last = name => { const row = db.prepare('SELECT account_id,page_id FROM released_names WHERE name=?').get(name); return row && [row.account_id, row.page_id]; };
+
+  bind('cleared', 'p1'); assert.equal(last('cleared'), undefined, 'a name in use has no row');
+  db.exec("DELETE FROM page_subdomains WHERE tendril_id='p1'"); assert.deepEqual(last('cleared'), ['ann', 'p1']);
+  bind('before', 'p1'); db.exec("UPDATE page_subdomains SET subdomain='after' WHERE tendril_id='p1'");
+  assert.deepEqual([last('before'), last('after')], [['ann', 'p1'], undefined]);
+  // `after` moves onto p2, whose own name goes
+  bind('pushed-out', 'p2'); db.exec("UPDATE OR REPLACE page_subdomains SET tendril_id='p2' WHERE subdomain='after'");
+  assert.deepEqual([last('pushed-out'), last('after')], [['ann', 'p2'], undefined]);
+  // Only a verified domain was ever this page's address
+  domain('app.example.test', 'p1', 1); domain('typed.example.test', 'p2', null);
+  db.exec('DELETE FROM custom_domains'); assert.deepEqual([last('app.example.test'), last('typed.example.test')], [['ann', 'p1'], undefined]);
+  // A page that changes owner keeps its names, which are then the new owner's
+  domain('kept.example.test', 'p2', 1); db.exec("UPDATE tendrils SET owner_account='bea' WHERE id='p2'");
+  assert.deepEqual([db.prepare("SELECT account_id FROM page_subdomains WHERE tendril_id='p2'").get().account_id, db.prepare("SELECT account_id FROM custom_domains WHERE tendril_id='p2'").get().account_id, last('after')], ['bea', 'bea', undefined]);
+  db.exec("DELETE FROM tendrils WHERE id='p2'"); assert.deepEqual([last('after'), last('kept.example.test'), last('p2')], [['bea', 'p2'], ['bea', 'p2'], ['bea', 'p2']]);
+  // A deleted account's names stay recorded, with nobody to have them back
+  bind('orphaned', 'p3'); domain('orphaned.example.test', 'p3', 1); db.exec("DELETE FROM accounts WHERE id='ann'");
+  assert.deepEqual([last('orphaned'), last('orphaned.example.test'), last('cleared')], [[null, 'p3'], [null, 'p3'], [null, 'p1']]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
