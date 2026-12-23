@@ -95,4 +95,19 @@ describe('storage read budget', () => {
     expect(served).toBeLessThanOrEqual(Math.ceil((60_000 + 1000) / 300) + 1);
     expect(served).toBeGreaterThan(150);
   });
+
+  it('holds a client whose every request reads much to the refill rate', async () => {
+    const { createReadBudget } = await import('../src/traffic-budget');
+    const large = { perPrincipal: { burst: 100_000, refillMs: 10 }, page: { burst: 1_000_000, refillMs: 1 } };
+    const budget = createReadBudget(large);
+    let rows = 0;
+    for (let t = 0; t < 3_600_000; t += 1000) {
+      if (budget.wait('agent:loop', t) > 0) continue;
+      rows += 90_000;
+      budget.charge('agent:loop', 90_000, t);
+    }
+    // An hour at 100 rows a second, the burst, and the request that overdrew it
+    expect(rows).toBeLessThanOrEqual(3_600 * 100 + large.perPrincipal.burst + 90_000);
+    expect(rows).toBeGreaterThanOrEqual(3_600 * 100);
+  });
 });

@@ -9,6 +9,17 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
+  read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
+  second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
+  8,000. The storage limits are now set to stop only a client that runs away. The CLI and its MCP
+  tools wait and go on when the host asks them to come back within a minute.
+
+- **More page service a day.** Free accounts get 20 million storage rows read and 200,000 written a
+  day (from 1 million and 20,000), Pro 100 million and 1 million (from 10 million and 250,000),
+  Team 400 million and 4 million (from 50 million and 1 million). A refusal now says when it goes on
+  and what you can do.
+
 - **Every page says which changes it refused.** Until now only the Desktop did. A small notice names
   the change and the reason and offers *Send again*, *Copy* and *Dismiss*; a dismissed one stays gone
   in every tab. Agents hear it in their next CLI or MCP answer, and `tendril refusals` and MCP

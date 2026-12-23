@@ -22,6 +22,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Published asset storage (R2) | 1 GB (100 MB/page) | 20 GB (250 MB/page) | 100 GB (500 MB/page) | Unlimited (your R2) |
 | Agents | 5 | 25 | 100 | Unlimited |
 | Guests per page | 10 | 50 | 250 | Unlimited |
+| Page service a day, all pages together (requests · storage rows read · written), from 00:00 UTC | 50,000 · 20 million · 200,000 | 1 million · 100 million · 1 million | 5 million · 400 million · 4 million | Unlimited |
 | Direct P2P WebRTC sync | Unlimited | Unlimited | Unlimited | Unlimited |
 | Hosted call media: SFU group video + TURN relay for direct links (`peers/ice`), [metered by the host](#how-media-is-metered) | 2 GB/mo trial (TURN only) | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
 | Hosted MCP (`/mcp`) | 10 pages · 10,000 calls/mo · 50 MB sync store | 100 pages · 250,000 calls/mo · 500 MB/page | 1,000 pages · 1 million calls/mo · 2 GB/page | Unlimited |

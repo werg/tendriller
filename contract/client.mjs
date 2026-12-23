@@ -1,5 +1,7 @@
 import { assertValid, CONTRACT_VERSION, validate } from './index.mjs';
 import { createAgentHub } from './hub.mjs';
+import { classifyLimitError, TRANSIENT_LIMIT_CODES } from './limits.mjs';
+import { retryAfterMs } from './publication-watch.mjs';
 import { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, validateClientVersions } from './broadcasts.mjs';
 export { createAgentHub, HUB_PROTOCOL, HUB_LIMITS, HUB_PATHS, HubError, validateHubPath } from './hub.mjs';
 export { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, verifyBroadcastSignature, evaluateBroadcastMatch, matchesBroadcast, validateClientVersions } from './broadcasts.mjs';
@@ -175,13 +177,48 @@ function agentLogRoutes(/** @type {unknown} */ urls, /** @type {{ id: string, or
   });
 }
 
+/** The longest `Retry-After` a client waits out by itself, and how often in a row for one request. */
+const LONGEST_WAIT_MS = 60_000, WAITS_PER_REQUEST = 5;
+
+/**
+ * A fetch that goes on after the host refused a request for coming too soon: a 429 whose code is a
+ * short-lived limit (`TRANSIENT_LIMIT_CODES`) was refused before anything was done, so the same
+ * request is sent again once its `Retry-After` has passed. No other answer and no failed connection
+ * is repeated, since a write may have gone through.
+ * @param {typeof globalThis.fetch} transport @returns {typeof globalThis.fetch}
+ */
+function waitingOutLimits(transport) {
+  return async (input, init) => {
+    for (let waits = 0; ; waits++) {
+      const response = await transport(input, init);
+      // A streamed body is gone once sent
+      if (response.status !== 429 || waits >= WAITS_PER_REQUEST || init?.body instanceof ReadableStream) return response;
+      const after = retryAfterMs(response.headers.get('Retry-After'));
+      if (after === null || after > LONGEST_WAIT_MS) return response;
+      const limit = classifyLimitError(await response.clone().json().catch(() => null));
+      if (!limit?.code || !TRANSIENT_LIMIT_CODES.has(limit.code)) return response;
+      await response.body?.cancel();
+      await pause(after, init?.signal);
+    }
+  };
+}
+
+/** @param {number} ms @param {AbortSignal | null | undefined} signal */
+const pause = (ms, signal) => new Promise((resolve, reject) => {
+  signal?.throwIfAborted();
+  const stop = () => { clearTimeout(timer); reject(signal?.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(undefined); }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
+
 /**
  * One account-level agent credential for every granted page. Construction performs no network work.
  * @param {{ service: string, token: string }} credential
  * @param {ClientOptions} [options]
  * @returns {AgentClient}
  */
-export function createAgentClient({ service, token }, { fetch: fetcher = globalThis.fetch, WebSocket: Socket = globalThis.WebSocket, hub: hubOptions = {} } = {}) {
+export function createAgentClient({ service, token }, { fetch: transport = globalThis.fetch, WebSocket: Socket = globalThis.WebSocket, hub: hubOptions = {} } = {}) {
+  const fetcher = waitingOutLimits(transport);
   const origin = requireServiceOrigin(service);
   if (typeof token !== 'string' || !AGENT_TOKEN.test(token)) throw new ApiError(400, { code: 'invalid_agent_token', message: 'Supply the retained ta_ agent token.' });
   /**
