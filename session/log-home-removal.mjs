@@ -82,6 +82,18 @@ function reasonOf(/** @type {unknown} */ error) {
   return { reason: 'unreachable', message };
 }
 
+/** What the log answers when another device changed the same keys, or replaced the page's Home keyring, in the same moment. */
+const OVERTAKEN = new Set(['AUTHORITY_MALFORMED', 'AUTHORITY_UNAUTHORIZED', 'HOME_PAGE_UNLINKED']);
+/** Act; when another device was faster, take in what it did and act again. @template T @param {() => Promise<T>} act @param {() => Promise<unknown>} catchUp @returns {Promise<T>} */
+async function inStep(act, catchUp) {
+  for (let tries = 1; ; tries += 1) {
+    try { return await act(); } catch (error) {
+      if (!OVERTAKEN.has(codeOf(error)) || tries === 3) throw error;
+      await catchUp();
+    }
+  }
+}
+
 /**
  * Home's `homeRemoval.*` methods.
  * @param {App} app Home's log.
@@ -263,7 +275,7 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
           secret.fill(0);
           // Another administrator's device renewed it first: its seal names the keyring that counts
           secret = next ?? await secretOf();
-        } catch (error) { failed = error; }
+        } catch (error) { if (OVERTAKEN.has(codeOf(error))) throw error; failed = error; }
       }
       return await asHome(secret, async page => {
         const outcome = told(await act(page));
@@ -285,7 +297,7 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
       if (record.inbox !== inboxSeed()) { record = { ...record, inbox: inboxSeed() }; await save('removal', input(record)); }
       // The list's signing first: nothing the device signs after counts. Devices of an administrator sign none
       const views = app.session.host && signsHomeList(app) ? [HOME_DELEGATION_VIEW] : [];
-      const outcome = await governed(app, () => removeDevice(app, record.device, undefined, views));
+      const outcome = await inStep(() => governed(app, async () => { if (onHome(record.device)) await removeDevice(app, record.device, undefined, views); }), () => app.sync());
       if (!outcome.applied) { at.home = { state: 'open', reason: 'quorum' }; return null; }
     }
     await takeBackInvites(app, (await madeBy(app, [record.device])).invites);
@@ -329,7 +341,10 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
       const todo = ids.filter(id => at.summaries.has(id)).sort((a, b) => weight(b) - weight(a));
       await pool(todo, PAGES_AT_ONCE, async pageId => {
         set(pageId, { state: 'working' });
-        try { set(pageId, await clean(/** @type {RemovalRecord} */ (record), pageId, /** @type {PageAccessSummary} */ (at.summaries.get(pageId)), known, inboxKey)); } catch (error) { set(pageId, { state: 'open', ...reasonOf(error) }); }
+        try {
+          set(pageId, await inStep(() => clean(/** @type {RemovalRecord} */ (record), pageId, /** @type {PageAccessSummary} */ (at.summaries.get(pageId)), known, inboxKey),
+            async () => { at.summaries.set(pageId, await routes.json(pageId, 'access')); }));
+        } catch (error) { set(pageId, { state: 'open', ...reasonOf(error) }); }
       });
       const every = listed.every(p => !PAGE_ID.test(p.id) || at.skipped.has(p.id) || at.pages.get(p.id)?.state === 'done');
       if (homeDone && every) return await save('removal-done', { device });
