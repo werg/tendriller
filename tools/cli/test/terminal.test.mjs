@@ -269,6 +269,47 @@ test('following a job catches a change during its read and releases its subscrip
   assert.equal(listener,null);
 });
 
+/** A process that prints on: from the point where its record keeps only the end of its output, with the whole length. @param {number} count */
+function longPrinter(count) {
+  const kept=400, lines=(/** @type {number} */ n)=>Array.from({length:n},(_,i)=>`line ${i}\r\n`).join('');
+  let step=0;
+  return {all:lines(count*9), next(){
+    step=Math.min(step+1,count);
+    const all=lines(step*9), cut=all.length>kept;
+    return {pid:'p',step,incarnation:1,status:step===count?'exited':'waiting',waitReason:'timer',exitCode:0,
+      stdout:all.slice(-kept),...(cut?{stdoutBytes:all.length}:{})};
+  }};
+}
+test('a job and its log print a long output once, also when the record keeps only its end',async()=>{
+  const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
+  let screen='', job=longPrinter(12);
+  const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;return true;}});
+  const session=()=>{
+    let moved;
+    return /** @type {TerminalSession} */ (fake({onChange:fn=>{moved=fn;return ()=>{moved=null;};},
+      query:async topic=>{setImmediate(()=>moved?.({changedTopics:[topic]}));return job.next();}}));
+  };
+  await commandJob(fake({session:session(),win:{pid:'p'},input,out}));
+  assert.equal(screen.slice(0,job.all.length),job.all);
+  assert.ok(!screen.slice(job.all.length).includes('line'));
+
+  // Joined late, the log says that the start is gone, and then goes on
+  job=longPrinter(12);
+  for(let i=0;i<9;i++) job.next();
+  let text='';
+  await terminalCommand(session(),'logs',['p'],{follow:true},{out:fake({write:s=>{text+=s;return true;}})});
+  assert.ok(text.startsWith('… earlier output not kept'));
+  assert.equal(text.split('not kept').length,2);
+  assert.ok(text.endsWith(job.all.slice(-500)));
+
+  job=longPrinter(12);
+  for(let i=0;i<9;i++) job.next();
+  const frames=[];
+  await terminalCommand(session(),'logs',['p'],{follow:true,json:true},{out:fake({write:s=>{frames.push(JSON.parse(String(s)));return true;}})});
+  assert.deepEqual(frames.map(f=>f.missing??false),[true,false,false]);
+  assert.ok(job.all.endsWith(frames.map(f=>f.stdout).join('')));
+});
+
 test('publication follows signer status and rejects a refusal even without excluded',async()=>{
   assert.equal(receiptState({status:'provisional',pending:null}).publication,'pending');
   assert.equal(receiptState({status:'accepted'}).publication,'accepted');
@@ -402,13 +443,15 @@ test('a cooked line follows its original prompt through simulation and publicati
   }
 });
 
-test('shared CLI launches Python without a describe round trip',async()=>{
+test('shared CLI launches Python without a describe round trip, and keeps the files its start writes',async()=>{
   const session={
+    simulate:async(/** @type {Spec} */ spec)=>({outcomes:present(spec.updates).map(()=>({outcome:'accepted'})),states:{[present(spec.updates)[1].topic]:{procs:{},driveOutput:{commands:[{command:'writeFile'}]}}}}),
     extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
     query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
     submit:async(/** @type {object} */ spec)=>{
       const updates=present(/** @type {Spec} */ (spec).updates);
-      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow']);
+      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow','applyFrom']);
+      assert.deepEqual([updates[3].topic,updates[3].input.arguments],['vfs',{topic:updates[1].topic}]);
       assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
       assert.equal(updates[0].input.pid,updates[2].input.arguments.pid);
       assert.equal(updates[0].input.permissions.deliver,'anyone');
@@ -615,6 +658,7 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   const h=pendingShell({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})});
   const {session}=h;
   const query=session.query, submit=session.submit;
+  session.simulate=async spec=>({outcomes:/** @type {readonly unknown[]} */ (spec.updates).map(()=>({outcome:'accepted'})),states:{}});
   const base={argv:['nano','hello.txt'],incarnation:1,step:1,status:'waiting',waitReason:'stdin',
     stateRoot:'a'.repeat(64),fileGuard:{path:'/shared/hello.txt'},tty:{raw:true,echo:false,cols:80,rows:24},
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H'};

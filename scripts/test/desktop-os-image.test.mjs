@@ -35,7 +35,7 @@ registerHooks({
   },
 });
 const { provisionDeclarativeSandbox, upgradeWasmOsTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.mjs');
-const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
+const { DESKTOP_SANDBOX, DESKTOP_SUDO } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
 const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
 
 const DESKTOP_DIR = join(import.meta.dirname, '../../docs/tutorial/templates/desktop');
@@ -54,7 +54,7 @@ async function step(name, fn) {
 }
 const TTY = { cols: 80, rows: 24 };
 
-/** What these tests read of the `os/desktop` topic's binding and state. @typedef {{ config: { osImage: string } }} OsBinding */
+/** What these tests read of the `os/desktop` topic's binding and state. @typedef {{ config: { osImage: string, sudo?: string } }} OsBinding */
 /** @param {LogApplicationSession} app */
 const desktop = async app => /** @type {{ packages?: Record<string, unknown> }} */ (await app.query('os/desktop', null));
 
@@ -184,7 +184,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   } });
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['sudo'] }] });
   const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   const directory = ownedTempDir('desktop-no-image-');
@@ -216,6 +216,18 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     assert.equal(result.skipped, undefined);
     assert.equal(config().osImage, image.ref);
     assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false, 'a current OS binds nothing');
+
+    // A page made before a passed vote ran anything: its OS names no vote topic until the upgrade
+    assert.equal(before.sudo, 'sudo');
+    const services = await importWasmOsModule('os.mjs');
+    await services.bindOsServices(app, { name: 'desktop', mail: null, ...DESKTOP_SUDO });
+    const bound = present(app.session.authority.latest().registers.bindings.get('os/desktop'));
+    const { sudo: _sudo, ...older } = config();
+    assert.notEqual((await app.session.bindTopic({ domain: bound.domain, topic: 'os/desktop', module: bound.module, exportName: bound.exportName, imports: bound.imports, builtins: bound.builtins, config: older })).ok, false);
+    await app.sync();
+    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, true);
+    assert.deepEqual({ ...config() }, { ...older, sudo: 'sudo' });
+    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false);
 
     const { runOnOs } = await importWasmOsModule('os.mjs');
     const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo upgraded | rg -c up' }));
@@ -336,11 +348,16 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     const binding = () => present(app.session.authority?.latest().registers.bindings?.get('procs')), now = binding(), tree = 'chronolog/proc-tree';
     const today = present(present(now.imports)[tree]);
     const source = present(await app.cas.get(today.replace('cas:sha256-', '')));
-    const older = 'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode('\n// older\n')]), source.links, 'public'));
-    const back = await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: older }, config: now.config });
-    assert.notEqual(back.ok, false);
-    await app.caughtUp();
-    const setup = { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') };
+    const release = async (/** @type {string} */ name) =>
+      'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode(`\n// ${name}\n`)]), source.links, 'public'));
+    const older = await release('older'), newer = await release('newer');
+    const bindTree = async (/** @type {string} */ ref, config = now.config) => {
+      assert.notEqual((await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: ref }, config })).ok, false);
+      await app.caughtUp();
+    };
+    await bindTree(older);
+    const setup = { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os'),
+      superseded: (/** @type {string} */ name, /** @type {string} */ ref) => name === tree && ref === older };
     assert.equal(present(binding().imports)[tree], older);
     await ensureProcTreeTopic(app, setup);
     await app.caughtUp();
@@ -349,5 +366,17 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     await ensureProcTreeTopic(app, setup);
     await app.caughtUp();
     assert.equal(binding(), bound, 'nothing is bound again when nothing changed');
+
+    // One this build does not know is a newer build's: an older page only adds what it runs
+    await bindTree(newer);
+    const kept = binding();
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(binding(), kept);
+    await bindTree(newer, { .../** @type {object} */ (now.config), derive: { descriptors: [] } });
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(present(binding().imports)[tree], newer);
+    assert.deepEqual(binding().config, now.config, 'its app is allowed again');
   } finally { await app.close(); }
 });

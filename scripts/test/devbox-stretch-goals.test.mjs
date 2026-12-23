@@ -211,6 +211,10 @@ test('Deterministic Time-Travel Process Debugger builds per-step deltas, jumps t
   assert.equal(tl.frames[2].stderrDelta, 'ZeroDivisionError\n');
   assert.equal(tl.frames[2].failed, true);
 
+  // Of a long output a record keeps the end, and its whole length
+  const long = buildProcExecutionTimeline([{ step: 0, stdout: 'abcdef' }, { step: 1, stdout: 'efgh', stdoutBytes: 8 }, { step: 2, stdout: 'wxyz', stdoutBytes: 26 }]);
+  assert.deepEqual(long.frames.map(f => [f.stdoutDelta, f.outputMissing ?? false]), [['abcdef', false], ['gh', false], ['wxyz', true]]);
+
   /** @type {{ fromFrame: { step: number, checkpointRoot: string } } | null} */
   let replayedArgs = null;
   const dbg = createProcDebugger({

@@ -1,28 +1,25 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
-import { importWasmOsModule } from './wasm-os-runtime.mjs';
+import { withProcessWrites } from '@tendriller/core/process-writes';
 
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads).
  * @typedef {{ type: string, pattern?: string, minimum?: number, maximum?: number, maxLength?: number, maxItems?: number, items?: Schema, enum?: string[],
  *   properties?: Record<string, Schema>, required?: string[], additionalProperties?: boolean }} Schema */
 /** A tool call's arguments once `validate` has held them to the tool's schema (which fields a tool has depends on its name).
  * @typedef {{ branchId?: string, domain?: string, operationId?: string, preview?: boolean, drive?: string, topic?: string, cwd?: string, cmd?: string,
- *   argv?: string[], factIds: string[], manifest: EnvManifest, lock: EnvLock, prune?: boolean, stageStarters?: boolean, challenge?: string,
+ *   argv?: string[], factIds: string[], challenge?: string,
  *   action: string, input: Record<string, unknown>, [key: string]: unknown }} ToolArgs */
-/** `chronolog.env.json`. @typedef {{ format?: unknown, channels?: unknown, libraries?: unknown, presets?: unknown, packages?: Record<string, unknown> }} EnvManifest */
-/** @typedef {{ packages: Record<string, { source?: string, ref: string }> }} EnvLock */
 /** @typedef {{ topic: string, command: string, input: unknown }} Update */
 /** A topic's state after a submit: what the command wrote and answered.
  * @typedef {{ driveOutput?: { commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
 /** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null, result?: unknown }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
 /** An in-memory fork of one log domain.
  * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
- *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
+ *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult>, simulate(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
 /** The attached page session, as far as these tools use it.
  * @typedef {{ branch(options: { domain: string, shared: boolean, follow: boolean }): Promise<Fork>, sync(): Promise<unknown>,
  *   query(topic: string, input: object): Promise<unknown>, simulate(request: { updates: Update[] }): Promise<StagedResult>,
- *   submit(request: { updates: Update[], operationId?: string, attest?: boolean, content?: string[], target?: 'log' }): Promise<{ materialized(): Promise<unknown> }>,
- *   extensions: { call(name: string, args: unknown[]): Promise<unknown> } }} ComputerSession */
+ *   submit(request: { updates: Update[], operationId?: string, authorTimeMs?: number, attest?: boolean, content?: string[], target?: 'log' }): Promise<{ materialized(): Promise<unknown> }> }} ComputerSession */
 /** @typedef {{ factId?: string, topic: string, command: string, writes: { command?: string, path?: string }[], writeCount: number }} Change */
 /** @typedef {{ changes: Change[], busy: boolean, log?: Fork, timer?: NodeJS.Timeout }} ForkEntry */
 /** @typedef {Map<string, ForkEntry>} Forks by branch id */
@@ -58,11 +55,6 @@ export const computerTools = [
   tool('page_branch_discard', 'Close this fork and forget its staged writes.', branch, ['branchId']),
   tool('page_branch_publish', 'Promote the exact factIds reviewed via page_branch_diff, in order as individual parent writes. Closes the fork.',
     { ...branch, factIds: list(str(128), 64) }, ['branchId', 'factIds']),
-  tool('page_env_inspect', 'Inspect installed packages and policy on os/dev or a named OS.', { ...branch, topic: os }),
-  tool('page_env_lock', 'Resolve an offline chronolog.env.json manifest using local starter packages and explicit CAS pins. Does not modify the page.',
-    { manifest: record }, ['manifest']),
-  tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages.' + mode,
-    { ...branch, ...write, topic: os, lock: record, prune: flag, stageStarters: flag }, ['lock']),
   tool('page_builders', 'Read the page builder policy and sanctions, or one challenge by ID.', { challenge: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
   tool('page_builder_decide', 'Relay a signed build challenge, independent votes or new evidence. Only an administrator can pardon a signer. Simulates by default. A live vote requires preview:false and operationId.',
     { ...write, action: oneOf('challenge', 'attest', 'reopen', 'pardon'), input: record }, ['action', 'input']),
@@ -167,83 +159,6 @@ async function promote(session, forks, id, entry, factIds) {
   return { branchId: id, synced, operations: operations.map(op => ({ operationId: op.operationId, id: op.id })) };
 }
 
-// Resolve @chronolog/wasm-os from TENDRIL_SANDBOX_ROOT, an installed package, or bundled wasm-os.
-function osModule(/** @type {string} */ file) {
-  return importWasmOsModule(file);
-}
-
-async function offlineLock(/** @type {EnvManifest} */ manifest) {
-  if (manifest.format !== 'chronolog-env/v1' || manifest.channels || manifest.libraries ||
-      (manifest.presets !== undefined && (!Array.isArray(manifest.presets) || !manifest.presets.every((/** @type {unknown} */ k) => typeof k === 'string'))) ||
-      !plain(manifest.packages ?? {}) || Object.values(manifest.packages ?? {}).some(v =>
-        typeof v !== 'string' || !/^(?:starter:[a-zA-Z0-9._-]{1,64}|cas:sha256-[a-f0-9]{64})$/u.test(v))) {
-    throw invalid('Use an offline manifest with starter: packages or CAS pins. Resolve channels and libraries separately.');
-  }
-  const [{ lockEnv }, { ContentAddressedStore, MemoryBytesStore }] = await Promise.all([
-    osModule('env.mjs'), import('@chronolog/peer-session/log-service'),
-  ]);
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const lock = /** @type {EnvLock} */ (await lockEnv(manifest, { cas, fetchFn: () => { throw invalid('Network package resolution disabled.'); } }));
-  return { lock, cas };
-}
-
-// Reconstruct starters from the local checkout. Only approved hashes can reach the owner.
-// log.bind with empty topics stores public package bytes under can(bind) without changing a binding.
-async function starters(/** @type {EnvLock} */ lock, /** @type {string[]} */ names) {
-  const packages = Object.fromEntries(names.map(name => [name, lock.packages[name].source]));
-  const { lock: local, cas } = await offlineLock({ format: 'chronolog-env/v1', packages });
-  for (const name of names) {
-    if (local.packages[name].ref !== lock.packages[name].ref) {
-      throw fail('starter_pin_mismatch', 'Local package differs from the reviewed lock at ' + name);
-    }
-  }
-  return async (/** @type {ComputerSession} */ session, /** @type {AbortSignal | undefined} */ signal) => {
-    /** @type {Set<string>} */
-    const seen = new Set();
-    const staged = [];
-    let total = 0;
-    for (const name of names) {
-      const ref = lock.packages[name].ref;
-      const hash = ref.slice('cas:sha256-'.length);
-      /** @type {{ hash: string, bytes: Uint8Array }[]} */
-      const nodes = [];
-      for (const queue = [hash]; queue.length;) {
-        signal?.throwIfAborted();
-        const next = /** @type {string} */ (queue.pop());
-        if (seen.has(next)) continue;
-        seen.add(next);
-        const node = await cas.get(next, 'public');
-        const bytes = await cas.getRaw(next, 'public');
-        if (!node || !bytes) throw fail('starter_graph_missing', name);
-        total += bytes.byteLength;
-        if (total > 64 * 1024 * 1024) throw invalid('Apply starter packages in smaller groups.');
-        nodes.push({ hash: next, bytes });
-        queue.push(...node.links);
-      }
-      staged.push({ specifier: '@sandbox/' + hash, ref, nodes });
-    }
-    signal?.throwIfAborted();
-    await session.extensions.call('log.bind', [{ packages: staged, topics: {} }]);
-  };
-}
-
-// Use Chronolog OS's diff planner so SQL, seed files, daemons and expected revisions stay in sync.
-/** @param {ComputerSession | Fork} target @param {string} topic @param {{ lock: EnvLock, prune?: boolean, stageStarters?: boolean }} request */
-async function environment(target, topic, { lock, prune, stageStarters }) {
-  const { diffEnv } = await osModule('converge.mjs');
-  const diff = /** @type {{ packages: Record<string, { ref: string }>, remove: unknown, updates: Update[] }} */ (await diffEnv(target, { lock, osName: topic.slice(3), prune }));
-  const content = [...new Set(Object.values(diff.packages).map(item => item.ref.slice('cas:sha256-'.length)))];
-  const installs = Object.keys(diff.packages);
-  const transfer = stageStarters ? installs.filter(name => {
-    const { source } = lock.packages[name];
-    return typeof source === 'string' && source.startsWith('starter:');
-  }) : [];
-  const stage = transfer.length ? await starters(lock, transfer) : null;
-  const plan = { installs, remove: diff.remove, transfer,
-    updates: diff.updates.map((/** @type {Update} */ { topic, command }) => ({ topic, command })) };
-  return { plan, content, updates: diff.updates, stage };
-}
-
 function withDrive(/** @type {string} */ topic, /** @type {string} */ command, /** @type {unknown} */ input, /** @type {string | undefined} */ drive) {
   return [{ topic, command, input }, ...(drive ? [
     { topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
@@ -257,12 +172,6 @@ function withDrive(/** @type {string} */ topic, /** @type {string} */ command, /
 async function run(session, key, args, entry, signal) {
   const { branchId, operationId, preview, drive, topic = key.startsWith('page_proc_') ? 'procs' : 'os/dev', ...input } = args;
   const target = entry?.log ?? session;
-  if (key === 'page_env_lock') return { lock: (await offlineLock(/** @type {EnvManifest} page_env_lock requires it */ (input.manifest))).lock };
-  if (key === 'page_env_inspect') {
-    const state = /** @type {{ envRevision?: number, packages?: unknown, policy?: unknown }} */ (await target.query(topic, { query: 'environment' }));
-    if (!Number.isSafeInteger(state?.envRevision)) throw fail('os_unavailable', 'Upgrade the Wasm OS environment binding at ' + topic);
-    return { topic, revision: state.envRevision, packages: state.packages ?? {}, policy: state.policy ?? null };
-  }
   if (key === 'page_builders') {
     const topic = '$builders';
     if (input.challenge) return { topic, challenge: await session.query(topic, { kind: 'challenge', id: input.challenge }) };
@@ -281,17 +190,7 @@ async function run(session, key, args, entry, signal) {
   if (key === 'page_proc_list') return { topic, processes: await target.query(topic, { query: 'tree', arguments: {} }) };
   /** @type {Update[]} */
   let updates;
-  let plan, content;
-  if (key === 'page_env_apply') {
-    const env = await environment(target, topic, /** @type {{ lock: EnvLock, prune?: boolean, stageStarters?: boolean }} page_env_apply requires `lock` */ (input));
-    plan = env.plan;
-    if (!env.updates.length) return { changed: false, plan };
-    // Branch submissions cannot declare extra CAS content roots. A live, single-fact apply can.
-    if (entry && env.content.length) throw invalid('Use a direct page_env_apply preview for new CAS packages.');
-    if (preview === false && env.stage) await env.stage(session, signal);
-    content = env.content;
-    updates = env.updates;
-  } else if (key === 'page_branch_run') {
+  if (key === 'page_branch_run') {
     if ((input.cmd === undefined) === (input.argv === undefined) || /** @type {string[] | undefined} */ (input.argv)?.length === 0) throw invalid('Supply either cmd or a nonempty argv.');
     updates = withDrive(topic, 'run', { command: input }, drive ?? 'vfs');
   } else {
@@ -299,17 +198,20 @@ async function run(session, key, args, entry, signal) {
     updates = withDrive(topic, command, { command, arguments: input }, drive);
   }
   signal?.throwIfAborted();
+  // A process command that names no drive still keeps the files its program writes
+  const prepare = async (/** @type {import('@tendriller/core/process-writes').Target<StagedResult>} */ on, own = {}) => key.startsWith('page_proc_') && !drive
+    ? (await withProcessWrites({ ...own, updates }, on)).submission : { ...own, updates };
   if (!entry && preview === false) {
-    const op = await session.submit({ updates, operationId, attest: true, ...(content ? { content } : {}) });
+    const op = await session.submit({ ...await prepare(session, { operationId }), attest: true });
     const observed = await op.materialized();
     const synced = await session.sync().then(() => true, () => false);
-    return { topic, operationId, preview: false, synced, materialized: observed, ...(plan ? { plan } : {}) };
+    return { topic, operationId, preview: false, synced, materialized: observed };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const result = entry ? await /** @type {Fork} */ (target).submit({ updates }) : await /** @type {ComputerSession} */ (target).simulate({ updates });
+  const result = entry ? await /** @type {Fork} */ (target).submit(await prepare(/** @type {Fork} */ (target))) : await /** @type {ComputerSession} */ (target).simulate({ updates });
   const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
   const state = /** @type {TopicState | undefined} */ (result.states?.[topic]);
-  const out = { topic, preview: true, accepted, outcomes: result.outcomes, ...(plan ? { plan } : {}) };
+  const out = { topic, preview: true, accepted, outcomes: result.outcomes };
   if (entry && accepted) {
     const writes = state?.driveOutput?.commands ?? [];
     const change = { factId: result.factId, topic, command: updates[0].command,

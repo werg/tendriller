@@ -1,37 +1,52 @@
-// A write the page log refuses is told to the person and leaves a trace in the tray, whether
-// this device refused it as it folded it or showed it first and the service refused it later.
+// What the Desktop does with writes the page refused: its toast and tray, each told once. They come
+// from the page session (`refusedWrites`, refused-writes-everywhere.test.mjs runs it on a real log).
+import './helpers/public-sdk.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } from '../../docs/tutorial/templates/desktop/refused-writes.mjs';
 import { submitProcessWindow, writeRefusal } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
+import { followRefusedWrites } from '../../session/refused-writes.mjs';
 import { fake } from './helpers/fake.mjs';
+
+const { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } = await import('../../docs/tutorial/templates/desktop/refused-writes.mjs');
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 const forkSubmission = {
   domain: 'os', operationId: 'proc.fork.pi-fabc', attest: true,
   updates: [update('proc-tree/pi', 'fork', { pid: 'pi', childPid: 'pi-fabc' }), update('wm', 'openWindow', { id: 'win-pi-fabc', pid: 'pi-fabc', title: 'pi · fork' })],
 };
-// A session whose writes fold here as `materialized` and are decided as `finalized` once `decide` runs
-function fakeSession(outcomes) {
-  const ops = [];
+// A page session whose writes fold here as `outcomes(submission)` says; a refused one is listed on
+// the device, as Chronolog lists it, and `refuse(submission)` refuses one that stood here
+function fakeSession(outcomes = _submission => ({ outcome: 'accepted' })) {
+  const listed = new Map(), listeners = new Set();
   let n = 0;
-  const session = {
-    publicKeyHex: 'bob',
-    query: async (_topic, _input) => 'read',
-    // `options`: what `followRefusals` takes beside the submission, never passed on
-    async submit(submission, _options = undefined) {
-      const { materialized, finalized } = outcomes(submission);
-      let decide;
-      const verdict = new Promise(resolve => { decide = () => resolve(finalized); });
-      const op = { id: `op-${++n}`, finalizedCalls: 0, materialized: async () => materialized, finalized: () => { op.finalizedCalls++; return verdict; } };
-      ops.push({ op, decide });
-      return op;
+  const changed = () => { for (const fn of listeners) fn({ topic: 'refusals' }); };
+  const refuse = (submission, code, late = true) => {
+    listed.set(submission.operationId, { operationId: submission.operationId, opId: 'f', domain: 'os', updates: submission.updates, code, late, final: true, rebased: [], authorTimeMs: 7 });
+    changed();
+  };
+  const port = {
+    refusals: async () => [...listed.values()],
+    simulate: async submission => ({ outcomes: [outcomes(submission)], states: {} }),
+    async submit(submission, options = undefined) {
+      assert.equal(options, undefined, 'what the caller expects never reaches the page session');
+      const operationId = submission.operationId ?? `op-${++n}`, verdict = outcomes(submission);
+      if (verdict.outcome === 'rejected') refuse({ ...submission, operationId }, verdict.rejectionCode, false);
+      return { id: operationId, operationId, materialized: async () => verdict };
     },
   };
-  return { session, ops };
+  const { refusedWrites, noted } = followRefusedWrites(/** @type {any} only what a write needs */ (port), {
+    call: async (name, [operationId]) => { assert.equal(name, 'refusals.dismiss'); listed.delete(operationId); changed(); },
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+  });
+  const submit = async (...args) => noted(await port.submit(...args));
+  const session = { publicKeyHex: 'bob', refusedWrites, query: async (_topic, _input) => 'read', simulate: port.simulate, submit,
+    command: async (name, args, options) => submit({ ...options, updates: [update(undefined, name, args)] }) };
+  return { session: /** @type {any} what the Desktop reads of a page session, and `submit` with its options */ (session), refuse, listed };
 }
-const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+const rejected = rejectionCode => ({ outcome: 'rejected', rejectionCode });
+const actions = { dismiss: () => {}, sendAgain: () => {} };
 const fakeDocument = () => {
   const node = tag => ({ tag, children: [], dataset: {}, textContent: '', hidden: false, append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; } });
   return { createElement: node, node };
@@ -43,59 +58,63 @@ const trayButton = (/** @type {object} */ fake) => /** @type {HTMLButtonElement}
 const shown = () => /** @type {ReturnType<typeof import('../../docs/tutorial/templates/desktop/desktop-design.mjs').toast>} */ ({});
 const text = node => [node.textContent, ...(node.children ?? []).map(text)].join(' ');
 
-test('a fork this device showed and the service then refused is told once, with its reason, and stays in the tray', async () => {
-  const accepted = { outcome: 'accepted', rejectionCode: null };
-  const refused = { outcome: 'rejected', rejectionCode: 'UNAUTHORIZED' };
-  const { session, ops } = fakeSession(() => ({ materialized: accepted, finalized: refused }));
-  const log = refusalLog({ now: () => 7 });
+test('a fork this device showed and the page then refused is told once, with its reason, and stays in the tray until dismissed', async () => {
+  const { session, refuse } = fakeSession();
+  const log = refusalLog();
   const told = [];
-  const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => { told.push(refusal); log.add(refusal); } });
+  const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => { told.push(refusal); log.add(refusal); }, onGone: log.remove });
   const doc = fakeDocument();
   const button = doc.node('button'), count = doc.node('b'), list = doc.node('ul');
   const toasts = [];
-  mountRefusals({ log, button: trayButton(button), count: element(count), list: element(list), doc: fake(doc),
+  mountRefusals({ log, dismiss: session.refusedWrites.dismiss, sendAgain: session.refusedWrites.sendAgain, button: trayButton(button), count: element(count), list: element(list), doc: fake(doc),
     toast: (message, options) => { toasts.push({ message, options }); return shown(); } });
   assert.equal(button.hidden, true, 'no refusal, no tray entry');
 
-  const op = await followed.submit(forkSubmission);
-  assert.equal(op, ops[0].op, 'the caller gets the write itself');
+  await followed.submit(forkSubmission);
   assert.equal(await followed.query('proc-tree/pi', null), 'read', 'reads pass through');
   await settle();
   assert.deepEqual(told, [], 'nothing is told while the write stands here');
-  ops[0].decide();
+  refuse(forkSubmission, 'UNAUTHORIZED');
   await settle();
   assert.equal(told.length, 1, 'a write refused after this device showed it is told');
-  assert.deepEqual(told[0], { id: 'op-1', label: 'Fork “pi · fork”', late: true, code: 'UNAUTHORIZED',
-    title: 'This page did not let you make that change.', next: 'Ask an administrator of this page for access, then try again.' });
+  assert.deepEqual(told.map(({ id, label, late, code, again }) => ({ id, label, late, code, again })), [{ id: 'proc.fork.pi-fabc', label: 'Fork “pi · fork”', late: true, code: 'UNAUTHORIZED', again: false }]);
   assert.equal(button.hidden, false, 'a refused write leaves a trace in the tray');
   assert.equal(count.textContent, '1');
-  assert.match(text(list), /Fork “pi · fork”.*This page did not let you make that change\..*UNAUTHORIZED/su);
-  assert.deepEqual(toasts, [{ message: 'Fork “pi · fork” was refused. This page did not let you make that change.', options: { tone: 'danger', duration: 12_000 } }]);
-  assert.equal(log.list()[0].atMs, 7);
+  assert.match(text(list), /Fork “pi · fork”.*You may not make this change here\..*UNAUTHORIZED/su);
+  assert.deepEqual(toasts, [{ message: 'Fork “pi · fork” was refused. You may not make this change here.', options: { tone: 'danger', duration: 12_000 } }]);
+
+  // Dismissed (here, or in another tab: the same news), it leaves the tray without a word
+  await session.refusedWrites.dismiss('proc.fork.pi-fabc');
+  await settle();
+  assert.equal(button.hidden, true);
+  assert.equal(toasts.length, 1);
 });
 
-test('a write refused as it folds is told in the OS\'s words without following it further; accepted, background and typed writes tell nothing', async () => {
-  const outcomes = submission => {
-    if (submission.operationId === 'proc.fork.denied') return { materialized: { outcome: 'rejected', rejectionCode: 'proc:fork_denied' } };
-    if (/^(wake|sim)\./u.test(submission.operationId) || submission.updates.every(u => u.command === 'deliver')) {
-      return { materialized: { outcome: 'rejected', rejectionCode: 'proc:prompt_changed' } };
-    }
-    return { materialized: { outcome: 'accepted' }, finalized: { outcome: 'accepted' } };
-  };
-  const { session, ops } = fakeSession(outcomes);
+test('what was refused before this page opened is in the tray, without a toast', async () => {
+  const { session, refuse } = fakeSession();
+  refuse({ operationId: 'wm.moveWindow.1', updates: [update('wm', 'moveWindow', { id: 'w' })] }, 'late');
+  const log = refusalLog(), toasts = [], doc = fakeDocument();
+  mountRefusals({ log, ...actions, button: trayButton(doc.node('button')), list: element(doc.node('ul')), doc: fake(doc), toast: message => { toasts.push(message); return shown(); } });
+  followRefusals(session, { onRefused: log.add, onGone: log.remove });
+  await settle(1_700);
+  assert.deepEqual(log.list().map(r => [r.label, r.again]), [['Moving a window', true]]);
+  assert.deepEqual(toasts, []);
+});
+
+test('a write refused as it folds is told in the OS\'s words; accepted, background and typed writes tell nothing', async () => {
+  const { session, listed } = fakeSession(submission => (submission.operationId === 'proc.fork.denied' ? rejected('proc:fork_denied')
+    : /^(wake|sim)\./u.test(submission.operationId) || submission.updates.every(u => u.command === 'deliver') ? rejected('proc:prompt_changed') : { outcome: 'accepted' }));
   const told = [];
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.denied' });
   await followed.submit({ operationId: 'wake.pi.4', updates: [update('proc-tree/pi', 'step', { pid: 'pi' })] });
   await followed.submit({ operationId: 'sim.life.seg', updates: [update('wm', 'simSegment', { id: 'life' })] });
-  await followed.submit({ updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
+  await followed.submit({ operationId: 'typed.1', updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.fine' });
-  for (const { decide } of ops) decide();
   await settle();
   assert.deepEqual(told.map(r => [r.label, r.code, r.late, r.title]), [['Fork “pi · fork”', 'proc:fork_denied', false, 'You cannot copy this program.']],
     'only the refused fork is told here: due wake-ups, a simulation\'s clock and typed input are reported where they were made');
-  assert.equal(ops[0].op.finalizedCalls, 0, 'a write refused here is not followed further');
-  assert.equal(ops[4].op.finalizedCalls, 1, 'an accepted write is followed to its verdict');
+  assert.deepEqual([...listed.keys()], ['proc.fork.denied', 'wake.pi.4', 'sim.life.seg'], 'its terminal told the typed input; background work stays for diagnostics');
 });
 
 test('a write names its window, or its commands; an unknown code still reads in plain words', () => {
@@ -113,7 +132,7 @@ test('a write names its window, or its commands; an unknown code still reads in 
   assert.deepEqual([false, true].map(join => describeWrite({ updates: [update('wm', 'setSeat', { id: 'w', client: 't', join })] })),
     ['Stop playing', 'Join the game']);
   assert.equal(describeWrite({ updates: [{ command: 'fixtureInternal', input: { command: 'fixtureInternal', arguments: {} } }] }), 'A change');
-  assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
+  assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page\'s rules did not allow it: something new.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
   assert.equal(refusalWords('wm:window_limit', friendlyError).title, 'You have as many shared windows as you can have.');
 });
 
@@ -122,7 +141,7 @@ test('a guest\'s kill of someone else\'s process is refused and told; its ^C is 
   // shared terminal interrupts it too; ending a process stays with its owner (roomProcessPermissions)
   const { session } = fakeSession(submission => {
     const { signal, immediate } = submission.updates[0].input.arguments;
-    return { materialized: signal === 'SIGINT' && !immediate ? { outcome: 'accepted' } : { outcome: 'rejected', rejectionCode: 'proc:signal_denied' }, finalized: { outcome: 'accepted' } };
+    return signal === 'SIGINT' && !immediate ? { outcome: 'accepted' } : rejected('proc:signal_denied');
   });
   const told = [];
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
@@ -141,22 +160,16 @@ test('a guest\'s kill of someone else\'s process is refused and told; its ^C is 
 test('typed input this device showed and the log refused later is told once and kept in the tray; refused at once, its terminal tells it', async () => {
   // A terminal's pill shows a late refusal only while its window is open, and a reload loses it:
   // the tray keeps it (the Desktop e2e lost a guest's '/model beta' this way, refused after it showed)
-  const { session, ops } = fakeSession(submission => {
-    const { data } = submission.updates[0].input.arguments;
-    if (data === 'now') return { materialized: { outcome: 'rejected', rejectionCode: 'proc:deliver_denied' } };
-    return { materialized: { outcome: 'accepted' }, finalized: data === 'late' ? { outcome: 'rejected', rejectionCode: 'proc:deliver_denied' } : { outcome: 'accepted' } };
-  });
+  const { session, refuse } = fakeSession(submission => (submission.operationId === 'now' ? rejected('proc:deliver_denied') : { outcome: 'accepted' }));
   const log = refusalLog();
   const followed = followRefusals(session, { explain: friendlyError, onRefused: log.add });
-  const typed = data => ({ domain: 'os', updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', kind: 'stdin', data, step: true })] });
+  const typed = operationId => ({ domain: 'os', operationId, updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', kind: 'stdin', data: operationId, step: true })] });
   await followed.submit(typed('now'));
   await followed.submit(typed('late'));
   await followed.submit(typed('fine'));
-  for (const { decide } of ops) decide();
-  await settle();
+  refuse(typed('late'), 'proc:deliver_denied');
   await settle();
   assert.deepEqual(log.list().map(r => [r.label, r.code, r.late]), [['Typed input', 'proc:deliver_denied', true]], 'only the input refused after it showed is told');
-  assert.equal(ops[0].op.finalizedCalls, 0, 'input its terminal never showed is not followed further');
 });
 
 test('the tray counter says what it counts, and Clear empties it without a toast', () => {
@@ -171,9 +184,10 @@ test('the tray counter says what it counts, and Clear empties it without a toast
   const button = { ...doc.node('button'), popoverTargetElement: pop, setAttribute(name, value) { attrs[name] = value; } };
   const count = doc.node('b'), list = doc.node('ul'), clear = doc.node('button');
   const toasts = [];
-  mountRefusals({ log, button: trayButton(button), count: element(count), list: element(list), clear: element(clear), doc: fake(doc),
+  mountRefusals({ log, ...actions, dismiss: log.remove, button: trayButton(button), count: element(count), list: element(list), clear: element(clear), doc: fake(doc),
     toast: message => { toasts.push(message); return shown(); } });
-  log.add({ id: 'op-1', label: 'Open “Files”', late: false, title: 'Refused.', next: '', code: 'UNAUTHORIZED' });
+  log.add({ id: 'op-1', label: 'Open “Files”', late: false, title: 'Refused.', next: '', code: 'UNAUTHORIZED', text: 'Files', again: true, earlier: false });
+  assert.deepEqual(list.children[0].children.at(-1).children.map(act => act.textContent), ['Send again', 'Copy', 'Dismiss']);
   assert.equal(button.hidden, false);
   assert.equal(attrs['aria-label'], '1 change refused: show which and why');
   clear.onclick();
@@ -186,8 +200,7 @@ test('the tray counter says what it counts, and Clear empties it without a toast
 test('a refused desktop write is told once, by the tray: its caller\'s error, a command\'s or a launch\'s, is recognised as told', async () => {
   // Regression: closing someone else's window told the refusal twice (the tray's toast and the
   // close button's error report), and a refused shared launch did the same through processRefusal
-  const { session } = fakeSession(submission => ({ materialized: { outcome: 'rejected', rejectionCode: submission.updates.some(u => u.command === 'spawn') ? 'proc:spawn_denied' : 'wm:not_owner' } }));
-  session.command = async (name, args, options) => session.submit({ ...options, updates: [update(undefined, name, args)] });
+  const { session } = fakeSession(submission => rejected(submission.updates.some(u => u.command === 'spawn') ? 'proc:spawn_denied' : 'wm:not_owner'));
   const told = [], reported = [];
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal.label) });
   const reportError = error => { if (!alreadyTold(error)) reported.push(error.message); };
@@ -217,8 +230,7 @@ test('a refusal its caller expects is not told: closing a window whose process i
   // Regression: the close tried to end the process too, was denied, closed the window alone, and
   // still toasted the denial it had handled
   const { session } = fakeSession(submission => submission.updates.some(u => u.command === 'signal')
-    ? { materialized: { outcome: 'rejected', rejectionCode: 'proc:signal_denied' } }
-    : { materialized: { outcome: 'accepted' }, finalized: { outcome: 'accepted' } });
+    ? rejected('proc:signal_denied') : { outcome: 'accepted' });
   const told = [];
   const followed = followRefusals(session, { onRefused: refusal => told.push(refusal.code) });
   const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');

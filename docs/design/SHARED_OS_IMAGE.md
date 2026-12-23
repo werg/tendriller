@@ -181,7 +181,8 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 `server/src/shared-content-http.ts` serves them.
 
 - **Admission.** `runtime-release.json` lists the release's image roots as `osImages` and its
-  kit content root as `kitContent` ([Kit content](#kit-content)). It also lists, as
+  kit content root as `kitContent` ([Kit content](#kit-content)), and the root of its nixpkgs
+  catalogue as `nixCatalogue` ([Nixpkgs catalogue](#nixpkgs-catalogue)). It also lists, as
   `osImageBuilds`, the roots of the builds the images' packages pin (`tool.builds`: the Python
   image's one-shot builds of the interpreter and every extension module, `osImageRoot` `builds`).
   They are lazy references outside every image's closure, so each is a root of its own: the fill
@@ -246,7 +247,7 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   - It answers 404 for a node of no live root, including one being collected, so the reader
     asks a peer.
 - **Retention.** The 15-minute cron runs `sweepSharedRoots`. It never collects a root the current
-  release lists. A root it collects is marked first (no longer served); an hour later its packs
+  release lists, nor any release's nixpkgs catalogue. A root it collects is marked first (no longer served); an hour later its packs
   are deleted, except one another root's nodes point into, then its records. A marked root the
   release lists again is held again at once if no pack was deleted yet, otherwise collected to
   the end and filled again. It sweeps the v3 records only: frames at rest began on fresh storage
@@ -306,6 +307,23 @@ log (4.8 MB sent). The host now keeps it like an image:
   (`holdsWhole` for the page): the record is `kind: 'kit'`, and the page refers to the root
   under `refs/v1/` until it is deleted. A retired kit root is collected only when no page refers
   to it.
+
+## Nixpkgs catalogue
+
+`@chronolog/wasm-os` ships an index of nixpkgs packages converted to run on a page; the packages
+themselves are one archive on its release page. The host holds them once, under one root, and a page
+installs one by naming its ref.
+
+- **Release.** `scripts/build.mjs` writes the index's root as `nixCatalogue`. It needs the index only,
+  not the packages. The deploy fill (`scripts/fill-shared-images.mjs`) downloads the archive and sends
+  it when the host lacks the root, so once per catalogue: a release with the same catalogue sends
+  nothing. A failed catalogue fill does not hold up the images.
+- **Install.** `applyEnv` names the package's ref, and the host answers "do I hold it" from the same
+  in-memory snapshot as for an image. The device sends no package bytes, and nothing is written beyond
+  the page's one fact: no reference record.
+- **Retention.** Kept for good (`kind: 'catalogue'`). An OS image lists its own release's catalogue,
+  pages keep their image for years, and what an install would otherwise have to record costs more
+  than the 15 MB. A new catalogue adds only the nodes no held root has.
 
 ## Publication files
 

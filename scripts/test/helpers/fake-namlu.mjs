@@ -1,7 +1,7 @@
 /**
  * A Namlu service in memory, following the pages protocol (discovery, PKCE connect, rotating
- * refresh tokens with a grace period, query, change stream, page, payments, rules, agents), and
- * browsers to drive the page client against it.
+ * refresh tokens with a grace period, query, change stream, page, rules, agents), and browsers to
+ * drive the page client against it. `session` stands for a page's Worker with its money.
  */
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 
@@ -20,7 +20,8 @@ export function fakeNamlu() {
     spaces: [{ id: TRIPS, name: 'Trips' }, { id: HOME, name: 'Home' }],
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
     log: [], extras: [], grants: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
-    allowance: 0, ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
+    connection: 'connection-1', money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
+    allowance: 0, worker: [], holds: new Map(), ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
     /** The handle an admitted agent may publish under; undefined: it may not. */
@@ -30,7 +31,7 @@ export function fakeNamlu() {
       const access = `at-${randomUUID()}`, refresh = `rt-${randomUUID()}`;
       server.access.set(access, true);
       server.refreshTokens.set(refresh, { used: 0 });
-      return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', spaces: server.spaces };
+      return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', connection: server.connection, spaces: server.spaces };
     },
     expireAccess() { server.access.clear(); },
     notify(space, tables) { for (const stream of server.streams) if (stream.space === space) stream.send('changes', { tables }); },
@@ -45,7 +46,7 @@ export function fakeNamlu() {
       server.log.push({ method, path: url.pathname, origin: url.origin, body, bearer, search: url.search });
       if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
       if (url.pathname === '/.well-known/namlu.json') {
-        return json(200, { issuer: SERVICE, gateway: GATEWAY, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve` });
+        return json(200, { issuer: SERVICE, gateway: GATEWAY, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve`, money: server.money });
       }
       if (server.pageFiles.has(url.href)) return json(200, server.pageFiles.get(url.href));
       if (url.origin !== SERVICE && url.origin !== GATEWAY) return json(404, { error: 'not_found' });
@@ -75,17 +76,40 @@ export function fakeNamlu() {
         });
       }
       if (url.pathname === '/page' && method === 'DELETE') { server.refreshTokens.clear(); server.access.clear(); return new Response(null, { status: 204 }); }
-      if (url.pathname === '/page/payments') {
-        const known = [...server.payments.values()].find(payment => payment.key === body.idempotencyKey);
-        const payment = known ?? { id: randomUUID(), key: body.idempotencyKey, status: body.amount <= server.allowance ? 'paid' : 'pending' };
-        server.payments.set(payment.id, payment);
-        return payment.status === 'paid' ? json(200, { status: 'paid', id: payment.id, entryId: 'entry' })
-          : json(202, { status: 'pending', id: payment.id, approveUrl: `${SERVICE}/approve/${payment.id}`, expiresAt: new Date().toISOString() });
-      }
-      const payment = /^\/page\/payments\/(.+)$/.exec(url.pathname);
-      if (payment) { const found = server.payments.get(payment[1]); return found ? json(200, { id: found.id, status: found.status }) : json(404, { error: 'not_found' }); }
       if (url.pathname === '/page/rules') return json(200, { pending: server.rules, approveUrl: `${SERVICE}/approve/r_${url.searchParams.get('space')}` });
       return json(404, { error: 'not_found' });
+    },
+
+    /** What the page's Worker answers for `namlu.money`: it asks Namlu, with the tab's token, and says when it needs one. */
+    session: {
+      extensions: {
+        async call(name, args = []) {
+          server.worker.push({ name, args });
+          if (name === 'money.forget') return undefined;
+          const [whose, given] = args;
+          if (!server.access.has(whose.token)) throw Object.assign(new Error('a token is needed'), { code: 'token_needed' });
+          const put = (id, state) => { if (!server.payments.has(id)) server.payments.set(id, state); return server.payments.get(id); };
+          const waiting = id => ({ status: 'approval', approveUrl: `${SERVICE}/approve/m_${id}` });
+          if (name === 'money.offer') {
+            if (given.again && server.payments.get('offer')?.status !== 'approval') server.payments.delete('offer');
+            const { status, approveUrl } = put('offer', waiting('offer'));
+            return { status: status === 'accepted' ? 'signed' : status, ...(status === 'approval' ? { approveUrl } : {}) };
+          }
+          if (name === 'money.pay') return put(given.id, { id: given.id, from: null, to: given.to, amount: given.amount, ...(given.amount <= server.allowance ? { status: 'accepted' } : waiting(given.id)) });
+          if (name === 'money.holds') return [...server.holds.values()].filter(hold => given ? hold.reference === given && (hold.open || !args[2]) : hold.open);
+          if (name === 'money.capture' || name === 'money.release') {
+            const amount = name === 'money.capture' ? args[2] : 0, question = `keep-${amount}`;
+            return { ...server.holds.get(given), ...put(question, waiting(question)), question };
+          }
+          if (name === 'money.findHold') {
+            const hold = server.holds.get(given), asked = server.payments.get(args[2]);
+            return hold && { ...hold, ...(asked ? { ...asked, open: asked.status !== 'accepted', question: args[2] } : {}) };
+          }
+          if (name === 'money.payment') return server.payments.get(given) ?? null;
+          if (name === 'money.resolve') return 'a'.repeat(64);
+          throw new Error(`no ${name} here`);
+        },
+      },
     },
 
     /** The statements `extras` sends, against rows owned under `OWNER`. */
@@ -203,8 +227,8 @@ export function fakeNamlu() {
       if (url.pathname.startsWith('/approve/')) {
         const id = url.pathname.split('/').pop();
         const approved = server.decide === 'allow';
-        const payment = server.payments.get(id);
-        if (payment && server.decide !== 'close') payment.status = approved ? 'paid' : 'declined';
+        const payment = server.payments.get(id.replace(/^m_/, ''));
+        if (payment && server.decide !== 'close') payment.status = approved ? 'accepted' : 'declined';
         if (approved && id.startsWith('r_')) server.rules = [];
         return `${url.searchParams.get('return')}?approval=${id}&status=${approved ? 'approved' : 'declined'}`;
       }
@@ -292,8 +316,18 @@ export function fakeBrowser(server, { origin = 'https://page.test', locks = true
               popup.url = url;
               setTimeout(() => {
                 const callback = server.visit(url, browser);
+                const state = callback && new URL(callback).searchParams.get('state');
+                // The callback page waits for where to go next (server/src/namlu-callback.ts)
+                if (state?.startsWith('next.') && server.decide !== 'close') {
+                  const channel = new Channel('namlu');
+                  channel.onmessage = ({ data }) => {
+                    if (data?.type !== 'namlu-next' || data.state !== state) return;
+                    channel.close();
+                    if (data.url) popup.location.href = data.url; else popup.closed = true;
+                  };
+                }
                 if (callback && server.decide !== 'close') browser.broadcast({ type: 'namlu', url: callback });
-                if (callback) popup.closed = true;
+                if (callback && !state?.startsWith('next.')) popup.closed = true;
               }, 5);
             },
           };

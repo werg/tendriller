@@ -512,17 +512,27 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   const owning = (/** @type {string} */ accountId) => accountId === app.genesis.creatorAccountId && grantsTo(regs, accountSubject(accountId)).includes('owner');
   /** @type {AuthorityAssertion[]} */
   const assertions = [];
+  // Under a quorum that covers administrators, an agent's change to or from that role is proposed
+  /** @type {AuthorityAssertion[][]} */
+  const proposed = [];
+  const change = (/** @type {AuthorityAssertion[]} */ changes) => {
+    if (changes.length === 0) return;
+    if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
+    else assertions.push(...changes);
+  };
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
     const subject = accountSubject(accountId), held = grantsTo(regs, subject);
-    for (const role of roles) if (!held.includes(role)) assertions.push({ relation: 'grant', subject, role, target: PAGE });
-    for (const role of held) if (!roles.includes(role)) assertions.push({ relation: 'revoke_grant', subject, role, target: PAGE });
+    change([
+      ...roles.filter(role => !held.includes(role)).map(role => ({ relation: /** @type {const} */ ('grant'), subject, role, target: PAGE })),
+      ...held.filter(role => !roles.includes(role)).map(role => ({ relation: /** @type {const} */ ('revoke_grant'), subject, role, target: PAGE })),
+    ]);
   }
   // An agent or connection the host no longer grants: its account's grants go (its devices below)
   const gone = new Set(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:')).map(g => g.subject.slice('acct:'.length))
     .filter(accountId => (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)) && !want.has(accountId) && !owning(accountId)));
   for (const accountId of [...gone].sort()) {
-    for (const role of grantsTo(regs, accountSubject(accountId))) assertions.push({ relation: 'revoke_grant', subject: accountSubject(accountId), role, target: PAGE });
+    change(grantsTo(regs, accountSubject(accountId)).map(role => ({ relation: /** @type {const} */ ('revoke_grant'), subject: accountSubject(accountId), role, target: PAGE })));
   }
   // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
   const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
@@ -537,6 +547,10 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     const res = await app.session.submitAuthority(assertions);
     if (res.ok !== true) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
   }
+  // Once each: every opening asks this, and the approvers may take their time
+  const roleChanges = (/** @type {readonly AuthorityAssertion[]} */ list) => list.map(a => ('role' in a && 'subject' in a ? `${a.relation} ${a.subject} ${a.role}` : a.relation)).sort().join('\n');
+  const waiting = new Set(proposed.length ? app.proposals().map(p => roleChanges(p.assertions)) : []);
+  for (const changes of proposed) if (!waiting.has(roleChanges(changes))) await app.propose(changes);
   let removed = 0;
   for (const member of await app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
@@ -664,7 +678,7 @@ export function lendSandbox(sandbox) {
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
-  identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
+  identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }) {
@@ -694,6 +708,8 @@ export async function openLogPage({
   const inviteEmail = givenInviteEmail ?? (async (/** @type {Parameters<import('./log-admission.mjs').InviteEmail>[0]} */ body) => /** @type {{ readonly link: string }} */ (await readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))));
+  // Whose membership of an organization ended (`admission.state`'s `departures`), for administrators
+  const departures = givenDepartures ?? (async () => /** @type {Awaited<ReturnType<import('./log-admission.mjs').FetchDepartures>>} */ (await readJson(await pageFetch(new URL('_tendril/log/departures', base)))));
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(signals !== undefined ? { signals } : {}) });
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
@@ -967,7 +983,7 @@ export async function openLogPage({
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail, names, background: Promise.resolve({ failures: [] }) };
+        bindTopics: noop, refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
     // A device that kept this very log and is a member opens from its own store, with no round trip
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
@@ -1037,7 +1053,9 @@ export async function openLogPage({
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
-        await app.join({ accountId: account, attestation: await attestation(), ...(displayName !== undefined ? { displayName } : {}) });
+        // Somebody an administrator removed joins no more; on an open page they read like anyone
+        const signedIn = await attestation().catch((/** @type {{ code?: string }} */ error) => { if (error?.code === 'account_removed') return null; throw error; });
+        if (signedIn) await app.join({ accountId: account, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }
@@ -1208,7 +1226,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

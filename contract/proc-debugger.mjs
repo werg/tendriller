@@ -2,7 +2,7 @@
 /**
  * Deterministic Time-Travel Debugger ("rr for Wasm") over Chronolog `procs` continuations.
  *
- * Portable across browsers (Desktop UI scrubber), CLI, and MCP (zero `@chronolog/*` or `node:*` imports).
+ * Portable across browsers (Desktop UI scrubber), CLI, and MCP (no `node:*` import, and of Chronolog OS only the portable reader of output).
  *
  * Every Chronolog OS `procs` quantum records deterministic `(step, checkpointRoot, ramRoot,
  * stdout, stderr, fuelUsed, status, exitCode, httpRequest, driveOutput)` snapshots. This module:
@@ -13,6 +13,8 @@
  *   without touching the main log.
  */
 
+import { followOutput } from '@chronolog/wasm-os/run-output';
+import { withProcessWrites } from './process-writes.mjs';
 import { refusalReason } from './sandbox-tools.mjs';
 
 /** @import { DriveCommand, SandboxSession, SandboxUpdate } from './sandbox-tools-types.mjs' */
@@ -33,6 +35,8 @@ import { refusalReason } from './sandbox-tools.mjs';
  * @property {{ id?: string, method?: string, url?: string } | null} [httpRequest]
  * @property {string} [stdout]
  * @property {string} [stderr]
+ * @property {number} [stdoutBytes] the whole length, where `stdout` holds only the end of it
+ * @property {number} [stderrBytes]
  * @property {{ commands?: DriveCommand[] } | null} [driveOutput]
  */
 /** @typedef {ReturnType<typeof buildProcExecutionTimeline>} ProcTimeline */
@@ -52,14 +56,6 @@ import { refusalReason } from './sandbox-tools.mjs';
  */
 
 export const PROC_TIMELINE_FORMAT = 'chronolog-proc-timeline/v1';
-
-/** @param {string} prev @param {string} next */
-function suffixDelta(prev, next) {
-  const a = String(prev ?? '');
-  const b = String(next ?? '');
-  if (b.startsWith(a)) return b.slice(a.length);
-  return b;
-}
 
 /**
  * Normalize raw process snapshots (ordered by `step` ascending) into a deterministic
@@ -83,16 +79,15 @@ export function buildProcExecutionTimeline(rawSnapshots = []) {
   }
 
   const frames = [];
-  let prevStdout = '';
-  let prevStderr = '';
+  let /** @type {import('@chronolog/wasm-os/run-output').FollowedOutput | null} */ out = null;
+  let /** @type {import('@chronolog/wasm-os/run-output').FollowedOutput | null} */ err = null;
   for (let i = 0; i < deduped.length; i++) {
     const s = deduped[i];
     const stdout = String(s.stdout ?? '');
     const stderr = String(s.stderr ?? '');
-    const stdoutDelta = suffixDelta(prevStdout, stdout);
-    const stderrDelta = suffixDelta(prevStderr, stderr);
-    prevStdout = stdout;
-    prevStderr = stderr;
+    out = followOutput(out, s);
+    err = followOutput(err, s, 'stderr');
+    const stdoutDelta = out.added, stderrDelta = err.added;
     const driveCmds = Array.isArray(s.driveOutput?.commands) ? s.driveOutput.commands : [];
     const writtenPaths = driveCmds
       .map(c => c?.arguments?.path)
@@ -115,6 +110,7 @@ export function buildProcExecutionTimeline(rawSnapshots = []) {
       stderr,
       stdoutDelta,
       stderrDelta,
+      ...(out.missing || err.missing ? { outputMissing: true } : {}),
       writtenPaths,
       failed: (typeof s.exitCode === 'number' && s.exitCode !== 0) || s.status === 'killed' || stderrDelta.length > 0,
     });
@@ -247,7 +243,11 @@ export async function replayProcFromFrame(session, {
     throw Object.assign(new Error('Branch replay requires a session supporting session.branch().'), { code: 'proc_debug_branch_unsupported' });
   }
   const started = Date.now();
-  const branch = await session.branch({ domain: targetDomain });
+  const branch = /** @type {Awaited<ReturnType<typeof session.branch>> & Required<Pick<import('./sandbox-tools-types.mjs').SandboxBranch, 'simulate'>>} a session's branch can simulate */ (
+    await session.branch({ domain: targetDomain }));
+  // A replayed program reads back what it wrote, as the first one did
+  const run = async (/** @type {string} */ operationId, /** @type {SandboxUpdate} */ update) =>
+    branch.submit({ operationId, ...(await withProcessWrites({ updates: [update] }, branch)).submission });
   try {
     /** @type {SandboxUpdate[]} */
     const updates = [];
@@ -279,13 +279,10 @@ export async function replayProcFromFrame(session, {
     }
 
     if (typeof stdin === 'string' && stdin.length > 0) {
-      const delivered = await branch.submit({
-        operationId: `dbg.stdin.${globalThis.crypto.randomUUID()}`,
-        updates: [{
-          topic: procsTopic,
-          command: 'deliver',
-          input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
-        }],
+      const delivered = await run(`dbg.stdin.${globalThis.crypto.randomUUID()}`, {
+        topic: procsTopic,
+        command: 'deliver',
+        input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
       });
       if (!delivered?.accepted) {
         return { ok: false, replayPid, reason: refusalReason(delivered?.outcomes) ?? 'stdin_refused', elapsedMs: Date.now() - started };
@@ -298,10 +295,8 @@ export async function replayProcFromFrame(session, {
     let proc = await readProc();
     if (proc) replayFrames.push(proc);
     for (let i = 0; i < maxSteps && proc && proc.status === 'yielded'; i++) {
-      const stepped = await branch.submit({
-        operationId: `dbg.step.${i}.${globalThis.crypto.randomUUID()}`,
-        updates: [{ topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } }],
-      });
+      const stepped = await run(`dbg.step.${i}.${globalThis.crypto.randomUUID()}`,
+        { topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } });
       if (!stepped?.accepted) break;
       proc = await readProc();
       if (proc) replayFrames.push(proc);

@@ -203,6 +203,8 @@ test('selectWriteTopicsForCommand skips unused mail/sudo reducers on routine com
   assert.deepEqual(selectWriteTopicsForCommand('python -c "print(1+1)"', topics), []);
   assert.deepEqual(selectWriteTopicsForCommand('chronolog mail send alice hi', topics), ['mail', 'sudo']);
   assert.deepEqual(selectWriteTopicsForCommand('sudo ls', topics), ['sudo']);
+  assert.deepEqual(selectWriteTopicsForCommand('pkg add figlet', topics), ['sudo'], 'asks the members');
+  assert.deepEqual(selectWriteTopicsForCommand('pkg search json', topics), []);
   assert.deepEqual(selectWriteTopicsForCommand('mail -s hi bob', topics), ['mail']);
   assert.deepEqual(selectWriteTopicsForCommand('./script.sh', topics), ['mail', 'sudo']);
   assert.deepEqual(selectWriteTopicsForCommand('sh /mnt/shared/run.sh', topics), ['mail', 'sudo']);
@@ -677,7 +679,8 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   const ops = [];
   let result = { outcome: /** @type {'accepted' | 'rejected'} */ ('accepted') };
   const launch = () => launchSharedTerminalJob({
-    session: fake({ async submit(op) { ops.push(op); return { materialized: async () => result }; } }),
+    session: fake({ simulate: async op => ({ outcomes: op.updates.map(() => ({ outcome: /** @type {const} */ ('accepted') })), states: {} }),
+      async submit(op) { ops.push(op); return { materialized: async () => result }; } }),
     snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
     pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,

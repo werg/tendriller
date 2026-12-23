@@ -5,6 +5,7 @@
  */
 
 import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
+import { followOutput } from '@chronolog/wasm-os/run-output';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
@@ -1142,8 +1143,8 @@ export function createFileExplorer(container, {
             exitCode: proc.exitCode ?? null,
           };
           addFile(`/${pid}/status.json`, 0, async () => JSON.stringify(summary, null, 2) + '\n');
-          const { stdout } = proc;
-          if (typeof stdout === 'string') {
+          if (typeof proc.stdout === 'string') {
+            const stdout = followOutput(null, proc).text;
             addFile(`/${pid}/stdout.txt`, stdout.length, async () => stdout);
           }
         }

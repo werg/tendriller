@@ -16,7 +16,11 @@
  */
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
+import { readRunOutput } from '@chronolog/wasm-os/run-output';
 export { shellQuote };
+import { isStopError, withStops } from '../contract/page-stops.mjs';
+import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
+import { preparedProcessWrites } from '../contract/process-writes.mjs';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
@@ -177,7 +181,8 @@ export function createOsBridge(page, {
   writeTopics = [],
   domain = 'os',
 } = {}) {
-  const session = /** @type {OsSession} */ (page); // A method it lacks fails the use that needs it
+  // A write ends where the page stopped instead of waiting behind it; a method the page lacks fails the use that needs it
+  const session = /** @type {OsSession} */ (withStops(page));
   const blobCache = /** @type {Map<string, string>} */ (new Map()); // key: `${path}:${size}:${hash}` -> objectUrl
   const activeUrls = /** @type {Set<string>} */ (new Set());
   const knownDirs = /** @type {Set<string>} */ (new Set());
@@ -647,7 +652,8 @@ export function createOsBridge(page, {
     if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
 
-    const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
+    const fullEnv = { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...(env && typeof env === 'object' ? env : {}) };
+    const envOpt = Object.keys(fullEnv).length > 0 ? { env: fullEnv } : {};
     /**
      * @param {string[]} topics
      * @returns {{ topic: string, command: string, input: unknown }[]}
@@ -675,6 +681,8 @@ export function createOsBridge(page, {
         input:{command:'record', arguments:{stream:journal.stream}}});
       const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
       const submission = { domain, operationId: attemptOpId, authorTimeMs, updates };
+      // Output that is large, or not text, is recorded as a blob
+      const readable = async (/** @type {OsCommandResult | null | undefined} */ out) => out && readRunOutput(/** @type {Parameters<typeof readRunOutput>[0]} */ (session), out);
       /** @param {boolean} ok @param {OsCommandResult | null | undefined} out @param {string | null | undefined} reason @param {boolean} ephemeral @returns {OsRunResult} */
       const formatResult = (ok, out, reason, ephemeral) => {
         if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
@@ -694,7 +702,8 @@ export function createOsBridge(page, {
           // What the run read: each drive path it looked up (`/mnt/…`) by content, null where
           // nothing was (wasm-os `result.reads`); `readsOver` instead when it read more than the OS keeps
           ...(out?.reads && typeof out.reads === 'object' ? { reads: out.reads } : {}),
-          ...(Number.isSafeInteger(out?.readsOver) ? { readsOver: out?.readsOver } : {}),
+          ...(out?.readsOver === true || Number.isSafeInteger(out?.readsOver) ? { readsOver: out?.readsOver } : {}),
+          ...(out?.binary ? { binary: out.binary } : {}),
           reason: reason ?? null,
           ephemeral,
           json: parsed,
@@ -752,7 +761,7 @@ export function createOsBridge(page, {
             return { _retryWithAllWriteTopics: true };
           }
           if (mode === 'ephemeral' || !accepted || !isModifying(state, run, before)) {
-            return formatResult(accepted, accepted ? run?.result : null, reason, true);
+            return formatResult(accepted, accepted ? await raceAbort(readable(run?.result)) : null, reason, true);
           }
         } finally {
           if (openedBranch) {
@@ -765,7 +774,7 @@ export function createOsBridge(page, {
       let /** @type {OsWriteOutcome | undefined} */ done, /** @type {{ readonly operationId?: string, readonly result?: OsCommandResult | null } | null | undefined} */ matched, /** @type {OsOperation | undefined} */ op;
       try {
         op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
-        done = await raceAbort(op.materialized());
+        done = await raceAbort(op.materialized(signal ? { signal } : {}));
         if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
             !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
           return { _retryWithAllWriteTopics: true };
@@ -780,10 +789,13 @@ export function createOsBridge(page, {
           matched = /** @type {typeof matched} */ (await raceAbort(singleQuery(topic, lookup)));
           if (!Number.isInteger(matched?.result?.exitCode) || matched?.operationId !== receiptId)
             throw Error('Committed OS result no longer retained.');
+          matched = { ...matched, result: await raceAbort(readable(matched.result)) };
         }
       } catch (caught) {
         const cause = /** @type {Caught} */ (caught);
         if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
+        // Nothing is unknown about these: the page stopped, or this device could not finish the run. They say what to do
+        if (isStopError(caught)) throw Object.assign(caught, { operationId: attemptOpId });
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
           ' (' + attemptOpId + '). Check history before retrying. ' + (cause?.message ?? String(cause)), {cause}), {
@@ -826,17 +838,24 @@ export function createOsBridge(page, {
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
-  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
+  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined, prepared = false } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
-    const done = await track(id, () => session.submit({
-      ...(signal ? { signal } : {}),
-      domain,
-      operationId: id,
-      ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
-      ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
-      attest,
-      updates: /** @type {LogSubmission['updates']} */ (updates),
-    }));
+    const done = await track(id, async () => {
+      const submission = {
+        ...(signal ? { signal } : {}),
+        domain,
+        operationId: id,
+        ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+        ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
+        updates: /** @type {LogSubmission['updates']} */ (updates),
+      };
+      if (prepared || typeof session.simulate !== 'function') return session.submit({ ...submission, attest });
+      // Tried again under its id, a write that was sent answers as it did
+      const sent = operationId === null ? null : await session.operations?.get(operationId);
+      if (sent) return sent;
+      const checked = await preparedProcessWrites(submission, session);
+      return session.submit({ ...checked, attest });
+    });
     if (done.outcome !== 'accepted') {
       const placeholder = (/** @type {string} */ code) => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
       let code = done.rejectionCode;
@@ -901,18 +920,6 @@ export function createOsBridge(page, {
       { attest, operationId, authorTimeMs },
     ),
     submitBatch: (/** @type {readonly ProcUpdate[]} */ updates, /** @type {ProcSubmitOptions} */ opts = {}) => procSubmit(updates, opts),
-    flushVfs: async (/** @type {string} */ pid) => {
-      try {
-        await procSubmit([{
-          topic: vfsTopic,
-          command: 'applyFrom',
-          input: { command: 'applyFrom', arguments: { topic: procTopicFor(pid) } },
-        }], { attest: false });
-      } catch (caught) {
-        const err = /** @type {Caught} */ (caught);
-        if (err?.outcome !== 'rejected' || err.code !== 'vfs:nothing_to_apply') throw caught;
-      }
-    },
     step: (/** @type {string} */ pid, /** @type {Pick<ProcSubmitOptions, 'attest'>} */ { attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'step',

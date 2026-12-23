@@ -119,7 +119,7 @@ function stripAnsi(text) {
  * @property {HTMLDivElement} el
  * @property {TerminalSurface} terminal
  * @property {(block?: { command?: string | null, text?: string | null, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
- * @property {(text: string | null | undefined, options?: { force?: boolean, historical?: boolean }) => void} setAnsiText
+ * @property {(text: string | null | undefined, options?: { force?: boolean, historical?: boolean, dropped?: number }) => void} setAnsiText `dropped`: how much went from the start of the text shown before
  * @property {(data: string | null | undefined) => boolean} predictRawInput
  * @property {(data: string) => void} feedbackRawInput
  * @property {() => void} clear
@@ -675,8 +675,9 @@ export function createXtermTerminal(container, {
     return result;
   };
 
-  const setAnsiText = (/** @type {string | null | undefined} */ text, { force = false, historical = false } = {}) => {
+  const setAnsiText = (/** @type {string | null | undefined} */ text, { force = false, historical = false, dropped = 0 } = {}) => {
     const next = String(text ?? '');
+    if (dropped) lastTuiText = lastTuiText.slice(dropped);
     if (next === lastTuiText && !force && !predictor.hasUnreconciledEcho) return;
     // Foreground jobs emit a VT stream. A clear followed by cursor-addressed
     // writes is not a CRLF-delimited frame. Let xterm interpret the stream,

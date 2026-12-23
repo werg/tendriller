@@ -2,11 +2,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { packArchive } from './archive-metadata.mjs';
 import { verifyReleaseArtifacts } from './release-composition.mjs';
+import { linkBuiltPackages } from './lib/link-packages.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 // The only paths a sealed deployment contains. runtime-release.json is a gitignored
@@ -46,10 +47,10 @@ export function osInventory(root) {
       throw Error('Invalid OS archive pin for ' + name);
     return { name, version, integrity };
   });
-  const { osImages, osImageBuilds } = json(join(root, 'server/src/runtime-release.json'));
+  const { osImages, osImageBuilds, nixCatalogue } = json(join(root, 'server/src/runtime-release.json'));
   if (!Array.isArray(osImages) || osImages.length !== 2 || !Array.isArray(osImageBuilds) || !osImageBuilds.length ||
-      ![...osImages, ...osImageBuilds].every(value => /^[0-9a-f]{64}$/u.test(value))) throw Error('Invalid OS image roots');
-  return { archives, images: { default: osImages[0], 'wasm-eh-v1': osImages[1] }, builds: osImageBuilds };
+      !Array.isArray(nixCatalogue) || nixCatalogue.length !== 1 || ![...osImages, ...osImageBuilds, ...nixCatalogue].every(value => /^[0-9a-f]{64}$/u.test(value))) throw Error('Invalid OS image roots');
+  return { archives, images: { default: osImages[0], 'wasm-eh-v1': osImages[1] }, builds: osImageBuilds, nixCatalogue: nixCatalogue[0] };
 }
 
 export function sealDeployment(root) {
@@ -91,16 +92,7 @@ export function restoreDeployment(root, expectedHash) {
   if (listing.some(line => !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
   for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
   execFileSync('tar', ['-xzf', archive, '-C', root]);
-  // Mirror scripts/build.mjs: link @tendriller/kit into repo node_modules so direct browser tests
-  // of docs/tutorial/ templates resolve `@tendriller/kit/*` after restoring the sealed bundle.
-  const kitDir = join(root, 'dist/kit');
-  if (existsSync(join(root, 'node_modules')) && existsSync(kitDir)) {
-    const scopeDir = join(root, 'node_modules/@tendriller');
-    const kitLink = join(scopeDir, 'kit');
-    mkdirSync(scopeDir, { recursive: true });
-    try { if (lstatSync(kitLink)) rmSync(kitLink, { recursive: true, force: true }); } catch {}
-    symlinkSync(kitDir, kitLink, 'dir');
-  }
+  linkBuiltPackages(root);
 }
 
 export function verifyRestoredDeployment(root, expectedHash) {

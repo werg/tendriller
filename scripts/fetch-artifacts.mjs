@@ -49,7 +49,7 @@ export async function readManifest(path = MANIFEST) {
 }
 
 /** The cached copy of `entry`, downloaded when absent or wrong; its SHA-256 always checked. */
-export async function cachedArtifact(entry, cache = cacheDir(), fetchImpl = fetch) {
+async function cachedArtifact(entry, cache = cacheDir(), fetchImpl = fetch) {
   const path = join(cache, `${entry.sha256}.tgz`);
   if (existsSync(path)) {
     if (await sha256Of(path) === entry.sha256) return path;

@@ -164,6 +164,17 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const partnerPage = await openPage('acct:partner');
   assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), 'admin');
 
+  // The page's owner removes them here alone: Home's list gives the role no more, until the owner lets them back in
+  const { methods: onPage } = admissionExtensions(laptop.app);
+  await laptop.app.sync();
+  await onPage['admission.remove'](partnerPage.app.publicKeyHex);
+  assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), null);
+  await assert.rejects(openPage('acct:partner').then(async page => { const role = await pageHost.role(page.app.publicKeyHex); await page.app.close(); if (!role) throw Error('no role'); }));
+  await onPage['admission.letBackIn']('acct:partner', 'writer');
+  const partnerAgain = await openPage('acct:partner');
+  assert.equal(await pageHost.role(partnerAgain.app.publicKeyHex), 'admin');
+  await partnerPage.app.close();
+
   // Home removes the partner: its list drops the account, the host moves the page, the role goes
   const removed = await homeMethods['admission.removeHomeDevice'](partnerHome.app.publicKeyHex);
   assert.deepEqual(removed, { removed: true, removedFrom: [], pendingAccess: [], followingHome: [PAGE_ID] });
@@ -172,10 +183,10 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).followsHome.current, true);
   // The page has no default join role: the partner's device holds nothing on the log itself, with
   // no administrator or host acting on it
-  assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), null);
-  await partnerPage.app.sync();
-  assert.equal(partnerPage.app.isMember(), false);
-  await partnerPage.app.close();
+  assert.equal(await pageHost.role(partnerAgain.app.publicKeyHex), null);
+  await partnerAgain.app.sync();
+  assert.equal(partnerAgain.app.isMember(), false);
+  await partnerAgain.app.close();
 
   // An account Home does not list asks to join; Home's access sheet shows it and lets it in
   const stranger = await openPage('acct:stranger');

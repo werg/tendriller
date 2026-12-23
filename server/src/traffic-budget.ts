@@ -105,16 +105,19 @@ export async function admitPageTraffic(
  * principal's (an agent, an account, a browser session or an address) and the whole page's.
  * A principal or page in debt is refused with 429 and a Retry-After until refill repays it, so
  * a runaway client converges on the refill rate instead of the account's daily quota.
- * A separate, smaller pair of buckets bounds SQLite writes.
+ * A separate pair of buckets bounds SQLite writes. The limits are there for a client that runs
+ * away: a publication of the largest size reads about 27,000 rows and writes about 18,000.
  */
+// A 30-day month without pause, at $0.001 a million rows read: a principal costs $2.60, a page $5.20.
 export const READ_BUDGET = Object.freeze({
-  perPrincipal: Object.freeze({ burst: 50_000, refillMs: 100 }), // 10 rows/s sustained
-  page: Object.freeze({ burst: 250_000, refillMs: 25 }), // 40 rows/s sustained
+  perPrincipal: Object.freeze({ burst: 1_000_000, refillMs: 1 }),
+  page: Object.freeze({ burst: 2_000_000, refillMs: 0.5 }),
 });
 
+// The same at $1.00 a million rows written: a principal costs $5.50, a page $11.
 export const WRITE_BUDGET = Object.freeze({
-  perPrincipal: Object.freeze({ burst: 2_000, refillMs: 200 }),
-  page: Object.freeze({ burst: 10_000, refillMs: 50 }),
+  perPrincipal: Object.freeze({ burst: 250_000, refillMs: 500 }),
+  page: Object.freeze({ burst: 500_000, refillMs: 250 }),
 });
 
 export interface ReadBudget {
@@ -131,14 +134,13 @@ function refilledDebt(bucket: Bucket | undefined, limits: BucketLimits, now: num
   return { tokens: Math.min(limits.burst, bucket.tokens + Math.max(0, now - bucket.at) / limits.refillMs), at: now };
 }
 
-/** Cap debt so a single cold-start scan or archive pass never causes a multi-hour lockout. */
-const MAX_READ_DEBT_MS = 30_000;
-
 export function createReadBudget(limits: { perPrincipal: BucketLimits; page: BucketLimits } = READ_BUDGET): ReadBudget {
   const principals = new Map<string, Bucket>();
   let page: Bucket | undefined, charged = 0;
   const debtWait = (bucket: Bucket, l: BucketLimits) => bucket.tokens > 0 ? 0 : Math.ceil((1 - bucket.tokens) * l.refillMs);
-  const floorTokens = (l: BucketLimits) => -(MAX_READ_DEBT_MS / l.refillMs);
+  // Debt is repaid in full up to one burst: forgiving more would let a client whose every request
+  // costs a lot go on at that cost.
+  const floorTokens = (l: BucketLimits) => -l.burst;
   return {
     wait(principal, now = Date.now()) {
       const own = refilledDebt(principals.get(principal), limits.perPrincipal, now);

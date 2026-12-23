@@ -6,12 +6,11 @@ import { transformSync } from 'esbuild';
 // Distro Node builds without amaro don't strip .ts natively.
 const source = await readFile(new URL('../../server/src/mcp-computer.ts', import.meta.url), 'utf8');
 const { code } = transformSync(source, { loader: 'ts', format: 'esm', target: 'es2022' });
-const { computerRoute, hostedComputerTools, validComputerInput, validProcessInput } = await import(
+const { computerRoute, hostedComputerTools, unsavedFiles, validComputerInput, validProcessInput } = await import(
   'data:text/javascript;charset=utf-8,' + encodeURIComponent(code));
 
 const definition = {
   queries: {
-    env: { topic: 'os/dev', query: 'environment' },
     list: { topic: 'procs', query: 'tree' },
     vfsRead: { topic: 'vfs', query: 'readRange' },
     vfsList: { topic: 'vfs', query: 'readdir' },
@@ -28,9 +27,8 @@ const resolve = (name, input = {}, caps = {}) => computerRoute(hostedComputerToo
   definition, { queries: null, commands: null, ...caps }, input);
 
 test('hosted sandbox routes enforce declared topic, operation and grant together', () => {
-  assert.equal(resolve('page_env_inspect'), 'env');
-  assert.equal(resolve('page_env_inspect', {}, { queries: ['list'] }), null);
   assert.equal(resolve('page_proc_list'), 'list');
+  assert.equal(resolve('page_proc_list', {}, { queries: ['vfsRead'] }), null);
   assert.equal(resolve('page_proc_spawn'), null);
   assert.equal(resolve('page_proc_spawn', { route: 'another' }), 'another');
   assert.equal(resolve('page_proc_spawn', {}, { commands: ['spawnDaemon'] }), 'spawnDaemon');
@@ -61,4 +59,10 @@ test('hosted process and VFS inputs validate strictly', () => {
   assert.ok(!validComputerInput(tool('page_vfs_read'), { path: 'relative/path' }));
   assert.ok(validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt', text: 'hi' }));
   assert.ok(!validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt' }));
+});
+
+test('a hosted preview says which files a program writes that the tool does not save', () => {
+  const staged = (/** @type {string[]} */ ...paths) => ({ procs: {}, driveOutput: { commands: paths.map(path => ({ command: 'writeFile', arguments: { path } })) } });
+  assert.match(unsavedFiles(staged('/a.txt', '/a.txt', '/b.txt')), /writes files here \(\/a\.txt, \/b\.txt\).*does not save them/u);
+  for (const nothing of [undefined, null, {}, { procs: {}, driveOutput: null }, staged()]) assert.equal(unsavedFiles(nothing), null);
 });

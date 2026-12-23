@@ -29,6 +29,8 @@ export { mountAgentAsks };
  * What `governance.state` answers (session/log-governance.mjs).
  * @typedef {object} GovernanceState
  * @property {{ readonly threshold: number } | null} quorum
+ * @property {unknown} settings The quorum as `governance.setQuorum` takes it.
+ * @property {boolean} coversAdministrators
  * @property {readonly string[]} approvers
  * @property {boolean} approver
  * @property {boolean} canManage
@@ -339,7 +341,8 @@ export function mountGovernance(session, { root, organization = false, document:
   const proposals = h('div', { style: 'display:grid;gap:.5rem' });
   const form = h('details', {}, h('summary', 'Require approval from several managers'));
   const feedback = h('p', { role: 'alert', style: 'margin:0;font-size:.88rem' });
-  section.append(h('strong', 'Approvals for access changes'), status, proposals, form, feedback);
+  const offer = h('div');
+  section.append(h('strong', 'Approvals for access changes'), status, offer, proposals, form, feedback);
   root.append(section);
   const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => session.extensions.call(name, args);
   let closed = false;
@@ -350,7 +353,7 @@ export function mountGovernance(session, { root, organization = false, document:
     } catch (error) { status.textContent = accessFeedback(error); return; }
     if (closed) return;
     status.textContent = state.quorum
-      ? `${state.quorum.threshold} of ${state.approvers.length} approvers must agree to change owners, administrators, approval rules and other access settings.${state.approver ? ' You are an approver.' : ''}`
+      ? `${state.quorum.threshold} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.approver ? ' You are an approver.' : ''}`
       : organization
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';
@@ -379,6 +382,14 @@ export function mountGovernance(session, { root, organization = false, document:
       } catch (error) { feedback.textContent = accessFeedback(error); }
       await render();
     });
+    const cover = state.quorum && !state.coversAdministrators ? button(h, 'Require approval for administrators too', async () => {
+      try {
+        const result = /** @type {{ proposed: unknown }} */ (await call('governance.setQuorum', state.settings));
+        feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
+      } catch (error) { feedback.textContent = accessFeedback(error); }
+      await render();
+    }) : null;
+    offer.replaceChildren(...(cover && (state.canManage || state.approver) ? [cover] : []));
     const lift = state.quorum ? button(h, 'Let each manager act alone', async () => {
       try {
         const result = /** @type {{ proposed: unknown }} */ (await call('governance.setQuorum', null));
@@ -387,7 +398,7 @@ export function mountGovernance(session, { root, organization = false, document:
       await render();
     }, '.secondary') : null;
     form.replaceChildren(/** @type {ChildNode} */ (form.firstChild),
-      h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. A change waits until enough of them approve it here; reading pages is not affected.'),
+      h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. Changes to owners, administrators, approval rules and key groups wait until enough of them approve here. Readers and writers are still let in by one administrator.'),
       accounts.length ? h('fieldset', {}, h('legend', 'Approvers'), ...picks.map(p => p.label)) : h('p.ds-muted', 'Add your managers to Home first: each signs in on Home once.'),
       h('label', { style: 'display:grid;gap:.3rem;margin:.4rem 0' }, 'Approvals needed', count),
       h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, state.canManage || state.approver ? apply : null, (state.canManage || state.approver) ? lift : null));

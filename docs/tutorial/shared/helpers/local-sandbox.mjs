@@ -12,6 +12,7 @@ export function guestsOf(app) {
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
 import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
+import { cleanStart } from '@chronolog/wasm-os/run-output';
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
@@ -242,6 +243,11 @@ export function localProcessBranch(session, domain = null) {
     simulate: (/** @type {SandboxSubmission} */ submission) => writes.then(() => request('sandbox.simulate', submission)),
     query: (/** @type {string} */ topic, /** @type {unknown} */ input) => writes.then(() => call('sandbox.query', { topic, input })),
     topicState: (/** @type {string} */ topic) => writes.then(() => call('sandbox.topicState', { topic })),
+    /** The branch's own content (what its processes stored), as a session's `content`: null for what it does not hold. */
+    content: {
+      get: (/** @type {string} */ hash, /** @type {{ maxBytes?: number }} */ { maxBytes } = {}) =>
+        writes.then(() => /** @type {Promise<Uint8Array | null>} */ (call('sandbox.content', { hash, maxBytes }))),
+    },
     info: () => writes.then(() => call('sandbox.info', {})),
     reset: () => {
       const result = writes.then(() => {
@@ -728,6 +734,17 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     'sandbox.query': async ({ domain = null, topic = '', input } = {}) => (await get(domain)).query(topic, input),
     /** @param {{ domain?: string | null, topic?: string }} [options] */
     'sandbox.topicState': async ({ domain = null, topic = '' } = {}) => (await get(domain)).topicState?.(topic) ?? null,
+    /** @param {{ domain?: string | null, hash?: string, maxBytes?: number }} [options] */
+    'sandbox.content': async ({ domain = null, hash = '', maxBytes = 4 * 1024 * 1024 } = {}) => {
+      const branch = await get(domain);
+      const nodes = await branch.exportCas?.([hash], { maxBytes: maxBytes + 1024 * 1024, allowPrivate: true })
+        .catch((/** @type {unknown} */ error) => { if (!/^(?:BRANCH_EXPORT|CONTENT)_MISSING:/u.test(String(/** @type {Error | undefined} */ (error)?.message))) throw error; });
+      if (!nodes) return null;
+      const { ContentAddressedStore, MemoryBytesStore, readBlobDag } = await import('@chronolog/peer-session/kernel');
+      const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+      await cas.putManyVerified(nodes);
+      return readBlobDag(cas, hash, 'any', { maxBytes });
+    },
     /** @param {{ domain?: string | null }} [options] */
     'sandbox.info': async ({ domain = null } = {}) => {
       const branch = await get(domain);
@@ -791,7 +808,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           ? roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers')) : proc.permissions,
         runFirstQuantum: false,
         initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
-        initialStdout: String(proc.stdout ?? '').slice(-8192),
+        initialStdout: (proc.stdout ?? '').length > 8192 ? cleanStart(String(proc.stdout).slice(-8192)) : proc.stdout ?? '',
       });
       await submitProcessWindow(app, spawnCmd, {
         id: `win-${window.pid}`, pid: window.pid, appName: window.appName, kind: window.kind, title: window.title,

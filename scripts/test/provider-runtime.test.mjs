@@ -119,8 +119,9 @@ test('a failed wake is tried again after its wait, and a closed scheduler tries 
   const timers = [];
   const calls = [];
   const errors = [];
-  let refuse = true;
+  let refuse = true, clock = 1000;
   const lane = processScheduler({
+    now: () => clock,
     dispatch: (args) => {
       calls.push(args.pid);
       if (refuse) throw new Error('deadline_not_due');
@@ -146,6 +147,7 @@ test('a failed wake is tried again after its wait, and a closed scheduler tries 
   const retry = timers.find((timer) => timer.ms === 250 && !timer.cleared);
   assert.ok(retry, 'a retry is scheduled');
   refuse = false;
+  clock += 250;
   retry.cb();
   await settle();
   assert.deepEqual(calls, ['p', 'p']);
@@ -169,11 +171,12 @@ test('a refused step waits longer each time, and one its program always fails is
   const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   /** @type {{ cb: () => void, ms: number }[]} */
   const timers = [];
-  let calls = 0, code = 'proc:compute_denied';
+  let calls = 0, clock = 1000, code = 'proc:compute_denied';
   const lane = processScheduler({
+    now: () => clock,
     dispatch: () => { calls++; throw Object.assign(new Error(code), { code, outcome: 'rejected' }); },
     onError: () => {}, retryMs: 1000, clear: () => {},
-    set: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
+    set: (cb, ms) => { timers.push({ cb: () => { clock += ms; cb(); }, ms }); return timers.length; },
   });
   lane.update({ p: step('a') });
   await settle();

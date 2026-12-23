@@ -521,6 +521,7 @@ const pageSheet = mountSheet({
             ...(item.log_id ? { logId: item.log_id } : {}),
             folder: String(values.folder || 'General').trim() || 'General',
             notes: String(values.notes || '').trim(),
+            pinned: Boolean(item.encryptedLink?.pinned),
           });
           toast('Saved to your encrypted Home directory');
           await renderDirectory();
@@ -3138,8 +3139,8 @@ async function readDirectory() {
         return /** @type {typeof enrolledChildren} */ (/** @type {{ value?: unknown } | null} */ (answer)?.value ?? []);
       })(),
     ]);
-    // Home's own inbox key is kept in the same directory; it is not a page
-    enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox');
+    // Home's own keys (its inbox, its trusted-contact key) are kept in the same directory; they are not pages
+    enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox' && row.pageId !== 'home-guardian');
     if (holdsAccess && !inboxEnsured && opened.extensions?.call) {
       // Publish Home's inbox key, so the account's private pages link to Home on their own
       inboxEnsured = true;

@@ -53,14 +53,13 @@ export async function serviceMode(env: Env): Promise<ServiceMode> {
 }
 
 /**
- * The host attestation key (`HOST_ATTESTATION_KEY`) signs organization group attestations and is
- * needed to provision a Home. Sign-ins to a page log do not use it: each page's log service
+ * The host attestation key (`HOST_ATTESTATION_KEY`) is needed to provision a Home. Sign-ins to a page log do not use it: each page's log service
  * attests its own joins with the page's service key, which the page's genesis trusts as its issuer.
  */
 async function attestationReadiness(env: Env) {
   const available = await loadHostAttestationIdentity(env) !== null;
   return { available, key: available ? hostAttestationKey(env) : null, code: available ? null : 'attestation_unconfigured' as const,
-    nextAction: available ? null : 'Ask the operator to install the HOST_ATTESTATION_KEY Worker secret (docs/OPERATIONS.md); new Homes and organization groups are unavailable until then. Page sign-ins do not need it.' };
+    nextAction: available ? null : 'Ask the operator to install the HOST_ATTESTATION_KEY Worker secret (docs/OPERATIONS.md); new Homes are unavailable until then. Page sign-ins do not need it.' };
 }
 
 /** An advisory service-level preflight; creation still checks live state and admission. */

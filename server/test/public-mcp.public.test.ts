@@ -133,7 +133,7 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   for (const expected of ['announce_presence', 'agent_feed', 'agent_message', 'wait_for_messages', 'desktop_snapshot', 'page_fs', 'page_os_exec']) {
     expect(names).toContain(expected);
   }
-  for (const forbidden of ['page_env_apply', 'page_package_install', 'page_devices', 'account_action', 'device_remove']) {
+  for (const forbidden of ['page_env', 'desktop_install_app', 'page_devices', 'account_action', 'device_remove']) {
     expect(names).not.toContain(forbidden);
   }
 

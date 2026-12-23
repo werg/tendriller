@@ -105,8 +105,8 @@ try {
   // Last: it uses up this address's sign-ins for a minute
   await step('an address a visitor claims does not count', async () => {
     const statuses = [];
-    // The sign-in limit is 20 a minute for each address
-    for (let turn = 1; turn <= 21 && !statuses.includes(429); turn++) statuses.push((await get('app.example.org', '/auth/password', { method: 'POST', body: 'password=wrong',
+    // The sign-in limit is 20 a minute for each address; of 41 tries, 21 fall in one minute even if another begins
+    for (let turn = 1; turn <= 41 && !statuses.includes(429); turn++) statuses.push((await get('app.example.org', '/auth/password', { method: 'POST', body: 'password=wrong',
       headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://app.example.org', 'cf-connecting-ip': `203.0.113.${turn}`, 'x-forwarded-for': `203.0.113.${turn}` } })).status);
     assert.ok(statuses.includes(429), `all counted as one visitor: ${statuses}`);
   });

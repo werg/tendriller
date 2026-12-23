@@ -513,6 +513,41 @@ does the same thing in one call.
 Everything else, including saves, chat, edits, process input, file writes, installs, key
 delivery and agent events, is shown from `materialized()` and never waits.
 
+### Refused writes and page notices
+
+A page can refuse a write after this device showed it: somebody changed the same thing first, access
+ended, or it was made offline too long ago. Every page tells the person who made it, without code of
+its own: a small notice names the changes that were not saved, why, and offers **Send again** (the
+same change as a new write), **Copy** and **Dismiss**. Dismissed, it is gone in every tab and after a
+reload. Nothing waits for a verdict to do this.
+
+- Code that reads the outcome of its own write (`(await op.materialized()).outcome`) tells its
+  refusal itself; the notice leaves that write alone. Don't read the outcome and stay silent.
+- A page with its own place for refusals takes them all with `session.refusedWrites.tell({ show(refusal), hide(operationId) })`.
+  `list()`, `dismiss(operationId)` and `sendAgain(operationId)` are beside it. The words the notice uses are in
+  `@tendriller/core/refused-writes` (`describeWrite`, `refusalWords`). The Desktop template does this (`refused-writes.mjs`).
+- Give a write no person made (a reaction to an event, a report, a transcript) an operation ID that
+  starts with `background.`. People are not told when it is refused; diagnostics count it.
+- Agents hear of their own refused writes in the next answer of the CLI and MCP; `tendril --page P refusals`
+  and the `refused_writes` tool list them.
+
+The notice takes other things a person should know as well:
+
+```js
+import { showPageNotice } from '@tendriller/core/page-notices';
+
+const remove = showPageNotice({
+  id: 'import:contacts', // one entry per id
+  title: 'Two contacts were not imported.',
+  advice: 'They have no name. Add one, then import again.',
+  actions: [{ label: 'Show them', run: () => openImport() }], // the entry goes when it succeeds
+  details: 'rows 14, 92', // folded
+  group: 'imports to look at', // what several are called after their number
+});
+```
+
+Use it for what needs attention and has an answer, not for progress or success.
+
 ## 3. Preserve uncertain intent before dispatch
 
 Retain the chosen semantic operation ID and reviewed inputs before the first RPC. After an uncertain response, inspect that original ID. If signed work exists, `session.operations.retry(id)` retries its exact bytes/time/identity and wakes dependencies/replication; it never mints work. If preparation was never stored, only repeat the exact retained command/input/ID. Clear an editor draft only after local durable acknowledgment, and only if it is still the exact text/context that was sent. Keep rejected/excluded originals inspectable. There is no automatic new-identity retimestamping path.

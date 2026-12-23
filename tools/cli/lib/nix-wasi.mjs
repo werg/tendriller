@@ -14,7 +14,7 @@ export function sanitizeToolName(/** @type {unknown} */ raw, fallback = 'my-tool
 
 /**
  * Scaffold a reproducible Nix + Rust `wasm32-wasip1` starter package that builds into a
- * single WASI binary ready for `tendril os pkg build-nix` / `tendril os pkg install`.
+ * single WASI binary ready for `tendril os env add <dir>`.
  */
 export async function scaffoldNixWasiPackage(/** @type {string} */ targetDir, /** @type {{ name?: string }} */ { name } = {}) {
   const dir = resolve(targetDir);
@@ -89,14 +89,14 @@ fn main() {
 
   const readme = `# ${toolName} (Chronolog OS WASI package)
 
-Build and hot-install directly into a Chronolog OS Desktop VM:
+Build it and install it on a page, as a command of its terminal:
 
 \`\`\`sh
 # With Nix flakes (ensure Cargo.lock exists via \`cargo generate-lockfile\`):
-tendril os pkg build-nix . --page <slug> --name ${toolName}
+tendril os env add ${toolName}=. --page <slug>
 
 # Or with local Cargo (rustup target add wasm32-wasip1):
-tendril os pkg build-nix . --cargo --page <slug> --name ${toolName}
+tendril os env add ${toolName}=. --cargo --page <slug>
 \`\`\`
 `;
 
@@ -181,9 +181,8 @@ export async function buildNixWasiPackage(/** @type {string | undefined} */ inst
 }
 
 /**
- * Resolve a `.wasm` binary from a single user spec — either an existing `.wasm` file, a local
- * Cargo/Nix project directory, or a Nix flake installable — check whether the exact SHA-256 is
- * already installed in the target VM's `/pkg` environment, and install it with provenance.
+ * The program a spec names on this machine: a `.wasm` file, a Cargo or Nix project's folder, or a
+ * flake installable, built when it must be.
  */
 export async function resolveWasiPackageSpec(/** @type {string} */ spec, /** @type {{ useCargo?: boolean, name?: string, signal?: AbortSignal }} */ { useCargo = false, name = '', signal } = {}) {
   const raw = String(spec || '').trim();
@@ -207,90 +206,4 @@ export async function resolveWasiPackageSpec(/** @type {string} */ spec, /** @ty
   }
   const built = await buildNixWasiPackage(raw, { useCargo: Boolean(useCargo), name, signal });
   return { ...built, spec: raw };
-}
-
-export async function addNixOrWasiPackage(/** @type {string} */ spec, /** @type {{ session?: import('../../../contract/sandbox-tools.mjs').SandboxSession, pagePackageInstall?: typeof import('../../../contract/sandbox-tools.mjs').pagePackageInstall, discoverLogTools?: typeof import('../../../contract/sandbox-tools.mjs').discoverLogTools, name?: string, kind?: string, title?: string, description?: string, useCargo?: boolean, preview?: boolean, force?: boolean, topic?: string, operationId?: string, signal?: AbortSignal }} */ {
-  session,
-  pagePackageInstall,
-  discoverLogTools,
-  name = '',
-  kind = 'cli',
-  title,
-  description,
-  useCargo = false,
-  preview = false,
-  force = false,
-  topic,
-  operationId,
-  signal,
-} = {}) {
-  const resolved = await resolveWasiPackageSpec(spec, { useCargo, name, signal });
-  if (!session) {
-    return {
-      ok: true,
-      installed: false,
-      cached: false,
-      name: resolved.name,
-      buildTool: resolved.buildTool,
-      wasmPath: resolved.path,
-      size: resolved.size,
-      sha256: resolved.sha256,
-      provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
-    };
-  }
-  const osTopic = typeof topic === 'string' && topic
-    ? topic
-    : ((await discoverLogTools?.(session).catch(() => []))?.find((/** @type {{ topic?: unknown }} */ t) => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
-  if (!force && !preview && kind === 'cli') {
-    const env = /** @type {{ packages?: unknown, tools?: unknown } | null} */ (await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null));
-    /** @type {({ name?: unknown, id?: unknown, sha256?: unknown, ref?: unknown } | null)[]} */
-    const existingList = Array.isArray(env?.packages)
-      ? env.packages
-      : Array.isArray(env?.tools)
-        ? env.tools
-        : env?.tools && typeof env.tools === 'object'
-          ? Object.entries(env.tools).map(([k, v]) => ({ name: k, ...(v && typeof v === 'object' ? v : {}) }))
-          : [];
-    const expectedRef = `cas:sha256-${resolved.sha256}`;
-    const match = existingList.find(entry => {
-      const entryName = sanitizeToolName(entry?.name || entry?.id || '', '');
-      const entrySha = entry?.sha256 || (typeof entry?.ref === 'string' && entry.ref.startsWith('cas:sha256-') ? entry.ref.slice('cas:sha256-'.length) : '');
-      return entryName === resolved.name && (entrySha === resolved.sha256 || entry?.ref === expectedRef);
-    });
-    if (match) {
-      return {
-        ok: true,
-        installed: true,
-        cached: true,
-        alreadyInstalled: true,
-        name: resolved.name,
-        buildTool: resolved.buildTool,
-        wasmPath: resolved.path,
-        size: resolved.size,
-        sha256: resolved.sha256,
-        ref: expectedRef,
-        provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
-      };
-    }
-  }
-  const res = await /** @type {typeof import('../../../contract/sandbox-tools.mjs').pagePackageInstall} given with a session */ (pagePackageInstall)(session, {
-    kind,
-    name: resolved.name,
-    ...(typeof title === 'string' ? { title } : {}),
-    ...(typeof description === 'string' ? { description } : {}),
-    wasmBase64: resolved.bytes.toString('base64'),
-    preview: Boolean(preview),
-    topic: osTopic,
-    ...(typeof operationId === 'string' ? { operationId } : {}),
-  });
-  return {
-    ...res,
-    cached: false,
-    alreadyInstalled: false,
-    buildTool: resolved.buildTool,
-    wasmPath: resolved.path,
-    size: resolved.size,
-    sha256: resolved.sha256,
-    provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
-  };
 }

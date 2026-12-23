@@ -2,8 +2,10 @@
  * Portable `chronolog-tool/v1` discovery, invocation, and on-sandbox page build helpers shared
  * across hosted Cloud MCP (`server/src/mcp-participant.ts`), local stdio MCP, CLI, and browsers.
  *
- * Zero `@chronolog/*` or `node:*` imports — operates purely against the session contract.
+ * No `node:*` import, and of Chronolog OS only the portable reader of a run's output: operates purely
+ * against the session contract.
  */
+import { readRunOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxBranchResult} SandboxBranchResult */
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxUpdate} SandboxUpdate */
@@ -16,16 +18,14 @@
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxWriter} SandboxWriter */
 /** @typedef {import('./sandbox-tools-types.mjs').DesktopMeta} DesktopMeta */
 /** @typedef {import('./sandbox-tools-types.mjs').DesktopPreviewStatus} DesktopPreviewStatus */
-/** @typedef {import('./sandbox-tools-types.mjs').PackageInstall} PackageInstall */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopAppInstall} DesktopAppInstall */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveStat} DriveStat */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveChunk} DriveChunk */
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxCommandResult} SandboxCommandResult */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveCommand} DriveCommand */
 /** @typedef {import('./sandbox-tools-types.mjs').OsTopicState} OsTopicState */
 /** @typedef {import('./sandbox-tools-types.mjs').OsRunOutcome} OsRunOutcome */
-/** @typedef {import('./sandbox-tools-types.mjs').EnvPackage} EnvPackage */
 /** @typedef {import('./sandbox-tools-types.mjs').OsEnvironment} OsEnvironment */
-/** @typedef {import('./sandbox-tools-types.mjs').EnvLock} EnvLock */
 /** @typedef {import('./sandbox-tools-types.mjs').LogTool} LogTool */
 /** @typedef {import('./sandbox-tools-types.mjs').InvokeLogToolOptions} InvokeLogToolOptions */
 /** @typedef {import('./sandbox-tools-types.mjs').LogToolRun} LogToolRun */
@@ -60,6 +60,9 @@
 /** What the first command of a submission answered: its exit code and output. */
 const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBranchResult, 'outcomes'>} */ { outcomes }) =>
   /** @type {OsRunOutcome | undefined} */ (outcomes?.[0]?.result)?.result ?? null;
+/** A run's result with output kept as a blob (large, or not text) read into it. @param {{ readonly content?: import('./sandbox-tools-types.mjs').SandboxContent }} reader @param {SandboxCommandResult | null | undefined} result @returns {Promise<SandboxCommandResult | null>} */
+const readable = async (reader, result) => result && reader.content
+  ? readRunOutput(/** @type {Parameters<typeof readRunOutput>[0]} */ (/** @type {unknown} */ (reader)), result) : result ?? null;
 
 export const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
 export const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
@@ -94,6 +97,9 @@ export function decodeBase64Bytes(b64) {
   return out;
 }
 
+import { summarizeStops, withStops } from './page-stops.mjs';
+import { withProcessWrites } from './process-writes.mjs';
+import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
@@ -284,6 +290,7 @@ export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, a
       found.add('source');
     }
   }
+  if (available && asksForRoot(cmd, argv)) add('sudo');
   return [...found].sort();
 }
 
@@ -332,6 +339,19 @@ export function refusalReason(outcomes) {
 }
 
 /**
+ * A process command with the files its program writes applied in the same operation. A refused one
+ * is submitted as it is: the log answers why.
+ * @template {{ readonly domain?: string, readonly operationId: string, readonly authorTimeMs?: number, readonly updates: readonly { topic: string, command: string, input: unknown }[] }} S
+ * @param {{ simulate?: import('./process-writes.mjs').Target<import('./process-writes.mjs').Preview>['simulate'] }} target a session or a branch
+ * @param {S} submission
+ */
+async function withWrites(target, submission) {
+  if (typeof target.simulate !== 'function') return submission;
+  const { submission: checked } = await withProcessWrites(submission, /** @type {import('./process-writes.mjs').Target<import('./process-writes.mjs').Preview>} */ (target));
+  return checked;
+}
+
+/**
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  * Defaults to `preview: true` on an isolated ephemeral `session.branch({ domain })`.
  * @param {SandboxSession} session
@@ -375,6 +395,7 @@ export async function invokeLogTool(session, {
         ...(Array.isArray(argv) ? { argv: argv.map(String) } : { cmd: String(cmd ?? '') }),
         ...(typeof cwd === 'string' ? { cwd } : {}),
         ...(typeof stdin === 'string' ? { stdin } : {}),
+        ...(isOs && asksForRoot(cmd, argv) ? { env: ROOT_VOTE_ENV } : {}),
       },
       ...(effectiveWrites.length > 0 ? { writes: effectiveWrites } : {}),
     };
@@ -398,9 +419,10 @@ export async function invokeLogTool(session, {
   if (preview) {
     const branch = await session.branch({ domain: resolvedDomain });
     try {
-      const res = await branch.submit({ operationId: opId, updates });
+      const tried = { operationId: opId, updates };
+      const res = await branch.submit(isProcTree ? await withWrites(branch, tried) : tried);
       const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null));
-      const latestResult = runResult(res);
+      const latestResult = await readable(session, runResult(res));
       return {
         preview: true,
         ephemeral: true,
@@ -429,7 +451,7 @@ export async function invokeLogTool(session, {
       (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
     );
     if (ephemeral === 'always' || !modified) {
-      const latestResult = runResult(sim);
+      const latestResult = await readable(session, runResult(sim));
       return {
         preview: false,
         ephemeral: true,
@@ -444,7 +466,8 @@ export async function invokeLogTool(session, {
   }
 
   const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-  const op = await session.submit({ domain: resolvedDomain, operationId: opId, attest: effectiveAttest, updates });
+  const submission = { domain: resolvedDomain, operationId: opId, updates };
+  const op = await session.submit({ ...(isProcTree ? await withWrites(session, submission) : submission), attest: effectiveAttest });
   let done;
   if (effectiveAttest === 'deferred') {
     // A deferred intent folds here once the service has it back: that fold answers, not finality
@@ -458,7 +481,7 @@ export async function invokeLogTool(session, {
   let result = null;
   if (isOsOrVm && command === 'run') {
     const found = /** @type {{ result?: SandboxCommandResult | null } | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
-    result = found?.result ?? null;
+    result = await readable(session, found?.result);
   }
   return {
     preview: false,
@@ -520,7 +543,7 @@ export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBra
   if (isBranch) {
     const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, updates });
     const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await target.query(topic, null).catch(() => null));
-    const result = runResult(res);
+    const result = await readable(target, runResult(res));
     const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
       accepted: res.accepted,
@@ -540,7 +563,7 @@ export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBra
   return {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
-    result: found?.result ?? null,
+    result: await readable(session, found?.result),
     driveCommands: Array.isArray(topicState?.driveOutput?.commands) ? topicState.driveOutput.commands : [],
   };
 }
@@ -1305,6 +1328,7 @@ export async function execOsSandbox(session, {
     exitCode,
     stdout: typeof res.stdout === 'string' ? res.stdout : '',
     stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    ...(res.binary ? { binary: res.binary } : {}),
     topic: osTopic,
     preview: out.preview,
     ephemeral: out.ephemeral,
@@ -1523,9 +1547,13 @@ export async function pageFsOp(session, {
     if (op === 'search') {
       const run = await invokeLogTool(session, {
         topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
-        argv: ['rg', '-n', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), '--', String(pattern ?? ''), clean],
+        argv: ['rg', '-nH', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), '--', String(pattern ?? ''), clean],
       });
-      return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout: String(run.result?.stdout ?? '') };
+      const stdout = String(run.result?.stdout ?? ''), stderr = String(run.result?.stderr ?? '').trim();
+      // rg exits 0 with matches and 1 without; anything else is a search that did not (fully) run
+      const complete = run.accepted && (run.result?.exitCode === 0 || run.result?.exitCode === 1);
+      if (!complete && !stdout) throw Object.assign(new Error(stderr || `Search refused: ${clean}`), { code: run.rejectionCode ?? 'search_failed' });
+      return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout, ...(complete ? {} : { stderr }) };
     }
   }
   if (op === 'read') {
@@ -2073,7 +2101,7 @@ export async function notebookSandboxOp(session, {
     const tree = /** @type {{ procs?: Readonly<Record<string, ProcRecord>> } | null} */ (await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null));
     const procs = tree?.procs && typeof tree.procs === 'object' ? tree.procs : {};
     const kernels = Object.entries(procs)
-      .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).some(f => f.type === 'ready'))
+      .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).length > 0)
       .map(([id, p]) => summarizeKernelProc(p, id, deviceKey));
     return { kernels };
   }
@@ -2085,7 +2113,8 @@ export async function notebookSandboxOp(session, {
       cell: f.cell, requestId: f.id, executionCount: f.execution_count, status: f.status, outputs: f.outputs,
     }));
     const cells = Object.fromEntries(runs.map(r => [r.cell, r]));
-    return { pid, cells, runs };
+    // Of a kernel that printed much the record holds only the end: these are its latest replies
+    return { pid, cells, runs, earlierNotKept: proc?.stdoutBytes !== undefined };
   }
   if (op === 'fork') {
     const proc = await getProc(pid);
@@ -2111,10 +2140,10 @@ export async function notebookSandboxOp(session, {
     if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
     let steps = 0;
     while (proc?.status === 'yielded' && steps < quanta) {
-      const sub = await session.submit({
-        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+      const sub = await session.submit({ ...await withWrites(session, {
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-      });
+      }), attest: true });
       const done = await sub.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (done.outcome !== 'accepted') break;
@@ -2131,27 +2160,28 @@ export async function notebookSandboxOp(session, {
     const requestId = `mcp-${globalThis.crypto.randomUUID().slice(0, 12)}`;
     const line = JSON.stringify({ id: requestId, op: 'execute', cell, source }) + '\n';
     const deliverArgs = { pid, kind: 'stdin', data: line, step: true, ...(proc.lastInput !== undefined ? { inputAfter: proc.lastInput } : {}) };
-    const sub = await session.submit({
-      domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`, attest: true,
+    const sub = await session.submit({ ...await withWrites(session, {
+      domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`,
       updates: [{ topic, command: 'deliver', input: { command: 'deliver', arguments: deliverArgs } }],
-    });
+    }), attest: true });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel run refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'run_refused' });
     let after = await getProc(pid);
     let steps = 1;
     while (after?.status === 'yielded' && steps < quanta) {
-      const stepSub = await session.submit({
-        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+      const stepSub = await session.submit({ ...await withWrites(session, {
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-      });
+      }), attest: true });
       const stepDone = await stepSub.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (stepDone.outcome !== 'accepted') break;
       steps += 1;
       after = await getProc(pid);
     }
-    const reply = parseKernelFramesLocal(after?.stdout).findLast(f => f.type === 'execute_reply' && f.id === requestId) ?? null;
+    const replyIn = (/** @type {string | undefined} */ text) => parseKernelFramesLocal(text).findLast(f => f.type === 'execute_reply' && f.id === requestId);
+    const reply = replyIn(after?.stdout) ?? replyIn(await readStepOutput(/** @type {Parameters<typeof readStepOutput>[0]} */ (/** @type {unknown} */ (session)), after)) ?? null;
     return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey), reply };
   }
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
@@ -2182,11 +2212,12 @@ export async function desktopSnapshot(session, {
   vfsTopic = 'vfs',
   journalTopic = 'os/journals',
 } = {}) {
-  const [snapRaw, vfsEntries, journalsRaw] = /** @type {[DesktopState | null, DriveStat[] | null, TerminalJournal[] | null]} */ (await Promise.all([
+  const [snapRaw, vfsEntries, journalsRaw, stopped] = /** @type {[DesktopState | null, DriveStat[] | null, TerminalJournal[] | null, import('./page-stops.mjs').StopSummary[]]} */ (await Promise.all([
     session.query(wmTopic, { query: 'desktopSnapshot', arguments: {} })
       .catch(() => session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null)),
     session.query(vfsTopic, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => []),
     session.query(journalTopic, { query: 'list', arguments: {} }).catch(() => null),
+    withStops(session).stopped.list().then(summarizeStops),
   ]));
   const openWindows = Array.isArray(snapRaw?.openWindows)
     ? snapRaw.openWindows
@@ -2228,6 +2259,8 @@ export async function desktopSnapshot(session, {
   return {
     desktopMeta: snapRaw?.desktopMeta ?? null,
     previewStatus: snapRaw?.previewStatus ?? null,
+    // The commands the page stands still at: changes after them wait
+    stopped,
     openWindows,
     installedPackages,
     registeredApps,
@@ -2617,167 +2650,8 @@ export async function desktopNotebookRun(session, {
   });
 }
 
-/** The ref a package entry names. @param {EnvPackage | undefined} entry */
-const packageRef = entry => (typeof entry === 'string' ? entry : (entry?.ref ?? entry?.root ?? null));
-
-/**
- * Diff or apply a declarative `chronolog-env/v1` manifest/lock (`packages`, `seeds`, `sql`, `policy`)
- * to the page's Wasm OS topic (`os/desktop` or `os/dev`). Defaults to `preview: true`!
- * @param {SandboxWriter} session
- * @param {{ lock?: EnvLock | null, topic?: string | null, drive?: string, sqlTopic?: string, domain?: string | null, prune?: boolean, preview?: boolean, operationId?: string | null }} [options]
- */
-export async function pageEnvApply(session, {
-  lock = null,
-  topic = null,
-  drive = 'vfs',
-  sqlTopic = 'db',
-  domain = null,
-  prune = false,
-  preview = true,
-  operationId = null,
-} = {}) {
-  if (!lock || typeof lock !== 'object') {
-    throw Object.assign(new Error('Expected a chronolog-env/v1 lock or manifest object.'), { code: 'invalid_env_lock' });
-  }
-  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
-  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
-  const current = /** @type {OsEnvironment | null} */ (await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null));
-  /** @type {Readonly<Record<string, EnvPackage>>} */
-  const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
-  /** @type {Readonly<Record<string, EnvPackage>>} */
-  const desiredPkgs = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
-  /** @type {{ name: string, ref: string | null }[]} */
-  const addedPackages = [];
-  /** @type {{ name: string, from: string, to: string }[]} */
-  const updatedPackages = [];
-  /** @type {string[]} */
-  const removedPackages = [];
-  for (const [name, spec] of Object.entries(desiredPkgs)) {
-    const desiredRef = packageRef(spec);
-    const curRef = packageRef(currentPkgs[name]);
-    if (!curRef) addedPackages.push({ name, ref: desiredRef });
-    else if (desiredRef && curRef !== desiredRef) updatedPackages.push({ name, from: curRef, to: desiredRef });
-  }
-  if (prune) {
-    for (const name of Object.keys(currentPkgs)) {
-      if (!Object.hasOwn(desiredPkgs, name)) removedPackages.push(name);
-    }
-  }
-  const seeds = lock.seeds && typeof lock.seeds === 'object' ? Object.entries(lock.seeds) : [];
-  const sqlStatements = Array.isArray(lock.sql) ? lock.sql.filter(s => typeof s === 'string' && s.trim()) : [];
-  const plan = {
-    topic: osTopic,
-    preview: preview !== false,
-    changed: addedPackages.length > 0 || updatedPackages.length > 0 || removedPackages.length > 0 || seeds.length > 0 || sqlStatements.length > 0 || Boolean(lock.policy),
-    addedPackages,
-    updatedPackages,
-    removedPackages,
-    seedPaths: seeds.map(([p]) => p),
-    sqlCount: sqlStatements.length,
-    hasPolicy: Boolean(lock.policy),
-  };
-  if (preview !== false || !plan.changed) return plan;
-
-  /** @type {SandboxUpdate[]} */
-  const updates = [];
-  if (addedPackages.length || updatedPackages.length || removedPackages.length || lock.policy) {
-    /** @type {Record<string, { ref: string, description?: string }>} */
-    const addMap = {};
-    /** @type {Record<string, string | null>} */
-    const expectedMap = {};
-    for (const [name, spec] of Object.entries(desiredPkgs)) {
-      const desiredRef = packageRef(spec);
-      const curRef = packageRef(currentPkgs[name]);
-      if (desiredRef && desiredRef !== curRef) {
-        addMap[name] = {
-          ref: desiredRef,
-          ...(typeof spec === 'object' && typeof spec?.description === 'string' ? { description: spec.description } : {}),
-        };
-        expectedMap[name] = curRef ?? null;
-      }
-    }
-    for (const name of removedPackages) {
-      const curRef = packageRef(currentPkgs[name]);
-      expectedMap[name] = curRef ?? null;
-    }
-    updates.push({
-      topic: osTopic,
-      command: 'applyEnv',
-      input: {
-        packages: addMap,
-        expected: expectedMap,
-        remove: removedPackages,
-        ...(lock.policy ? { policy: lock.policy } : {}),
-        ...(current?.envRevision !== undefined ? { expectedRevision: current.envRevision } : {}),
-      },
-    });
-  }
-  for (const [rawPath, text] of seeds) {
-    const cleanPath = normalizeSafeVfsPath(rawPath);
-    const exists = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null));
-    if (!exists) {
-      updates.push({
-        topic: drive,
-        command: 'writeFile',
-        input: { command: 'writeFile', arguments: { path: cleanPath, text: String(text) } },
-      });
-    }
-  }
-  if (sqlStatements.length > 0) {
-    updates.push({
-      topic: sqlTopic,
-      command: 'execBatch',
-      input: { command: 'execBatch', arguments: { statements: sqlStatements.map(sql => ({ sql })) } },
-    });
-  }
-  if (!updates.length) return { ...plan, applied: false };
-  const opId = typeof operationId === 'string' && operationId ? operationId : `env-apply.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
-  const done = await sub.materialized();
-  if (typeof session.sync === 'function') await session.sync();
-  if (done.outcome !== 'accepted') {
-    throw Object.assign(new Error(`applyEnv refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'env_apply_refused' });
-  }
-  return { ...plan, preview: false, applied: true, operationId: opId };
-}
-
-const ALLOWED_WASI_EXT_IMPORTS = new Set([
-  'dup2', 'pipe', 'posix_spawn', 'proc_ids', 'fd_stat', 'path_stat', 'sig_next', 'tty_get', 'tty_set', 'waitpid',
-]);
-
-/** @param {Uint8Array} bytes */
-function stripCustomWasmSections(bytes) {
-  if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
-    return bytes;
-  }
-  const kept = [bytes.subarray(0, 8)];
-  let pos = 8;
-  while (pos < bytes.length) {
-    const start = pos;
-    const id = bytes[pos++];
-    let size = 0, shift = 0;
-    while (pos < bytes.length) {
-      const b = bytes[pos++];
-      size |= (b & 0x7f) << shift;
-      if ((b & 0x80) === 0) break;
-      shift += 7;
-      if (shift > 35) return bytes;
-    }
-    const end = pos + size;
-    if (end > bytes.length) return bytes;
-    if (id !== 0) kept.push(bytes.subarray(start, end));
-    pos = end;
-  }
-  const total = kept.reduce((s, c) => s + c.byteLength, 0);
-  if (total === bytes.byteLength) return bytes;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of kept) { out.set(c, off); off += c.byteLength; }
-  return out;
-}
-
 /** @param {SandboxReader} session @param {string} drive @param {string} rawPath @param {SandboxContent | null} [contentOverride] @returns {Promise<Uint8Array>} */
-async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
+export async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
   const contentApi = contentOverride ?? session.content;
   const vfsPath = normalizeSafeVfsPath(rawPath);
   const st = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null));
@@ -2825,169 +2699,59 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
 }
 
 /**
- * Install or upgrade a WASI CLI binary (`kind: 'cli'`) into `os/<name>` `/pkg/<name>` — either
- * from local `wasmBase64` OR directly from an in-VM compiled file (`vfsPath`, e.g. built with
- * `/pkg/cc`, `/pkg/wcc`, or `make`) — OR a versioned Wasm GUI app (`kind: 'gui'`) into
- * `wm.installPackage` (with CAS content upload and `preview: true` default).
+ * Install or upgrade a Desktop app (`wm.installPackage`): a Wasm GUI program from the page's drive
+ * (`vfsPath`, up to 1 MiB) or from `packageBase64`. `remove: true` removes it. An administrator's write.
  * @param {SandboxWriter} session
- * @param {{ kind?: string, name?: string, title?: string | null, description?: string | null, vfsPath?: string | null, wasmBase64?: string | null, packageBase64?: string | null, strip?: boolean, base?: string | null, remove?: boolean, topic?: string | null, wmTopic?: string, drive?: string, domain?: string | null, preview?: boolean, operationId?: string | null }} [options]
- * @returns {Promise<PackageInstall>}
+ * @param {{ name?: string, title?: string | null, vfsPath?: string | null, packageBase64?: string | null, base?: string | null, remove?: boolean, wmTopic?: string, drive?: string, domain?: string | null, preview?: boolean, operationId?: string | null }} [options]
+ * @returns {Promise<DesktopAppInstall>}
  */
-export async function pagePackageInstall(session, {
-  kind = 'cli',
-  name,
-  title = null,
-  description = null,
-  vfsPath = null,
-  wasmBase64 = null,
-  packageBase64 = null,
-  strip = true,
-  base = null,
-  remove = false,
-  topic = null,
-  wmTopic = 'wm',
-  drive = 'vfs',
-  domain = null,
-  preview = true,
-  operationId = null,
+export async function desktopInstallApp(session, {
+  name, title = null, vfsPath = null, packageBase64 = null, base = null, remove = false,
+  wmTopic = 'wm', drive = 'vfs', domain = null, preview = false, operationId = null,
 } = {}) {
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw Object.assign(new Error('Package name is required.'), { code: 'invalid_package' });
-  const resolvedDomain = resolveSandboxDomain(session, domain, kind === 'gui' ? wmTopic : (topic || drive));
-  if (kind === 'gui') {
-    const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
-    if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
-      throw Object.assign(new Error(`Invalid GUI package name "${pkgId}" (expected pkg-[a-z0-9-]+).`), { code: 'invalid_package' });
-    }
-    const bytes = remove
-      ? new Uint8Array(0)
-      : (typeof vfsPath === 'string' && vfsPath.trim()
-          ? await readVfsBinary(session, drive, vfsPath)
-          : decodeBase64Bytes(packageBase64 || wasmBase64 || ''));
-    if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 or vfsPath is required to install a GUI package.'), { code: 'invalid_package' });
-    if (bytes.byteLength > 1048576) throw Object.assign(new Error('GUI package exceeds 1 MiB limit.'), { code: 'package_too_large' });
-    const build = remove ? null : await sha256Hex(bytes);
-    /** @type {PackageInstall} */
-    const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview: preview !== false };
-    if (preview !== false) return plan;
-    /** @type {SandboxUpdate[]} */
-    const updates = [];
-    if (!remove) {
-      const CHUNK = 180 * 1024;
-      for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
-        const part = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK));
-        updates.push({
-          topic: drive,
-          command: 'writeFile',
-          input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
-        });
-      }
-    }
+  const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
+  if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
+    throw Object.assign(new Error(`Invalid app name "${cleanName}": use lowercase letters, digits and dashes.`), { code: 'invalid_package' });
+  }
+  const bytes = remove ? new Uint8Array(0)
+    : typeof vfsPath === 'string' && vfsPath.trim() ? await readVfsBinary(session, drive, vfsPath)
+      : decodeBase64Bytes(packageBase64 || '');
+  if (!remove && !bytes.byteLength) throw Object.assign(new Error('Pass vfsPath (a file on the page\'s drive) or packageBase64 to install an app.'), { code: 'invalid_package' });
+  if (bytes.byteLength > 1048576) throw Object.assign(new Error('An app may be at most 1 MiB.'), { code: 'package_too_large' });
+  const build = remove ? null : await sha256Hex(bytes);
+  /** @type {DesktopAppInstall} */
+  const plan = { name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview };
+  if (preview) return plan;
+  /** @type {SandboxUpdate[]} */
+  const updates = [];
+  const CHUNK = 180 * 1024;
+  for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
+    const part = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK));
     updates.push({
-      topic: wmTopic,
-      command: 'installPackage',
-      input: {
-        command: 'installPackage',
-        arguments: remove
-          ? { name: pkgId, base, remove: true }
-          : { name: pkgId, build, title: title || pkgId, base, bytes: bytes.byteLength },
-      },
+      topic: drive,
+      command: 'writeFile',
+      input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
     });
-    const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
-    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
-    const done = await sub.materialized();
-    if (typeof session.sync === 'function') await session.sync();
-    if (done.outcome !== 'accepted') {
-      throw Object.assign(new Error(`installPackage refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
-    }
-    return { ...plan, preview: false, installed: true, operationId: opId };
   }
-
-  // kind === 'cli': WASI CLI binary bound into os/<name> under /pkg/<name>
-  if (!/^[a-zA-Z0-9._-]{1,64}$/u.test(cleanName)) {
-    throw Object.assign(new Error(`Invalid CLI binary name "${cleanName}".`), { code: 'invalid_package' });
-  }
-  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
-  let rawBytes = remove
-    ? new Uint8Array(0)
-    : (typeof vfsPath === 'string' && vfsPath.trim()
-        ? await readVfsBinary(session, drive, vfsPath)
-        : decodeBase64Bytes(wasmBase64 || ''));
-  if (!remove && !rawBytes.byteLength) {
-    throw Object.assign(new Error('wasmBase64 or vfsPath is required to install a CLI WASI binary.'), { code: 'invalid_package' });
-  }
-  const rawLen = rawBytes.byteLength;
-  const bytes = (!remove && strip !== false) ? stripCustomWasmSections(rawBytes) : rawBytes;
-  /** @type {PackageInstall['abi'] | null} */
-  let abi = null;
-  if (!remove && typeof WebAssembly?.compile === 'function') {
-    const mod = await WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
-    const exports = WebAssembly.Module.exports(mod);
-    const imports = WebAssembly.Module.imports(mod);
-    const hasStart = exports.some(e => e.name === '_start' && e.kind === 'function');
-    const hasMem = exports.some(e => e.name === 'memory' && e.kind === 'memory');
-    const badImport = imports.find(i =>
-      i.kind !== 'function' || (i.module !== 'wasi_snapshot_preview1' && !(i.module === 'wasi_ext' && ALLOWED_WASI_EXT_IMPORTS.has(i.name)))
-    );
-    if (!hasStart || !hasMem || badImport) {
-      throw Object.assign(
-        new Error(`WASI ABI invalid for ${cleanName}: expected _start, memory, and only wasi_snapshot_preview1/wasi_ext imports${badImport ? ` (unexpected ${badImport.module}.${badImport.name})` : ''}.`),
-        { code: 'wasi_abi_invalid' },
-      );
-    }
-    const usesPosixExt = imports.some(i => i.module === 'wasi_ext');
-    abi = { format: 'wasi-proc-v3', posixExt: usesPosixExt, importCount: imports.length, exportCount: exports.length };
-  }
-  const digest = remove ? null : await sha256Hex(bytes);
-  /** @type {PackageInstall} */
-  const plan = {
-    kind: 'cli',
-    topic: osTopic,
-    name: cleanName,
-    targetPath: `/pkg/${cleanName}`,
-    ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}),
-    sha256: digest,
-    bytes: bytes.byteLength,
-    ...(rawLen !== bytes.byteLength ? { rawBytes: rawLen, savedBytes: rawLen - bytes.byteLength } : {}),
-    ...(abi ? { abi } : {}),
-    remove: Boolean(remove),
-    preview: preview !== false,
-  };
-  if (preview !== false) return plan;
-
-  let ref = null;
-  /** @type {string[]} */
-  let contentHashes = [];
-  if (!remove) {
-    if (typeof session.content?.put !== 'function') {
-      throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
-    }
-    const stored = await session.content.put(bytes, { domain: resolvedDomain, deduplicate: true, mediaType: 'application/wasm' });
-    ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : null));
-    // An encrypted page keeps content by a key's reference, not by hash: a package cannot name it
-    if (!ref) throw Object.assign(new Error('This page encrypts its content, so a CLI package cannot be installed from here.'), { code: 'content_unsupported' });
-    if (ref.startsWith('cas:sha256-')) contentHashes = [ref.slice('cas:sha256-'.length)];
-  }
-  const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({
-    domain: resolvedDomain,
-    ...(contentHashes.length ? { content: contentHashes } : {}),
-    operationId: opId,
-    attest: true,
-    updates: [{
-      topic: osTopic,
-      command: remove ? 'removePackage' : 'installPackage',
-      input: remove
-        ? { name: cleanName }
-        : { name: cleanName, ref, ...(description ? { description } : {}) },
-    }],
+  updates.push({
+    topic: wmTopic,
+    command: 'installPackage',
+    input: {
+      command: 'installPackage',
+      arguments: remove
+        ? { name: pkgId, base, remove: true }
+        : { name: pkgId, build, title: title || pkgId, base, bytes: bytes.byteLength },
+    },
   });
+  const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({ domain: resolveSandboxDomain(session, domain, wmTopic), operationId: opId, attest: true, updates });
   const done = await sub.materialized();
   if (typeof session.sync === 'function') await session.sync();
   if (done.outcome !== 'accepted') {
-    throw Object.assign(new Error(`CLI package install refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
+    throw Object.assign(new Error(`installPackage refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
   }
-  return { ...plan, ref, preview: false, installed: true, operationId: opId };
+  return { ...plan, operationId: opId };
 }
 
 export const SOURCE_CHECK_FORMAT = 'tendriller-source-check/v1';

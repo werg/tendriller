@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { diagnosePageSession } from '@tendriller/core/diagnostics';
+import { refusalReport } from '@tendriller/core/refused-writes';
 import { normalizeSelector } from '@tendriller/core/log-groups';
 import { readHistoryEvents } from '@tendriller/core/history-events';
 import { describeQueries, defaultQueryInput } from './page-export.mjs';
@@ -147,6 +148,23 @@ async function observe(operation, options, signal) {
   }
   return submitted.inspect();
 }
+/**
+ * This agent's writes the page refused, after it heard they were saved or never at all: background
+ * work included, which people are not shown.
+ * @param {AttachedSession} session
+ */
+export async function refusedWritesOf(session) {
+  return (await session.refusedWrites.list()).map(refusalReport);
+}
+/** `result` of a write, with the earlier writes that were refused meanwhile. @param {AttachedSession} session @param {object | null} result @param {readonly string[]} [ids] the operations `result` answers for */
+async function withRefused(session, result, ids = []) {
+  // A verdict in the answer is told by it (as `materialized()` read by a page is)
+  for (const id of ids) await session.refusedWrites.dismiss(id);
+  const refusedWrites = await refusedWritesOf(session).catch(() => []);
+  return refusedWrites.length ? { ...result, refusedWrites } : result;
+}
+/** @param {unknown} inspection An operation's (`inspect()`). */
+const refusedNow = inspection => /** @type {{ materialized?: { outcome?: string } | null } | null} */ (inspection)?.materialized?.outcome === 'rejected';
 
 /** The log's roles, from the words the CLI takes. */
 /** @type {Record<string, 'admin' | 'writer' | 'reader' | undefined>} */
@@ -219,7 +237,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const metadata = writeOptions(options);
     try {
       const operation = await session.command(required(args[0], 'a command name'), jsonInput(args[1]), metadata);
-      return await observe(operation, options, signal);
+      const observed = /** @type {object | null} */ (await observe(operation, options, signal));
+      return await withRefused(session, observed, refusedNow(observed) ? [metadata.operationId] : []);
     } catch (error) {
       /** @type {{ operation?: unknown }} */ (error).operation = await inspection(session, metadata.operationId).catch(() => null); throw error;
     }
@@ -244,7 +263,16 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           error: { code: fields(error)?.code ?? 'operation_uncertain', message: fields(error)?.message ?? String(error) }, nextAction: 'Inspect this original ID; exact retry never changes authored time or signed intent.' }); break;
       }
     }
-    return { results, complete: results.length === items.length && results.every(item => !item.error), nextIndex: results.length };
+    return withRefused(session, { results, complete: results.length === items.length && results.every(item => !item.error), nextIndex: results.length },
+      results.filter(item => refusedNow(item.observation)).map(item => item.operationId));
+  }
+  if (command === 'refusals') {
+    const sub = args[0] ?? 'list';
+    if (sub === 'list') return { refusedWrites: await refusedWritesOf(session) };
+    const operationId = required(args[1], 'the operation id of a refused write (see refusals)');
+    if (sub === 'dismiss') { await session.refusedWrites.dismiss(operationId); return { dismissed: operationId }; }
+    if (sub === 'send-again') return observe(await session.refusedWrites.sendAgain(operationId), options, signal);
+    throw Error('Use refusals [list | dismiss OPERATION_ID | send-again OPERATION_ID]');
   }
   if (command === 'retry') {
     const operation = await session.operations.retry(required(args[0], 'the original operation identity'));

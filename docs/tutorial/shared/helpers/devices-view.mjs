@@ -16,6 +16,7 @@ import { useStyle } from '../ui/foundation.mjs';
 /** @typedef {import('@tendriller/core/log-admission').AdmissionState} AdmissionState */
 /** @typedef {AdmissionState['members'][number]} AdmittedMember */
 /** @typedef {AdmissionState['notices'][number]} Notice */
+/** @typedef {AdmissionState['departures'][number]} Departure */
 /** What the view's owner calls answer, as far as it reads them. @typedef {Partial<AdmissionState> & { note?: unknown, proposed?: unknown, pendingRotations?: unknown[], pendingAccess?: unknown[], fragment?: string, link?: string, carriesKeys?: boolean }} CallAnswer */
 const short = (/** @type {string} */ key) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = (/** @type {AdmittedMember} */ member) => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
@@ -27,7 +28,7 @@ const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open 
   cancelled: 'The passkey prompt was closed. Try again when you are ready.', failed: 'The passkey did not work this time. Try again.' };
 const grantRole = (/** @type {AdmissionState['ownerGrant'] | undefined} */ grant) => grant?.administrator ? 'admin' : grant?.writer ? 'writer' : 'reader';
 /** @type {Readonly<Record<string, string>>} */
-const ROLE_WORDS = { admin: 'as an administrator', writer: 'able to edit', reader: 'able to read' };
+const ROLE_WORDS = { administrator: 'as an administrator', writer: 'able to edit', reader: 'able to read' };
 /** The waiting banner: phase copy, plus the fingerprint to compare. */
 function waitingText(/** @type {AdmissionState} */ value) {
   // Nobody has to let a visitor into an open page
@@ -162,15 +163,16 @@ const STYLE = `
 .dv .check-code{font:700 1.05rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;padding:.1rem .45rem;border-radius:8px;background:var(--ds-surface-2)}
 .dv ul{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
 .dv .admission-notices:empty{display:none}
-.dv .admission-notices li{display:flex;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
-.dv .admission-notices li>span{flex:1}
+.dv .admission-notices li{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
+.dv .admission-notices li>span{flex:1 1 13rem;min-width:0}
 .dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
 .dv .person{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .dv .person .ds-avatar{grid-row:1/3}
 .dv .person .who{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;font-weight:650;min-width:0}
 .dv .person .who .you{font-weight:500;color:var(--ds-muted)}
 .dv .person .detail{grid-column:2;font-size:.8rem;color:var(--ds-muted);overflow-wrap:anywhere}
-.dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+.dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}.dv .person .acts select{width:auto}
+.dv .person:has(.ds-confirm) .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}
 .dv .person .dv-own-name{grid-column:2/-1;font-size:.88rem}.dv .dv-waiting-name,.dv .dv-invite-name{width:100%}
 .dv .admission-pending .person{border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 6%,var(--ds-surface))}
 @media(max-width:520px){.dv .person{grid-template-columns:auto minmax(0,1fr)}.dv .person .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}}
@@ -187,8 +189,8 @@ const STYLE = `
 .dv .admission-invites li[data-state=revoked],.dv .admission-invites li[data-state=expired]{opacity:.6}
 .dv .admission-invites:empty::after{content:"No invites yet.";font-size:.86rem;color:var(--ds-muted)}
 .dv .setting{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.75rem .9rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
-.dv .setting>span{display:grid;gap:.1rem}.dv .setting small{color:var(--ds-muted);font-size:.82rem}
-.dv .setting select{width:auto}
+.dv .setting:has(select){flex-wrap:wrap}.dv .setting>span{display:grid;gap:.1rem;flex:1 1 13rem;min-width:0}.dv .setting small{color:var(--ds-muted);font-size:.82rem}
+.dv .setting select{width:auto;max-width:100%}
 .dv .device-key-details{font-size:.88rem}.dv .device-key-details summary{cursor:pointer;color:var(--ds-muted);font-weight:600}
 .dv .device-key-details .row{display:flex;gap:.4rem;align-items:center;margin-top:.5rem}.dv .device-key-details input{flex:1;min-width:0;font:.8rem ui-monospace,SFMono-Regular,Menlo,monospace}
 .dv .dv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.dv .dv-status:empty{display:none}
@@ -259,6 +261,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
+  const departures = element('ul', { className: 'admission-notices', ariaLabel: 'Members who left an organization' });
   // The full key lets an administrator approve this device from another device or the CLI;
   // it stays collapsed so ordinary users aren't greeted by a full signing public key.
   const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false, className: 'ds-input' });
@@ -278,6 +281,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const waitingName = element('div', { className: 'dv-waiting-name', hidden: true });
   /** @type {ReturnType<typeof mountNameLine> | null} */
   let waitingLine = null;
+  const removed = element('ul', { className: 'admission-pending' });
+  const removedSection = element('section', { hidden: true }, element('h3', {}, icon('user'), 'Removed'),
+    element('p', { className: 'dv-status', textContent: 'They stay out, whatever else would let them in, until an administrator lets them back in.' }), removed);
   const pendingSection = element('section', {}, element('h3', {}, icon('clock'), 'Waiting to join'), pending);
   // Agents asking to publish and read a private area of the page (the owner answers)
   const agentsHost = element('div');
@@ -341,8 +347,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, ownerGrantRow));
   const whoSection = element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members);
   root.classList.add('dv');
-  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, homeUnlockCard, passkeyCard, linkCard, notices,
-    whoSection, agentsHost, pendingSection, adminTools, selfKeyDetails, status);
+  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, homeUnlockCard, passkeyCard, linkCard, departures, notices,
+    whoSection, agentsHost, pendingSection, removedSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   /** @type {AdmissionState | undefined} */
   let state;
@@ -384,6 +390,23 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('span', { className: 'detail', textContent: detail }), element('span', { className: 'acts' }, ...acts));
   const noticeText = (/** @type {Notice} */ item) => item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
     : `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label} (${short(item.publicKey)}).`;
+  const departureId = (/** @type {Departure} */ item) => `departed:${item.accountId}:${item.since}`;
+  const departureText = (/** @type {Departure} */ item) => `${item.label} ${item.reason === 'left' ? `left ${item.groupName} on ${new Date(item.since).toLocaleDateString()}`
+    : `has not confirmed being in ${item.groupName} since ${new Date(item.since).toLocaleDateString()}`}. ${item.can === null
+    ? 'The host no longer lets them read or write here, but their devices still hold the page key they had.'
+    : item.named ? `They also have a role of their own here (${ROLE_WORDS[item.can]}); removing them ends it too.`
+        : `They were also invited here themselves or are on the page's team (${ROLE_WORDS[item.can]}).`}`;
+  // What removing a person means, and what a page open to everyone leaves them
+  const staysOut = () => {
+    const out = 'They stay out with every browser, even if they belong to an organization or team this page lets in or hold an invitation, until an administrator lets them back in.';
+    // Whoever needs no sign-in here comes back as somebody unknown, whom nobody can tell from them
+    const open = state?.access === 'write-anonymous' ? ' But this page is open to everyone: they can still read it and write on it, or join it, without signing in, as somebody unknown. To end that, change “Who can open this page” first.'
+      : state?.access === 'read' || state?.access === 'write' ? ' But anyone can read this page, so they still can, without signing in. To end that, change “Who can open this page” first.' : '';
+    const links = (state?.invites ?? []).some(i => !i.revoked && !i.expired && i.redemptions < i.maxUses) ? ' An invite link that still works lets in whoever has it: revoke the ones they know.' : '';
+    return out + open + links;
+  };
+  const note = (/** @type {string[]} */ ...ids) => { for (const id of ids) seen.add(id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} };
+  const dismiss = (/** @type {string} */ id) => button('Dismiss', () => { note(id); render(state); }, { className: 'ds-btn ghost sm', dataset: { action: 'dismiss' } });
   /** @returns {void} */
   function render(/** @type {AdmissionState | null | undefined} */ value) {
     if (closed || !value) return; state = value; if (selfKey.value !== value.publicKey) selfKey.value = value.publicKey;
@@ -404,12 +427,27 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderPasskey(value);
     renderList(notices, value.notices.filter(item => !seen.has(item.id)), item => item.id, item => element('li', { dataset: { kind: item.kind } },
       icon(item.kind === 'passkey-added' ? 'key' : 'devices'), element('span', { textContent: noticeText(item) }),
-      button('Dismiss', () => { seen.add(item.id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} render(state); }, { className: 'ds-btn ghost sm', dataset: { action: 'dismiss' } })));
+      dismiss(item.id)));
+    renderList(departures, (value.departures ?? []).filter(item => !seen.has(departureId(item))), departureId, item => {
+      const remove = button('Remove access', async () => {
+        if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message: `Remove ${item.label} from this page? All their devices lose access and the page key is rotated. ${staysOut()}`, yes: 'Remove access', action: 'remove-departed' })) return;
+        try {
+          const result = await call('admission.removeDeparted', item.accountId);
+          toast(result?.proposed ? 'Proposed: other approvers can endorse the removal.' : `Removed ${item.label}`);
+        } catch { /* The action error is displayed by call(). */ }
+      }, { className: 'ds-btn sm', dataset: { action: 'remove-departed' } });
+      return element('li', { dataset: { kind: 'departure' } }, icon('devices'), element('span', { textContent: departureText(item) }), remove, dismiss(departureId(item)));
+    });
+    // Shown once unasked, then where the other notices are
+    const unshown = (value.departures ?? []).map(item => `shown:${departureId(item)}`).filter(id => !seen.has(id));
+    if (unshown.length) { note(...unshown); attention(); }
     whoSection.hidden = value.phase !== 'admitted' && value.members.length === 0;
     const admins = value.members.filter(member => member.administrator).length;
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
+      // Another person's only device: removing it removes them (session/log-removal.mjs)
+      const lastOfPerson = member.subject === 'device' && !!member.accountId && !value.members.some(other => other !== member && other.accountId === member.accountId);
       const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
       const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
       const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
@@ -417,7 +455,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
           : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
           : configuration?.homeSetup ? `Remove ${member.label} from Home? Pages Home manages drop the same device, and every device of its account once it has none left on Home. Other managers may need to approve. Previously downloaded content cannot be recalled.`
-            : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
+          : lastOfPerson ? `Remove ${member.label} from this page? This is their only device here. It loses access and the page key is rotated. ${staysOut()}`
+            : `Remove ${member.label}? It stops getting new changes; the page key is rotated.${member.subject === 'device' && member.accountId && !member.self ? ' Only this device goes: the same person can sign in again with another browser. To remove the person, use “Remove all their devices”.' : ''}`;
         if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message, action: 'remove' })) return;
         try {
           if (recoveryKit) {
@@ -439,7 +478,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         ? button('Remove all their devices', async () => {
           const count = value.members.filter(other => other.accountId === account && other.subject === 'device').length;
           const who = member.label || 'this person';
-          if (await ask(/** @type {HTMLButtonElement} */ (removeAll), { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
+          if (await ask(/** @type {HTMLButtonElement} */ (removeAll), { message: `${count === 1 ? `Remove ${who}, with their one device here?` : `Remove all ${count} devices of ${who}?`} ${staysOut()}`, yes: count === 1 ? 'Remove' : 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       const row = person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
@@ -466,6 +505,15 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (!closed && asks?.some(ask => ask.answerable && !ask.declined)) attention();
       });
     }
+    removedSection.hidden = !value.removed?.length;
+    renderList(removed, value.removed ?? [], item => item.accountId, item => {
+      const role = element('select', { className: 'ds-input', ariaLabel: `What ${item.label ?? 'this person'} may do` },
+        element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }), element('option', { value: 'administrator', textContent: 'Administrator' }));
+      const back = button('Let back in', () => void call('admission.letBackIn', item.accountId, role.value).then(result => toast(result?.proposed ? 'Proposed: other approvers can endorse it.' : `${item.label ?? 'They'} can open this page again`)).catch(() => {}),
+        { className: 'ds-btn sm', dataset: { action: 'let-back-in' } });
+      return person({ key: item.accountId, name: item.label ?? 'Someone', detail: item.throughHome ? `${item.accountId} · gets the role your Home gives this account` : item.accountId, acts: item.needsOwner
+        ? [element('span', { className: 'dv-status', textContent: 'Removed by an owner: ask an owner to let them back in.' })] : [item.throughHome ? null : role, back] });
+    });
     pendingSection.hidden = value.pending.length === 0;
     renderList(pending, value.pending, item => item.publicKey, item => {
       const deny = value.administrator ? button('Deny', async () => {
