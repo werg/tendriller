@@ -89,7 +89,7 @@
       "name": "CREATE_RATE",
       "namespace_id": "101",
       "simple": {
-        "limit": 5,
+        "limit": 30,
         "period": 60
       }
     },
