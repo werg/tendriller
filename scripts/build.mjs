@@ -9,9 +9,11 @@ import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
+import { groupChunks } from "./lib/group-chunks.mjs";
+import { pageRoots } from "./lib/page-roots.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -667,11 +669,12 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) in its
   // own isolated pass so cold private opens load 3 tiny files (~167 KB) instead of dozens of shared
   // SDK micro-chunks, while keeping its lazy unlock UI split out.
-  await Promise.all([
+  const [shared] = await Promise.all([
     build({
       ...sdkCommon,
       entryPoints: sharedEntryMap,
       chunkNames: "chunks/[name]-[hash]",
+      metafile: true,
     }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs }),
     ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
       ...sdkCommon,
@@ -679,6 +682,15 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       chunkNames: "chunks/shell-[name]-[hash]",
     }, { name: "shared-sdk-kit-private-shell", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs })] : []),
   ]);
+  // Splitting leaves hundreds of small chunks; join those that pages load together.
+  const entries = Object.keys(sharedEntryMap).map(name => `${name}.mjs`);
+  await groupChunks({
+    directory: sdkOut, entries,
+    chunks: Object.keys(/** @type {import("esbuild").Metafile} */ (shared.metafile).outputs)
+      .map(path => relative(sdkOut, resolve(path)).replaceAll("\\", "/")).filter(path => !entries.includes(path)),
+    roots: pageRoots(join(root, "docs/tutorial/templates")),
+    minify: sdkCommon.minify,
+  });
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
