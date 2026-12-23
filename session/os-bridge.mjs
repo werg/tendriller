@@ -920,18 +920,6 @@ export function createOsBridge(page, {
       { attest, operationId, authorTimeMs },
     ),
     submitBatch: (/** @type {readonly ProcUpdate[]} */ updates, /** @type {ProcSubmitOptions} */ opts = {}) => procSubmit(updates, opts),
-    flushVfs: async (/** @type {string} */ pid) => {
-      try {
-        await procSubmit([{
-          topic: vfsTopic,
-          command: 'applyFrom',
-          input: { command: 'applyFrom', arguments: { topic: procTopicFor(pid) } },
-        }], { attest: false });
-      } catch (caught) {
-        const err = /** @type {Caught} */ (caught);
-        if (err?.outcome !== 'rejected' || err.code !== 'vfs:nothing_to_apply') throw caught;
-      }
-    },
     step: (/** @type {string} */ pid, /** @type {Pick<ProcSubmitOptions, 'attest'>} */ { attest = true } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'step',
