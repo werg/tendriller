@@ -2,6 +2,21 @@ import type { Env } from './env';
 import { errorResponse } from './http';
 import { assetResponse, immutableObject, type CacheContext } from './immutable-cache';
 
+/** The browser's own header: Cloudflare rewrites `Accept-Encoding` before the Worker sees it. */
+function acceptsBrotli(request: Request): boolean {
+  const offered = (request.cf as { clientAcceptEncoding?: string } | undefined)?.clientAcceptEncoding ?? request.headers.get('Accept-Encoding') ?? '';
+  return offered.split(',').some(entry => {
+    const [coding, ...parameters] = entry.split(';').map(part => part.trim().toLowerCase());
+    return coding === 'br' && !parameters.some(parameter => /^q=0(?:\.0*)?$/.test(parameter));
+  });
+}
+
+function cacheForever(headers: Headers, varies: boolean): void {
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  if (varies) headers.set('Vary', 'Accept-Encoding');
+}
+
 /** Immutable runtime objects persist in the existing service asset bucket across deployments. */
 export async function runtimeAsset(env: Env, request: Request, id: string, path: string, context?: CacheContext): Promise<Response> {
   if (!/^[a-f0-9]{64}$/.test(id) || !/^[A-Za-z0-9_./-]+$/.test(path) || path.split('/').some(part => part === '..' || part === '.'))
@@ -12,11 +27,24 @@ export async function runtimeAsset(env: Env, request: Request, id: string, path:
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // The build keeps a brotli 11 copy beside each shared SDK module (scripts/lib/precompress.mjs).
+  // The edge's own compression is far weaker, so a browser that takes brotli gets the copy as it is.
+  const precompressed = path.startsWith('sdk/') && path.endsWith('.mjs');
+  if (precompressed && acceptsBrotli(request) && !headers.has('Range')) {
+    const small = await env.ASSETS.fetch(new Request(new URL(`${pathname}.br`, request.url), { method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers }));
+    if (small.ok || small.status === 304) {
+      const copy = new Headers(small.headers);
+      copy.set('Content-Type', 'text/javascript; charset=utf-8');
+      copy.set('Content-Encoding', 'br');
+      cacheForever(copy, true);
+      return new Response(small.body, { status: small.status, headers: copy, encodeBody: 'manual' });
+    }
+    await small.body?.cancel();
+  }
   const bundled = await env.ASSETS.fetch(new Request(new URL(pathname, request.url), { method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers }));
   if (bundled.ok || bundled.status === 304 || bundled.status === 416) {
     const response = new Response(bundled.body, bundled);
-    response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-    response.headers.set('X-Content-Type-Options', 'nosniff');
+    cacheForever(response.headers, precompressed);
     return response;
   }
   await bundled.body?.cancel();

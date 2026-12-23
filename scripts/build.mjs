@@ -11,6 +11,7 @@ import { build } from "esbuild";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
 import { groupChunks } from "./lib/group-chunks.mjs";
 import { pageRoots } from "./lib/page-roots.mjs";
+import { precompress } from "./lib/precompress.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -686,6 +687,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
+  if (!watching) await precompress(sdkOut);
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's

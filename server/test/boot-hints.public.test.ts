@@ -51,10 +51,10 @@ describe('boot hints', () => {
     expect(links[0]).toMatch(/^<\/_tendril\/runtime\/[0-9a-f]{64}\/tendril\.js>; rel=preload; as=script$/);
     expect(links.slice(1)).toEqual([
       `<${pinned}assets/style.css>; rel=preload; as=style`,
-      `<${pinned}configuration.json>; rel=preload; as=fetch; crossorigin`,
+      `<${pinned}configuration.json>; rel=preload; as=fetch`,
       `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
       `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
-      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch; crossorigin`,
+      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch`,
     ]);
     // The runtime starts this Worker and compiles this WASM from the document.
     expect(config(html).boot).toEqual({ worker: 'worker.mjs', wasm: ['assets/engine.wasm'] });
@@ -134,9 +134,9 @@ describe('boot hint parsing and WASM type (unit)', () => {
       .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], builtins: {}, workerModules: [] });
     const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', configuration: 'configuration.json', modules: ['page.mjs'], worker: 'page.mjs', wasm: ['x.wasm'] }), files, 'index.html')!;
     expect(bootLinks(hints, '/_publications/2/')).toEqual([
-      '</_publications/2/configuration.json>; rel=preload; as=fetch; crossorigin',
+      '</_publications/2/configuration.json>; rel=preload; as=fetch',
       '</_publications/2/page.mjs>; rel=preload; as=script; crossorigin',
-      '</_publications/2/x.wasm>; rel=preload; as=fetch; crossorigin',
+      '</_publications/2/x.wasm>; rel=preload; as=fetch',
     ]);
   });
 
@@ -153,7 +153,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(hints.workerModules).toEqual(['worker.mjs', 'chunks/a.mjs', 'page.mjs']);
     expect(bootLinks(hints, '/_publications/3/')).toEqual([
       '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
-      '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
+      '</_publications/3/x.wasm>; rel=preload; as=fetch',
     ]);
   });
 
@@ -170,7 +170,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
       builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm', 'chronolog:machine': 'quickjs.wasm', other: 'page.mjs' } }), files, 'index.html')!;
     expect(hints.builtins).toEqual({ 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' });
     // The document preloads QuickJS for Worker startup. The Worker can fetch SQLite on demand.
-    expect(bootLinks(hints, '/_publications/4/')).toEqual(['</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin']);
+    expect(bootLinks(hints, '/_publications/4/')).toEqual(['</_publications/4/quickjs.wasm>; rel=preload; as=fetch']);
     expect(runtimeBoot(hints)).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
     // No Worker: no builtin either
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' } }), files, 'index.html')!.builtins).toEqual({});

@@ -187,8 +187,8 @@ try {
   let hostRestarted = false;
 
   if (!values.h1) {
-    const { startH2Front } = await import('../harness/h2-front.mjs');
-    front = await startH2Front({ upstreamPort: port });
+    const { precompressedFiles, startH2Front } = await import('../harness/h2-front.mjs');
+    front = await startH2Front({ upstreamPort: port, precompressed: precompressedFiles(join(measured, 'server/public')) });
     meterHostFront(front);
     log(`bench: browsers reach the host through an HTTP/2 front on port ${front.port}`);
   }
