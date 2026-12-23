@@ -289,6 +289,9 @@ test('Nano can cancel a local question before a worker reply and never answers a
   }
 });
 
+// The list beside the open file, as in a window: only then Files opens a file by itself
+const FILES_PAGE = '<style>.fe-left{width:240px}</style><main></main>';
+
 test('Files opens text from one snapshot and queues only the last requested save behind a slow write', async t => {
   const { build } = await import('../../lib/esbuild.mjs');
   const {fileURLToPath} = await import('node:url');
@@ -301,7 +304,7 @@ test('Files opens text from one snapshot and queues only the last requested save
   for (const refused of [false,true]) {
     const page = await browser.newPage();
     page.setDefaultTimeout(4000);
-    await page.setContent('<main></main>');
+    await page.setContent(FILES_PAGE);
     await page.addScriptTag({content:outputFiles[0].text});
     await page.evaluate(refused=>{
       window.writes = [];
@@ -345,14 +348,14 @@ test('Files shows a folder whose path it is asked to open, and still opens a fil
   t.after(()=>browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
-  await page.setContent('<main></main>');
+  await page.setContent(FILES_PAGE);
   await page.addScriptTag({content:outputFiles[0].text});
   await page.evaluate(()=>{
     const file = path => ({
       readSnapshot:async()=>{ if (!path.endsWith('.txt')) throw Error('vfs:unreadable_file:'+path); return {text:'in '+path,expectedVersion:1}; },
       stat:async()=>({version:1,opId:'1'}) });
     window.files = Files.createFileExplorer(document.querySelector('main'),{os:{file,
-      tree:()=>({walk:async()=>[{path:'/shared/chaos',kind:'dir',name:'chaos'},{path:'/shared/chaos/a.txt',kind:'file',name:'a.txt'},{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]})}});
+      tree:()=>({walk:async()=>[{path:'/shared',kind:'dir',name:'shared'},{path:'/shared/chaos',kind:'dir',name:'chaos'},{path:'/shared/chaos/a.txt',kind:'file',name:'a.txt'},{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]})}});
   });
   await page.locator('.cm-content',{hasText:'in /shared/notes.txt'}).waitFor();
   await page.evaluate(()=>window.files.openPath('/mnt/shared/chaos'));
@@ -375,7 +378,7 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
   t.after(()=>browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
-  await page.setContent('<main></main>');
+  await page.setContent(FILES_PAGE);
   await page.addScriptTag({content:outputFiles[0].text});
   await page.addScriptTag({content:axe});
   const findings = () => page.evaluate(async () => (await window.axe.run(document.querySelector('main'),
