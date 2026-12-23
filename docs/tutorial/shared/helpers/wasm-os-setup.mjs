@@ -23,6 +23,7 @@ import {
   WASI_PROC_V3_DESCRIPTOR_FORMAT,
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
+import { supersededStandardModule } from '@chronolog/peer-session/log-service';
 import { sharedOsImage } from './shared-os-image.mjs';
 import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds, withImageJob } from './kit-content.mjs';
 
@@ -65,6 +66,7 @@ const traceSpan = /** @type {<T>(name: string, run: () => T) => T} */ ((name, ru
  * @property {number} [maxFuel]
  * @property {readonly string[]} [extraDescriptors] descriptors already stored that processes may run, such as an OS's job builds
  * @property {Awaited<ReturnType<typeof prepareProcTree>> | null} [prepared] what `prepareProcTree` stored for these apps already
+ * @property {(specifier: string, ref: string) => boolean} [superseded] whether a standard program is an older one of this build's
  */
 /**
  * The `"sandbox"` manifest of a `tendril.json`.
@@ -636,6 +638,7 @@ export async function ensureProcTreeTopic(app, {
   maxFuel = 5_000_000,
   extraDescriptors = [],
   prepared = null,
+  superseded = supersededStandardModule,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, allowMinimalShell, maxMemoryBytes, maxFuel });
@@ -648,14 +651,18 @@ export async function ensureProcTreeTopic(app, {
     const config = /** @type {BindingConfig | undefined} */ (existing.config);
     const currentDescs = Array.isArray(config?.derive?.descriptors) ? config.derive.descriptors : [];
     const missingDescs = descriptors.filter(d => !currentDescs.includes(d));
-    // The process tree itself is Chronolog's, imported by the OS's module: either may be newer. The state stays.
-    if (missingDescs.length > 0 || existing.module !== module || existing.imports?.[PROC_TREE] !== std[PROC_TREE]) {
+    // The process tree itself is Chronolog's, imported by the OS's module. A page bound to an older one
+    // gets this build's, and keeps its state. One this build does not know is a newer build's: a device
+    // with an older page open leaves both programs, and only adds the descriptors it needs.
+    const tree = existing.imports?.[PROC_TREE];
+    const newer = tree !== undefined && tree !== std[PROC_TREE] && !superseded(PROC_TREE, tree);
+    if (missingDescs.length > 0 || (!newer && (existing.module !== module || tree !== std[PROC_TREE]))) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
         domain: resolvedDomain,
         topic,
-        module,
-        imports: std,
+        module: newer ? existing.module : module,
+        imports: newer ? existing.imports : std,
         config: {
           ...(config ?? {}),
           allowPublicWrite,

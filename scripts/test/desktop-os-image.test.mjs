@@ -348,11 +348,16 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     const binding = () => present(app.session.authority?.latest().registers.bindings?.get('procs')), now = binding(), tree = 'chronolog/proc-tree';
     const today = present(present(now.imports)[tree]);
     const source = present(await app.cas.get(today.replace('cas:sha256-', '')));
-    const older = 'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode('\n// older\n')]), source.links, 'public'));
-    const back = await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: older }, config: now.config });
-    assert.notEqual(back.ok, false);
-    await app.caughtUp();
-    const setup = { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') };
+    const release = async (/** @type {string} */ name) =>
+      'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode(`\n// ${name}\n`)]), source.links, 'public'));
+    const older = await release('older'), newer = await release('newer');
+    const bindTree = async (/** @type {string} */ ref, config = now.config) => {
+      assert.notEqual((await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: ref }, config })).ok, false);
+      await app.caughtUp();
+    };
+    await bindTree(older);
+    const setup = { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os'),
+      superseded: (/** @type {string} */ name, /** @type {string} */ ref) => name === tree && ref === older };
     assert.equal(present(binding().imports)[tree], older);
     await ensureProcTreeTopic(app, setup);
     await app.caughtUp();
@@ -361,5 +366,17 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     await ensureProcTreeTopic(app, setup);
     await app.caughtUp();
     assert.equal(binding(), bound, 'nothing is bound again when nothing changed');
+
+    // One this build does not know is a newer build's: an older page only adds what it runs
+    await bindTree(newer);
+    const kept = binding();
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(binding(), kept);
+    await bindTree(newer, { .../** @type {object} */ (now.config), derive: { descriptors: [] } });
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(present(binding().imports)[tree], newer);
+    assert.deepEqual(binding().config, now.config, 'its app is allowed again');
   } finally { await app.close(); }
 });
