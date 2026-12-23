@@ -6,7 +6,7 @@
 // parsing, option validation, attachment, checkpoints and Codex delivery are the shipped code.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,7 +24,7 @@ const FAKE_CODEX = `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs');
 const argv = process.argv.slice(2), dir = process.env.FAKE_CODEX_DIR;
 if (argv[0] === 'queue' && argv[1] === '--help') { console.log('Usage: codex queue --thread ID --message TEXT [--resume] [--remote URL]'); process.exit(0); }
-if (argv.join(' ') === 'app-server daemon version') { console.log(JSON.stringify({ status: 'running', socketPath: dir + '/codex.sock' })); process.exit(0); }
+if (argv.join(' ') === 'app-server daemon version') { console.log(JSON.stringify({ status: 'running', socketPath: process.env.FAKE_CODEX_SOCKET })); process.exit(0); }
 if (argv[0] === 'queue') {
   appendFileSync(dir + '/queued.jsonl', JSON.stringify({ argv, cwd: process.cwd() }) + '\\n');
   const n = require('node:fs').readFileSync(dir + '/queued.jsonl', 'utf8').trim().split('\\n').length;
@@ -77,12 +77,16 @@ test('the codex-queue CLI accepts valid options, attaches every page and wakes t
         : message.method === 'thread/turns/list' ? { data: [{ id: 'turn-1', status: 'completed', items: [], itemsView: 'notLoaded' }] } : null;
     socket.send(JSON.stringify(result ? { id: message.id, result } : { id: message.id, error: { code: -32601, message: 'unexpected' } }));
   }));
-  await new Promise(done => server.listen(join(dir, 'codex.sock'), done));
+  // A Unix socket's path holds about 100 characters, which the directory's own may exceed
+  const held = process.platform === 'linux' ? await open(dir, 'r') : undefined;
+  const socketPath = join(held ? `/proc/${process.pid}/fd/${held.fd}` : dir, 'codex.sock');
+  await new Promise(done => server.listen(socketPath, done));
   let child;
   t.after(async () => {
     child?.kill('SIGKILL');
     for (const socket of sockets.clients) socket.terminate();
     await new Promise(done => sockets.close(done)); await new Promise(done => server.close(done));
+    await held?.close();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -104,7 +108,7 @@ export async function resolve(specifier, context, next) { return map[specifier] 
 
   child = spawn(process.execPath, ['--import', join(dir, 'register.mjs'), bridge, '--workspace', workspace, '--pages', 'email,recovery',
     '--thread', threadId, '--topics', 'chat,agents', '--remote', 'unix://', '--state-dir', join(dir, 'state')], {
-    cwd: workspace, env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FAKE_CODEX_DIR: dir, FAKE_WORKSPACE_FIXTURE: join(dir, 'fixture.json') },
+    cwd: workspace, env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FAKE_CODEX_DIR: dir, FAKE_CODEX_SOCKET: socketPath, FAKE_WORKSPACE_FIXTURE: join(dir, 'fixture.json') },
     stdio: ['ignore', 'pipe', 'pipe'] });
   const states = []; let stderr = '', buffered = '';
   child.stdout.on('data', chunk => {
