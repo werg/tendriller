@@ -68,6 +68,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
 import { notifyPageLogWrite } from './mcp-wait-hold';
+import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs } from '../../contract/page-mcp.mjs';
 
 interface McpConnectionRow {
@@ -574,7 +575,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env_apply', 'page_package_install', 'source_check', 'page_test', 'page_machine_fork', 'page_proc_debug'] : []),
+          ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env', 'desktop_install_app', 'source_check', 'page_test', 'page_machine_fork', 'page_proc_debug'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
     });
@@ -868,7 +869,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       meterCall();
       if (method === 'page_tool_run') string(params.topic, 128);
       return hosted(async ({ app }) => {
-        const out = await dispatchSandboxMcpTool(app, method, params, { deviceKey: conn.public_key ?? null });
+        const out = await dispatchSandboxMcpTool(app, method, params, {
+          deviceKey: conn.public_key ?? null, envKit: async () => hostedPageEnvKit(t.env),
+        });
         return json({ value: { applicationId, ...out } });
       });
     }

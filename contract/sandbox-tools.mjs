@@ -16,16 +16,14 @@
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxWriter} SandboxWriter */
 /** @typedef {import('./sandbox-tools-types.mjs').DesktopMeta} DesktopMeta */
 /** @typedef {import('./sandbox-tools-types.mjs').DesktopPreviewStatus} DesktopPreviewStatus */
-/** @typedef {import('./sandbox-tools-types.mjs').PackageInstall} PackageInstall */
+/** @typedef {import('./sandbox-tools-types.mjs').DesktopAppInstall} DesktopAppInstall */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveStat} DriveStat */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveChunk} DriveChunk */
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxCommandResult} SandboxCommandResult */
 /** @typedef {import('./sandbox-tools-types.mjs').DriveCommand} DriveCommand */
 /** @typedef {import('./sandbox-tools-types.mjs').OsTopicState} OsTopicState */
 /** @typedef {import('./sandbox-tools-types.mjs').OsRunOutcome} OsRunOutcome */
-/** @typedef {import('./sandbox-tools-types.mjs').EnvPackage} EnvPackage */
 /** @typedef {import('./sandbox-tools-types.mjs').OsEnvironment} OsEnvironment */
-/** @typedef {import('./sandbox-tools-types.mjs').EnvLock} EnvLock */
 /** @typedef {import('./sandbox-tools-types.mjs').LogTool} LogTool */
 /** @typedef {import('./sandbox-tools-types.mjs').InvokeLogToolOptions} InvokeLogToolOptions */
 /** @typedef {import('./sandbox-tools-types.mjs').LogToolRun} LogToolRun */
@@ -2617,167 +2615,8 @@ export async function desktopNotebookRun(session, {
   });
 }
 
-/** The ref a package entry names. @param {EnvPackage | undefined} entry */
-const packageRef = entry => (typeof entry === 'string' ? entry : (entry?.ref ?? entry?.root ?? null));
-
-/**
- * Diff or apply a declarative `chronolog-env/v1` manifest/lock (`packages`, `seeds`, `sql`, `policy`)
- * to the page's Wasm OS topic (`os/desktop` or `os/dev`). Defaults to `preview: true`!
- * @param {SandboxWriter} session
- * @param {{ lock?: EnvLock | null, topic?: string | null, drive?: string, sqlTopic?: string, domain?: string | null, prune?: boolean, preview?: boolean, operationId?: string | null }} [options]
- */
-export async function pageEnvApply(session, {
-  lock = null,
-  topic = null,
-  drive = 'vfs',
-  sqlTopic = 'db',
-  domain = null,
-  prune = false,
-  preview = true,
-  operationId = null,
-} = {}) {
-  if (!lock || typeof lock !== 'object') {
-    throw Object.assign(new Error('Expected a chronolog-env/v1 lock or manifest object.'), { code: 'invalid_env_lock' });
-  }
-  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
-  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
-  const current = /** @type {OsEnvironment | null} */ (await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null));
-  /** @type {Readonly<Record<string, EnvPackage>>} */
-  const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
-  /** @type {Readonly<Record<string, EnvPackage>>} */
-  const desiredPkgs = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
-  /** @type {{ name: string, ref: string | null }[]} */
-  const addedPackages = [];
-  /** @type {{ name: string, from: string, to: string }[]} */
-  const updatedPackages = [];
-  /** @type {string[]} */
-  const removedPackages = [];
-  for (const [name, spec] of Object.entries(desiredPkgs)) {
-    const desiredRef = packageRef(spec);
-    const curRef = packageRef(currentPkgs[name]);
-    if (!curRef) addedPackages.push({ name, ref: desiredRef });
-    else if (desiredRef && curRef !== desiredRef) updatedPackages.push({ name, from: curRef, to: desiredRef });
-  }
-  if (prune) {
-    for (const name of Object.keys(currentPkgs)) {
-      if (!Object.hasOwn(desiredPkgs, name)) removedPackages.push(name);
-    }
-  }
-  const seeds = lock.seeds && typeof lock.seeds === 'object' ? Object.entries(lock.seeds) : [];
-  const sqlStatements = Array.isArray(lock.sql) ? lock.sql.filter(s => typeof s === 'string' && s.trim()) : [];
-  const plan = {
-    topic: osTopic,
-    preview: preview !== false,
-    changed: addedPackages.length > 0 || updatedPackages.length > 0 || removedPackages.length > 0 || seeds.length > 0 || sqlStatements.length > 0 || Boolean(lock.policy),
-    addedPackages,
-    updatedPackages,
-    removedPackages,
-    seedPaths: seeds.map(([p]) => p),
-    sqlCount: sqlStatements.length,
-    hasPolicy: Boolean(lock.policy),
-  };
-  if (preview !== false || !plan.changed) return plan;
-
-  /** @type {SandboxUpdate[]} */
-  const updates = [];
-  if (addedPackages.length || updatedPackages.length || removedPackages.length || lock.policy) {
-    /** @type {Record<string, { ref: string, description?: string }>} */
-    const addMap = {};
-    /** @type {Record<string, string | null>} */
-    const expectedMap = {};
-    for (const [name, spec] of Object.entries(desiredPkgs)) {
-      const desiredRef = packageRef(spec);
-      const curRef = packageRef(currentPkgs[name]);
-      if (desiredRef && desiredRef !== curRef) {
-        addMap[name] = {
-          ref: desiredRef,
-          ...(typeof spec === 'object' && typeof spec?.description === 'string' ? { description: spec.description } : {}),
-        };
-        expectedMap[name] = curRef ?? null;
-      }
-    }
-    for (const name of removedPackages) {
-      const curRef = packageRef(currentPkgs[name]);
-      expectedMap[name] = curRef ?? null;
-    }
-    updates.push({
-      topic: osTopic,
-      command: 'applyEnv',
-      input: {
-        packages: addMap,
-        expected: expectedMap,
-        remove: removedPackages,
-        ...(lock.policy ? { policy: lock.policy } : {}),
-        ...(current?.envRevision !== undefined ? { expectedRevision: current.envRevision } : {}),
-      },
-    });
-  }
-  for (const [rawPath, text] of seeds) {
-    const cleanPath = normalizeSafeVfsPath(rawPath);
-    const exists = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null));
-    if (!exists) {
-      updates.push({
-        topic: drive,
-        command: 'writeFile',
-        input: { command: 'writeFile', arguments: { path: cleanPath, text: String(text) } },
-      });
-    }
-  }
-  if (sqlStatements.length > 0) {
-    updates.push({
-      topic: sqlTopic,
-      command: 'execBatch',
-      input: { command: 'execBatch', arguments: { statements: sqlStatements.map(sql => ({ sql })) } },
-    });
-  }
-  if (!updates.length) return { ...plan, applied: false };
-  const opId = typeof operationId === 'string' && operationId ? operationId : `env-apply.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
-  const done = await sub.materialized();
-  if (typeof session.sync === 'function') await session.sync();
-  if (done.outcome !== 'accepted') {
-    throw Object.assign(new Error(`applyEnv refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'env_apply_refused' });
-  }
-  return { ...plan, preview: false, applied: true, operationId: opId };
-}
-
-const ALLOWED_WASI_EXT_IMPORTS = new Set([
-  'dup2', 'pipe', 'posix_spawn', 'proc_ids', 'fd_stat', 'path_stat', 'sig_next', 'tty_get', 'tty_set', 'waitpid',
-]);
-
-/** @param {Uint8Array} bytes */
-function stripCustomWasmSections(bytes) {
-  if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
-    return bytes;
-  }
-  const kept = [bytes.subarray(0, 8)];
-  let pos = 8;
-  while (pos < bytes.length) {
-    const start = pos;
-    const id = bytes[pos++];
-    let size = 0, shift = 0;
-    while (pos < bytes.length) {
-      const b = bytes[pos++];
-      size |= (b & 0x7f) << shift;
-      if ((b & 0x80) === 0) break;
-      shift += 7;
-      if (shift > 35) return bytes;
-    }
-    const end = pos + size;
-    if (end > bytes.length) return bytes;
-    if (id !== 0) kept.push(bytes.subarray(start, end));
-    pos = end;
-  }
-  const total = kept.reduce((s, c) => s + c.byteLength, 0);
-  if (total === bytes.byteLength) return bytes;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of kept) { out.set(c, off); off += c.byteLength; }
-  return out;
-}
-
 /** @param {SandboxReader} session @param {string} drive @param {string} rawPath @param {SandboxContent | null} [contentOverride] @returns {Promise<Uint8Array>} */
-async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
+export async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
   const contentApi = contentOverride ?? session.content;
   const vfsPath = normalizeSafeVfsPath(rawPath);
   const st = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null));
@@ -2825,169 +2664,59 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
 }
 
 /**
- * Install or upgrade a WASI CLI binary (`kind: 'cli'`) into `os/<name>` `/pkg/<name>` — either
- * from local `wasmBase64` OR directly from an in-VM compiled file (`vfsPath`, e.g. built with
- * `/pkg/cc`, `/pkg/wcc`, or `make`) — OR a versioned Wasm GUI app (`kind: 'gui'`) into
- * `wm.installPackage` (with CAS content upload and `preview: true` default).
+ * Install or upgrade a Desktop app (`wm.installPackage`): a Wasm GUI program from the page's drive
+ * (`vfsPath`, up to 1 MiB) or from `packageBase64`. `remove: true` removes it. An administrator's write.
  * @param {SandboxWriter} session
- * @param {{ kind?: string, name?: string, title?: string | null, description?: string | null, vfsPath?: string | null, wasmBase64?: string | null, packageBase64?: string | null, strip?: boolean, base?: string | null, remove?: boolean, topic?: string | null, wmTopic?: string, drive?: string, domain?: string | null, preview?: boolean, operationId?: string | null }} [options]
- * @returns {Promise<PackageInstall>}
+ * @param {{ name?: string, title?: string | null, vfsPath?: string | null, packageBase64?: string | null, base?: string | null, remove?: boolean, wmTopic?: string, drive?: string, domain?: string | null, preview?: boolean, operationId?: string | null }} [options]
+ * @returns {Promise<DesktopAppInstall>}
  */
-export async function pagePackageInstall(session, {
-  kind = 'cli',
-  name,
-  title = null,
-  description = null,
-  vfsPath = null,
-  wasmBase64 = null,
-  packageBase64 = null,
-  strip = true,
-  base = null,
-  remove = false,
-  topic = null,
-  wmTopic = 'wm',
-  drive = 'vfs',
-  domain = null,
-  preview = true,
-  operationId = null,
+export async function desktopInstallApp(session, {
+  name, title = null, vfsPath = null, packageBase64 = null, base = null, remove = false,
+  wmTopic = 'wm', drive = 'vfs', domain = null, preview = false, operationId = null,
 } = {}) {
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw Object.assign(new Error('Package name is required.'), { code: 'invalid_package' });
-  const resolvedDomain = resolveSandboxDomain(session, domain, kind === 'gui' ? wmTopic : (topic || drive));
-  if (kind === 'gui') {
-    const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
-    if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
-      throw Object.assign(new Error(`Invalid GUI package name "${pkgId}" (expected pkg-[a-z0-9-]+).`), { code: 'invalid_package' });
-    }
-    const bytes = remove
-      ? new Uint8Array(0)
-      : (typeof vfsPath === 'string' && vfsPath.trim()
-          ? await readVfsBinary(session, drive, vfsPath)
-          : decodeBase64Bytes(packageBase64 || wasmBase64 || ''));
-    if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 or vfsPath is required to install a GUI package.'), { code: 'invalid_package' });
-    if (bytes.byteLength > 1048576) throw Object.assign(new Error('GUI package exceeds 1 MiB limit.'), { code: 'package_too_large' });
-    const build = remove ? null : await sha256Hex(bytes);
-    /** @type {PackageInstall} */
-    const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview: preview !== false };
-    if (preview !== false) return plan;
-    /** @type {SandboxUpdate[]} */
-    const updates = [];
-    if (!remove) {
-      const CHUNK = 180 * 1024;
-      for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
-        const part = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK));
-        updates.push({
-          topic: drive,
-          command: 'writeFile',
-          input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
-        });
-      }
-    }
+  const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
+  if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
+    throw Object.assign(new Error(`Invalid app name "${cleanName}": use lowercase letters, digits and dashes.`), { code: 'invalid_package' });
+  }
+  const bytes = remove ? new Uint8Array(0)
+    : typeof vfsPath === 'string' && vfsPath.trim() ? await readVfsBinary(session, drive, vfsPath)
+      : decodeBase64Bytes(packageBase64 || '');
+  if (!remove && !bytes.byteLength) throw Object.assign(new Error('Pass vfsPath (a file on the page\'s drive) or packageBase64 to install an app.'), { code: 'invalid_package' });
+  if (bytes.byteLength > 1048576) throw Object.assign(new Error('An app may be at most 1 MiB.'), { code: 'package_too_large' });
+  const build = remove ? null : await sha256Hex(bytes);
+  /** @type {DesktopAppInstall} */
+  const plan = { name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview };
+  if (preview) return plan;
+  /** @type {SandboxUpdate[]} */
+  const updates = [];
+  const CHUNK = 180 * 1024;
+  for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
+    const part = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK));
     updates.push({
-      topic: wmTopic,
-      command: 'installPackage',
-      input: {
-        command: 'installPackage',
-        arguments: remove
-          ? { name: pkgId, base, remove: true }
-          : { name: pkgId, build, title: title || pkgId, base, bytes: bytes.byteLength },
-      },
+      topic: drive,
+      command: 'writeFile',
+      input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
     });
-    const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
-    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
-    const done = await sub.materialized();
-    if (typeof session.sync === 'function') await session.sync();
-    if (done.outcome !== 'accepted') {
-      throw Object.assign(new Error(`installPackage refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
-    }
-    return { ...plan, preview: false, installed: true, operationId: opId };
   }
-
-  // kind === 'cli': WASI CLI binary bound into os/<name> under /pkg/<name>
-  if (!/^[a-zA-Z0-9._-]{1,64}$/u.test(cleanName)) {
-    throw Object.assign(new Error(`Invalid CLI binary name "${cleanName}".`), { code: 'invalid_package' });
-  }
-  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
-  let rawBytes = remove
-    ? new Uint8Array(0)
-    : (typeof vfsPath === 'string' && vfsPath.trim()
-        ? await readVfsBinary(session, drive, vfsPath)
-        : decodeBase64Bytes(wasmBase64 || ''));
-  if (!remove && !rawBytes.byteLength) {
-    throw Object.assign(new Error('wasmBase64 or vfsPath is required to install a CLI WASI binary.'), { code: 'invalid_package' });
-  }
-  const rawLen = rawBytes.byteLength;
-  const bytes = (!remove && strip !== false) ? stripCustomWasmSections(rawBytes) : rawBytes;
-  /** @type {PackageInstall['abi'] | null} */
-  let abi = null;
-  if (!remove && typeof WebAssembly?.compile === 'function') {
-    const mod = await WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
-    const exports = WebAssembly.Module.exports(mod);
-    const imports = WebAssembly.Module.imports(mod);
-    const hasStart = exports.some(e => e.name === '_start' && e.kind === 'function');
-    const hasMem = exports.some(e => e.name === 'memory' && e.kind === 'memory');
-    const badImport = imports.find(i =>
-      i.kind !== 'function' || (i.module !== 'wasi_snapshot_preview1' && !(i.module === 'wasi_ext' && ALLOWED_WASI_EXT_IMPORTS.has(i.name)))
-    );
-    if (!hasStart || !hasMem || badImport) {
-      throw Object.assign(
-        new Error(`WASI ABI invalid for ${cleanName}: expected _start, memory, and only wasi_snapshot_preview1/wasi_ext imports${badImport ? ` (unexpected ${badImport.module}.${badImport.name})` : ''}.`),
-        { code: 'wasi_abi_invalid' },
-      );
-    }
-    const usesPosixExt = imports.some(i => i.module === 'wasi_ext');
-    abi = { format: 'wasi-proc-v3', posixExt: usesPosixExt, importCount: imports.length, exportCount: exports.length };
-  }
-  const digest = remove ? null : await sha256Hex(bytes);
-  /** @type {PackageInstall} */
-  const plan = {
-    kind: 'cli',
-    topic: osTopic,
-    name: cleanName,
-    targetPath: `/pkg/${cleanName}`,
-    ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}),
-    sha256: digest,
-    bytes: bytes.byteLength,
-    ...(rawLen !== bytes.byteLength ? { rawBytes: rawLen, savedBytes: rawLen - bytes.byteLength } : {}),
-    ...(abi ? { abi } : {}),
-    remove: Boolean(remove),
-    preview: preview !== false,
-  };
-  if (preview !== false) return plan;
-
-  let ref = null;
-  /** @type {string[]} */
-  let contentHashes = [];
-  if (!remove) {
-    if (typeof session.content?.put !== 'function') {
-      throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
-    }
-    const stored = await session.content.put(bytes, { domain: resolvedDomain, deduplicate: true, mediaType: 'application/wasm' });
-    ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : null));
-    // An encrypted page keeps content by a key's reference, not by hash: a package cannot name it
-    if (!ref) throw Object.assign(new Error('This page encrypts its content, so a CLI package cannot be installed from here.'), { code: 'content_unsupported' });
-    if (ref.startsWith('cas:sha256-')) contentHashes = [ref.slice('cas:sha256-'.length)];
-  }
-  const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({
-    domain: resolvedDomain,
-    ...(contentHashes.length ? { content: contentHashes } : {}),
-    operationId: opId,
-    attest: true,
-    updates: [{
-      topic: osTopic,
-      command: remove ? 'removePackage' : 'installPackage',
-      input: remove
-        ? { name: cleanName }
-        : { name: cleanName, ref, ...(description ? { description } : {}) },
-    }],
+  updates.push({
+    topic: wmTopic,
+    command: 'installPackage',
+    input: {
+      command: 'installPackage',
+      arguments: remove
+        ? { name: pkgId, base, remove: true }
+        : { name: pkgId, build, title: title || pkgId, base, bytes: bytes.byteLength },
+    },
   });
+  const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({ domain: resolveSandboxDomain(session, domain, wmTopic), operationId: opId, attest: true, updates });
   const done = await sub.materialized();
   if (typeof session.sync === 'function') await session.sync();
   if (done.outcome !== 'accepted') {
-    throw Object.assign(new Error(`CLI package install refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
+    throw Object.assign(new Error(`installPackage refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
   }
-  return { ...plan, ref, preview: false, installed: true, operationId: opId };
+  return { ...plan, operationId: opId };
 }
 
 export const SOURCE_CHECK_FORMAT = 'tendriller-source-check/v1';

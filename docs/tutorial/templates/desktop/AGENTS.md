@@ -87,8 +87,8 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   wasm-tools validate /mnt/shared/src/<pkg>/<tool>.wasm
   ```
 - **Hot-install directly from VM VFS into `/pkg/<name>` (zero base64 round-trip!):**
-  - MCP `page_package_install` with `{ kind: "cli", name: "<tool>", vfsPath: "/mnt/shared/builds/<tool>.wasm", preview: false }`
-  - Or CLI: `tendril os pkg install --page <slug> --vfs-path /mnt/shared/builds/<tool>.wasm --name <tool>`
+  - MCP `page_env` with `{ "add": ["page:/shared/builds/<tool>.wasm"] }`
+  - Or CLI: `tendril os env add page:/shared/builds/<tool>.wasm --page <slug>`
   - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
@@ -100,18 +100,12 @@ The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarat
   ```
   Or call MCP `page_build` (`pageDir: "/src"` or `"auto"`, returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
 
-### 5. Upgrade the OS Environment & Install Local Nix Packages (Admin / Owned VMs)
-When connected as an administrator on a claimed/permanent owned VM:
-- **Inspect installed environment:** `page_env_inspect` or `tendril os env inspect --page <slug>`
-- **Apply declarative `chronolog-env/v1` manifest/lock:** MCP `page_env_apply` (defaults to `preview: true`; pass `preview: false` + `operationId` to commit) or CLI:
-  ```sh
-  tendril os env diff --page <slug> --lock chronolog.lock.json
-  tendril os env apply --page <slug> --lock chronolog.lock.json
-  ```
-- **Compile & hot-install a Nix WASI binary from your local machine:**
-  ```sh
-  nix build .#autoport.wasi.<tool>
-  tendril os pkg install ./result/bin/<tool>.wasm --page <slug> --name <tool> --kind cli
-  # Or install a custom Wasm GUI app into the Apps drawer:
-  tendril os pkg install ./my-app.json --page <slug> --kind gui
-  ```
+### 5. Install packages
+```sh
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:figlet", "pypi:rich"] }
+```
+They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
+
+- **In the terminal:** `pkg search json`, `pkg add figlet`, `pkg list`, `pkg remove figlet`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
+- **As an agent that is no administrator:** the error names the `pkg add` to run. Do the same `env add` again once it is approved.
+- **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>` or MCP `desktop_install_app`.

@@ -301,52 +301,6 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'page_env_apply',
-    description: 'Diff or apply a declarative chronolog-env/v1 manifest or lock (WASI packages, VFS seeds, SQL migrations, policy) to os/desktop or os/dev (admin required to apply). Defaults to preview: true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        page: PAGE,
-        lock: { type: 'object' },
-        topic: { type: 'string', maxLength: 128 },
-        drive: { type: 'string', maxLength: 64 },
-        sqlTopic: { type: 'string', maxLength: 64 },
-        domain: { type: 'string', maxLength: 64 },
-        prune: { type: 'boolean' },
-        preview: { type: 'boolean' },
-        operationId: { type: 'string', minLength: 1, maxLength: 128 },
-      },
-      required: ['page', 'lock'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'page_package_install',
-    description: 'Install or upgrade a WASI CLI binary (kind: "cli" -> /pkg/<name>, either from an in-VM compiled vfsPath or local wasmBase64) or a versioned Wasm GUI app (kind: "gui" -> wm.installPackage) with verifiable CAS provenance (admin required to apply). Defaults to preview: true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        page: PAGE,
-        kind: { type: 'string', enum: ['cli', 'gui'] },
-        name: { type: 'string', minLength: 1, maxLength: 64 },
-        title: { type: 'string', maxLength: 80 },
-        description: { type: 'string', maxLength: 240 },
-        vfsPath: { type: 'string', maxLength: 512 },
-        wasmBase64: { type: 'string' },
-        packageBase64: { type: 'string' },
-        strip: { type: 'boolean' },
-        base: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-        remove: { type: 'boolean' },
-        topic: { type: 'string', maxLength: 128 },
-        domain: { type: 'string', maxLength: 64 },
-        preview: { type: 'boolean' },
-        operationId: { type: 'string', minLength: 1, maxLength: 128 },
-      },
-      required: ['page', 'name'],
-      additionalProperties: false,
-    },
-  },
-  {
     name: 'pages_search',
     description: 'Search every account page this agent can see (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
     inputSchema: { type: 'object', properties: {
@@ -754,7 +708,7 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  * The session as the sandbox tools read it: every session opened here is a log application session.
  * @param {unknown} session
  */
-const toolSession = session => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession} */ (session);
+const toolSession = session => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession & import('@chronolog/peer-session').LogApplicationSession} */ (session);
 /** @typedef {import('../../../contract/source.mjs').SourceSession} SourceSession */
 
 /** @param {AttachedSession} session @param {string} operationId */
@@ -1195,7 +1149,8 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         return toolOk(await handleMcpBuildTool({ name, args, session, pages, signal }));
       }
       if (isSandboxMcpTool(name)) {
-        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, { deviceKey: session.publicKeyHex ?? null }) });
+        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, {
+          deviceKey: session.publicKeyHex ?? null, envKit: async () => (await import('./page-env-kit.mjs')).localPageEnvKit(toolSession(session), { signal }) }) });
       }
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });

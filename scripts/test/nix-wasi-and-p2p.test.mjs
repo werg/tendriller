@@ -3,7 +3,7 @@ import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { addNixOrWasiPackage, scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
+import { scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
 import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
@@ -220,47 +220,6 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   assert.equal(unifiedBatches.length, 1);
   assert.equal(unifiedBatches[0][0].domain, 'app');
   assert.equal(unifiedBatches[0][0].interpreter, 'native');
-});
-
-test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-256, and honors force', async () => {
-  const dir = ownedTempDir('tendril-pkg-add-');
-  try {
-    const wasmFile = join(dir, 'demo-tool.wasm');
-    const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
-    await writeFile(wasmFile, wasmBytes);
-    const { sha256 } = await validateWasmBinary(wasmFile);
-
-    const installedCalls = [];
-    const fakeInstall = async (_session, opts) => { installedCalls.push(opts); return { ok: /** @type {const} */ (true), installed: /** @type {const} */ (true), name: opts.name }; };
-    const envWithTool = { packages: [{ name: 'demo-tool', sha256, ref: `cas:sha256-${sha256}` }] };
-    const fakeSession = { query: async () => envWithTool };
-    const fakeDiscover = async () => [{ topic: 'os/desktop' }];
-    // Deliberately partial fakes: only the fields `addNixOrWasiPackage` reads of each answer
-    const fakes = /** @type {typeof fake<NonNullable<Parameters<typeof addNixOrWasiPackage>[1]>>} */ (fake)((
-      { session: fakeSession, pagePackageInstall: fakeInstall, discoverLogTools: fakeDiscover }));
-
-    // 1. Matching SHA-256 already installed -> cached skip!
-    const cached = await addNixOrWasiPackage(wasmFile, {
-      ...fakes,
-    });
-    assert.equal(cached.cached, true);
-    assert.equal(cached.alreadyInstalled, true);
-    assert.equal(cached.sha256, sha256);
-    assert.equal(installedCalls.length, 0);
-
-    // 2. force: true bypasses cache and installs with provenance
-    const forced = await addNixOrWasiPackage(wasmFile, {
-      ...fakes,
-      force: true,
-    });
-    assert.equal(forced.cached, false);
-    assert.equal(forced.provenance.sha256, sha256);
-    assert.equal(installedCalls.length, 1);
-    assert.equal(installedCalls[0].name, 'demo-tool');
-    assert.equal(installedCalls[0].wasmBase64, wasmBytes.toString('base64'));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 });
 
 test('fetchRelease reads an encrypted page\'s files from its opened release, and others over the network', async t => {

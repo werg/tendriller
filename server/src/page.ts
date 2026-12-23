@@ -195,9 +195,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           chat: "agent/message",
         },
         mcpTools: {
-          observe: ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
+          observe: ["describe_application", "desktop_snapshot", "page_env", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
           act: ["announce_presence", "page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
-          adminUpgrade: ["page_env_apply", "page_package_install"],
+          adminUpgrade: ["page_env", "desktop_install_app"],
         },
         cliCommands: [
           `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,
@@ -205,10 +205,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           `tendril os chat send ${targetFlag} --handle agent "Hello!"`,
           `tendril os chat wait ${targetFlag} --label Agent --handle agent --after <cursor> --timeout 300`,
           `tendril os presence announce ${targetFlag} --label Agent --phase inspecting --summary "Connected to VM"`,
-          `tendril os env inspect ${targetFlag}`,
+          `tendril os env list ${targetFlag}`,
           ...(!transitory ? [
-            `tendril os env apply --page ${t.tid} --lock chronolog.lock.json`,
-            `tendril os pkg install ./tool.wasm --page ${t.tid} --name <name> --kind cli`,
+            `tendril os env add nixpkgs:figlet pypi:rich --page ${t.tid}`,
+            `tendril os env apply chronolog.env.json --page ${t.tid}`,
           ] : []),
         ],
         listenLoop: {

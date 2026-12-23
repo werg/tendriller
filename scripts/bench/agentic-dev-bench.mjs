@@ -5,7 +5,7 @@
  * Measures end-to-end latency, phase breakdown, fuel, log operations, and RSS for:
  *   1. Code edit + test + speculative branch (`page_fs`, `page_os_exec`, `page_fork_and_test`)
  *   2. In-VM C / Nix-style package -> Wasm compilation (`wcc` and full `cc`/Clang + `make`)
- *      + `wasm-tools validate` + `pagePackageInstall({ vfsPath })` + running `/pkg/<tool>`
+ *      + `wasm-tools validate` + `page_env` (`page:/…`) + running `/pkg/<tool>`
  *   3. Self-hosted OS Desktop Demo UI build (all ~60+ real Desktop `.mjs` files, `worker.mjs`,
  *      `sim/simulation-worker.mjs`, `domain.mjs` lint, dynamic imports, `/_tendril/sdk/*` importmap)
  *      100% INSIDE the VM — both cold full build and warm 1-file edit rebuild!
@@ -71,8 +71,9 @@ const {
   forkAndTestSandbox,
   inspectPageAstOnSandbox,
   pageFsOp,
-  pagePackageInstall,
 } = await import(pathToFileURL(join(ROOT, 'contract/sandbox-tools.mjs')).href);
+const { pageEnv } = await import(pathToFileURL(join(ROOT, 'contract/page-env.mjs')).href);
+const { localPageEnvKit } = await import(pathToFileURL(join(ROOT, 'tools/cli/lib/page-env-kit.mjs')).href);
 
 const {
   buildPageOnSandbox,
@@ -353,22 +354,16 @@ try {
       });
       record({ ...r2a, meta: r2a.value });
 
-      const r2b = await timed('w2b:page_package_install(vfsPath) -> /pkg/wordstats + execute', async () => {
-        const inst = await pagePackageInstall(session, {
-          kind: 'cli',
-          name: 'wordstats',
-          vfsPath: '/mnt/shared/builds/wordstats.wasm',
-          topic: 'os/desktop',
-          preview: false,
-        });
-        if (!inst.installed) throw new Error('wordstats install failed');
+      const r2b = await timed('w2b:page_env(page:) -> /pkg/wordstats + execute', async () => {
+        const inst = await pageEnv(session, await localPageEnvKit(session, { app: session }), { add: ['page:/shared/builds/wordstats.wasm'], topic: 'os/desktop' });
+        if (!('changed' in inst) || !inst.changed) throw new Error('wordstats install failed');
         const run = await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: 'cat /mnt/shared/sales.csv | /pkg/wordstats',
           ephemeral: 'always',
         });
         if (!run.ok || !run.stdout.includes('lines=4')) throw new Error(`wordstats run failed: ${run.stdout} ${run.stderr}`);
-        return { bytes: inst.bytes, savedBytes: inst.savedBytes ?? 0, out: run.stdout.trim() };
+        return { out: run.stdout.trim() };
       });
       record({ ...r2b, meta: r2b.value });
     }
@@ -385,22 +380,16 @@ try {
       });
       record({ ...r2c, meta: r2c.value });
 
-      const r2d = await timed('w2d:page_package_install(vfsPath) -> /pkg/cstats + execute', async () => {
-        const inst = await pagePackageInstall(session, {
-          kind: 'cli',
-          name: 'cstats',
-          vfsPath: '/mnt/shared/src/cstats/cstats.wasm',
-          topic: 'os/desktop',
-          preview: false,
-        });
-        if (!inst.installed) throw new Error('cstats install failed');
+      const r2d = await timed('w2d:page_env(page:) -> /pkg/cstats + execute', async () => {
+        const inst = await pageEnv(session, await localPageEnvKit(session, { app: session }), { add: ['page:/shared/src/cstats/cstats.wasm'], topic: 'os/desktop' });
+        if (!('changed' in inst) || !inst.changed) throw new Error('cstats install failed');
         const run = await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: '/pkg/cstats -v /mnt/shared/sales.csv',
           ephemeral: 'always',
         });
         if (!run.ok || !run.stdout.includes('"rows":4')) throw new Error(`cstats run failed: ${run.stdout} ${run.stderr}`);
-        return { bytes: inst.bytes, posixExt: inst.abi?.posixExt, out: run.stdout.trim() };
+        return { out: run.stdout.trim() };
       });
       record({ ...r2d, meta: r2d.value });
 
