@@ -174,12 +174,32 @@ const homeAccessProgramSource = `
 const hex = /^[0-9a-f]{64}$/;
 const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
-const MAX_LINKS = 2000;
+const MAX_LINKS = 2000, MAX_REMOVALS = 16, MAX_KEEP = 512, MAX_OPEN = 500;
+const deviceKey = /^[0-9a-f]{3904}$/, browserId = /^[0-9a-f]{32}$/;
+const orNull = (value, test) => value === null || (typeof value === 'string' && test.test(value));
+
+// Devices being removed from Home and the pages (session/log-home-removal.mjs), until every page has
+function removal(state, input, now) {
+  const { device, label, browser, inbox, visit, keep, open } = input;
+  const removals = { ...(state?.removals ?? {}) };
+  if (!removals[device] && Object.keys(removals).length >= MAX_REMOVALS) return { ok: false, code: 'too_many_removals' };
+  if (typeof label !== 'string' || label.length > 200 || !orNull(browser, browserId) || !orNull(inbox, hex) || !orNull(visit, hex) ||
+      !Array.isArray(keep) || keep.length > MAX_KEEP || !keep.every(k => typeof k === 'string' && (deviceKey.test(k) || browserId.test(k))) ||
+      !(open === null || (Array.isArray(open) && open.length <= MAX_OPEN && open.every(p => pageIdRe.test(p?.id) && typeof p.reason === 'string')))) return { ok: false, code: 'invalid_removal' };
+  removals[device] = { device, label, browser, inbox, visit, keep, open, startedAtMs: removals[device]?.startedAtMs ?? now };
+  return { ok: true, state: { ...(state ?? {}), removals } };
+}
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
     if (!ctx.can('administrator') || ctx.can('agent')) return { ok: false, code: 'admin_required' };
     const {command, arguments:input} = tx.payload;
+    if (command === 'removal' || command === 'removal-done') {
+      if (!input || typeof input.device !== 'string' || !deviceKey.test(input.device)) return { ok: false, code: 'invalid_removal' };
+      if (command === 'removal') return removal(state, input, Number(tx.authorTimestampMs));
+      const { [input.device]: _done, ...left } = state?.removals ?? {};
+      return { ok: true, state: { ...(state ?? {}), removals: left } };
+    }
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_page' };
     const next = { ...(state ?? {}) };
     if (command === 'link' && hex.test(input.secret) && typeof input.origin === 'string' && originRe.test(input.origin) &&
@@ -194,7 +214,7 @@ const applicationProgram = {
   query(state, request, ctx) {
     const args = request.arguments ?? {};
     const view = (logId, row) => ({ logId, pageId: row.pageId, origin: row.origin, linkedAtMs: row.linkedAtMs });
-    if (request.query === 'list') return Object.entries(state ?? {}).map(([logId, row]) => view(logId, row));
+    if (request.query === 'list') return Object.entries(state ?? {}).filter(([logId]) => hex.test(logId)).map(([logId, row]) => view(logId, row));
     if (request.query !== 'entry') return ctx.reject('UNKNOWN_QUERY');
     const row = state?.[args.logId];
     if (!row || (args.origin !== undefined && row.origin !== args.origin)) return null;
@@ -213,6 +233,8 @@ export const groups = { access: { members: ['owner', 'home-recovery'], agents: f
 
 const homeAccessId = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64});
 
+const removedDevice = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{3904}$',maxLength:3904});
+
 export const definition = defineApplication({
   id: 'home',
   version: '1',
@@ -227,6 +249,20 @@ export const definition = defineApplication({
       description:'Forget a page\'s Home link (its keyring stays on the page until its administrator removes it).',
       topic:'homeAccess',command:'unlink',
       input:{type:'object',properties:{logId:homeAccessId},required:['logId']},
+    }),
+    keepDeviceRemoval: defineCommand({
+      description:'Keep that a device of the owner is being removed from Home and the pages, until every page has.',
+      topic:'homeAccess',command:'removal',
+      input:{type:'object',properties:{device:removedDevice,label:{type:'string',maxLength:200},
+        browser:{anyOf:[{type:'null'},{type:'string',pattern:'^[0-9a-f]{32}$'}]},inbox:{anyOf:[{type:'null'},homeAccessId]},visit:{anyOf:[{type:'null'},homeAccessId]},
+        keep:{type:'array',maxItems:512,items:{type:'string',maxLength:3904}},
+        open:{anyOf:[{type:'null'},{type:'array',maxItems:500,items:{type:'object',properties:{id:{type:'string',maxLength:64},title:{anyOf:[{type:'null'},{type:'string',maxLength:200}]},url:{type:'string',maxLength:512},reason:{type:'string',maxLength:32}},required:['id','title','url','reason']}}]}},
+        required:['device','label','browser','inbox','visit','keep','open']},
+    }),
+    finishDeviceRemoval: defineCommand({
+      description:'Every page has removed the device.',
+      topic:'homeAccess',command:'removal-done',
+      input:{type:'object',properties:{device:removedDevice},required:['device']},
     }),
     upsertLink: defineCommand({
       description: 'Upsert link in the home page.',

@@ -48,8 +48,8 @@ export async function routeTestAccess(req: Request, env: Env): Promise<Response>
     return errorResponse(401, 'invalid_test_access', 'The test link is invalid or expired');
   const raw = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
   const now = Date.now(), expires = Math.min(access.expiresAt, now + 86_400_000);
-  const result = await env.ACCOUNTS.prepare(`INSERT INTO sessions(hash,account_id,created_at,expires_at)
-    SELECT ?,a.id,?,? FROM accounts a JOIN identities i ON i.account_id=a.id
+  const result = await env.ACCOUNTS.prepare(`INSERT INTO sessions(hash,account_id,created_at,expires_at,browser_id)
+    SELECT ?,a.id,?,?,lower(hex(randomblob(16))) FROM accounts a JOIN identities i ON i.account_id=a.id
     WHERE a.id=? AND i.provider='test' AND i.subject=a.id AND a.suspended_at IS NULL AND a.deleting_at IS NULL
       AND NOT EXISTS(SELECT 1 FROM identities other WHERE other.account_id=a.id AND other.provider<>'test')`)
     .bind(await sha256Hex(raw), now, expires, access.accountId).run();

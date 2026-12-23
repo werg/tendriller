@@ -163,6 +163,55 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
 }
 
 /**
+ * Home's list of people could not go out: why, what to do, and on demand the pages that have not
+ * taken it. Hidden while it goes out. Asks the host nothing until somebody presses a button.
+ * @param {PageSession} session
+ * @param {{ root: HTMLElement, pages?: () => readonly (ConnectedPage | null | undefined)[], onRecover?: (() => unknown) | null, document?: Document }} options
+ *   `onRecover` opens Home with a recovery code; `pages` names the pages.
+ * @returns {{ close: () => void }}
+ */
+export function mountHomeListNote(session, { root, pages = () => [], onRecover = null, document: doc = globalThis.document }) {
+  const h = dom(doc);
+  /** @typedef {import('@tendriller/core/log-home').HomeListFailure} HomeListFailure */
+  const call = (/** @type {string} */ name) => session.extensions.call(name, []);
+  let closed = false;
+  function show(/** @type {HomeListFailure | null} */ failure) {
+    if (closed) return;
+    root.hidden = failure === null;
+    if (failure === null) { root.replaceChildren(); return; }
+    const signer = failure.code === 'VIEW_SIGNER_REQUIRED';
+    const lagging = h('div', { role: 'status' });
+    const press = (/** @type {string} */ text, /** @type {string} */ action, /** @type {() => Promise<void>} */ run) => {
+      const node = button(h, text, async () => { node.disabled = true; try { await run(); } catch (error) { lagging.replaceChildren(accessFeedback(error)); } node.disabled = false; }, '.secondary');
+      node.dataset.action = action;
+      return node;
+    };
+    root.replaceChildren(h('strong', 'Your pages have not heard of the latest change'),
+      h('p', { style: 'margin:0' }, signer
+        ? 'They take Home’s list of people only from devices they know, and this one is not among them yet. Open Home once on the device you made it on, or on another device of an owner that is.'
+        : `Home could not send its list of people: ${accessFeedback(failure)} Until it can, pages keep the list they have.`),
+      ...(signer ? [h('p.ds-muted', { style: 'margin:0' }, 'If no such device is left, use your recovery code here. If that does not help either, this Home has to be made anew: use Recover or replace Home.')] : []),
+      h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
+        press('Try again', 'home-list-retry', async () => { await call('homeDelegation.publish'); show(/** @type {HomeListFailure | null} */ (await call('homeDelegation.failure'))); }),
+        ...(signer && onRecover ? [press('Use my recovery code', 'home-list-recover', async () => { await onRecover(); })] : []),
+        press('Which pages?', 'home-list-behind', async () => {
+          const behind = /** @type {readonly { readonly pageId: string, readonly unreachable?: true }[]} */ (await call('homeDelegation.behind'));
+          const named = new Map(pages().map(p => [p?.id, p]));
+          lagging.replaceChildren(behind.length === 0 ? 'Every page that follows this Home has its last published list.' : h('ul', ...behind.map(({ pageId, unreachable }) => {
+            const page = named.get(pageId), title = page?.title || pageId;
+            return h('li', page?.url ? h('a', { href: page.url }, title) : title, unreachable ? ' · did not answer' : '');
+          })));
+        })), lagging);
+  }
+  const stop = session.extensions.subscribe?.(value => {
+    const message = /** @type {{ topic?: string, failure?: HomeListFailure | null } | null} */ (value);
+    if (message?.topic === 'homeList') show(message.failure ?? null);
+  });
+  void call('homeDelegation.failure').then(failure => show(/** @type {HomeListFailure | null} */ (failure))).catch(() => {});
+  return { close() { closed = true; stop?.(); root.replaceChildren(); } };
+}
+
+/**
  * Who holds access to each of the account's pages, from Home. `pages()` lists
  * `{ id, title, url }`; a page Home manages (linked, not paranoid) can be changed here: approve or
  * decline join requests, remove devices, invite, turn central access on or off. Changes on a page

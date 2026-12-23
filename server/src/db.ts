@@ -6,7 +6,7 @@ import { BASELINE_REVISION, STORAGE_MIGRATIONS, latestRevision, tablesAfter, typ
  * Persistent host storage identity, independent of runtime and application releases: the revision
  * `STORAGE_MIGRATIONS` leads to. Opening older storage upgrades it in place and keeps its data.
  */
-export const STORAGE_SCHEMA_REVISION = 25;
+export const STORAGE_SCHEMA_REVISION = 26;
 
 /** Storage this release cannot open. Nothing in it was changed. */
 export class StorageSchemaError extends Error {

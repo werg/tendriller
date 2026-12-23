@@ -127,7 +127,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (t.db.get("disabled", false)) return pageAccessDenied(403);
     if (!currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(401);
   }
-  const policy = await t.checkPagePolicy(principal.accountId);
+  const policy = await t.checkPagePolicy(principal.accountId, principal.sessionHash);
   if (policy === "page") return pageAccessDenied(403);
   if (policy === "visitor" || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(401);
   // Only an active account may charge the shared page and owner budgets.

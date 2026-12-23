@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Home removes a device from all your pages.** *Remove from Home and all pages* signs a browser out
+  of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
+  Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
+  itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+
 - **Fix: what we say about who can read a private page.** The front page, Home and the pages
   themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
   That was wrong: by default Tendriller keeps a key, so that a new device of yours opens your pages
