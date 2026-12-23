@@ -67,7 +67,7 @@ Start with a service origin or room URL (no workspace required):
   feedback --title TEXT --description TEXT [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
                                         File a bug or DX feedback report into the local stash (~/.tendriller/feedback/reports.jsonl, or forward with --forward)
   feedback list [--limit N] [--kind K] [--severity S]  List locally stashed feedback reports
-  os snapshot|chat|presence|fs|env|app ... [--page SLUG | --url URL | --context NAME] [--lock FILE] [--prune] [--name NAME] [--cargo] [--force] [--preview]
+  os snapshot|chat|presence|fs|env|app ... [--page SLUG | --url URL | --context NAME] [--prune] [--name NAME] [--cargo] [--preview]
                                         Inspect and control a Desktop OS VM: snapshot, Room Chat (read|send|wait), live presence, VFS files, environments, WASI/Nix packages, GUI apps (run \`tendril os --help\`)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
