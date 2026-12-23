@@ -18,8 +18,6 @@ on:
         description: Compare the live release with itself (shows the noise)
         type: boolean
         default: false
-  push:
-    branches: [load-compare]
 
 permissions:
   contents: read
@@ -35,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         pages: [public, private, large]
-        candidate: [this commit, the live release]
+        candidate: ["${{ inputs.self && 'the live release' || 'this commit' }}"]
     env:
       SELF: ${{ matrix.candidate == 'the live release' && '1' || '' }}
     steps:
@@ -101,18 +99,3 @@ jobs:
           path: .results/load-comparison/
           include-hidden-files: true
           if-no-files-found: ignore
-
-  checks:
-    name: Types (temporary)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/node-modules
-        with:
-          node-version: 24
-      - run: npm run build && npm run build:tools
-      - run: node --test scripts/test/bench-compare.test.mjs
-      - run: npm run typecheck
