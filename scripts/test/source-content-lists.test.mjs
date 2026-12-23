@@ -1,7 +1,7 @@
 // A source directory and a drive's file list are content lists: a node in clear that links their text
 // and everything it names (Chronolog docs/WASI_PROCESSES.md, "Content lists"). What one device
 // pushes, another reads byte for byte from the service alone; what the service lacks is an error
-// that names it, never an empty folder. The service's sweep of unretained content leaves all of it.
+// that names it, never an empty folder.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
@@ -9,6 +9,7 @@ import {
   LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { contentListNodes, putBlobDag, readBlobDag, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { admissionExtensions } from '../../session/log-admission.mjs';
 import { connectPageOwner } from '../../session/native.mjs';
 import { sourceExtensions } from '../../session/log-source.mjs';
 import { PAGE_SOURCE_TOPIC } from '../../session/log-page.mjs';
@@ -44,9 +45,9 @@ async function page(t, { privateLog = false } = {}) {
   const owner = createLogIdentity();
   const content = privateLog ? { group: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('') } : 'public';
   const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['vfs', PAGE_SOURCE_TOPIC] }] });
-  const device = async () => {
+  const device = async (identity = owner) => {
     const app = await LogApplicationSession.open({
-      genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+      genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     });
     await app.sync();
     const { port1, port2 } = new MessageChannel();
@@ -56,25 +57,29 @@ async function page(t, { privateLog = false } = {}) {
     t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
     return { app, session, repo: createSourceRepo(session) };
   };
-  // The sweep of the page's daily clean-up
-  const sweep = async () => assert.ok((await service.sweepUnretainedRoots()).retainedNodes > 0);
-  return { device, withheld, sweep };
+  return { device, withheld };
 }
 
 const bytesOf = async (repo, ref) => Object.fromEntries([...(await repo.readAllFiles(ref)).files].map(([path, file]) => [path, text(file.bytes)]));
 
 for (const privateLog of [false, true]) {
   test(`a ${privateLog ? 'private' : 'public'} page's push, pull and branch come back byte for byte on another device`, { timeout: 180_000 }, async t => {
-    const { device, sweep } = await page(t, { privateLog });
+    const { device } = await page(t, { privateLog });
     const writer = await device();
     const pushed = await writer.repo.commit({ files: tree(), message: 'first' });
     assert.equal(pushed.outcome, 'updated', JSON.stringify(pushed));
     const branched = await writer.repo.commit({ ref: 'feature', expectedOldSha: null, files: { ...tree(), 'many/f7.txt': 'changed\n', 'new/b.txt': 'b\n' }, message: 'branch' });
     assert.equal(branched.outcome, 'updated', JSON.stringify(branched));
     await writer.app.sync();
-    await sweep();
 
-    const reader = await device();
+    // A private page's key reaches a second writer through an invite; a public page takes the owner's other device
+    const invite = privateLog ? await admissionExtensions(writer.app).methods['admission.invite']({ role: 'writer', binding: { kind: 'open' } }) : null;
+    const reader = await device(invite ? createLogIdentity() : undefined);
+    if (invite) {
+      const joined = await admissionExtensions(reader.app).methods['admission.redeem'](invite.fragment);
+      assert.equal(joined.waitingForKeys, false);
+      await reader.app.sync();
+    }
     assert.deepEqual(await bytesOf(reader.repo, 'main'), tree());
     assert.deepEqual(await bytesOf(reader.repo, 'feature'), { ...tree(), 'many/f7.txt': 'changed\n', 'new/b.txt': 'b\n' });
     // The reader changes one file without having the others, and the writer pulls it
@@ -106,7 +111,7 @@ test('a file or folder the service lacks is an error that names it, not an empty
 });
 
 test('a file named __proto__ is refused by a push, not dropped, and listed by name in a drive write', { timeout: 180_000 }, async t => {
-  const { device, sweep } = await page(t);
+  const { device } = await page(t);
   const writer = await device();
   await assert.rejects(writer.repo.commit({ files: { 'a.txt': 'a\n', ['__proto__']: 'x\n' }, message: 'm' }), { code: 'source_path_invalid' });
 
@@ -122,7 +127,6 @@ test('a file named __proto__ is refused by a push, not dropped, and listed by na
     assert.equal((await written.materialized()).outcome, 'accepted');
   }
   await app.sync();
-  await sweep();
 
   const reader = await device();
   const stat = await reader.app.query('vfs', { query: 'stat', arguments: { path: '/mnt/d/__proto__' } });

@@ -23,7 +23,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
-import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
+import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews } from '../src/log-service';
 import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
@@ -680,20 +680,6 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await get(a)).headers.get('cache-control')).toBe('no-store');
     // The client sends public pulls as GETs
     expect((await visitor.pullAfter(genesis.logId, 'feed', '')).entries).toHaveLength(4);
-  });
-
-  it('sweeps log content no checkpoint retains only when a checkpoint released some, from the daily cleanup', async () => {
-    const h = await create();
-    const owner = createLogIdentity();
-    await createLog(client(h), { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
-    expect(await inDO(h.id, t => sweepPageLogContent(t))).toBe(0);
-    const swept = await inDO(h.id, async t => {
-      t.db.set('log_sweep_due', true);
-      const n = await sweepPageLogContent(t);
-      return { n, due: t.db.get('log_sweep_due', false) };
-    });
-    expect(swept.due).toBe(false);
-    expect(swept.n).toBeGreaterThanOrEqual(0);
   });
 
   it('gives a page whose host copy was deleted its own log back from an administrator\'s full replica, and nothing else', async () => {

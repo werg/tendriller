@@ -12,7 +12,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 - **Source folders and drive file lists are content lists (Chronolog 0.3.7).** A push is taken only
   once the host holds every folder and file it names, and a file the host lacks is an error that names
   it. Source and drive file lists stored by an earlier version are not read.
-  The daily clean-up of retired page content runs again.
+  The daily clean-up no longer deletes page content: Chronolog 0.3.7 keeps it.
 
 - **Fix: what we say about who can read a private page.** The front page, Home and the pages
   themselves said that keys never leave your devices, or that Tendriller cannot read a private page.

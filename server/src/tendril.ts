@@ -51,7 +51,7 @@ import { releasePageFiles, storedFileObject } from './shared-files';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { endOrgVisit, endedVisit, endedVisitError, accountVerifiedGroups, invitedAccounts, matchingPageGroupRule, namedOrgGroups, noteLetIn } from './groups/org-groups';
@@ -1928,8 +1928,6 @@ export class Tendril extends DurableObject<Env> {
   async cleanup(): Promise<void> {
     const now = this.now();
     pruneActivity(this);
-    // Page-log content that thinned checkpoints released (log-service.ts)
-    try { await sweepPageLogContent(this); } catch (error) { console.error('Page log sweep remains pending', error); }
     await sweepNotaryGarbage(this.env,this.tid);
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
