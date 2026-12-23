@@ -67,11 +67,10 @@ async function opens(browser: Browser, kind: string, url: string, opened: (page:
     const took = Date.now() - began;
     // What came over the network, by address: an entry from the cache has no transfer
     const loaded = await page.evaluate(() => (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
-      .filter(e => e.transferSize > 0 && /\.(?:m?js|wasm|css)$/u.test(new URL(e.name).pathname)).map(e => new URL(e.name).pathname));
+      .filter(e => e.transferSize > 0 && /\.(?:m?js|wasm|css|json)$/u.test(new URL(e.name).pathname)).map(e => new URL(e.name).pathname));
     console.log(`@@opens ${browser.browserType().name()} ${kind} ${JSON.stringify({ took, files: loaded.length })}`);
     expect.soft(refused, `${kind}: what the browser refused`).toEqual([]);
-    // WebKit does not let `fetch()` use a file preloaded in CORS mode, so there the WASM comes twice
-    if (browser.browserType().name() !== 'webkit') expect.soft(loaded.filter((path, i) => loaded.indexOf(path) !== i), `${kind}: fetched twice`).toEqual([]);
+    expect.soft(loaded.filter((path, i) => loaded.indexOf(path) !== i), `${kind}: fetched twice`).toEqual([]);
   } finally { await context.close(); }
 }
 
