@@ -13,6 +13,7 @@ import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+import { present } from './helpers/present.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/';
@@ -226,5 +227,43 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
   assert.equal((await theirs['governance.endorse'](pending.proposalId)).result.applied, true);
   await owner.app.sync();
   assert.equal(ownerGrantOf(registersOf(owner.app)), 'writer');
+
+  // Administrators are covered too: making somebody one waits, a writer is let in by one administrator
+  const { syncAgentRoles } = await import('../../session/log-page.mjs');
+  const writer = createLogIdentity().publicKeyHex, administrator = createLogIdentity().publicKeyHex;
+  const approve = async (/** @type {string} */ key, /** @type {string} */ role) => /** @type {{ proposed?: { proposalId: string } }} */ (await mine['admission.approve'](key, role)).proposed;
+  assert.equal(await approve(writer, 'writer'), undefined);
+  const promoted = present(await approve(administrator, 'administrator'));
+  assert.equal(owner.app.members().some(m => m.principalHex === administrator), false);
+  await partner.app.sync();
+  assert.equal((await theirs['governance.endorse'](promoted.proposalId)).result.applied, true);
+  await owner.app.sync();
+  assert.equal(owner.app.members().find(m => m.principalHex === administrator)?.role, 'admin');
+  await assert.rejects(mine['admission.invite']({ role: 'administrator' }), { code: 'ADMISSION_INVITE_QUORUM' });
+  assert.equal((await mine['admission.invite']({ role: 'writer' })).role, 'writer');
+
+  // The page's agents get their roles as the host says; one that manages the page waits, asked for once
+  const agents = [{ accountId: 'agent:writes', role: /** @type {const} */ ('courier') }, { accountId: 'agent:manages', role: /** @type {const} */ ('admin') }];
+  await syncAgentRoles(owner.app, agents);
+  await syncAgentRoles(owner.app, agents);
+  const roles = [...registersOf(owner.app).grants.values()].filter(g => g.subject.startsWith('acct:agent:')).map(g => `${g.subject} ${g.role}`).sort();
+  assert.deepEqual(roles, ['acct:agent:writes courier', 'acct:agent:writes writer']);
+  assert.deepEqual((await mine['governance.state']()).proposals.map(p => p.summary), [['Make agent:manages administrator']]);
   for (const s of [owner, partner]) await s.app.close();
+});
+
+test('a quorum for owners is extended to administrators by setting it again', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const owner = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
+  const mine = pageOwnerExtensions(owner.app).methods;
+  assert.equal((await owner.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], threshold: 1, approvers: 'holders:govern' } }])).ok, true);
+  const before = await mine['governance.state']();
+  assert.equal(before.coversAdministrators, false);
+  assert.deepEqual(before.settings, { threshold: 1, roles: ['owner'], accounts: [] });
+  await mine['governance.setQuorum'](before.settings);
+  const after = await mine['governance.state']();
+  assert.equal(after.coversAdministrators, true);
+  assert.deepEqual(after.settings, before.settings);
+  await owner.app.close();
 });

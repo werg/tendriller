@@ -43,7 +43,7 @@
     "tendril os presence list|announce --label <Agent> --phase inspecting",
     "tendril os fs list|read|write /shared/...",
     "tendril os env list",
-    "tendril os env add nixpkgs:figlet pypi:rich --page <slug>",
+    "tendril os env add nixpkgs:nasm pypi:rich --page <slug>",
     "tendril os env search <words>"
   ],
   "listenLoop": {

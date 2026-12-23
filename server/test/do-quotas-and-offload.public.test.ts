@@ -27,7 +27,7 @@ it('counts SQLite writes including metadata and enforces the write burst with Re
     const budget = writeBudgetOf(t);
     budget.charge('test',WRITE_BUDGET.perPrincipal.burst,0);
     expect(() => admitWrites(budget,'test',0)).toThrow(expect.objectContaining({ status:429, code:'write_budget_exhausted',headers:{'Retry-After':'1'} }));
-    expect(() => admitWrites(budget,'test',201)).not.toThrow();
+    expect(() => admitWrites(budget,'test',WRITE_BUDGET.perPrincipal.refillMs + 1)).not.toThrow();
   });
   expect((await req(h.page_url+'_tendril/info')).headers.get('Server-Timing')).toMatch(/do-ops;desc="r=\d+,w=\d+"/);
 });
@@ -222,7 +222,8 @@ it('first concurrent readers of a committed log need only the manifest in the wr
   calls.length = 0;
   const cold = createPureR2LogStore({ ...env, FILES: { ...files } } as unknown as Env, tid);
   expect((await cold.get('body'))?.[0]).toBe(13);
-  expect(calls).toHaveLength(3);
+  // The manifest, whose tail indexes what was just written, and the body
+  expect(calls.length, calls.join('\n')).toBe(2);
   await cold.put('body', Uint8Array.of(21));
   expect(await writer.get('body')).toEqual(Uint8Array.of(21));
 });

@@ -56,6 +56,21 @@ test('a page status listener hears the current status first, then each change, a
   assert.equal(log.peerListeners.size, 0);
 });
 
+test('before the first sync, a page opened offline says so and one opened online is catching up', t => {
+  const log = fakeLog(), history = () => pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(log)).status.extensions.history;
+  let onLine = false;
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { get onLine() { return onLine; } } });
+  t.after(() => before ? Object.defineProperty(globalThis, 'navigator', before) : Reflect.deleteProperty(globalThis, 'navigator'));
+  log.emit({ lastSyncAtMs: null, syncError: 'Failed to fetch' });
+  assert.equal(history(), 'unknown');
+  onLine = true;
+  assert.equal(history(), 'catching-up');
+  onLine = false;
+  log.emit({ lastSyncAtMs: 7, syncError: null });
+  assert.equal(history(), 'current', 'a host that answered was synced with, whatever the browser says');
+});
+
 test('a session without a mesh, or whose list fails, reports no peers', () => {
   const log = fakeLog();
   delete log.peers;

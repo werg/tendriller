@@ -98,6 +98,7 @@ export function decodeBase64Bytes(b64) {
 }
 
 import { summarizeStops, withStops } from './page-stops.mjs';
+import { withProcessWrites } from './process-writes.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
@@ -338,6 +339,19 @@ export function refusalReason(outcomes) {
 }
 
 /**
+ * A process command with the files its program writes applied in the same operation. A refused one
+ * is submitted as it is: the log answers why.
+ * @template {{ readonly domain?: string, readonly operationId: string, readonly authorTimeMs?: number, readonly updates: readonly { topic: string, command: string, input: unknown }[] }} S
+ * @param {{ simulate?: import('./process-writes.mjs').Target<import('./process-writes.mjs').Preview>['simulate'] }} target a session or a branch
+ * @param {S} submission
+ */
+async function withWrites(target, submission) {
+  if (typeof target.simulate !== 'function') return submission;
+  const { submission: checked } = await withProcessWrites(submission, /** @type {import('./process-writes.mjs').Target<import('./process-writes.mjs').Preview>} */ (target));
+  return checked;
+}
+
+/**
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  * Defaults to `preview: true` on an isolated ephemeral `session.branch({ domain })`.
  * @param {SandboxSession} session
@@ -405,7 +419,8 @@ export async function invokeLogTool(session, {
   if (preview) {
     const branch = await session.branch({ domain: resolvedDomain });
     try {
-      const res = await branch.submit({ operationId: opId, updates });
+      const tried = { operationId: opId, updates };
+      const res = await branch.submit(isProcTree ? await withWrites(branch, tried) : tried);
       const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null));
       const latestResult = await readable(session, runResult(res));
       return {
@@ -451,7 +466,8 @@ export async function invokeLogTool(session, {
   }
 
   const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-  const op = await session.submit({ domain: resolvedDomain, operationId: opId, attest: effectiveAttest, updates });
+  const submission = { domain: resolvedDomain, operationId: opId, updates };
+  const op = await session.submit({ ...(isProcTree ? await withWrites(session, submission) : submission), attest: effectiveAttest });
   let done;
   if (effectiveAttest === 'deferred') {
     // A deferred intent folds here once the service has it back: that fold answers, not finality
@@ -2124,10 +2140,10 @@ export async function notebookSandboxOp(session, {
     if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
     let steps = 0;
     while (proc?.status === 'yielded' && steps < quanta) {
-      const sub = await session.submit({
-        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+      const sub = await session.submit({ ...await withWrites(session, {
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-      });
+      }), attest: true });
       const done = await sub.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (done.outcome !== 'accepted') break;
@@ -2144,20 +2160,20 @@ export async function notebookSandboxOp(session, {
     const requestId = `mcp-${globalThis.crypto.randomUUID().slice(0, 12)}`;
     const line = JSON.stringify({ id: requestId, op: 'execute', cell, source }) + '\n';
     const deliverArgs = { pid, kind: 'stdin', data: line, step: true, ...(proc.lastInput !== undefined ? { inputAfter: proc.lastInput } : {}) };
-    const sub = await session.submit({
-      domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`, attest: true,
+    const sub = await session.submit({ ...await withWrites(session, {
+      domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`,
       updates: [{ topic, command: 'deliver', input: { command: 'deliver', arguments: deliverArgs } }],
-    });
+    }), attest: true });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel run refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'run_refused' });
     let after = await getProc(pid);
     let steps = 1;
     while (after?.status === 'yielded' && steps < quanta) {
-      const stepSub = await session.submit({
-        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+      const stepSub = await session.submit({ ...await withWrites(session, {
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-      });
+      }), attest: true });
       const stepDone = await stepSub.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (stepDone.outcome !== 'accepted') break;

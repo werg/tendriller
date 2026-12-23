@@ -52,6 +52,8 @@ export interface OsSession {
   submit(submission: LogSubmission & { readonly domain?: string }): Promise<OsOperation>;
   write(topic: string, command: string, input: unknown, options?: { readonly operationId?: string }): Promise<OsOperation>;
   simulate(submission: LogSubmission & { readonly domain?: string }): Promise<OsPreview>;
+  /** The writes this device sent, by id. */
+  readonly operations?: { get(operationId: string): Promise<OsOperation | null | undefined> };
   branch(options?: { readonly domain?: string; readonly follow?: boolean }): Promise<OsBranch>;
   sync?(): Promise<unknown>;
   onChange?(listener: () => void): () => void;
@@ -166,6 +168,8 @@ export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest' | 'autho
   readonly operationId?: string | null;
   /** Aborts the write while this device prepares it. */
   readonly signal?: AbortSignal;
+  /** The updates come from a planner that simulated them and applies the files they write (`planProcOperation`). */
+  readonly prepared?: boolean;
 }
 export type ProcUpdate = Pick<LogSubmission['updates'][number], 'topic' | 'command'> & { readonly input?: unknown };
 /** An input for a process; `data` other than text is sent as JSON. */

@@ -8,6 +8,8 @@ import { readPublishedManifest, verifyPublishedRelease } from './check-published
 import { isDeploymentPath } from './deployment-bundle.mjs';
 import { requiredStorageSchema } from './storage-schema.mjs';
 
+/** A deployment holds the site, the engine, the runtime and the kit, unpacked. */
+const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** An optional artifact directory contains the same manifest and complete release assets. */
@@ -37,7 +39,7 @@ export async function prepareDevHostRelease(/** @type {{ release?: string, direc
   if (deployment?.file !== 'tendriller-deployment.tgz')
     throw Error('This release has no sealed deployment. Select a source release that includes tendriller-deployment.tgz.');
   const archive = contents.get(deployment.file);
-  const files = unpackTarGz(archive);
+  const files = unpackTarGz(archive, { maxTotalBytes: MAX_UNPACKED_BYTES });
   if ([...files.keys()].some(path => !isDeploymentPath(path)))
     throw Error('The deployment contains a path outside the public release graph.');
   const expectedSchema = await requiredStorageSchema();
@@ -56,7 +58,7 @@ export async function prepareDevHostRelease(/** @type {{ release?: string, direc
   const destination = join(resolve(directory), 'release');
   await mkdir(resolve(directory), { recursive: true });
   await rm(destination, { recursive: true, force: true });
-  extractVerifiedTarGz(archive, destination, { expectedSha256: deployment.sha256 });
+  extractVerifiedTarGz(archive, destination, { expectedSha256: deployment.sha256, maxTotalBytes: MAX_UNPACKED_BYTES });
   const kit = manifest.artifacts.find(item => item.role === 'first-app');
   const kitDirectory = join(destination, 'first-app');
   extractVerifiedTarGz(contents.get(kit.file), kitDirectory, { expectedSha256: kit.sha256 });

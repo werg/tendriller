@@ -163,15 +163,16 @@ const STYLE = `
 .dv .check-code{font:700 1.05rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;padding:.1rem .45rem;border-radius:8px;background:var(--ds-surface-2)}
 .dv ul{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
 .dv .admission-notices:empty{display:none}
-.dv .admission-notices li{display:flex;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
-.dv .admission-notices li>span{flex:1}
+.dv .admission-notices li{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
+.dv .admission-notices li>span{flex:1 1 13rem;min-width:0}
 .dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
 .dv .person{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .dv .person .ds-avatar{grid-row:1/3}
 .dv .person .who{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;font-weight:650;min-width:0}
 .dv .person .who .you{font-weight:500;color:var(--ds-muted)}
 .dv .person .detail{grid-column:2;font-size:.8rem;color:var(--ds-muted);overflow-wrap:anywhere}
-.dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+.dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}.dv .person .acts select{width:auto}
+.dv .person:has(.ds-confirm) .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}
 .dv .person .dv-own-name{grid-column:2/-1;font-size:.88rem}.dv .dv-waiting-name,.dv .dv-invite-name{width:100%}
 .dv .admission-pending .person{border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 6%,var(--ds-surface))}
 @media(max-width:520px){.dv .person{grid-template-columns:auto minmax(0,1fr)}.dv .person .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}}
@@ -188,8 +189,8 @@ const STYLE = `
 .dv .admission-invites li[data-state=revoked],.dv .admission-invites li[data-state=expired]{opacity:.6}
 .dv .admission-invites:empty::after{content:"No invites yet.";font-size:.86rem;color:var(--ds-muted)}
 .dv .setting{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.75rem .9rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
-.dv .setting>span{display:grid;gap:.1rem}.dv .setting small{color:var(--ds-muted);font-size:.82rem}
-.dv .setting select{width:auto}
+.dv .setting:has(select){flex-wrap:wrap}.dv .setting>span{display:grid;gap:.1rem;flex:1 1 13rem;min-width:0}.dv .setting small{color:var(--ds-muted);font-size:.82rem}
+.dv .setting select{width:auto;max-width:100%}
 .dv .device-key-details{font-size:.88rem}.dv .device-key-details summary{cursor:pointer;color:var(--ds-muted);font-weight:600}
 .dv .device-key-details .row{display:flex;gap:.4rem;align-items:center;margin-top:.5rem}.dv .device-key-details input{flex:1;min-width:0;font:.8rem ui-monospace,SFMono-Regular,Menlo,monospace}
 .dv .dv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.dv .dv-status:empty{display:none}
@@ -477,7 +478,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         ? button('Remove all their devices', async () => {
           const count = value.members.filter(other => other.accountId === account && other.subject === 'device').length;
           const who = member.label || 'this person';
-          if (await ask(/** @type {HTMLButtonElement} */ (removeAll), { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? ${staysOut()}`, yes: 'Remove all', action: 'remove-account' }))
+          if (await ask(/** @type {HTMLButtonElement} */ (removeAll), { message: `${count === 1 ? `Remove ${who}, with their one device here?` : `Remove all ${count} devices of ${who}?`} ${staysOut()}`, yes: count === 1 ? 'Remove' : 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       const row = person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,

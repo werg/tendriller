@@ -396,7 +396,7 @@ surface:
 | `source_read` | One verified file at `ref` (UTF-8, or base64 for binary) |
 | `source_log` | Commit history from `ref`, newest first, paginated |
 | `source_diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
-| `source_publication` | A branch's served release source tree and `drift` against `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` |
+| `source_publication` | A branch's published release and the commit at `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` (`true` with source and no release) |
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |

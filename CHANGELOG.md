@@ -9,6 +9,23 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: what we say about who can read a private page.** The front page, Home and the pages
+  themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
+  That was wrong: by default Tendriller keeps a key, so that a new device of yours opens your pages
+  when you sign in, and could therefore read them. The texts now say so, and where to turn it off
+  (in Home, for Home itself and for each page). A page that asks for approval of every device never
+  had such a key.
+- **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
+  read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
+  second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
+  8,000. The storage limits are now set to stop only a client that runs away. The CLI and its MCP
+  tools wait and go on when the host asks them to come back within a minute.
+
+- **More page service a day.** Free accounts get 20 million storage rows read and 200,000 written a
+  day (from 1 million and 20,000), Pro 100 million and 1 million (from 10 million and 250,000),
+  Team 400 million and 4 million (from 50 million and 1 million). A refusal now says when it goes on
+  and what you can do.
+
 - **Every page says which changes it refused.** Until now only the Desktop did. A small notice names
   the change and the reason and offers *Send again*, *Copy* and *Dismiss*; a dismissed one stays gone
   in every tab. Agents hear it in their next CLI or MCP answer, and `tendril refusals` and MCP
@@ -16,12 +33,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
   next published.
 
-- **Home saves its contents to a file, and takes them in from one.** *Contents of this Home* (page
-  menu, and Account & billing) writes your links with folders, notes and pins to a private file, made
-  and read on your device and without keys. Added to a Home, links keep their identity, ones changed
-  there later stay, and the same file twice changes nothing. The file also names what a new Home
-  needs again, in order: recovery, devices, access to pages, agents. *Export host archive* is now
-  *Download host archive*, beside it: what the service stores, which nobody can read your links in.
+- **Several people approve who is an administrator.** Where access changes need several approvals,
+  making someone an administrator, or no longer one, waits for them, like a change of owners. Home
+  says what a page's approvals cover and can extend them. Readers and writers are still let in by one
+  administrator. `admission.invite` refuses administrator invitations there (`ADMISSION_INVITE_QUORUM`).
 
 - **Removing someone keeps them out until an administrator lets them back in.** One action removes a
   person's devices and roles, with every browser, account sign-in and invitation of theirs. People
@@ -38,6 +53,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
+
+- **Fix: files that a program in the terminal writes after running for a while are saved.** So are
+  those it writes in its first moments, after input, or while it is being ended, in private and shared
+  windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
+  its file were there, and it was nowhere. A program that writes where the person may not write is
+  stopped there with the reason. A long program also runs on past 128 steps in its open window, as it
+  does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
+  don't save its files yet; they now say so.
+  `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the
