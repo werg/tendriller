@@ -16,13 +16,6 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
   next published.
 
-- **Home saves its contents to a file, and takes them in from one.** *Contents of this Home* (page
-  menu, and Account & billing) writes your links with folders, notes and pins to a private file, made
-  and read on your device and without your keys. Added to a Home, links keep their identity, ones changed
-  there later stay, and the same file twice changes nothing. The file also names what a new Home
-  needs again, in order: recovery, devices, access to pages, agents. *Export host archive* is now
-  *Download host archive*, beside it: what the service stores, which nobody can read your links in.
-
 - **Removing someone keeps them out until an administrator lets them back in.** One action removes a
   person's devices and roles, with every browser, account sign-in and invitation of theirs. People
   removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and
