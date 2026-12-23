@@ -64,7 +64,6 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   // One recorded without that holds the page
   const op = await app.submit({ operationId: 'stops', updates: [
     { topic: 'os/dev', command: 'run', input: { command: { cmd: STOPS, cwd: '/mnt' } } },
-    { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'os/dev' } } },
   ] });
   const own = await failureOf(op.materialized());
   assert.equal(own.code, 'FOLD_STOPPED');
@@ -84,8 +83,9 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   const late = await failureOf(bridge(tab).run('echo later > /mnt/later', { cwd: '/mnt', mode: 'commit' }));
   assert.match(late.message, /Ann sent today at \d/u);
   assert.equal((await failureOf(bridge(tab).run('echo late > /mnt/late', { cwd: '/mnt', mode: 'commit' }))).code, 'FOLD_STOPPED');
-  const kept = await tab.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/kept' } }, { operationId: 'kept' }).then(op => op.materialized(), error => error);
-  assert.equal(kept.code, 'FOLD_STOPPED', 'a write to the drive ends too');
+  const kept = await tab.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/kept' } }, { operationId: 'kept' }).then(op => failureOf(op.materialized()));
+  assert.equal(kept.code, 'FOLD_STOPPED', 'a write to the drive is answered too');
+  assert.match(kept.message, /saved and goes on once the page does/u);
   const factId = String(stop.factId);
   const denied = await failureOf(dispatchSandboxMcpTool(/** @type {any} */ (tab), 'sandbox_take_back_command', { factId, confirmed: true }));
   assert.equal(denied.code, 'OS_TAKE_BACK_DENIED');
@@ -106,6 +106,7 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   await tab.sync();
   assert.deepEqual(await tab.stopped.list(), []);
   assert.equal((await bridge(tab).run('echo on > /mnt/on; cat /mnt/on', { cwd: '/mnt', mode: 'commit' })).stdout, 'on\n');
+  assert.equal((/** @type {{ kind?: string } | null} */ (await tab.query('vfs', { query: 'stat', arguments: { path: '/kept' } })))?.kind, 'dir', 'the change that waited is there');
   assert.ok(!PUBLIC_SANDBOX_TOOLS.some(tool => tool.name === 'sandbox_take_back_command'), 'an anonymous guest is not offered it');
 });
 

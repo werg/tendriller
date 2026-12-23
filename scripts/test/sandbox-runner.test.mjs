@@ -154,9 +154,11 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
   let commands = [];
   const state = () => ({ results: [{ result: { exitCode: 0, stdout: JSON.stringify({ ok: true, files: Object.fromEntries(Object.keys(drive).map(p => [p.slice('/shared/dist/'.length), {}])) }) } }], driveOutput: { commands } });
   const tree = (path, files) => ({ command: 'writeTree', arguments: { path, tree: `cas:sha256-${put(JSON.stringify({ format: 'chronolog-file-list/v1', files: Object.entries(files).map(([p, text]) => [p, `cas:sha256-${put(text)}`, text.length]) }))}` } });
-  const session = /** @type {typeof fake<Parameters<typeof createIncrementalHmrSession>[0]>} */ (fake)({
+  const session = /** @type {typeof fake<Parameters<typeof createIncrementalHmrSession>[0] & { readonly extensions: object }>} */ (fake)({
     genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] },
     content: { async get(hash) { reads.push(hash); return blobs.get(hash) ?? null; } },
+    // The owner reads a drive write's content list (`list.read`)
+    extensions: { async call(_name, [tree]) { const hash = tree.slice('cas:sha256-'.length); reads.push(hash); return blobs.get(hash) ?? null; } },
     async query(topic, input) {
       const request = /** @type {{ query?: string, arguments: { path: string } } | null} */ (input);
       if (topic === 'os/dev') return request === null ? state() : request.query === 'result' ? state().results[0] : null;

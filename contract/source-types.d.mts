@@ -12,7 +12,7 @@ export interface SourceSession {
   readonly publicKeyHex?: string;
   readonly content: { get(ref: SourceContentRef): Promise<Uint8Array | null> };
   query(topic: string, input?: unknown): Promise<unknown>;
-  submit(params: { readonly operationId?: string; readonly updates: readonly { readonly topic: string; readonly input: unknown }[] }): Promise<{
+  submit(params: { readonly operationId?: string; readonly updates: readonly { readonly topic: string; readonly input: unknown }[]; readonly content?: readonly string[] }): Promise<{
     readonly id: string;
     readonly operationId?: string;
     materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
@@ -24,7 +24,9 @@ export interface SourceSession {
 export interface SourceOwnerAnswers {
   'source.meta': SourceState;
   'source.init': { readonly topic: string; readonly bound: true; readonly created: boolean };
-  'source.put': readonly SourceContentRef[];
+  /** A content reference per item; for one with `names`, its content list's (`cas:sha256-…`). */
+  'source.put': readonly SourceObjectRef[];
+  'source.tree': Uint8Array;
   'source.seal': boolean;
   'branches.list': SourceReleases;
   'branches.setPolicy': object;
@@ -54,12 +56,12 @@ export interface SourceReleases {
   readonly routes?: Readonly<Record<string, string>>;
   readonly branches: readonly { readonly name: string; readonly treeRoot?: string; readonly policy?: object | null }[];
 }
-/** A commit as the source topic keeps it: `raw` is base64, `treeHash` bare hex. */
+/** A commit as the source topic keeps it: `raw` is base64, `treeRef` its root directory's content list, `treeHash` that hash in bare hex. */
 export interface SourceCommitRow {
   readonly sha: string;
   readonly raw: string;
   readonly treeSha: string;
-  readonly treeRef: SourceContentRef;
+  readonly treeRef: string;
   readonly treeHash: string;
   readonly files: number;
   readonly bytes: number;
@@ -133,8 +135,10 @@ export interface TemplateUpstream {
   readonly trustedSigners?: readonly string[];
 }
 export type GitObjectType = 'blob' | 'tree' | 'commit' | 'tag';
-/** One entry of a stored directory: `ref` is null for a submodule. */
-export interface SourceTreeEntry extends GitTreeEntry { readonly ref: SourceContentRef | null }
+/** One entry of a stored directory: `ref` is a file's content, a folder's content list (`cas:sha256-…`), or null for a submodule. */
+/** How a tree names an object: a file by its content reference, a directory by its content list (`cas:sha256-…`). */
+export type SourceObjectRef = SourceContentRef | string;
+export interface SourceTreeEntry extends GitTreeEntry { readonly ref: SourceObjectRef | null }
 /** A stored directory: its entries, and the files and bytes under it. */
 export interface SourceTreeNode { readonly entries: readonly SourceTreeEntry[]; readonly files: number; readonly bytes: number }
 export interface GitTreeEntry { readonly name: string; readonly mode: string; readonly sha: string }
@@ -149,13 +153,15 @@ export interface ParsedGitCommit {
   readonly headers: readonly (readonly [string, string])[];
 }
 /** A content reference: public `chronolog-blob-v2` blob or private `authored-content-v1` content. */
+/** The page log session an owner of `source.tree` reads with. */
+export type SourceLogApp = import('@chronolog/peer-session/log-service').LogApplicationSession;
 export type SourceContentRef = Awaited<ReturnType<LogContent['put']>>;
 export interface SourceCommit {
   readonly sha: string;
   readonly raw: Uint8Array;
   readonly parents: readonly string[];
   readonly treeSha: string;
-  readonly treeRef: SourceContentRef;
+  readonly treeRef: string;
   /** `cas:sha256-<hex>` of the root tree: the derivation input naming this commit's source. */
   readonly treeHash: string;
   readonly files: number;
@@ -298,9 +304,9 @@ export interface SourceRepo {
   }>;
 }
 /** A tree this repository stored or holds: `body` is its encoding when it was just written. */
-export interface StoredTree { readonly sha: string; readonly ref: SourceContentRef; readonly files: number; readonly bytes: number; readonly body?: Uint8Array }
+export interface StoredTree { readonly sha: string; readonly ref: string; readonly files: number; readonly bytes: number }
 /** A commit ready to push, over a stored tree. */
-export interface PreparedCommit { readonly sha: string; readonly raw: Uint8Array; readonly treeRef: SourceContentRef; readonly treeHash: string; readonly files: number; readonly bytes: number }
+export interface PreparedCommit { readonly sha: string; readonly raw: Uint8Array; readonly treeRef: string; readonly files: number; readonly bytes: number }
 /** A branch's published release: public, or a private page's release under its key group. */
 export interface SourcePublished {
   readonly branch: string;

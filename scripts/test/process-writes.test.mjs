@@ -1,5 +1,5 @@
-// A program's files arrive on the drive however its process is started or continued: the shared
-// function (contract/process-writes.mjs), the desktop's two steppers, and a real program on a real log.
+// A program's files arrive on the drive however its process is started or continued: the desktop's two
+// steppers and a real program on a real log.
 import './helpers/public-sdk.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,53 +7,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createProcessCoprocessor } from '@chronolog/wasm-os/proc-coprocessor';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.mjs';
-import { preparedProcessWrites, withProcessWrites } from '../../contract/process-writes.mjs';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
 import { fake } from './helpers/fake.mjs';
 import { present } from './helpers/present.mjs';
 
 /** @import { TestContext } from 'node:test' */
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
-
-const update = (/** @type {string} */ topic, /** @type {string} */ command, args = {}) => ({ topic, command, input: { command, arguments: args } });
-const wrote = { procs: {}, driveOutput: { commands: [{ command: 'writeFile' }] } };
-const accepted = (/** @type {readonly unknown[]} */ updates, /** @type {Record<string, unknown>} */ states) => ({ outcomes: updates.map(() => ({ outcome: 'accepted' })), states });
-
-test('a submission that runs programs applies what each process tree wrote, once', async () => {
-  const seen = [];
-  const run = async (/** @type {ReturnType<typeof update>[]} */ updates, /** @type {Record<string, unknown>} */ states) =>
-    (await withProcessWrites({ operationId: 'op', updates }, { async simulate(one) { seen.push(one.operationId); return accepted(one.updates, states); } })).submission.updates.slice(updates.length);
-  assert.deepEqual(await run([update('procs', 'step')], { procs: wrote }), [update('vfs', 'applyFrom', { topic: 'procs' })]);
-  assert.deepEqual(await run([update('procs', 'step')], { procs: { procs: {}, driveOutput: null } }), []);
-  assert.deepEqual(await run([update('os/dev', 'exec'), update('a', 'applyFrom', { topic: 'os/dev' }), update('b', 'signal')], { a: wrote, b: { ...wrote, drive: 'disk' }, 'os/dev': { driveOutput: wrote.driveOutput } }),
-    [update('vfs', 'applyFrom', { topic: 'a' }), update('disk', 'applyFrom', { topic: 'b' })]);
-  assert.deepEqual(await run([update('procs', 'step'), update('vfs', 'applyFrom', { topic: 'procs' })], { procs: wrote }), []);
-  assert.deepEqual(new Set(seen), new Set(['op']), 'the preview has the write\'s own id');
-  seen.length = 0;
-  await run([update('wm', 'openWindow'), update('procs', 'fork')], {});
-  assert.deepEqual(seen, [], 'nothing runs, so nothing is previewed');
-});
-
-test('a write takes the time it was tried at while its session syncs, and leaves the time to the log otherwise', async () => {
-  const at = async (/** @type {{ online: boolean, syncError?: string | null } | undefined} */ status, own = {}) =>
-    (await withProcessWrites(/** @type {{ updates: ReturnType<typeof update>[], authorTimeMs?: number }} */ ({ updates: [update('procs', 'spawn')], ...own }),
-      { ...(status ? { status } : {}), simulate: async one => ({ authorTimeMs: 7, ...accepted(one.updates, { procs: wrote }) }) })).submission.authorTimeMs;
-  assert.equal(await at({ online: true, syncError: null }), 7, 'its program runs once');
-  assert.equal(await at(undefined), 7, 'a branch has no signers to be late for');
-  // The log writes one it dated itself again when it came too late, and refuses any other
-  assert.equal(await at({ online: false }), undefined);
-  assert.equal(await at({ online: true, syncError: 'fetch failed' }), undefined);
-  assert.equal(await at({ online: false }, { authorTimeMs: 3 }), 3, 'a time the caller chose stays');
-});
-
-test('a refused preview leaves the submission as it was and says why', async () => {
-  const submission = { updates: [update('procs', 'step'), update('wm', 'closeWindow')] };
-  const refuse = { simulate: async () => ({ outcomes: [{ outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' }, { outcome: 'rejected', reason: 'proc:continuation_fenced' }] }) };
-  const answer = await withProcessWrites(submission, refuse);
-  assert.equal(answer.submission, submission);
-  assert.equal(answer.refused, 'proc:continuation_fenced');
-  await assert.rejects(preparedProcessWrites(submission, refuse), { code: 'proc:continuation_fenced', outcome: 'rejected' });
-});
 
 test('a window steps its long program alone, and the scheduler goes on when the window closes', { timeout: 30_000 }, async () => {
   const STEPS = 400, CLOSED_AT = 200;

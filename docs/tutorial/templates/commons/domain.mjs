@@ -63,9 +63,11 @@ function mayWrite({ path, action }, who, homes, users) {
   if (path === '/home' && action === 'mkdir') return true;
   const home = /^[/]home[/]([^/]+)(?:([/].*)|$)/.exec(path);
   if (home) {
+    // A Linux user's home directory comes with the user (the machine makes both); their files wait for the claim
+    if (home[2] === undefined && action === 'mkdir') return who !== null && users !== null && users[who]?.user === home[1];
     if (!isOwner(home[1], who, homes, users)) return false;
     // Direct writes to /home/<name> itself may only mkdir/chmod; releasing a home goes through releaseHome
-    return home[2] !== undefined || action === 'mkdir' || action === 'chmod';
+    return home[2] !== undefined || action === 'chmod';
   }
   return false;
 }
@@ -123,7 +125,7 @@ const driveComponent = {
       }
       if (Object.hasOwn(homes, name)) return { ok: true, state };
       if (Object.keys(homes).length >= MAX_HOMES) return { ok: false, code: 'commons_full' };
-      const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, ctx);
+      const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name, recursive: true } }, ctx);
       if (!made.ok) return made;
       const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
       homes[name] = { name, displayName, at: Number(tx.authorTimestampMs || 0) };

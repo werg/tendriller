@@ -220,9 +220,8 @@ test('interactive display previews pure input before materialization, suppresses
       }}}),
       submit:async spec=>{
         assert.equal(spec.updates[0].topic,procTopic);
-        if(mode==='effect') assert.equal(spec.updates.at(-1).input.arguments.topic,procTopic);
         before=screen;
-        assert.equal(spec.updates.length,mode==='effect'?2:1);
+        assert.equal(spec.updates.length,1);
         return {materialized:async()=>{accepted=mode!=='refused';return {outcome:/** @type {'accepted' | 'rejected'} */ (accepted?'accepted':'rejected')};}};
       },
     };
@@ -442,6 +441,61 @@ test('raw editor echoes during publication, batches edits and drops queued input
     assert.equal(calls[0].expectedProcess.stateRoot,proc.stateRoot);
     if(!refused) assert.equal(calls[1].inputAfter,'next');
   }
+});
+
+/** A process that reads 40 KB a step of what it was given, and takes at most 48 KB before that. */
+function slowReader() {
+  let read='', inbox='', step=1, computing=0;
+  const taken=/** @type {number[]} */ ([]), root='cas:sha256-'+'c'.repeat(64);
+  const proc=()=>({pid:'p',argv:['reader'],status:read.endsWith('END')?'exited':inbox||computing?'yielded':'waiting',waitReason:'stdin',exitCode:0,tty:{raw:true,echo:false,cols:80,rows:24},
+    incarnation:1,step,checkpointRoot:root+step,stateRoot:'state'+step,stdout:'',inbox:inbox?[{kind:'stdin',data:inbox}]:[],lastInput:'in'+taken.length,
+    pendingContinuation:{incarnation:1,checkpointRoot:root+step,stepId:'s'+step}});
+  const refusal=(/** @type {any} */ {command,input})=>command==='deliver' && inbox.length+input.arguments.data.length>48*1024?'proc:inbox_full':null;
+  const session={
+    query:async()=>proc(),
+    simulate:async(/** @type {any} */ {updates})=>({outcomes:updates.map(refusal).map((/** @type {string | null} */ reason)=>reason?{outcome:'rejected',reason}:{outcome:'accepted'})}),
+    submit:async(/** @type {any} */ {updates})=>({materialized:async()=>{
+      const [{command,input}]=updates;
+      if (command==='deliver') { taken.push(input.arguments.data.length); inbox+=input.arguments.data; }
+      else { read+=inbox.slice(0,40*1024); inbox=inbox.slice(40*1024); if (computing) computing--; }
+      step++;
+      return {outcome:/** @type {const} */ ('accepted'),outcomes:updates.map(()=>({outcome:'accepted'}))};
+    }}),
+  };
+  return {session,taken,get read(){return read;},get step(){return step;},compute(/** @type {number} */ steps){computing=steps;}};
+}
+const terminalPair=()=>{
+  const input=Object.assign(new EventEmitter(),{isTTY:true,setRawMode(){return this;},pause(){return this;},resume(){return this;}});
+  const seen={screen:''};
+  const out=Object.assign(new EventEmitter(),{isTTY:true,columns:80,rows:24,write:(/** @type {string | Uint8Array} */ s)=>{seen.screen+=String(s);return true;}});
+  return {input,out,seen};
+};
+
+test('a paste of any length arrives whole and in order, with what is typed meanwhile behind it',async()=>{
+  const {input,out}=terminalPair(), reader=slowReader();
+  const paste=Array.from({length:20_000},(_,i)=>`line ${i}\n`).join('');
+  await commandJob(fake({session:fake(reader.session),win:{pid:'p'},input:fake(input),out:fake(out),onReady:()=>{
+    input.emit('data',paste);
+    setTimeout(()=>input.emit('data','typed '),20);
+    setTimeout(()=>input.emit('data','END'),40);
+  }}));
+  assert.equal(reader.read,paste+'typed END');
+  assert.ok(reader.taken.length>4 && Math.max(...reader.taken)<=48*1024);
+});
+
+test('a program that computes without any output pauses, and Enter keeps it running',async()=>{
+  const {input,out,seen}=terminalPair(), reader=slowReader(), pause=/without any output\. So far it took (\d+) steps/gu;
+  reader.compute(25);
+  const at=/** @type {number[]} */ ([]);
+  const write=out.write;
+  out.write=s=>{ if (/without any output/u.test(String(s))) { at.push(reader.step); setTimeout(()=>input.emit('data','\r'),30); } return write(s); };
+  const job=commandJob(fake({session:fake(reader.session),win:{pid:'p'},input:fake(input),out:fake(out),silentSteps:10}));
+  while (reader.step<26) await new Promise(resolve=>setTimeout(resolve,5));
+  input.emit('data','END');
+  assert.equal((await job).exitCode,0);
+  assert.deepEqual(at,[11,21],'it stood still each time until told to go on');
+  assert.deepEqual([...seen.screen.matchAll(pause)].map(m=>m[1]),['10','20'],'what it took so far, not since the last answer');
+  assert.equal(reader.read,'END','the Enter that answers is not input');
 });
 
 test('Nano offers local exit and destination choices, cancellation sends no answer',async()=>{

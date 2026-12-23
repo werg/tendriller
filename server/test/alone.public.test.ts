@@ -10,6 +10,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import * as homeDomain from '../../docs/tutorial/templates/home/domain.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.mjs';
+import { homeFollowing } from '../../session/log-home-delegation.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions, homeInboxRoute, homePageRoutes, homeRecoveryBackup } from '../../session/log-home.mjs';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
@@ -142,18 +143,26 @@ async function openHome(at: Entry, store?: MemoryBytesStore): Promise<HomeDevice
   });
   return Object.assign(device, { home: home.methods as unknown as HomeDevice['home'] });
 }
+/** Makes `h` the account's Home and opens it: it has published its list, which pages follow from their next opening. */
+async function homeOf(h: Handle, owner: Person): Promise<HomeDevice> {
+  await env.ACCOUNTS!.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at) VALUES ('account', ?, ?, ?, ?)")
+    .bind(owner.account, h.id, owner.account, Date.now()).run();
+  const home = await openHome(await enter(h, owner));
+  expect((await home.background).failures).toEqual([]);
+  expect((await home.home['homeInbox.ensure']!()).inbox).toMatch(/^[0-9a-f]+$/u);
+  // Home does this by itself a moment after its list changed
+  await home.home['homeDelegation.publish']!();
+  return home;
+}
 /** An account with a Home (`h`) and a private page (`p`) linked to it, both opened once by the owner. */
 async function homeAndPage(): Promise<{ h: Handle; p: Handle; owner: Person; home: HomeDevice; page: Device }> {
   const h = await create();
   const owner = ownerOf(h);
-  await env.ACCOUNTS!.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at) VALUES ('account', ?, ?, ?, ?)")
-    .bind(owner.account, h.id, owner.account, Date.now()).run();
   const p = await createPage({ token: h.token, agent: h.agent });
-  const home = await openHome(await enter(h, owner));
-  expect((await home.background).failures).toEqual([]);
-  expect((await home.home['homeInbox.ensure']!()).inbox).toMatch(/^[0-9a-f]+$/u);
+  const home = await homeOf(h, owner);
   const page = await first(await enter(p, owner));
   expect(page.app.keyrings({ scope: 'home' })).toHaveLength(1);
+  expect(homeFollowing(page.app).following).toBe(true);
   return { h, p, owner, home, page };
 }
 /** As most pages are: private, of an owner with a Home, whose list it follows. Home is closed again. */
@@ -293,6 +302,19 @@ describe('getting into a private page alone, the host keeping a key (the default
     // Nobody else comes in: not with the used link, not at the page's address
     await expect(enterByInvite(p, await person(), invite)).rejects.toThrow(/refused/u);
     await expect(enter(p, await person())).rejects.toThrow(/refused: 403/u);
+  });
+
+  it('a link for one person to write, on a page made before its owner had a Home: it follows Home from the owner\'s next visit', async () => {
+    const h = await create(), owner = ownerOf(h), guest = await person(), p = await createPage({ token: h.token, agent: h.agent });
+    const page = await first(await enter(p, owner));
+    const invite = await page.admission['admission.invite']!({ role: 'writer' });
+    await close(page);
+    await alone(await enterByInvite(p, guest, invite), { sees: ['from the first device'], writes: 'from a guest', by: redeem(invite.fragment) });
+    // Until then signing in lets a person's devices write; from then on only what names them does
+    const home = await homeOf(h, owner);
+    await close(home);
+    await comesBy(p, owner, page, ['from a guest'], guest);
+    await alone(await enter(p, guest), { sees: ['from the first device', 'from a guest'], writes: 'from the guest\'s second' });
   });
 
   it('a link for one person to administer: nobody else needs to come by, and their device does it for others', async () => {

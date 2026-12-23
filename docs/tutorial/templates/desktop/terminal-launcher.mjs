@@ -4,7 +4,6 @@
 // runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
 import { describeOsProgram } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { resolveDesktopDomain } from './domain-id.mjs';
 
 /** The page session's worker calls a warm uses. @typedef {{ extensions: { call(name: string, args: readonly unknown[]): Promise<unknown> }, warmCompute?: () => unknown }} WarmSession */
@@ -182,9 +181,7 @@ export async function launchSharedTerminalJob({
   const submitJob = async (/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ submission) => {
     let phase = 'submit';
     try {
-      // A program can write its files and end within its start
-      const { submission: prepared } = await withProcessWrites(submission, session);
-      const op = await session.submit(prepared);
+      const op = await session.submit(submission);
       phase = 'materialized';
       return /** @type {import('@chronolog/peer-session').LogMaterialized & { conflictRecorded?: boolean }} */ (await op.materialized());
     } catch (error) {

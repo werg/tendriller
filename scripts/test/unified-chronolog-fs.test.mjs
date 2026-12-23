@@ -10,12 +10,12 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { computeBlobDagHash, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, openContentList, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createOs, putWasiToolPackage } from '@chronolog/wasm-os';
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild } from '../../session/sandbox-build.mjs';
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
 import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
@@ -235,13 +235,16 @@ test('a many-file source commit uploads in batches, and shell commands infer the
         if (name === 'source.put') {
           putCalls += 1;
           await new Promise(r => setTimeout(r, 25));
-          return args[1].map(({ bytes, mediaType }) => {
+          return args[1].map(({ bytes, mediaType, names }) => {
             putCount += 1;
             const hash = computeBlobDagHash(bytes);
             store.set(hash, bytes);
+            // The owner's content lists: here a directory's reference keeps its text
+            if (names) { store.set(`cas:sha256-${hash}`, bytes); return `cas:sha256-${hash}`; }
             return { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: bytes.byteLength, mediaType };
           });
         }
+        if (name === 'source.tree') return store.get(args[1]);
         return { bound: true };
       },
     },
@@ -274,7 +277,7 @@ test('a many-file source commit uploads in batches, and shell commands infer the
             raw: Buffer.from(`tree ${committed.treeSha}\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\ninit\n`).toString('base64'),
             parents: [],
             treeSha: committed.treeSha,
-            treeRef: { visibility: 'public', hash: treeHash, bytes: store.get(treeHash)?.byteLength ?? 0 },
+            treeRef: committed.treeHash,
             treeHash,
             files: 48,
             bytes: 0,
@@ -430,8 +433,8 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const summary = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['summary']} */ (await app.query('source', { kind: 'summary' }));
   assert.equal(summary.commitCount, 3);
   const { commits } = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['commits']} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
-  assert.equal(commits[0].treeRef?.profile, 'authored-content-v1', 'private /src treeRef must be sealed authored-content-v1');
-  assert.match(commits[0].treeRef?.id ?? '', /^[0-9a-f]{64}$/u);
+  const list = await app.cas.get(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), 'public');
+  assert.equal(/** @type {{ profile?: string }} */ (openContentList(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), () => [/** @type {NonNullable<typeof list>} */ (list)]).text).profile, 'authored-content-v1', 'private /src directories are sealed');
 
   // 2. Edit `/src/page.mjs` in-place via `page_fs edit` (reads encrypted `/src`, edits, seals new commit!)
   await pageFsOp(app, {
@@ -449,7 +452,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const repo = createSourceRepo(fake({
     content: app.content,
     query: (topic, input) => app.query(topic, input),
-    extensions: { call: async name => (name === 'source.meta' ? { bound: true, privateLog: true } : null) },
+    extensions: { call: async (name, args) => (name === 'source.meta' ? { bound: true, privateLog: true } : name === 'source.tree' ? readSourceTreeText(app, String(args?.[1])) : null) },
   }));
   const repoRead = await repo.readAllFiles('main');
   assert.match(new TextDecoder().decode(repoRead.files.get('page.mjs').bytes), /encrypted-src-v2/u);

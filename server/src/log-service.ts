@@ -962,7 +962,7 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyri
     const removed = entries.filter(e => e.value === null).map(e => new TextDecoder().decode(e.key));
     const set = parseDelegationViewEntries(entries.filter(e => e.value !== null) as { key: Uint8Array; value: Uint8Array }[]);
     await activateForeignImport(host.service, logId, {
-      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName,
+      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName, held: declared,
       cut: cut.cut, grants: { set, removed }, authorTimeMs: tendril.now(),
     });
     return cut.cutTimeMs;
@@ -1862,8 +1862,6 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
   }
-  // A checkpoint that thinned older ones released their content: the daily cleanup sweeps it
-  if (method === 'publishCheckpoint' && res.ok) tendril.db.set(LOG_SWEEP_DUE_KEY, true);
   // A published release is served before its publisher hears back
   await serveSettledReleases(tendril);
   return res;
@@ -1889,19 +1887,6 @@ export async function runPageAnchorDuty(tendril: Tendril): Promise<number> {
   return runAnchorDutyIfDue(tendril, pageLogId(tendril), logServiceHost(tendril).service, serviceKeys(tendril).anchorKeyHex);
 }
 export { anchorDutyDue };
-
-const LOG_SWEEP_DUE_KEY = 'log_sweep_due';
-
-/**
- * Delete the page log's content nodes nothing retains any more (checkpoints thinned since the last
- * sweep): at most once a day, from the page's cleanup, since a sweep reads every content row.
- */
-export async function sweepPageLogContent(tendril: Tendril): Promise<number> {
-  if (pageLogId(tendril)===null || (!tendril.db.get<boolean>(LOG_SWEEP_DUE_KEY,false) && !(await notaryPageState(tendril.env,tendril.tid))?.sweep)) return 0;
-  const { sweptNodes } = await logServiceHost(tendril).service.sweepUnretainedRoots();
-  tendril.db.del(LOG_SWEEP_DUE_KEY);
-  return sweptNodes;
-}
 
 /** Who holds access to the page log, as its owner's Home lists it: members, join requests, invites, central access. */
 export async function pageAccessSummary(tendril: Tendril) {

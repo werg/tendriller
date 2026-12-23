@@ -361,7 +361,9 @@ test('a session that cannot tell whether its log is private never stores source 
     assert.equal(res.outcome, 'updated');
     assert.ok(asked.every(name => name === 'source.put'), String(asked));
     // Private content is encrypted under the log's group; a public reference says visibility: 'public' and names none
-    assert.ok(stored.length >= 2 && stored.every(ref => ref.profile === 'authored-content-v1' && /^[0-9a-f]{64}$/u.test(ref.group) && ref.visibility !== 'public'), `the blob and its tree are private: ${JSON.stringify(stored)}`);
+    // The directory comes back as its content list, a node in clear; its text is sealed like the blob
+    const sealed = stored.filter(ref => typeof ref !== 'string');
+    assert.ok(stored.length >= 2 && sealed.every(ref => ref.profile === 'authored-content-v1' && /^[0-9a-f]{64}$/u.test(ref.group) && ref.visibility !== 'public'), `the blob is private: ${JSON.stringify(stored)}`);
   } finally {
     await session.close();
   }
@@ -376,7 +378,7 @@ test('a 10 MB private repository round-trips through encrypted content', async (
     const committed = await repo.commit({ files, message: 'Large private', operationId: 'large' });
     assert.equal(committed.outcome, 'updated');
     const head = await repo.getCommit('main');
-    assert.equal(head.treeRef.profile, 'authored-content-v1');
+    assert.match(head.treeRef, /^cas:sha256-[0-9a-f]{64}$/u);
     assert.equal(head.bytes, 10 * 1024 * 1024);
     const read = await repo.read('main', 'assets/blob-7.bin');
     assert.deepEqual(read.bytes, files['assets/blob-7.bin']);

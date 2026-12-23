@@ -33,6 +33,7 @@ const {
 const {
   seedStandardModules,
   casRef,
+  contentListNodes,
   putBlobDag,
   putWasmContinuationProgram,
   putWasiProcV3Descriptor,
@@ -42,18 +43,17 @@ const {
 
 async function putDriveFileList(cas, entries, /** @type {import('@chronolog/peer-session').CasPartition} */ visibility = 'public') {
   const enc = new TextEncoder();
-  const blobHashes = [];
   const files = await Promise.all(entries.map(async ([rel, content]) => {
     const bytes = content instanceof Uint8Array ? content : enc.encode(String(content));
     const blob = await putBlobDag(cas, bytes, visibility);
-    blobHashes.push(blob.hash);
     return [rel, casRef(blob.hash), bytes.byteLength];
   }));
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const listBytes = enc.encode(JSON.stringify({ format: 'chronolog-file-list/v1', files }));
   const listBlob = await putBlobDag(cas, listBytes, visibility);
-  blobHashes.push(listBlob.hash);
-  return { ref: casRef(listBlob.hash), hashes: blobHashes, count: files.length };
+  const { root, nodes } = contentListNodes(casRef(listBlob.hash), files.map(([, ref]) => ref));
+  for (const node of nodes) await cas.put(node.bytes, node.links, 'public');
+  return { ref: casRef(root), hashes: [root], count: files.length };
 }
 
 const wasmOsDir = join(ROOT, 'node_modules/@chronolog/wasm-os');
@@ -236,14 +236,9 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
           },
         },
       }]);
-      const preview = await app.simulate({ domain: 'os', updates });
-      const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
-      if (driveCmds > 0) {
-        updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
-      }
       const op = await app.submit({ domain: 'os', operationId: `http.${pid}.${i}`, attest: true, updates });
       const mat = await op.materialized();
-      if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode} (driveCmds=${driveCmds})`);
+      if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode}`);
       await app.sync();
       const after = await app.query('procs', { query: 'get', arguments: { pid } });
       totalFuel += BigInt(after?.fuelUsed ?? 0);
@@ -255,14 +250,9 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
         topic: 'procs', command: 'step',
         input: { command: 'step', arguments: { pid } },
       }]);
-      const preview = await app.simulate({ domain: 'os', updates });
-      const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
-      if (driveCmds > 0) {
-        updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
-      }
       const op = await app.submit({ domain: 'os', operationId: `step.${pid}.${i}`, attest: true, updates });
       const mat = await op.materialized();
-      if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode} (driveCmds=${driveCmds})`);
+      if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode}`);
       await app.sync();
       const after = await app.query('procs', { query: 'get', arguments: { pid } });
       totalFuel += BigInt(after?.fuelUsed ?? 0);
