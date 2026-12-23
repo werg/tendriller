@@ -102,9 +102,9 @@ async function openOn(/** @type {any} */ page, /** @type {Visitor} */ who, /** @
 async function openHome(/** @type {Account} */ world, /** @type {string} */ browser, store = new MemoryBytesStore()) {
   const device = await openOn(world.pages.get(HOME_ID), { account: OWNER, browser }, {}, store);
   await device.app.sync();
-  const { methods } = homeExtensions(device.app, { identity: device.identity, ready: device.background, notes: { list: deviceNote(store, 'home-list'), cameBack: deviceNote(store, 'came-back') }, backup: fake(async () => ({})), pages: homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(browser)),
+  const { methods, subscribe } = homeExtensions(device.app, { identity: device.identity, ready: device.background, notes: { list: deviceNote(store, 'home-list'), cameBack: deviceNote(store, 'came-back') }, backup: fake(async () => ({})), pages: homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(browser)),
     inbox: async input => { if (input) world.state.inbox = input.wrapKeyHex; return { wrapKeyHex: world.state.inbox }; } });
-  return { ...device, methods: /** @type {any} */ (methods), store };
+  return { ...device, methods: /** @type {any} */ (methods), subscribe, store };
 }
 const until = async (/** @type {() => unknown} */ held, what = 'the condition') => {
   for (let i = 0; i < 300; i += 1) { if (await held()) return; await new Promise(done => setTimeout(done, 50)); }
@@ -268,4 +268,31 @@ test('taking a recovery code back names what it let in and what it gave to other
   await theirs['admission.invite']({ role: 'reader' });
   const removed = await homes[PHONE].methods['homeRemoval.start'](homes[LAPTOP].app.publicKeyHex);
   assert.deepEqual([removed.done, removed.pages[0].invites], [true, 1]);
+});
+
+test('a device that may not sign Home’s list yet says so, and the recovery code hands the signing on to it', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const laptop = await openHome(world, LAPTOP), seed = 'c'.repeat(64);
+  await laptop.methods['homeRecovery.enable'](seed);
+  const code = laptop.app.keyrings({ scope: 'recovery' })[0].principalHex;
+  await laptop.methods['homeDelegation.publish']();
+  const phone = await openHome(world, PHONE);
+  /** @type {(string | null)[]} */
+  const told = [];
+  phone.subscribe(message => { told.push(message.failure?.code ?? null); });
+  // Stands in for Chronolog's call: only a signer it knows takes this device in
+  let signs = false;
+  /** @type {any} */ (phone.app).updateViewSigners = async (/** @type {string} */ view, /** @type {any} */ { signer = null }) => {
+    assert.equal(view, 'delegation');
+    if (signer?.publicKeyHex === code) signs = true;
+    if (!signs) throw Object.assign(Error('Not a signer yet.'), { code: 'VIEW_SIGNER_REQUIRED' });
+    return { changed: signer !== null, signers: [] };
+  };
+  await phone.methods['homeDelegation.publish']();
+  assert.equal(phone.methods['homeDelegation.failure']().code, 'VIEW_SIGNER_REQUIRED');
+  await phone.methods['homeRecovery.open'](seed);
+  assert.equal(phone.methods['homeDelegation.failure'](), null);
+  assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null]);
+  assert.equal((await phone.methods['homeRemoval.state']()).cameBack, true);
 });

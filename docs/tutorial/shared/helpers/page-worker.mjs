@@ -540,12 +540,14 @@ export function servePageWorker({
             };
             attachRegistered(lazyMoney({ sandbox, builtins }));
             // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
+            /** @type {ReturnType<typeof import('@tendriller/core/log-home').homeExtensions> | null} */
+            let home = null;
             if (effHome) {
               const {
                 centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
                 homePageRoutes, homeRecoveryBackup, rosterDelegationSource, deviceNote,
               } = await import('@tendriller/core/log-home');
-              attachRegistered(homeExtensions(opened.app, {
+              attachRegistered(home = homeExtensions(opened.app, {
                 identity: opened.identity,
                 backup: homeRecoveryBackup(base),
                 inbox: homeInboxRoute(base),
@@ -603,7 +605,7 @@ export function servePageWorker({
             const owned = {
               methods,
               access,
-              subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; },
+              subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit), stopHome = home?.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); stopHome?.(); }; },
             };
             // A template's own owner methods (when passed directly to servePageWorker)
             if (extra) attachRegistered(await extra(extensionCtx()));

@@ -23,7 +23,7 @@ import { HOME_KEYRING_ROLE, homeInboxId, homeKeyringIdentity, openHomeSeal } fro
 import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
-import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, updateHomeSigners, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
 /** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
@@ -67,6 +67,7 @@ export { rosterDelegationSource };
  * @property {DelegationSummary | null} [rosterDelegation]
  */
 /** @typedef {import('./log-home-types.mjs').HomePageAnswers} HomePageAnswers */
+/** @typedef {import('./log-home-delegation.mjs').HomeListFailure} HomeListFailure */
 /** @typedef {import('./log-home-removal.mjs').RemovalView} RemovalView */
 /** @typedef {import('./log-home-removal.mjs').RemovalPage} RemovalPage */
 /**
@@ -309,6 +310,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       if (!codes.some(k => k.principalHex === keyring.publicKeyHex)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
       if (!app.isMember() && !await approveWithCode(keyring)) return { recovered: false, approval: approvalNeeded(app) };
       const keys = await app.unlockWith(keyring);
+      // Where no device is left that may sign Home's list, the code hands that on to this one
+      if (await updateHomeSigners(app, { signer: keyring }).then(() => true, () => false)) await delegation.flush();
       await cameBack.set('1').catch(() => {});
       return { recovered: true, keys };
     });
@@ -731,6 +734,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         return { pendingRotations: [] };
       },
     },
+    /** Home's list stopped going out, or goes out again. */
+    subscribe: (/** @type {(message: { readonly topic: 'homeList', readonly failure: import('./log-home-delegation.mjs').HomeListFailure | null }) => void} */ emit) => delegation.onFailure(failure => emit({ topic: 'homeList', failure })),
     access: /** @type {OwnerAccess} */ ({
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, ['homePages.access', 'homePages.asks'].includes(name) ? 'read' : 'write'])),
       ...contacts.access,
