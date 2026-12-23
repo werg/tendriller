@@ -124,7 +124,8 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     (await host.storeLockboxes(logId, signHostRequest({ ...auth, action: 'store_lockboxes', body: { lockboxes: [box] } })))
       .ok,
   ).toBe(true);
-  expect((await host.fetchLockbox(logId, group, 1, owner.publicKeyHex))?.recipientHex).toBe(owner.publicKeyHex);
+  const asked = { group, epoch: 1, recipientHex: owner.publicKeyHex };
+  expect((await host.fetchLockbox(logId, group, 1, owner.publicKeyHex, { reader: signHostRequest({ ...auth, action: 'fetch_lockbox', body: asked }) }))?.recipientHex).toBe(owner.publicKeyHex);
   expect(
     await host.listLockboxes(
       logId,

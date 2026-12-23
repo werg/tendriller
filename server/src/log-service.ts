@@ -1,5 +1,5 @@
 import { NotarySignalRoom } from './notary-signals';
-import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
+import { mirrorObjectAuthority, openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
 import { createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
@@ -50,7 +50,7 @@ import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { admitPageTraffic } from './traffic-budget';
 import { isLogAdministrator } from './branch-delivery';
-import { accountVerifiedGroups, GROUP_ID_RE, handleDepartures, invitedAccounts, namedOrgGroups, noteLetIn, type GroupRole, type PageGroupRule } from './groups/org-groups';
+import { accountVerifiedGroups, GROUP_ID_RE, endedVisit, endedVisitError, handleDepartures, invitedAccounts, namedOrgGroups, noteLetIn, type GroupRole, type PageGroupRule } from './groups/org-groups';
 import { endedMemberships, noteInvited } from './groups/org-members';
 
 /** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
@@ -1374,6 +1374,12 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
       suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || endedAccounts.get(tendril)?.has(accountId) === true,
+      noSignIn: accountId => isUngrantedAccount(tendril, accountId),
+      // What this object commits itself reaches D1 as what the Worker commits does (notary-log.ts)
+      onAuthority: async (logId, change) => {
+        if (logId !== pageLogId(tendril) || !tendril.env.ACCOUNTS) return;
+        try { await mirrorObjectAuthority(tendril.env, tendril.tid, await cachedGenesis(host!.service, logId), change); } catch (err) { console.error('page members mirror failed', tendril.tid, err); }
+      },
       // The heavy builtins the page's programs use (log-builtins.ts): devices load them beside the boot
       prefetch: () => [...knownPageBuiltins(tendril)],
     });
@@ -1705,6 +1711,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const principal = await pagePrincipal(tendril, req);
     if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to join this log');
     requireNotRemoved(tendril, principal.accountId);
+    const left = await endedVisit(tendril, principal.accountId);
+    if (left) throw endedVisitError(left);
     // Owner requests already paid at pagePrincipal; preserve the signed-in guest attestation charge.
     await admitPageTraffic(tendril.env, tendril.tid, principal.role === 'owner' ? null : tendril.db.get<string | null>('owner_account', null));
     await requireWritesOpen(tendril.env);
