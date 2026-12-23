@@ -26,7 +26,7 @@
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
 import { connectLogService, delegationViewRoot, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
-import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
+import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, nameInvitedAccounts, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
@@ -434,11 +434,13 @@ function signedInMembers(app) {
 }
 
 /**
- * Take the page's `@signed-in` grant away, first granting `keep`'s devices that held their role through it that role.
+ * Take the page's `@signed-in` grant away, first giving the accounts of accepted invitations their role by name and
+ * `keep`'s devices that held their role through it that role.
  * @param {LogApplicationSession} app @param {{ readonly keep: boolean }} options
  */
 async function dropSignedInGrant(app, { keep }) {
   if (signedInRoleOf(registersOf(app)) === null || !app.can('admin')) return;
+  await nameInvitedAccounts(app, { signInGives: null });
   if (keep) for (const m of signedInMembers(app)) await app.grant({ subject: m.principalHex, role: m.role, target: PAGE });
   await setGrant(app, SIGNED_IN, null);
 }
