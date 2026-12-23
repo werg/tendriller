@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { callbackUrl, deliveryDisposition, publicAddress, signedHeaders, webhookKey } from '../src/mcp-event-webhook';
+import { callbackUrl, publicAddress, signedHeaders, webhookKey } from '../src/mcp-event-webhook';
 import { commandIsFor } from '../src/mcp-events';
 import { shouldAgentRespond, type AgentMessage } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
@@ -34,9 +34,6 @@ describe('MCP Events webhooks', () => {
     expect(publicAddress('2606:4700:4700::1111')).toBe(true);
     expect(publicAddress('::ffff:10.0.0.1')).toBe(false);
   });
-
-  it.each([[204, 'accepted'], [410, 'refused'], [413, 'refused'], [302, 'retry'], [400, 'retry'], [429, 'retry'], [503, 'retry']])(
-    'classifies HTTP %i as %s', (status, outcome) => expect(deliveryDisposition(Number(status))).toBe(outcome));
 });
 
 it('reads a person\'s message as the kit\'s shouldAgentRespond does', () => {

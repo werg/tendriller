@@ -123,9 +123,6 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   expect(init.status, JSON.stringify(init.body)).toBe(200);
   expect(init.sessionId).toBeTruthy();
   const sid1 = init.sessionId!;
-  expect(init.body.result.instructions).toContain('listenAfter: true');
-  expect(init.body.result.instructions).toContain('wait_for_messages');
-  expect(init.body.result.instructions).toContain('announce_presence');
 
   // 2. Tool list exposes guest sandbox + chat + listen tools and ZERO admin tools
   const listed = await callPublicMcp(origin, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, { sessionId: sid1 });

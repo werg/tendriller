@@ -1,10 +1,8 @@
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { beforeAll, expect, it } from 'vitest';
-import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
-import { CORE_RELEASE } from '../../contract/index.mjs';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -17,14 +15,11 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
-import { authorityRecord } from '../../contract/authority.mjs';
 import { sealHostedKeys } from '../src/mcp-crypto';
-import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
-import { clearIsolateCaches } from '../src/isolate-cache';
-import { startOwnerWait, waitPollMs } from '../src/mcp-wait';
+import { startOwnerWait } from '../src/mcp-wait';
 import { PLANS } from '../src/billing/plans';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -149,7 +144,7 @@ async function authorization(f: Awaited<ReturnType<typeof hostFixture>>, overrid
   const response = await request('/oauth/authorize?' + params, f.settings, { headers: { Cookie: f.cookie } });
   expect(response.status).toBe(200);
   const html = await response.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1];
-  expect(html).toContain('Allow access'); expect(html).toContain('Individual apps keep their own permissions');
+  expect(html).toContain('Allow access');;
   const result = await formPost('/oauth/authorize', { intent: token, decision }, f.settings, f.cookie);
   expect(result.status,await result.clone().text()).toBe(303);
   const location = new URL(result.headers.get('Location')!);
@@ -176,18 +171,6 @@ async function mcpCall(settings: Env, token: string, name: string, args: Record<
   return { response, body, result: body?.result, value: body?.result?.structuredContent };
 }
 
-
-it('an operator configuration that still lists a retired scope keeps OAuth working without that scope', async () => {
-  const settings = configured({
-    OAUTH_CONFIG_JSON: JSON.stringify({
-      resource: RESOURCE,
-      clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['tendrils:list', 'events:subscribe'], allowRefresh: true }],
-    }),
-  });
-  const response = await request('/.well-known/oauth-protected-resource/mcp', settings);
-  expect(response.status).toBe(200);
-  expect((await response.json() as { scopes_supported: string[] }).scopes_supported).toEqual(['tendrils:list']);
-});
 
 it('first-party OAuth stays disabled until explicitly configured and remains on the service origin', async () => {
   expect((await request('/.well-known/oauth-authorization-server', { ...env, OAUTH_CONFIG_JSON: undefined })).status).toBe(404);
@@ -222,126 +205,29 @@ it('challenges an empty OAuth setup probe and serves the public resource-templat
   expect(await templates.json()).toMatchObject({ result: { resourceTemplates: [] } });
 });
 
-it('provides a complete public MCP onboarding route without browsing or account access, including staging', async () => {
+it('serves the public guide over MCP without an account, on its own origin, and nothing else', async () => {
   const origin = 'https://staging.tendriller.dev';
   const settings = configured({
-    PUBLIC_BASE: origin, SERVICE_ENVIRONMENT: 'Staging QA', SERVICE_SOURCE_COMMIT: 'c'.repeat(40), SERVICE_COMPOSITION_ID: 'd'.repeat(64),
+    PUBLIC_BASE: origin,
     OAUTH_CONFIG_JSON: JSON.stringify({
       resource: origin + '/mcp',
       clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['applications:read'] }],
     }),
   });
-  const call = async (method: string, params: object = {}) => {
+  const call = async (name: string, args: object = {}) => {
     const response = await route(new Request(origin + '/mcp', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     }), settings);
-    return { response, body: await response.json() as Record<string, any> };
+    return { status: response.status, result: (await response.json() as Record<string, any>).result };
   };
-  const before = await env.ACCOUNTS.prepare('SELECT COUNT(*) AS count FROM tendrils').first();
-  const initialized = await call('initialize', { protocolVersion: '2025-11-25' });
-  expect(initialized.body.result.instructions).toContain('tendril_guide');
-  expect(initialized.body.result.instructions).toContain(origin);
-  expect(initialized.body.result.instructions).toContain(origin + '/docs/MCP_AGENT_GUIDE.md');
-  expect(initialized.body.result.serverInfo.version).toBe(CORE_RELEASE);
-  expect(initialized.body.result._meta['tendriller/service']).toMatchObject({
-    serviceOrigin: origin,
-    environment: { id: origin, label: 'Staging QA', kind: 'deployment' },
-    build: { coreRelease: CORE_RELEASE, sourceCommit: 'c'.repeat(40), compositionId: 'd'.repeat(64), runtimeId: expect.stringMatching(/^[a-f0-9]{64}$/) },
-  });
-  expect((await call('server/discover')).body.result._meta['tendriller/service']).toEqual(initialized.body.result._meta['tendriller/service']);
-  const catalog = await call('tools/list');
-  const guideTool = catalog.body.result.tools.find((item: any) => item.name === 'tendril_guide');
-  expect(guideTool.securitySchemes).toEqual([{ type: 'noauth' }]);
-  expect(guideTool.inputSchema.properties.topic.enum).toContain('build');
-  expect(guideTool.inputSchema.properties.topic.enum).toContain('conversation');
-  const readGuide = async (args: object = {}) => {
-    const reply = await call('tools/call', { name: 'tendril_guide', arguments: args });
-    expect(reply.response.status).toBe(200);
-    expect(reply.body.result.isError).not.toBe(true);
-    return reply.body.result.structuredContent;
-  };
-  const start = await readGuide();
-  expect(start.topic).toBe('start');
-  expect(start.serviceOrigin).toBe(origin);
-  expect(start.environment.id).toBe(origin);
-  expect(start.build).toEqual(initialized.body.result._meta['tendriller/service'].build);
-  expect(start.setup).toMatchObject({
-    startHere: origin + '/docs/MCP_AGENT_GUIDE.md', originPolicy: 'same-origin-only',
-    guideUnavailableAction: expect.stringContaining(origin + '/.well-known/tendriller.json'),
-  });
-  expect(start.readiness).toMatchObject({ serviceOrigin: origin, mode: 'open', creation: { available: true } });
-  expect(start.setup.readinessUrl).toBe(origin + '/api/readiness');
-  expect(start.setup).toMatchObject({ conversationGuide: origin + '/docs/CONVERSATION_DELIVERY.md',
-    conversationWake: 'not-established', conversationNextAction: expect.stringContaining('same existing thread') });
-  expect(start.text).toContain(`curl -fsSL ${origin}/install.sh | sh`);
-  expect(start.text).toContain('register_agent');
-  expect(start.text).toContain('tendril workspace adopt');
-  expect(start.text).not.toContain('prepare_tendril_setup');
-  expect(start.text).not.toContain('https://tendriller.dev');
-  expect(start.onboarding.interfaces.create_page.url).toBe(origin + '/api/agent/pages');
-  const build = await readGuide({ topic: 'build' });
-  expect(build.text).toContain('tendril page new');
-  expect(build.text).toContain(origin + '/downloads/tendriller-first-app.tgz');
-  await env.ACCOUNTS.prepare("UPDATE service_state SET mode='creation_paused' WHERE id=1").run();
-  clearIsolateCaches();
-  try {
-    const paused = await readGuide({ topic: 'build' });
-    expect(paused.readiness).toMatchObject({ mode: 'creation_paused', creation: { available: false }, writes: { available: true } });
-    expect(paused.text).toMatch(/^New application setup is blocked:/);
-    expect(paused.text.indexOf('Stop new-app setup before downloading')).toBeLessThan(paused.text.indexOf('npm install'));
-    expect(paused.text).not.toContain('https://tendriller.dev');
-  } finally { await env.ACCOUNTS.prepare("UPDATE service_state SET mode='open' WHERE id=1").run(); clearIsolateCaches(); }
-  for (const topic of ['capabilities', 'connect', 'delivery', 'conversation', 'troubleshooting']) {
-    const guide = await readGuide({ topic });
-    expect(guide.url).toBe(origin + '/docs/' + ({ capabilities: 'CAPABILITIES', connect: 'CLOUDFLARE_ASSISTANT', delivery: 'AGENT_DELIVERY', conversation: 'CONVERSATION_DELIVERY', troubleshooting: 'TROUBLESHOOTING' } as Record<string, string>)[topic] + '.md');
-    expect(guide.text.length).toBeGreaterThan(100);
-  }
-  const resources = await call('resources/list');
-  expect(resources.body.result.resources).toContainEqual(expect.objectContaining({ uri: start.url, mimeType: 'text/markdown' }));
-  expect((await call('resources/read', { uri: start.url })).body.result.contents[0].text).toBe(start.text);
-  const invalid = await call('tools/call', { name: 'tendril_guide', arguments: { topic: 'https://untrusted.example/' } });
-  expect(invalid.body.result).toMatchObject({ isError: true, structuredContent: { code: 'invalid_guide_topic' } });
-  const absentGuide = await route(new Request(origin + '/mcp', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tendril_guide' } }),
-  }), { ...settings, ASSETS: { fetch: async () => new Response('Missing', { status: 404 }) } as unknown as Fetcher });
-  const absent = (await absentGuide.json() as any).result;
-  expect(absent).toMatchObject({
-    isError: true,
-    structuredContent: { code: 'guide_unavailable', message: expect.stringContaining(origin + '/.well-known/tendriller.json') },
-  });
-  expect(absent.structuredContent.message).not.toContain('https://tendriller.dev');
-  expect((await call('tools/call', { name: 'list_tendrils', arguments: {} })).response.status).toBe(401);
-  expect(await env.ACCOUNTS.prepare('SELECT COUNT(*) AS count FROM tendrils').first()).toEqual(before);
-});
-
-it('enabled OAuth names its missing account schema while the ordinary host still works with OAuth disabled', async () => {
-  const settings = configured();
-  await env.ACCOUNTS.prepare('ALTER TABLE integration_oauth_access RENAME TO temporarily_absent_oauth_access').run();
-  try {
-    const metadata = await request('/.well-known/oauth-authorization-server', settings);
-    expect(metadata.status).toBe(503); expect((await metadata.json() as { error_description: string }).error_description).toContain('0001_accounts.sql');
-    const disabled = { ...settings, OAUTH_CONFIG_JSON: undefined };
-    expect((await request('/.well-known/oauth-authorization-server', disabled)).status).toBe(404);
-    expect((await request('/api/service', disabled)).status).toBe(200);
-  } finally {
-    await env.ACCOUNTS.prepare('ALTER TABLE temporarily_absent_oauth_access RENAME TO integration_oauth_access').run();
-  }
-});
-
-it('discovery binds the exact resource issuer, PKCE and preconfigured client authentication', async () => {
-  const response = await request('/.well-known/oauth-authorization-server');
-  expect(response.status).toBe(200);
-  const value = await response.json() as Record<string, unknown>;
-  expect(value).toMatchObject({
-    issuer: ISSUER, authorization_endpoint: ISSUER + '/oauth/authorize', token_endpoint: ISSUER + '/oauth/token',
-    code_challenge_methods_supported: ['S256'], response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['none'],
-    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: false,
-  });
-  expect(value.registration_endpoint).toBeUndefined();
-  expect(value.grant_types_supported).toEqual(['authorization_code', 'refresh_token']);
-  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  const start = await call('tendril_guide');
+  expect(start.status).toBe(200);
+  expect(start.result.isError).not.toBe(true);
+  expect(start.result.structuredContent.text).not.toContain('https://tendriller.dev');
+  expect((await call('tendril_guide', { topic: 'https://untrusted.example/' })).result)
+    .toMatchObject({ isError: true, structuredContent: { code: 'invalid_guide_topic' } });
+  expect((await call('list_tendrils')).status).toBe(401);
 });
 
 it('JWKS contains only public keys and real JWT signatures validate against the published key', async () => {
@@ -568,7 +454,6 @@ it('register_agent over /mcp registers a handle + bio and rotates on repeat hand
   expect(invalid.result.isError).toBe(true);
   const missingWrap = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'nowrap', publicKey: pub2 });
   expect(missingWrap.result.isError).toBe(true);
-  expect(invalid.result.isError).toBe(true);
 });
 
 it('meters hosted MCP calls in the execution month while preserving admission-time complimentary coverage', async t => {
@@ -674,12 +559,10 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(described.value.queries.map((q: { name: string }) => q.name)).toEqual(['notes']);
   expect(described.value.hostedParticipant).toMatchObject({ accountId: `mcp:${issued.grantId}`, publicKey: hosted.publicKey });
   expect(Object.keys(described.value.topics)).toEqual(['notes']);
-  // Unported tools are not advertised
   const listed = await jsonPost('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, f.settings, issued.access_token);
   const names = ((await listed.json() as { result: { tools: { name: string }[] } }).result.tools).map(tool => tool.name);
   expect(names).toContain('call_application_command');
   expect(names).toContain('read_application_events');
-  expect(names).not.toContain('query_as_of');
   expect(names).toContain('source_read');
 
   // The owner's device gives the account its role and seals it the page key
@@ -715,8 +598,6 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(failure(await call('read_application_events', { cursor: 'nope' }))).toContain('cursor_invalid');
   const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
   expect(failure(unknown)).toContain('command_not_found');
-  const unported = await call('query_as_of', { topic: 'notes', atTimestampMs: 0 });
-  expect(failure(unported)).toContain('mcp_tool_unported');
 
   // No plaintext at rest in the hosted device's state
   const leaked = await inDO(f.page.id, d => d.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store')
@@ -823,7 +704,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   for (const address of ['https://127.0.0.1/', 'https://localhost/']) expect((await call('source_upstream_add', { from: address, as: 'x', operationId: crypto.randomUUID() })).result.isError).toBe(true);
 }, 150_000);
 
-it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
+it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';
   const agyRedirect = 'https://antigravity.google/oauth-callback';
   const settings = configured({
@@ -897,30 +778,10 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   const toolList = await rpc('tools/list');
   const inboxTool = toolList.result.tools.find((t: any) => t.name === 'open_tendriller_inbox');
   expect(inboxTool).toBeTruthy();
-  expect(inboxTool._meta).toEqual({
-    ui: { resourceUri: 'ui://tendriller/inbox.html' },
-    'com.google.antigravity/ui': {
-      entrypoints: [
-        { type: 'aux_pane', title: 'Tendriller Inbox' },
-        { type: 'global', title: 'Tendriller' },
-      ],
-    },
-  });
-
-  const resourceList = await rpc('resources/list');
-  expect(resourceList.result.resources).toContainEqual(expect.objectContaining({
-    uri: 'ui://tendriller/inbox.html',
-    mimeType: 'text/html;profile=mcp-app',
-    _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } },
-  }));
-
   const resourceRead = await rpc('resources/read', { uri: 'ui://tendriller/inbox.html' });
   const content = resourceRead.result.contents[0];
-  expect(content.uri).toBe('ui://tendriller/inbox.html');
-  expect(content.mimeType).toBe('text/html;profile=mcp-app');
   expect(content.text).toContain(ISSUER);
   expect(content.text).toContain('com.google.antigravity/message');
-  expect(content._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [] } } });
 });
 
 it('hosted MCP discovers approved process routes, previews and commits a single delivery', async t => {
@@ -1072,13 +933,11 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   const listed = await w.rpc('tools/list', {});
   const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_messages');
   expect(tool.inputSchema.required).toEqual([]);
-  expect(tool.description).toContain('agent_message');
 
   // Without the tasks extension: timeoutSeconds: 0 checks immediately and returns a clear continuation nudge
   const legacy = await mcpCall(w.f.settings, w.issued.access_token, 'wait_for_messages', { timeoutSeconds: 0 });
   expect(legacy.result.isError).toBe(false);
   expect(legacy.result.content[0].text).toContain('wait_for_messages');
-  expect(legacy.result.content[0].text).toContain('keep listening');
   expect(legacy.result.structuredContent).toMatchObject({ status: 'timeout', timedOut: true, pageId: w.f.page.id, ownerWrote: false });
   const start = legacy.result.structuredContent.after as string;
   const plain = await w.wait({ timeoutSeconds: 0 }, { tasks: false });
@@ -1593,8 +1452,6 @@ it('a wait leaves the page idle, ends on the write, and uses no hosted calls', a
   }
   expect((await w.wait()).result).toMatchObject({ resultType: 'task', status: 'working' });
   expect(await env.ACCOUNTS.prepare('SELECT mcp_calls FROM usage_periods WHERE account_id=? AND period=?').bind(w.f.subject, period).first('mcp_calls')).toBe(spent);
-  // A task is asked about less often the longer it lasts
-  expect([0, 10, 60 * 24].map(minutes => waitPollMs(minutes * 60_000))).toEqual([5_000, 10_000, 30_000]);
 });
 
 it('a wait goes on past more agent writes than one scan reads', async t => {

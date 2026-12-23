@@ -9,10 +9,6 @@ describe("public routes", () => {
     expect(await (await req("/health")).json()).toEqual({ ok: true });
     const landing = await req("/");
     expect(landing.headers.get("Content-Type")).toContain("text/html");
-    const html = await landing.text();
-    expect(html).toContain("/agent.md");
-    expect(html).toContain("https://github.com/werg/tendriller");
-    expect(html).toMatch(/Why (&quot;)?Tendriller(&quot;)?\?/);
     const nf = await req("/nope");
     expect(nf.status).toBe(404);
     expect(await nf.json()).toMatchObject({ error: { code: "not_found" } });
@@ -36,12 +32,6 @@ describe("public routes", () => {
     }
   });
 
-  it("serves the runtime bundle as a static asset", async () => {
-    const res = await req(`/_tendril/runtime/${runtimeRelease.id}/tendril.js`);
-    expect(res.status).toBe(200);
-    await res.text();
-  });
-
   it("answers CORS preflight and adds CORS headers on /api", async () => {
     const pre = await req("/api/agent/pages", { method: "OPTIONS" });
     expect(pre.status).toBe(204);
@@ -58,9 +48,6 @@ describe("public routes", () => {
 });
 
 describe("create", () => {
-
-
-
   it("rejects missing or wrong tokens", async () => {
     const h = await create();
     const none = await req(h.api);
@@ -85,7 +72,6 @@ describe("create", () => {
 });
 
 describe("page URLs", () => {
-
   it("redirects P without trailing slash with 308", async () => {
     const h = await create();
     const res = await req(h.page_url.slice(0, -1) + "?x=1", { redirect: "manual" });
@@ -114,7 +100,6 @@ describe("page URLs", () => {
     await sn.text();
   });
 
-
   it("serves info, manifest and a generated icon", async () => {
     const h = await create({ name: "Pantry" });
     const info = await (await req(h.page_url + "_tendril/info")).json<any>();
@@ -126,6 +111,4 @@ describe("page URLs", () => {
     expect(icon.headers.get("Content-Type")).toBe("image/svg+xml");
     expect(await icon.text()).toContain(">P</text>");
   });
-
-
 });

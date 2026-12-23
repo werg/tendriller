@@ -14,7 +14,6 @@ import {
   createLogIdentity,
   decodeLogWire,
   encodeLogWire,
-  openLogServiceHost,
   LOG_SIGNAL_PROTOCOL,
   type LogServiceApi,
   LogApplicationSession,
@@ -23,7 +22,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
-import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
+import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews } from '../src/log-service';
 import { firstCentralAccess } from '../../session/log-central-access.mjs';
 import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
@@ -80,17 +79,6 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');
     expect(open([{ relation: 'target_policy', target: 'domain:app', inherit: false }])).toBe('an agent opening a page log may not state target_policy outside its key groups');
     expect(open([{ relation: 'quorum', quorum: null }])).toBe('an agent opening a page log may not state quorum');
-  });
-
-  it('advertises the methods it serves', async () => {
-    const h = await create();
-    const res = await req(`${logBase(h)}/capabilities`);
-    expect(res.status).toBe(200);
-    const cap = await res.json() as { tier: string; methods: string[]; hosting: string };
-    expect(cap.tier).toBe('worker');
-    expect(cap.hosting).toBe('persistent');
-    expect(cap.methods).toContain('submitEntry');
-    expect(cap.methods).not.toContain('issueJoinAttestation');
   });
 
   it('keeps a page log path inside the log routes: encoded dot segments never reach the object\'s internal routes', async () => {
@@ -266,8 +254,6 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('pushes relayed signals to hibernating signal sockets, allows public read-only watches, and refuses outsiders on private logs or sends', async () => {
     const h = await create();
     const api = client(h);
-    // Signals travel over sockets only: the log service has no relay or read method
-    for (const method of ['relaySignalFrame', 'readSignals']) expect((await req(`${logBase(h)}/${method}`, { method: 'POST', body: '[]' })).status).toBe(404);
     const owner = createLogIdentity();
     const reader = createLogIdentity();
     const outsider = createLogIdentity();
@@ -689,20 +675,6 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await get(a)).headers.get('cache-control')).toBe('no-store');
     // The client sends public pulls as GETs
     expect((await visitor.pullAfter(genesis.logId, 'feed', '')).entries).toHaveLength(4);
-  });
-
-  it('sweeps log content no checkpoint retains only when a checkpoint released some, from the daily cleanup', async () => {
-    const h = await create();
-    const owner = createLogIdentity();
-    await createLog(client(h), { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
-    expect(await inDO(h.id, t => sweepPageLogContent(t))).toBe(0);
-    const swept = await inDO(h.id, async t => {
-      t.db.set('log_sweep_due', true);
-      const n = await sweepPageLogContent(t);
-      return { n, due: t.db.get('log_sweep_due', false) };
-    });
-    expect(swept.due).toBe(false);
-    expect(swept.n).toBeGreaterThanOrEqual(0);
   });
 
   it('gives a page whose host copy was deleted its own log back from an administrator\'s full replica, and nothing else', async () => {

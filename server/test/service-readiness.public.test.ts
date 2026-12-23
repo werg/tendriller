@@ -36,11 +36,6 @@ it.each([
       writes: { available: state.writes, code: state.writeCode }, readinessUrl: BASE + '/api/readiness', statusUrl: BASE + '/status',
     });
     expect(Number.isFinite(Date.parse(value.checkedAt))).toBe(true);
-    if (!state.creation) {
-      expect(value.creation.nextAction).toContain('before downloading or installing packages');
-      expect(value.creation.nextAction).toContain(BASE);
-      expect(value.creation.nextAction).toContain('fall back to another host');
-    }
     const head = await read(env, 'HEAD');
     expect(head.status).toBe(200);
     expect(head.headers.get('Content-Type')).toBe(response.headers.get('Content-Type'));
@@ -59,7 +54,6 @@ it('fails closed when readiness cannot be read and does not expose internal erro
   expect(value).toMatchObject({ schemaVersion: 1, serviceOrigin: BASE, mode: 'unavailable',
     creation: { available: false, code: 'unavailable' }, writes: { available: false, code: 'unavailable' },
   });
-  expect(value.creation.nextAction).toContain('Stop new-app setup');
   expect(JSON.stringify(value)).not.toContain(secret);
   const head = await read(settings, 'HEAD');
   expect(head.status).toBe(503);

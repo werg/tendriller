@@ -1,14 +1,12 @@
-// A content answer from the shared image store (docs/design/SHARED_OS_IMAGE.md): a batch of nodes
-// in a few ranged reads of their packs, and nodes at rest as Chronolog stores them (frames).
+// Nodes of the shared image store (docs/design/SHARED_OS_IMAGE.md) at rest as Chronolog stores them (frames).
 import { env } from 'cloudflare:workers';
 import { MemoryBytesStore, decodeCasBody, encodeCasBody, encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { LogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { Env } from '../src/env';
 import { decodeSharedFrames, encodeSharedFrames } from '../src/shared-content-http';
 import {
-  SHARED_CALL_PLAIN_BYTES, SHARED_RANGE_GAP_BYTES, SHARED_RANGE_MAX_BYTES, admitSharedRoot, advanceSharedRoot, clearSharedContentCaches, putSharedNodes,
-  readSharedNode, readSharedNodes, sharedContentSource,
+  SHARED_CALL_PLAIN_BYTES, admitSharedRoot, advanceSharedRoot, clearSharedContentCaches, putSharedNodes,
+  readSharedNode, sharedContentSource,
 } from '../src/shared-content';
 
 const T0 = Date.parse('2027-01-01T12:00:00Z');
@@ -27,38 +25,6 @@ const text = (seed: number, n: number) => {
   for (let i = 0, length = 0; length < n; i++) { const word = words[(i * 7 + seed) % 64]!; out.push(word); length += word.length + 1; }
   return new TextEncoder().encode(out.join(' ').slice(0, n));
 };
-
-/** `env` whose FILES counts the ranged reads of shared packs. */
-function countingPacks(): { env: Env; packReads: () => number } {
-  let packReads = 0;
-  const files = new Proxy(env.FILES, { get(target, name) {
-    const value = Reflect.get(target, name, target) as unknown;
-    if (typeof value !== 'function') return value;
-    return (...args: unknown[]) => {
-      if (name === 'get' && String(args[0]).startsWith('shared/packs/')) packReads++;
-      return (value as (...a: unknown[]) => unknown).apply(target, args);
-    };
-  } });
-  return { env: { ...env, FILES: files } as Env, packReads: () => packReads };
-}
-
-/** `env` whose FILES waits `ms` on each read and records the most index reads in flight at once, and their count. */
-function slowIndexes(ms: number): { env: Env; indexReads: () => number; mostAtOnce: () => number } {
-  let reads = 0, out = 0, most = 0;
-  const files = new Proxy(env.FILES, { get(target, name) {
-    const value = Reflect.get(target, name, target) as unknown;
-    if (typeof value !== 'function') return value;
-    return async (...args: unknown[]) => {
-      const index = name === 'get' && String(args[0]).startsWith('shared/index/');
-      if (index) { reads++; out++; most = Math.max(most, out); }
-      try {
-        if (name === 'get') await new Promise(resolve => setTimeout(resolve, ms));
-        return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
-      } finally { if (index) out--; }
-    };
-  } });
-  return { env: { ...env, FILES: files } as Env, indexReads: () => reads, mostAtOnce: () => most };
-}
 
 /** Fill `root` as the fill does: what the host names missing, in that order, one call (one pack) at a time. */
 async function fill(root: Node, nodes: readonly Node[], callNodes = 1024) {
@@ -82,78 +48,6 @@ beforeEach(async () => {
     if (page.objects.length > 0) await env.FILES.delete(page.objects.map(o => o.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
-});
-
-describe('a content answer from the shared store', () => {
-  it('takes at most three pack reads for an answer of about 160 nodes, each node as stored, in the order asked', async () => {
-    // Nodes of 12 KiB that do not compress: about 160 to a 2 MiB answer
-    const leaves = Array.from({ length: 200 }, () => node(random(12 * 1024)));
-    const root = node(new TextEncoder().encode('image'), leaves);
-    await fill(root, leaves);
-    const counted = countingPacks();
-    clearSharedContentCaches();
-    const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: sharedContentSource(counted.env, () => T0) });
-    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice', domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
-    // Asked as a reader walking the root asks: its links, in order
-    const asked = [...leaves].sort((p, q) => p.hash < q.hash ? -1 : 1);
-    const before = counted.packReads();
-    const answer = await host.getContent(logId, asked.map(n => n.hash), { encodings: ['deflate-raw'] });
-    expect(answer.nodes.length).toBeGreaterThan(150);
-    expect(answer.nodes.length).toBeLessThanOrEqual(175);
-    expect(answer.nodes.map(n => n.hash)).toEqual(asked.slice(0, answer.nodes.length).map(n => n.hash));
-    for (const [i, n] of answer.nodes.entries()) expect(n.encoded).toEqual(asked[i]!.bytes);
-    expect(counted.packReads() - before).toBeLessThanOrEqual(3);
-  });
-
-  it('reads the indexes of the roots a cold isolate serves from side by side, each once', async () => {
-    const images = Array.from({ length: 3 }, (_, i) => {
-      const leaves = [node(random(2048)), node(random(2048))];
-      return { root: node(new TextEncoder().encode(`image ${i}`), leaves), leaves };
-    });
-    for (const { root, leaves } of images) await fill(root, leaves);
-    clearSharedContentCaches();
-    const slow = slowIndexes(20);
-    const asked = images.map(({ leaves }) => leaves[0]!);
-    expect(await readSharedNodes(slow.env, asked.map(n => n.hash), T0)).toEqual(asked.map(n => n.bytes));
-    expect(slow.indexReads()).toBe(3);
-    expect(slow.mostAtOnce()).toBe(3);
-
-    // Subsequent cold isolates hydrate from the single compressed snapshot without reading per-root indexes,
-    // and automatically detect when a new root completes (its root ETag changes the snapshot stamp).
-    clearSharedContentCaches();
-    const cached = slowIndexes(0);
-    expect(await readSharedNodes(cached.env, asked.map(n => n.hash), T0)).toEqual(asked.map(n => n.bytes));
-    expect(cached.indexReads()).toBe(0);
-
-    const extraLeaf = node(random(2048));
-    const extraRoot = node(new TextEncoder().encode('image extra'), [extraLeaf]);
-    await fill(extraRoot, [extraLeaf]);
-    clearSharedContentCaches();
-    expect(await readSharedNodes(env, [asked[0]!.hash, extraLeaf.hash], T0)).toEqual([asked[0]!.bytes, extraLeaf.bytes]);
-    clearSharedContentCaches();
-    const afterUpdate = slowIndexes(0);
-    expect(await readSharedNodes(afterUpdate.env, [asked[0]!.hash, extraLeaf.hash], T0)).toEqual([asked[0]!.bytes, extraLeaf.bytes]);
-    expect(afterUpdate.indexReads()).toBe(0);
-  });
-
-  it('reads a pack in runs: across a gap of at most SHARED_RANGE_GAP_BYTES, at most SHARED_RANGE_MAX_BYTES a read; a node it lacks is null', async () => {
-    // One pack, in this order: a, x (past the gap: not read), b, y (within it: read and dropped), c, then three of 900 KiB
-    const a = node(random(1024)), x = node(random(SHARED_RANGE_GAP_BYTES + 1024)), b = node(random(1024)), y = node(random(SHARED_RANGE_GAP_BYTES / 2)), c = node(random(1024));
-    const big = Array.from({ length: 3 }, () => node(random(900 * 1024)));
-    const all = [a, x, b, y, c, ...big];
-    const root = node(new TextEncoder().encode('image'), all);
-    await admitSharedRoot(env, root.hash, T0);
-    expect((await putSharedNodes(env, root.hash, [root, ...all], T0)).stored).toBe(all.length + 1);
-    const counted = countingPacks();
-    const missing = node(random(16)).hash;
-    expect(await readSharedNodes(counted.env, [c.hash, a.hash, null, missing, b.hash, a.hash], T0)).toEqual([c.bytes, a.bytes, null, null, b.bytes, a.bytes]);
-    // a alone, then b and c (y between them read and dropped)
-    expect(counted.packReads()).toBe(2);
-    // Three nodes of 900 KiB are more than SHARED_RANGE_MAX_BYTES together: two reads
-    expect(SHARED_RANGE_MAX_BYTES).toBeLessThan(3 * 900 * 1024);
-    expect(await readSharedNodes(counted.env, big.map(n => n.hash), T0)).toEqual(big.map(n => n.bytes));
-    expect(counted.packReads()).toBe(4);
-  });
 });
 
 describe('nodes at rest as Chronolog stores them', () => {

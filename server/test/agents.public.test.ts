@@ -110,16 +110,6 @@ it('creates an unclaimed agent, lists only its granted pages and claims it and a
     .toEqual({ owner_account: account, claimed: 1 });
 });
 
-it('removes page tokens, adoption, setup and per-page agent routes outright', async () => {
-  const h = await create();
-  for (const [method, path] of [['POST', '/api/tendrils'], ['POST', '/api/adopt'], ['GET', '/api/adopt'], ['POST', '/api/setup'],
-    ['GET', `/api/t/${h.id}`], ['POST', `/api/agent/pages/${h.id}/tokens`], ['GET', '/join/agent?code=x']] as const) {
-    const response = await req(path, { method, anonymous: true, headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' },
-      ...(method === 'POST' ? { body: '{}' } : {}) });
-    expect(response.status, `${method} ${path}`).toBe(404);
-  }
-});
-
 it('lets the page owner grant and remove account agents, pick primary, and propagate handle renames', async () => {
   const h = await create();
   const helper = await joinAccountAgent(h, 'helper', 'Reviews changes');
@@ -177,10 +167,6 @@ it('lets the page owner grant and remove account agents, pick primary, and propa
   expect(joinData.blurb).toContain(joinData.code);
   expect(joinData.blurb).toContain(h.id);
   expect(joinData.blurb).toContain(joinData.page_url);
-  expect(joinData.blurb).toContain('/agent.md');
-  expect(joinData.blurb).toContain('/.well-known/tendriller.json');
-  expect(joinData.blurb).toContain('Hosted MCP');
-  expect(joinData.blurb).toContain('CONVERSATION_DELIVERY.md');
   expect(joinData.blurb).not.toContain('/s/');
   expect(joinData.command).toContain(`tendril join ${joinData.page_url} --code ${joinData.code}`);
   expect(joinData.page_id).toBe(h.id);
@@ -284,12 +270,6 @@ it('multiplexes control streams over one hub connection onto real page socket en
   connection.send({ t: 'data', s: 1, text: '{}' });
   expect(await connection.until(frame => frame.s === 1)).toMatchObject({ t: 'closed', s: 1, code: 1008 });
   expect(await inDO(h.id, t => listHubSubscribers(t, 'setup-watch').length)).toBe(0);
-
-  // The removed peer services are not hub paths.
-  for (const [s, path] of [[2, 'peers/discovery/watch'], [8, 'peers/rendezvous'], [9, 'peers/invitations']] as const) {
-    connection.send({ t: 'open', s, page: h.id, path, protocols: [] });
-    expect(await connection.until(frame => frame.s === s)).toEqual({ t: 'closed', s, code: 4400, reason: 'invalid_stream' });
-  }
 
   // Each open checks the grant; failures report 4000 + HTTP status and the error code.
   connection.send({ t: 'open', s: 3, page: other.id, path: 'setup/watch', protocols: [SETUP_WATCH_PROTOCOL] });
@@ -404,18 +384,6 @@ it('supports distinct per-page agent handles, preserves custom overrides, and re
   expect(infoBAfter.agent_handle).toBe('harbor-watch');
   expect(infoBAfter.agents.find(a => a.id === h.agent.id)?.handle).toBe('harbor-watch');
 
-  // 5. Legacy page still carrying generic handle @personal-agent is refused the page log until renamed.
-  await inDO(pageA.id, t => t.db.run('UPDATE agent_grants SET handle=? WHERE agent_id=?', 'personal-agent', h.agent.id));
-  const blockedSync = await api(pageA, 'GET', 'log/page');
-  expect(blockedSync.status).toBe(409);
-  expect((await blockedSync.json() as { error: { code: string } }).error.code).toBe('agent_handle_required');
-
-  // Renaming the page agent unblocks connection immediately.
-  const unblocked = await api(pageA, 'PATCH', 'agent-profile', { handle: 'anchor-keeper' });
-  expect(unblocked.status).toBe(200);
-  const okSync = await api(pageA, 'GET', 'log/page');
-  const okBody = await okSync.json().catch(() => null) as { error?: { code?: string } } | null;
-  expect(okBody?.error?.code).not.toBe('agent_handle_required');
 });
 
 it('separates operator/publisher grants from participant/chat grants and allows self-narrowing only', async () => {

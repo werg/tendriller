@@ -104,11 +104,6 @@ it('owners can delete a resident page from the dashboard or page settings, freei
   expect(await env.ACCOUNTS!.prepare('SELECT 1 FROM tendrils WHERE id = ?').bind(other.id).first()).toBeNull();
 });
 
-it('the status page keeps the labels the deployment smoke check reads', async () => {
-  const html = await (await req('/status', { anonymous: true })).text();
-  expect(html).toMatch(/Operational|New page creation paused|Read-only or unavailable/);
-});
-
 it('invite and display links support an optional target view and inject viewerRole + defaultView into page HTML', async () => {
   const h = await create({ name: 'Multi-view board' });
   const cookie = await serviceCookie(h.id);

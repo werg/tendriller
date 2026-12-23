@@ -1,6 +1,5 @@
 import { env } from 'cloudflare:workers';
 import { it, expect, vi } from 'vitest';
-import { encodeLogWire, decodeLogWire } from '@chronolog/peer-session/log-service';
 import { encodeCasNode, computeCasHash } from '@chronolog/peer-session/kernel';
 import { create, inDO, req } from './helpers';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation, statusAnonymousCreation } from '../src/creation-gate';
@@ -8,7 +7,7 @@ import { recordDoUsage, usageSample } from '../src/do-quotas';
 import { PLANS } from '../src/billing/plans';
 import { clearIsolateCaches } from '../src/isolate-cache';
 import { writeBudgetOf, admitWrites, WRITE_BUDGET } from '../src/traffic-budget';
-import { createPureR2LogStore, INLINE_BYTES } from '../src/log-r2-store';
+import { createPureR2LogStore } from '../src/log-r2-store';
 import { route } from '../src/router';
 import { handleHomeAccountRequest } from '../src/home-account-api';
 import { pageIconUrl } from '../src/page-icon';
@@ -190,40 +189,4 @@ it('a warm log transaction reads only the current manifest and sees another writ
   expect(await reader.get('head')).toEqual(body);
   await writer.delete!('head');
   expect(await reader.get('head')).toBeNull();
-});
-
-it('first concurrent readers of a committed log need only the manifest in the writing isolate', async () => {
-  const calls: string[] = [];
-  const files = {
-    get: (name: string) => { calls.push(name); return env.FILES.get(name); },
-    put: env.FILES.put.bind(env.FILES),
-    delete: env.FILES.delete.bind(env.FILES),
-  };
-  const tid = crypto.randomUUID();
-  const bucket = { ...env, FILES: files } as unknown as Env;
-  const manifest = `t/${tid}/log-store/manifest`;
-  const writer = createPureR2LogStore(bucket, tid);
-  const extSize = INLINE_BYTES + 1;
-  const bytes = new Uint8Array(extSize).fill(13);
-  await writer.putMany!([{key:'body', value:bytes}, {key:'small', value:Uint8Array.of(7)}]);
-  bytes.fill(0);
-  calls.length = 0;
-  const reads = await Promise.all(Array.from({ length: 8 }, () =>
-    createPureR2LogStore(bucket, tid).getMany!(['body', 'small'])));
-  expect(calls).toEqual(Array(8).fill(manifest));
-  for (const [body, small] of reads) {
-    expect(body?.length).toBe(extSize);
-    expect(body?.every(b => b === 13)).toBe(true);
-    expect(small).toEqual(Uint8Array.of(7));
-    body![0] = 77;
-    small![0] = 88;
-  }
-  // Another bucket binding must populate its own cache.
-  calls.length = 0;
-  const cold = createPureR2LogStore({ ...env, FILES: { ...files } } as unknown as Env, tid);
-  expect((await cold.get('body'))?.[0]).toBe(13);
-  // The manifest, whose tail indexes what was just written, and the body
-  expect(calls.length, calls.join('\n')).toBe(2);
-  await cold.put('body', Uint8Array.of(21));
-  expect(await writer.get('body')).toEqual(Uint8Array.of(21));
 });

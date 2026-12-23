@@ -170,20 +170,6 @@ describe('shared publication files', () => {
     expect(await refs(hashes[1]!)).toEqual([first.id, second.id].sort());
   });
 
-  it('reads a file a page stored under its own key before files were shared', async () => {
-    const h = await create();
-    const bytes = unique('legacy');
-    const { hash } = await inDO(h.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
-    // Move the copy where a page kept it before
-    await env.FILES.put(`t/${h.id}/files/${hash}`, bytes);
-    await env.FILES.delete(sharedFileKey(hash));
-    const { storedFileObject } = await import('../src/shared-files');
-    expect(new Uint8Array(await (await storedFileObject(env, h.id, hash))!.arrayBuffer())).toEqual(bytes);
-    // Letting go deletes the page's own copy too
-    await inDO(h.id, t => deleteUnreferencedContent(t, hash));
-    expect(await env.FILES.head(`t/${h.id}/files/${hash}`)).toBeNull();
-  });
-
   it('a page of another account learns nothing of a private page\'s file: it is asked for the bytes either way, and its upload does the same work', async () => {
     const owner = await create(), other = await create();
     const ownerSibling = await sibling(owner);

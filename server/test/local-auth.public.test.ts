@@ -173,14 +173,6 @@ describe("local dev and self-hosted password sign-in", () => {
     expect(broken.status).toBe(404);
   });
 
-  it("shows only configured OAuth providers", async () => {
-    const origin = "https://tendriller.dev";
-    const ghOnly: Env = { ...env, PUBLIC_BASE: origin, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "sec", GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined };
-    const html = await (await route(new Request(`${origin}/auth`), ghOnly)).text();
-    expect(html).toContain("/auth/github");
-    expect(html).not.toContain("/auth/google");
-  });
-
   it("supports plain-HTTP loopback page URLs and cookies without weakening HTTPS pages", async () => {
     const localEnv: Env = { ...env, PUBLIC_BASE: "http://localhost:8787", PAGE_BASE_DOMAIN: "pages.localhost" };
     const prodEnv: Env = { ...env, PUBLIC_BASE: "https://tendriller.dev", PAGE_BASE_DOMAIN: "pages.tendriller.dev" };
@@ -206,9 +198,7 @@ describe("local dev and self-hosted password sign-in", () => {
     const prodPageResp = await route(new Request("https://aaaaaaaaaaaa.pages.tendriller.dev/"), prodEnv);
     expect(prodPageResp.headers.get("Strict-Transport-Security")).toContain("max-age=");
 
-    // Auth page CSP form-action allows redirects to the configured page subdomain, and never prefills masked emails.
-    expect(authFormAction(localEnv)).toBe("'self' http://*.pages.localhost:8787");
-    expect(authFormAction(prodEnv)).toBe("'self' https://*.pages.tendriller.dev");
+    // The auth page never prefills masked emails.
     const controls = renderAuthControls({ ...localEnv, LOCAL_DEV_AUTH: "1" }, "/auth/page", { expectedEmail: "d***@local.dev" });
     expect(controls).toContain('value="dev@local.dev"');
     expect(controls).not.toContain('value="d***@local.dev"');

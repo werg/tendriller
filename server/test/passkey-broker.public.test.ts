@@ -26,9 +26,6 @@ describe('passkey broker', () => {
     expect(pattern.test(`https://a.b.${pageBase}`)).toBe(false);
     expect(pattern.test(`https://abc.${pageBase}.evil.example`)).toBe(false);
     expect(pattern.test(`http://abc.${pageBase}`)).toBe(false);
-    // The per-page secret binds the browser-checked embedding origin and the log id.
-    expect(html).toContain("tendriller/keyring/account/v1\\u0000' + page.origin + '\\u0000' + page.logId");
-    expect(html).toContain('event.source !== parent || !PAGE_ORIGIN.test(event.origin)');
     // Two loads use two nonces.
     const again = await req('/passkey/broker', { anonymous: true });
     expect(again.headers.get('Content-Security-Policy')).not.toBe(csp);

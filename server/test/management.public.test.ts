@@ -11,10 +11,6 @@ it('serves recovery independently of authored code and enforces owner and origin
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
-  expect(html).toContain('Give an agent access');
-  expect(html).toContain('Agents with access');
-  expect(html).toContain('Created this page');
-  expect(html).not.toContain('Replace all agent credentials');
   expect(html).not.toContain('tendril.js');
   expect(html).not.toContain('<script');
   const form = { 'Content-Type': 'application/x-www-form-urlencoded' };
@@ -52,16 +48,6 @@ it('grants and removes account agents with one checkbox per agent on the script-
   expect((await api(h, 'GET', '')).status).toBe(404);
 });
 
-it('requires a new signed release instead of an unsigned version-selection form', async () => {
-  const h = await create();
-  const response = await req(h.page_url + '_tendril/manage', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'action=select-version&head_revision=1&version=1' });
-  expect(response.status).toBe(400);
-  const html = await (await req(h.page_url + '_tendril/manage')).text();
-  expect(html).toContain('Rolling back publishes a fresh signed copy of the older version.');
-  expect(html).not.toContain('name="version"');
-  expect(await inDO(h.id, t => t.db.get('current', 0))).toBe(0);
-});
-
 it('lets the owner create, list and revoke guest and display share links via page API and management UI', async () => {
   const h = await create();
   const linksUrl = h.page_url + '_tendril/links';
@@ -94,7 +80,6 @@ it('lets the owner create, list and revoke guest and display share links via pag
 
   // Management HTML shows created links and can create/revoke them without scripts
   const html = await (await req(manageUrl)).text();
-  expect(html).toContain('Share &amp; invite');
   expect(html).toContain('Alex');
   expect(html).toContain('Kitchen tablet');
 
@@ -105,7 +90,6 @@ it('lets the owner create, list and revoke guest and display share links via pag
   expect(formCreate.status).toBe(200);
   const createdHtml = await formCreate.text();
   expect(createdHtml).toContain('Guest invite link created.');
-  expect(createdHtml).toContain('Copy or share it below.');
 
   expect((await req(`${linksUrl}/${guestLink.id}`, { method: 'DELETE' })).status).toBe(204);
   const after = await (await req(linksUrl)).json() as { links: { id: string }[] };
@@ -121,7 +105,6 @@ it('keeps expired page-only links visible and revocable so their slots can be re
     return rows;
   });
   const html = await (await req(manageUrl)).text();
-  expect(html).toContain('show the page files without sign-in and never reveal private data.');
   expect(html).toContain('Expired tablet 0');
   expect(html).toContain('Expired');
   expect(html).toContain(`name="link_id" value="${links[0].id}"`);

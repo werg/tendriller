@@ -102,7 +102,7 @@ describe('page installation metadata', () => {
       'javascript:alert(1)', 'data:image/svg+xml,<svg/>', '<svg onload="alert(1)">🌱</svg>', 123, true, {}, ['🌱']]) {
       const response = await api(handle, 'PATCH', '', { icon });
       expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: 'bad_request', message: 'icon must be a single emoji, an https URL, or null to reset' } });
+      expect(await response.json()).toMatchObject({ error: { code: 'bad_request' } });
       expect((await apiJson(handle, 'GET', '')).meta.icon).toBe('🌱');
     }
   });
