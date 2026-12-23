@@ -104,7 +104,7 @@ The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarat
 ```sh
 tendril os env add nixpkgs:figlet pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:figlet", "pypi:rich"] }
 ```
-They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
+They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
 
 - **In the terminal:** `pkg search json`, `pkg add figlet`, `pkg list`, `pkg remove figlet`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
 - **As an agent that is no administrator:** the error names the `pkg add` to run. Do the same `env add` again once it is approved.

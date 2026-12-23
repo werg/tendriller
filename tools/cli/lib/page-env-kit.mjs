@@ -19,6 +19,8 @@ const osEnv = () => importWasmOsModule('env.mjs');
 const osConverge = () => importWasmOsModule('converge.mjs');
 /** @returns {Promise<typeof import('@chronolog/wasm-os/nix-catalogue-node')>} */
 const osCatalogue = () => importWasmOsModule('nix-catalogue-node.mjs');
+/** @returns {Promise<typeof import('@chronolog/wasm-os/nix-catalogue')>} */
+const osCatalogueList = () => importWasmOsModule('nix-catalogue.mjs');
 /** @returns {Promise<typeof import('@chronolog/wasm-os/root-run')>} */
 const osRootRun = () => importWasmOsModule('root-run.mjs');
 /** @returns {Promise<typeof import('../../../node_modules/@chronolog/wasm-os/types/env-edit.mjs')>} */
@@ -34,6 +36,8 @@ export async function searchPagePackages(query) {
 /** An error of the OS's own tools, in the words of this command. @param {unknown} error @returns {never} */
 function restated(error) {
   const { message, cause, code } = /** @type {Error & { code?: string }} */ (error);
+  const newer = /^RUNTIME_TOO_OLD:(.+?): needs /u.exec(message)?.[1];
+  if (newer) throw Object.assign(new Error(`${newer.replaceAll(',', ', ')} needs a newer page version. Look for another package with: tendril os env search <word>`, { cause: error }), { code: 'RUNTIME_TOO_OLD' });
   if (message === 'fetch failed') {
     throw Object.assign(new Error(`The package index did not answer from this machine (${/** @type {Error | undefined} */ (cause)?.message ?? 'no network'}). Packages from PyPI and npm are fetched here; nixpkgs:<name> needs no network.`, { cause: error }), { code: 'network_unavailable' });
   }
@@ -50,13 +54,16 @@ async function withVersions(manifest) {
   const npm = entries.filter(([, spec]) => /^npm:@?[^@]+$/u.test(spec));
   const pypi = entries.filter(([, spec]) => spec.startsWith('pypi:') && !/^pypi:[^=<>~!]+==[^=]/u.test(spec));
   if (!npm.length && !pypi.length) return manifest;
-  const [{ addPackages }, { pythonPackages }] = await Promise.all([osEdit(), osPython()]);
+  const [{ addPackages }, { pythonPackages }, { joinRequiredBy }] = await Promise.all([osEdit(), osPython(), osConverge()]);
   const open = new Set(pypi.map(([name]) => name));
   const packages = Object.fromEntries(entries.filter(([name]) => !open.has(name)));
   for (const [name, spec] of npm) packages[name] = Object.values((await addPackages(null, [spec])).added)[0];
   const python = Object.fromEntries(Object.entries(packages).filter(([, spec]) => /^(?:pypi|python-lib):/u.test(spec)));
-  const { added } = pypi.length ? await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...python } }, pypi.map(([, spec]) => spec)) : { added: {} };
-  return { ...manifest, packages: { ...packages, ...added } };
+  if (!pypi.length) return { ...manifest, packages };
+  const { added, requiredBy: why } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...python } }, pypi.map(([, spec]) => spec));
+  const records = Object.entries(why).map(([name, by]) => /** @type {const} */ ([name, Object.hasOwn(packages, name) ? joinRequiredBy(manifest.requiredBy?.[name], by) : by]));
+  return { ...manifest, packages: { ...packages, ...added },
+    requiredBy: { ...manifest.requiredBy, ...Object.fromEntries(records.flatMap(([name, by]) => by ? [[name, by]] : [])) } };
 }
 
 /** Whether `spec` names a program to build or read here, rather than a package. @param {string} spec */
@@ -75,8 +82,8 @@ async function isLocalProgram(spec) {
  * @returns {Promise<PageEnvKit>}
  */
 export async function localPageEnvKit(session, { app = null, cargo = false, convert = false, signal } = {}) {
-  const [{ diffEnv, copyDags }, { loadNixCatalogue, provideNixPackages }, { ContentAddressedStore, MemoryBytesStore, parseCasRef }] = await Promise.all([
-    osConverge(), osCatalogue(), import('@chronolog/peer-session/kernel')]);
+  const [{ diffEnv, copyDags, joinRequiredBy, planRemoval, removalNote, removalRefusal }, { unavailable }, { loadNixCatalogue, provideNixPackages }, { ContentAddressedStore, MemoryBytesStore, parseCasRef }] = await Promise.all([
+    osConverge(), osCatalogueList(), osCatalogue(), import('@chronolog/peer-session/kernel')]);
   const source = await loadNixCatalogue();
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const lockOptions = { cas, hostRoots: [source.catalogue.root], nixCatalogue: source, convertNix: convert };
@@ -114,7 +121,7 @@ export async function localPageEnvKit(session, { app = null, cargo = false, conv
   };
 
   return {
-    diffEnv,
+    diffEnv, joinRequiredBy, planRemoval, removalNote, removalRefusal, unavailable,
     provide,
     catalogue: async () => source.catalogue,
     search: searchPagePackages,
@@ -126,9 +133,10 @@ export async function localPageEnvKit(session, { app = null, cargo = false, conv
     async lockSpecs(specs, installed) {
       const [{ addPackages }, { lockEnv }, { pythonPackages }] = await Promise.all([osEdit(), osEnv(), osPython()]);
       // Python libraries the image or the page already has are not installed again as requirements
-      const own = (installed.policy?.env?.CHRONOLOG_PYTHON_LIBDIRS ?? '').split(':').filter(Boolean).map(path => [path.split('/')[2], `pypi:${path.split('/')[2]}==0`]);
-      const { added } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...Object.fromEntries(own) } }, specs).catch(restated);
-      return lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added }, lockOptions).catch(restated);
+      const own = (installed.policy?.env?.CHRONOLOG_PYTHON_LIBDIRS ?? '').split(':').map(path => path.split('/')[2] ?? '')
+        .filter(name => Object.hasOwn(installed.packages ?? {}, name)).map(name => [name, `pypi:${name}==0`]);
+      const { added, requiredBy } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...Object.fromEntries(own) } }, specs).catch(restated);
+      return { ...await lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added, requiredBy }, lockOptions).catch(restated), requiredBy };
     },
     lockManifest: async manifest => (await osEnv()).lockEnv(await withVersions(manifest).catch(restated), lockOptions).catch(restated),
     async runApproved({ id, name, domain }) {

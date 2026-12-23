@@ -36,6 +36,8 @@ Core `0.3.0-rc.17` · Slug `2026-12-23-packages-in-one-step` · Changelog only
 
 `tendril os env search <words>` finds packages, and `tendril os env apply` sets up a whole `chronolog.env.json`, without locking it first. Your own programs install the same way: a `.wasm` file, a project folder or a flake.
 
+Removing a package also removes what it alone brought in. Packages that need a newer page version are marked in `search` and `list`.
+
 In a Shared VM's terminal, `pkg add figlet` asks the other members and installs once one of them approves.
 
 `page_env` replaces the MCP tools `page_env_inspect`, `page_env_lock`, `page_env_apply` and `page_package_install`. Desktop window apps install with `desktop_install_app`. On the command line, `tendril os env` replaces `tendril os pkg add` and `tendril os pkg install`; window apps use `tendril os app install`.

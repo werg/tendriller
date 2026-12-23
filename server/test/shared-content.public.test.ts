@@ -359,6 +359,8 @@ describe('the nixpkgs catalogue', () => {
     const root = node(new TextEncoder().encode(JSON.stringify({ format: 'chronolog-nix-catalogue/v1', packages: [
       { attr: 'figlet', pname: 'figlet', version: '2.2.5', description: 'Letters', license: [], target: 'wasi', primary: 'figlet', nixpkgsRev: 'r', overlaySha256: 'o', narHash: 'h', data: null,
         commands: [{ name: 'figlet', ref: `cas:sha256-${tool.hash}`, sha256: tool.hash, bytes: 4096 }] },
+      { attr: 'later', pname: 'later', version: '1', description: 'Forks', license: [], target: 'wasi', primary: 'later', nixpkgsRev: 'r', overlaySha256: 'o', narHash: 'h', data: null,
+        imports: ['wasi_ext.from_the_future'], commands: [{ name: 'later', ref: `cas:sha256-${tool.hash}`, sha256: tool.hash, bytes: 4096 }] },
     ] })), [tool]);
     release.nixCatalogue = [root.hash];
     await expect(hostedPageEnvKit(env).lockSpecs(['nixpkgs:figlet'], installed)).rejects.toMatchObject({ status: 503, code: 'catalogue_unavailable' });
@@ -371,7 +373,8 @@ describe('the nixpkgs catalogue', () => {
     const kit = hostedPageEnvKit(counted.env);
     expect((await kit.lockSpecs(['nixpkgs:figlet'], installed)).packages.figlet).toMatchObject({ ref: `cas:sha256-${tool.hash}` });
     const once = counted.ops();
-    expect((await kit.search('letters')).map(found => found.spec)).toEqual(['nixpkgs:figlet']);
+    expect((await kit.search('')).map(found => [found.spec, found.unavailable])).toEqual([['nixpkgs:figlet', undefined], ['nixpkgs:later', 'needs a newer page version']]);
+    await expect(kit.lockSpecs(['later'], installed)).rejects.toMatchObject({ status: 422, code: 'needs_newer_page' });
     expect((await kit.lockSpecs(['figlet'], installed)).packages.figlet).toBeDefined();
     expect(counted.ops()).toBe(once);
     await expect(kit.lockSpecs(['pypi:rich'], installed)).rejects.toMatchObject({ status: 422, message: expect.stringContaining('tendril os env add pypi:rich') });

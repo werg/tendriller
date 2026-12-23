@@ -11,6 +11,7 @@ import { putNixCatalogueMount } from '@chronolog/wasm-os/nix-catalogue';
 import { loadNixCatalogue } from '@chronolog/wasm-os/nix-catalogue-node';
 import { pageEnv } from '../../contract/page-env.mjs';
 import { localPageEnvKit } from '../../tools/cli/lib/page-env-kit.mjs';
+import { stubPypi } from './helpers/python-wheel.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 /** @import { TestContext } from 'node:test' */
@@ -72,6 +73,12 @@ test('an administrator adds, lists and removes packages by name, each in one wri
   assert.deepEqual(done.writes, ['os/desktop:applyEnv'], 'one write, whatever the number of packages');
   assert.deepEqual([...new Set(names(await pageEnv(admin, kit)))].sort(), ['idle', 'nixpkgs:figlet']);
 
+  // Installed where the runtime was newer: this one says that it cannot start it
+  const newer = { ...figlet, imports: ['wasi_ext.from_the_future'] };
+  const listed = await pageEnv(admin, { ...kit, catalogue: async () => ({ packages: [newer] }) });
+  assert.ok('packages' in listed);
+  assert.deepEqual(listed.packages.map(p => [p.name, p.unavailable]), [['chkfont', 'needs a newer page version'], ['figlet', 'needs a newer page version'], ['idle', undefined]]);
+
   const again = await pageEnv(admin, kit, { add: ['nixpkgs:figlet'] });
   assert.ok('changed' in again && !again.changed, 'what is there is not installed again');
   await assert.rejects(pageEnv(admin, kit, { remove: ['cowsay'] }), { code: 'env_not_installed' });
@@ -112,6 +119,57 @@ test('a manifest adds to the page, and with prune becomes all of it; library pat
   assert.deepEqual([...new Set(names(await pageEnv(admin, kit)))], ['nixpkgs:figlet']);
   assert.equal(await paths(), undefined);
   await assert.rejects(pageEnv(admin, kit, { manifest: { format: 'something/v1' } }), { code: 'invalid_manifest' });
+});
+
+/** PyPI as these tests know it: `rich` brings two packages, `other` needs one of them. */
+const PYPI = { rich: { '14.0.0': [], '15.0.0': ['markdown-it-py>=2.2'] }, 'markdown-it-py': { '4.4.0': ['mdurl~=0.1'] }, mdurl: { '0.1.2': [] }, other: { '1.0': ['mdurl'] } };
+
+/** An administrator's page, with that PyPI in place of the network. @param {TestContext} t */
+async function openPythonPage(t) {
+  const { admin } = await openPage(t);
+  const { fetchFn, asked } = stubPypi(PYPI);
+  t.mock.method(globalThis, 'fetch', fetchFn);
+  const kit = await localPageEnvKit(admin, { app: admin });
+  return { change: (/** @type {Parameters<typeof pageEnv>[2]} */ request) => pageEnv(admin, kit, request), asked,
+    installed: async () => names(await pageEnv(admin, kit)) };
+}
+
+test('a manifest without versions gets the newest and what they require, once', { timeout: 120_000 }, async t => {
+  const { change, asked } = await openPythonPage(t);
+  const manifest = { format: 'chronolog-env/v1', packages: { rich: 'pypi:rich' } };
+  const done = await change({ manifest });
+  assert.ok('installed' in done);
+  assert.deepEqual(done.installed.map(p => p.spec), ['pypi:markdown-it-py==4.4.0', 'pypi:mdurl==0.1.2', 'pypi:rich==15.0.0']);
+  assert.ok(asked.some(url => url.startsWith('https://files.pythonhosted.org/rich/15.0.0/')));
+  const again = await change({ manifest });
+  assert.ok('changed' in again && !again.changed, 'the same manifest changes nothing');
+  // A version it names is kept, and one nobody published is refused
+  const pinned = await change({ manifest: { ...manifest, packages: { rich: 'pypi:rich==14.0.0' } }, prune: true });
+  assert.ok('installed' in pinned);
+  assert.deepEqual([pinned.installed.map(p => p.spec), pinned.removed], [['pypi:rich==14.0.0'], ['markdown-it-py', 'mdurl']]);
+  await assert.rejects(change({ manifest: { ...manifest, packages: { gone: 'pypi:nobody-made-this' } } }), { code: 'PYPI_PACKAGE_UNKNOWN' });
+});
+
+test('a removed package takes along what came only with it', { timeout: 120_000 }, async t => {
+  const { change, installed } = await openPythonPage(t);
+  await change({ add: ['pypi:rich'] });
+  await assert.rejects(change({ remove: ['mdurl'] }), { code: 'env_package_needed' });
+  const gone = await change({ remove: ['rich'] });
+  assert.ok('removed' in gone);
+  assert.deepEqual(gone.removed, ['markdown-it-py', 'mdurl', 'rich']);
+  assert.equal(gone.note, 'markdown-it-py and mdurl went with rich: nothing else needs them');
+  assert.deepEqual(await installed(), []);
+
+  // Added by name too, whether before, with or after, or needed by another: it stays
+  await change({ add: ['pypi:rich'] });
+  const kept = await change({ add: ['pypi:mdurl'] });
+  assert.ok('installed' in kept && kept.changed && !kept.installed.length);
+  await change({ remove: ['rich'] });
+  assert.deepEqual(await installed(), ['mdurl']);
+  await change({ remove: ['mdurl'] });
+  await change({ add: ['pypi:rich', 'pypi:other'] });
+  await change({ remove: ['rich'] });
+  assert.deepEqual(await installed(), ['mdurl', 'other']);
 });
 
 test('a member installs only what the others approved', { timeout: 180_000 }, async t => {
