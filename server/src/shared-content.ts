@@ -1,5 +1,6 @@
 // One copy of an OS image per host, shared by every page (docs/design/SHARED_OS_IMAGE.md), and
-// of the kit's content (its tools and apps, docs/tutorial/shared/helpers/kit-content.mjs) alike.
+// of the kit's content (its tools and apps, docs/tutorial/shared/helpers/kit-content.mjs) and the
+// catalogue of nixpkgs packages alike.
 //
 // The store holds public CAS nodes as Chronolog stores and sends them (`encodeCasBody`: a
 // compressed frame of the canonical bytes, or the canonical bytes when compressing saves too
@@ -7,7 +8,7 @@
 // `put_shared_content` frames. A node's name is the hash of its canonical bytes: a call's frames
 // are inflated and hashed as they are taken, and an answer goes out as it is stored. A node enters only as part
 // of the graph of an admitted root, one the release manifest lists (`runtime-release.json`
-// `osImages`, `kitContent` and `osImageBuilds`), and only once a node of that graph already taken links it. Pages never write here,
+// `osImages`, `kitContent`, `nixCatalogue` and `osImageBuilds`), and only once a node of that graph already taken links it. Pages never write here,
 // so it is no way around their quotas, and a page's sweeper never sees it (it is outside
 // `t/<tid>/`). Nothing here is trusted: a reader checks every node against its hash.
 //
@@ -87,8 +88,13 @@ export interface SharedRootRecord {
   readonly admittedDay: string;
   /** UTC day a node of the root was last served (written at most once a day). */
   readonly lastServedDay: string | null;
-  /** `kit`: the kit's content (`kitContent`), which a page refers to by taking content under it. */
-  readonly kind?: 'kit';
+  /**
+   * `kit`: the kit's content (`kitContent`), which a page refers to by taking content under it.
+   * `catalogue`: the nixpkgs catalogue (`nixCatalogue`), never collected: each OS image lists the
+   * packages of its release's, and a page keeps its image for years. Keeping one costs its new
+   * packages' bytes, and an install then writes no reference.
+   */
+  readonly kind?: 'kit' | 'catalogue';
   /** Collecting: when it was marked, the state it had, and whether its packs are being deleted. */
   readonly collectingSince?: number;
   readonly collectingFrom?: 'filling' | 'complete';
@@ -98,21 +104,23 @@ export interface SharedRootRecord {
 /** A node of a root: its hash, the pack holding it, where, and its links. */
 type Entry = readonly [hash: string, pack: string, offset: number, length: number, links: readonly string[]];
 
-const listedRoots = (key: 'osImages' | 'kitContent' | 'osImageBuilds'): ReadonlySet<string> => {
-  const listed = (runtimeRelease as { osImages?: unknown; kitContent?: unknown; osImageBuilds?: unknown })[key];
+const listedRoots = (key: 'osImages' | 'kitContent' | 'nixCatalogue' | 'osImageBuilds'): ReadonlySet<string> => {
+  const listed = (runtimeRelease as { osImages?: unknown; kitContent?: unknown; nixCatalogue?: unknown; osImageBuilds?: unknown })[key];
   return new Set(Array.isArray(listed) ? listed.filter((r): r is string => typeof r === 'string' && HEX.test(r)) : []);
 };
 /** The OS image roots this release admits (what a setup names as its OS's image). */
 export function releaseImageRoots(): ReadonlySet<string> { return listedRoots('osImages'); }
 /** The kit content roots this release admits (the tools and apps a setup installs). */
 export function releaseKitRoots(): ReadonlySet<string> { return listedRoots('kitContent'); }
+/** The root of the release's catalogue of converted nixpkgs packages, which a page installs by ref. */
+export function releaseCatalogueRoots(): ReadonlySet<string> { return listedRoots('nixCatalogue'); }
 /**
  * The roots of the builds the release's OS images pin (`osImageBuilds`): outside every image's
  * closure, so each is a root of its own, which a device fetches only when a run takes it.
  */
 export function releaseImageBuildRoots(): ReadonlySet<string> { return listedRoots('osImageBuilds'); }
 /** Every root this release admits: their graphs may be uploaded, and they are never collected. */
-export function releaseSharedRoots(): ReadonlySet<string> { return new Set([...releaseImageRoots(), ...releaseKitRoots(), ...releaseImageBuildRoots()]); }
+export function releaseSharedRoots(): ReadonlySet<string> { return new Set([...releaseImageRoots(), ...releaseKitRoots(), ...releaseCatalogueRoots(), ...releaseImageBuildRoots()]); }
 
 export const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -645,9 +653,9 @@ export function sharedContentSource(env: Env, now: () => number = Date.now, tid:
 export async function admitSharedRoot(env: Env, root: string, now = Date.now()): Promise<SharedRootRecord> {
   if (!HEX.test(root)) throw new Error('SHARED_ROOT_INVALID');
   const current = await readJson<SharedRootRecord>(env, ROOTS + root);
-  const kind = releaseKitRoots().has(root) ? { kind: 'kit' as const } : {};
+  const kind = releaseKitRoots().has(root) ? { kind: 'kit' as const } : releaseCatalogueRoots().has(root) ? { kind: 'catalogue' as const } : {};
   if (current !== null && current.state !== 'collecting') {
-    if (kind.kind === undefined || current.kind === 'kit') return current;
+    if (kind.kind === undefined || current.kind === kind.kind) return current;
     const record: SharedRootRecord = { ...current, ...kind };
     await writeRoot(env, record, now);
     return record;
@@ -931,9 +939,9 @@ export async function sweepSharedRoots(env: Env, options: {
   for (const key of await listKeys(env, ROOTS)) {
     let record = await readJson<SharedRootRecord>(env, key);
     if (record === null) continue;
-    if (current.has(record.root)) {
-      // Never collect the current release's image. One a sweep had marked (the release lists it
-      // again) is admitted again.
+    if (current.has(record.root) || record.kind === 'catalogue') {
+      // Never collect the current release's image, nor any release's catalogue. One a sweep had
+      // marked (the release lists it again) is admitted again.
       if (record.state === 'collecting') record = await admitSharedRoot(env, record.root, now);
       kept.push(record.root);
       continue;
