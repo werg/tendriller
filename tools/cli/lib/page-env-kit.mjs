@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { resolveWasiPackageSpec } from './nix-wasi.mjs';
 import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
-/** @import { PageEnvKit } from '../../../contract/sandbox-tools-types.mjs' */
+/** @import { EnvManifest, PageEnvKit } from '../../../contract/sandbox-tools-types.mjs' */
 /** @import { LogApplicationSession } from '@chronolog/peer-session' */
 /** @import { ContentAddressedStore } from '@chronolog/peer-session/kernel' */
 
@@ -29,6 +29,34 @@ const osPython = () => importWasmOsModule('python-libs.mjs');
 /** What a page can be asked to install without naming the page: the catalogue and the built-in tools. @param {string} query */
 export async function searchPagePackages(query) {
   return (await osEdit()).searchPackages(query);
+}
+
+/** An error of the OS's own tools, in the words of this command. @param {unknown} error @returns {never} */
+function restated(error) {
+  const { message, cause, code } = /** @type {Error & { code?: string }} */ (error);
+  if (message === 'fetch failed') {
+    throw Object.assign(new Error(`The package index did not answer from this machine (${/** @type {Error | undefined} */ (cause)?.message ?? 'no network'}). Packages from PyPI and npm are fetched here; nixpkgs:<name> needs no network.`, { cause: error }), { code: 'network_unavailable' });
+  }
+  throw Object.assign(new Error(message.replaceAll('chronolog env ', 'tendril os env '), { cause: error }), { code: code ?? /^([A-Z][A-Z_]+)(?=:|$)/u.exec(message)?.[1] ?? 'env_unresolved' });
+}
+
+/**
+ * A manifest whose PyPI and npm packages all have a version: those written without one get the newest, and a
+ * PyPI package brings what it requires, as `add` does.
+ * @param {EnvManifest} manifest @returns {Promise<EnvManifest>}
+ */
+async function withVersions(manifest) {
+  const entries = Object.entries(manifest.packages ?? {});
+  const npm = entries.filter(([, spec]) => /^npm:@?[^@]+$/u.test(spec));
+  const pypi = entries.filter(([, spec]) => spec.startsWith('pypi:') && !/^pypi:[^=<>~!]+==[^=]/u.test(spec));
+  if (!npm.length && !pypi.length) return manifest;
+  const [{ addPackages }, { pythonPackages }] = await Promise.all([osEdit(), osPython()]);
+  const open = new Set(pypi.map(([name]) => name));
+  const packages = Object.fromEntries(entries.filter(([name]) => !open.has(name)));
+  for (const [name, spec] of npm) packages[name] = Object.values((await addPackages(null, [spec])).added)[0];
+  const python = Object.fromEntries(Object.entries(packages).filter(([, spec]) => /^(?:pypi|python-lib):/u.test(spec)));
+  const { added } = pypi.length ? await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...python } }, pypi.map(([, spec]) => spec)) : { added: {} };
+  return { ...manifest, packages: { ...packages, ...added } };
 }
 
 /** Whether `spec` names a program to build or read here, rather than a package. @param {string} spec */
@@ -99,10 +127,10 @@ export async function localPageEnvKit(session, { app = null, cargo = false, conv
       const [{ addPackages }, { lockEnv }, { pythonPackages }] = await Promise.all([osEdit(), osEnv(), osPython()]);
       // Python libraries the image or the page already has are not installed again as requirements
       const own = (installed.policy?.env?.CHRONOLOG_PYTHON_LIBDIRS ?? '').split(':').filter(Boolean).map(path => [path.split('/')[2], `pypi:${path.split('/')[2]}==0`]);
-      const { added } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...Object.fromEntries(own) } }, specs);
-      return lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added }, lockOptions);
+      const { added } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...Object.fromEntries(own) } }, specs).catch(restated);
+      return lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added }, lockOptions).catch(restated);
     },
-    lockManifest: async manifest => (await osEnv()).lockEnv(manifest, lockOptions),
+    lockManifest: async manifest => (await osEnv()).lockEnv(await withVersions(manifest).catch(restated), lockOptions).catch(restated),
     async runApproved({ id, name, domain }) {
       const { requestedPackages, runApproved } = await osRootRun();
       const first = await runApproved(session, { id, name, domain, sudo: 'sudo' });
