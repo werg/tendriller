@@ -748,5 +748,12 @@
       "warm reload.desktop.session-ready": 14397
     },
     "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 8."
+  },
+  "pageSizes": {
+    "note": "Files and brotli bytes each kind of page loads from the built SDK before it runs (scripts/bench/page-sizes.mjs, scripts/test/page-sizes.test.mjs). Measured 87 and 944,548; 13 and 58,283; 90 and 952,908. `aSpaceAdds`: what a Space adds to a page that has its log.",
+    "log only": { "files": 88, "bytes": 950000 },
+    "Space only": { "files": 14, "bytes": 59000 },
+    "log and Space": { "files": 91, "bytes": 958500 },
+    "aSpaceAdds": 8500
   }
 }

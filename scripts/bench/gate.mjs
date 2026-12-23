@@ -386,7 +386,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Pinned counters and counts and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
     const written = only && kept ? mergeBudgets(kept, fresh)
       : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.pinnedCounts ? { pinnedCounts: kept.pinnedCounts } : {}),
-        ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}), ...(kept?.kitMain ? { kitMain: kept.kitMain } : {}) };
+        ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}), ...(kept?.kitMain ? { kitMain: kept.kitMain } : {}),
+        ...(kept?.pageSizes ? { pageSizes: kept.pageSizes } : {}) };
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {

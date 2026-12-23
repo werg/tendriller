@@ -165,6 +165,6 @@ export async function prepareWorld(/** @type {{ root?: string, directory?: strin
     const distFiles = [];
     for (const { slug, dir } of Object.values(created)) for (const entry of await readdir(join(dir, 'pages', slug, 'dist'), { recursive: true }).catch(() => []))
       distFiles.push(`${slug}/${entry}`);
-    return { host, service: SERVICE, app, preload, cli, tendril, pages: created, chronolog, distFiles, fill };
+    return { host, service: SERVICE, app, preload, cli, node, tendril, pages: created, chronolog, distFiles, fill };
   } catch (error) { await host.dispose().catch(() => {}); throw error; }
 }
