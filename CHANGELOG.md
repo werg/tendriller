@@ -15,6 +15,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
 
+- **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
+  that has printed more than its page keeps shows the end of it and how much there was. In the
+  Desktop a step that can't run is reported once instead of being tried again every second, and a
+  page's setup also brings its process tree up to date.
+
 - **Fix: a new device shows every write.** When the page's saved state for its access rules was newer
   than the one for its content (Chronolog 0.2.5 to 0.3.4), a device that opened the page for the first
   time left out the writes made between the two, and an administrator's device could then save that
