@@ -7,6 +7,7 @@ import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
 import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
 import { commandJob } from './terminal-job.mjs';
+import { asksForRoot, ROOT_VOTE_ENV } from '../../../contract/root-vote.mjs';
 
 
 const topic = 'os/desktop';
@@ -156,7 +157,7 @@ export async function runLine(session,options,stream,tracking) {
     },
   };
   try {
-    const run = await runOnOs(adapter,{...options,name:'desktop',writes:['mail','sudo'],operationId,ephemeral:'never',attest:true});
+    const run = await runOnOs(adapter,{...options,...(asksForRoot(options.cmd, options.argv) ? {env:{...ROOT_VOTE_ENV}} : {}),name:'desktop',writes:['mail','sudo'],operationId,ephemeral:'never',attest:true});
     if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
     tracking?.onResult?.(/** @type {NonNullable<typeof run.result>} it has an exit code */ (run.result));
     const [delivery] = await Promise.all([tracker?.finish(/** @type {NonNullable<typeof operation>} the run submitted it */ (operation),resultRow),publishing]);

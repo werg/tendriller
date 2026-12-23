@@ -74,6 +74,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
   installSdk: true,
   // The preinstalled /pkg image includes the programs built with Wasm exceptions (less, lua, diff).
   exceptions: 'wasm-eh-v1',
+  // A vote the page's members passed runs its command as root: `pkg add` in the terminal (root-runs.mjs)
+  sudo: 'sudo',
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
     '/shared/apps', '/shared/apps/plasma-c', '/shared/apps/mandelbrot-wat',

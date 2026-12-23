@@ -35,7 +35,7 @@ registerHooks({
   },
 });
 const { provisionDeclarativeSandbox, upgradeWasmOsTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.mjs');
-const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
+const { DESKTOP_SANDBOX, DESKTOP_SUDO } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
 const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
 
 const DESKTOP_DIR = join(import.meta.dirname, '../../docs/tutorial/templates/desktop');
@@ -54,7 +54,7 @@ async function step(name, fn) {
 }
 const TTY = { cols: 80, rows: 24 };
 
-/** What these tests read of the `os/desktop` topic's binding and state. @typedef {{ config: { osImage: string } }} OsBinding */
+/** What these tests read of the `os/desktop` topic's binding and state. @typedef {{ config: { osImage: string, sudo?: string } }} OsBinding */
 /** @param {LogApplicationSession} app */
 const desktop = async app => /** @type {{ packages?: Record<string, unknown> }} */ (await app.query('os/desktop', null));
 
@@ -184,7 +184,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   } });
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['sudo'] }] });
   const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   const directory = ownedTempDir('desktop-no-image-');
@@ -216,6 +216,18 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     assert.equal(result.skipped, undefined);
     assert.equal(config().osImage, image.ref);
     assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false, 'a current OS binds nothing');
+
+    // A page made before a passed vote ran anything: its OS names no vote topic until the upgrade
+    assert.equal(before.sudo, 'sudo');
+    const services = await importWasmOsModule('os.mjs');
+    await services.bindOsServices(app, { name: 'desktop', mail: null, ...DESKTOP_SUDO });
+    const bound = present(app.session.authority.latest().registers.bindings.get('os/desktop'));
+    const { sudo: _sudo, ...older } = config();
+    assert.notEqual((await app.session.bindTopic({ domain: bound.domain, topic: 'os/desktop', module: bound.module, exportName: bound.exportName, imports: bound.imports, builtins: bound.builtins, config: older })).ok, false);
+    await app.sync();
+    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, true);
+    assert.deepEqual({ ...config() }, { ...older, sudo: 'sudo' });
+    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false);
 
     const { runOnOs } = await importWasmOsModule('os.mjs');
     const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo upgraded | rg -c up' }));

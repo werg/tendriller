@@ -92,6 +92,7 @@ export function decodeBase64Bytes(b64) {
   return out;
 }
 
+import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
@@ -282,6 +283,7 @@ export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, a
       found.add('source');
     }
   }
+  if (available && asksForRoot(cmd, argv)) add('sudo');
   return [...found].sort();
 }
 
@@ -373,6 +375,7 @@ export async function invokeLogTool(session, {
         ...(Array.isArray(argv) ? { argv: argv.map(String) } : { cmd: String(cmd ?? '') }),
         ...(typeof cwd === 'string' ? { cwd } : {}),
         ...(typeof stdin === 'string' ? { stdin } : {}),
+        ...(isOs && asksForRoot(cmd, argv) ? { env: ROOT_VOTE_ENV } : {}),
       },
       ...(effectiveWrites.length > 0 ? { writes: effectiveWrites } : {}),
     };
