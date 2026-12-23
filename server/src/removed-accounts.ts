@@ -27,41 +27,48 @@ export function removedAccountsOf(regs: AuthorityRegisters): Set<string> {
 }
 
 type Fact = { readonly author?: unknown; readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: readonly unknown[] }[] };
-/** The account a fact acts for: the sign-in it carries (a join, a guest's credential), else its author's. */
-function actsFor(regs: AuthorityRegisters, fact: Fact | null | undefined): (string | undefined)[] {
-  const stated = (fact?.parts ?? []).filter(p => p.kind === 'assertion' && (p.relation === 'join' || p.relation === 'credential')).map(p => p.tuple?.[0]);
-  const author = fact?.author instanceof Uint8Array ? accountOfDevice(regs, hexOf(fact.author)) : undefined;
-  return [author, ...stated.filter((a): a is string => typeof a === 'string')];
-}
+/** The accounts whose sign-in a fact carries: a join's, a guest's credential's. */
+const statedBy = (fact: Fact | null | undefined): string[] => (fact?.parts ?? [])
+  .filter(p => p.kind === 'assertion' && (p.relation === 'join' || p.relation === 'credential')).map(p => p.tuple?.[0]).filter((a): a is string => typeof a === 'string');
 
 const REFUSED = { ok: false as const, code: 'PRINCIPAL_SUSPENDED' as const, reason: 'PRINCIPAL_SUSPENDED: an administrator removed this account from the page' };
+const NO_SIGN_IN = { ...REFUSED, reason: 'PRINCIPAL_SUSPENDED: what let this account in has ended' };
 type Upload = { readonly signer?: unknown; readonly body?: { readonly credential?: { readonly accountId?: unknown } | null } };
 type Item = { readonly publicFact?: Fact };
 
 /**
  * One call against the log: which accounts the service refuses for it (`accounts`, asked by its
  * author's key), and `admit`, which runs the call without what names a removed account by a sign-in
- * the log has not seen yet.
+ * the log has not seen yet. `noSignIn` says whether the host refuses an account such a sign-in for a
+ * reason of its own (a membership that ended, an agent the page no longer grants).
  */
-export function removalOf(regs: AuthorityRegisters, method: string, args: readonly unknown[], reader: Uint8Array | null) {
+export function removalOf(regs: AuthorityRegisters, method: string, args: readonly unknown[], reader: Uint8Array | null, noSignIn: (account: string) => boolean = () => false) {
   const accounts = removedAccountsOf(regs);
   // A removed device reads as the log lets it, which is how it learns that it was removed
   const refused = (account: string) => accounts.has(account) && !(reader !== null && regs.revoked.has(hexOf(reader)));
-  const names = (fact: Fact | null | undefined) => actsFor(regs, fact).some(a => a !== undefined && accounts.has(a));
-  const signsIn = (upload: Upload | undefined) => typeof upload?.body?.credential?.accountId === 'string' && accounts.has(upload.body.credential.accountId);
+  const authored = (fact: Fact | null | undefined) => (fact?.author instanceof Uint8Array ? accountOfDevice(regs, hexOf(fact.author)) : undefined);
+  /** What `fact` is refused with, or null. */
+  const names = (fact: Fact | null | undefined) => {
+    const stated = statedBy(fact);
+    return [authored(fact), ...stated].some(a => a !== undefined && accounts.has(a)) ? REFUSED : stated.some(noSignIn) ? NO_SIGN_IN : null;
+  };
+  const signsIn = (upload: Upload | undefined) => {
+    const account = upload?.body?.credential?.accountId;
+    return typeof account !== 'string' ? null : accounts.has(account) ? REFUSED : noSignIn(account) ? NO_SIGN_IN : null;
+  };
   async function admit(call: (args: readonly unknown[]) => Promise<unknown>): Promise<unknown> {
-    if (accounts.size === 0) return call(args);
     const input = args[1] as { joinFact?: Fact; publicFact?: Fact; items?: readonly Item[]; content?: Upload } | undefined;
-    if (method === 'selfAdmit' && names(input?.joinFact)) return { ok: false, reason: REFUSED.reason };
-    if (method === 'submitAuthorityFact' && names(input as Fact)) return REFUSED;
-    if (method === 'submitEntry' && names(input?.publicFact)) return REFUSED;
-    if (method === 'putContent' && signsIn(args[0] as Upload)) throw Error(REFUSED.reason);
+    const refusal = method === 'selfAdmit' ? names(input?.joinFact) : method === 'submitAuthorityFact' ? names(input as Fact)
+      : method === 'submitEntry' ? names(input?.publicFact) : method === 'putContent' ? signsIn(args[0] as Upload) : null;
+    if (refusal && method === 'putContent') throw Error(refusal.reason);
+    if (refusal) return method === 'selfAdmit' ? { ok: false, reason: refusal.reason } : refusal;
     if (method === 'submitEntries' && Array.isArray(input?.items)) {
-      if (signsIn(input.content)) return input.items.map(() => REFUSED);
+      const upload = signsIn(input.content);
+      if (upload) return input.items.map(() => upload);
       const kept = input.items.filter(item => !names(item.publicFact));
       if (kept.length < input.items.length) {
         const results = kept.length ? [...await call([args[0], { ...input, items: kept }, ...args.slice(2)]) as readonly unknown[]] : [];
-        return input.items.map(item => (names(item.publicFact) ? REFUSED : results.shift()));
+        return input.items.map(item => names(item.publicFact) ?? results.shift());
       }
     }
     return call(args);
