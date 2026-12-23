@@ -40,6 +40,8 @@ const homeLink = () => import('@tendriller/core/home-link');
  * @property {string} [history]
  * @property {boolean} [syncing]
  * @property {boolean} [waitingForOlderKey]
+ * @property {boolean} [membershipEnded] The host serves this account nothing until it confirms its membership again.
+ * @property {string} [notice]
  */
 /** A description, with the one thing the person can do about it. @typedef {ConnectionDescription & { technical?: string, retry?: boolean, checkpointReplaced?: boolean, notice?: string, action?: { label: string, run(): unknown } }} ConnectionState */
 /** @typedef {Parameters<typeof import('@tendriller/core/home-link').requestHomeUnlock>[0] & Parameters<typeof observeAdmission>[0] & { readonly status?: ConnectionStatus, onStatus?(listener: (status: ConnectionStatus) => void): () => void }} ConnectionSession */
@@ -49,6 +51,9 @@ const codeOf = (/** @type {unknown} */ error) => {
   const thrown = /** @type {{ code?: unknown, message?: unknown, name?: unknown } | null | undefined} */ (error);
   return String(thrown?.code ?? thrown?.message ?? thrown?.name ?? 'OPEN_FAILED');
 };
+
+/** The host serves this account nothing more here until its membership is confirmed (`PRINCIPAL_SUSPENDED`). */
+const MEMBERSHIP_ENDED = Object.freeze({ title: 'Sign in again to confirm your access', detail: 'You came to this page as a member of an organization, and the host can no longer confirm that you are one. Sign in again if you still are, or ask an administrator of the page. Your work stays saved on this device.' });
 
 /**
  * @param {unknown} error
@@ -66,6 +71,7 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
     return { title: 'Waiting for the page owner', detail: `The owner of ${appName} needs to open this page once to set up its encrypted log and keys.`, retry: true, technical };
   if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || thrown?.status === 401)
     return { title: 'Sign in to initialize this device', detail: `Open the signed ${appName} page with its actual owner/account session.`, action: 'reload', technical };
+  if (code.includes('PRINCIPAL_SUSPENDED')) return { ...MEMBERSHIP_ENDED, action: 'sign-in', technical };
   if (['AUTHORITY_CACHE_MISSING', 'BOOTSTRAP_KEY_MISSING', 'APPLICATION_DEVICE_KEYS_MISSING'].includes(code))
     return { title: 'Restore this device’s retained setup', detail: 'Keep its private identity, bootstrap intent and original data keys. Never initialize replacement keys for an existing epoch.', technical };
   if (code === 'WORKER_LOAD_FAILED')
@@ -112,6 +118,7 @@ export const CHECKPOINT_REPLACED_NOTICE = 'A shortcut this device took to load t
  */
 function describeConnected(status, admission) {
   const described = describeAccess(status, admission);
+  if (described.membershipEnded) return described;
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (described.phase === 'connected' && !described.readOnly && history === 'catching-up') {
     return { ...described, history, syncing: true, title: 'Syncing existing records…', detail: 'This device is fetching the page’s existing records. You can add new ones now; they are saved on this device.' };
@@ -142,6 +149,9 @@ function waitingProgress(/** @type {ConnectionStatus | null | undefined} */ stat
  */
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
+  // A member keeps its page and goes on writing locally; only the host stopped serving it
+  if (phase !== 'removed' && String(admission?.error ?? '').includes('PRINCIPAL_SUSPENDED'))
+    return { phase: phase === 'admitted' ? 'connected' : 'key-required', ...(phase ? { admissionPhase: phase } : {}), membershipEnded: true, notice: MEMBERSHIP_ENDED.detail, ...MEMBERSHIP_ENDED };
   if (admission && phase === 'waiting-admission') {
     const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
       : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'
@@ -218,6 +228,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
     const authorizedOrigin = globalThis.location?.origin === new URL(/** @type {string} */ (configuration.page_url)).origin
       || Boolean(configuration?.pageId && hostedPageId === configuration.pageId);
     if (!authorizedOrigin) { emit({ phase: 'preview', title: 'Layout preview only', detail: 'Open the signed page at its authorized origin for actual local storage and enrollment.' }); return Promise.resolve(); }
+    const signIn = { label: 'Sign in', run: () => location.assign(page.tendril?.local?.signInUrl ?? location.href) };
     emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant or peer is not a prerequisite.' });
     opening = (async () => {
       try {
@@ -257,6 +268,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         const render = () => {
           if (awaitingAdmission) return;
           const described = describeAdmissionStatus(lastStatus, admission);
+          if (described.membershipEnded) return emit({ ...described, action: signIn });
           if (!described.homeUnlock) return emit(described);
           if (home === undefined) void pageHome(configuration).then(value => { home = value; }, () => {});
           emit({ ...described, ...(homeError ? { detail: homeError } : {}), action: { label: 'Open with Home', run: openWithHome } });
@@ -278,7 +290,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
             ...copy,
             phase: 'failed',
             ...(copy.retry ? { action: { label: 'Retry this local attachment', run: start } }
-              : copy.action === 'sign-in' ? { action: { label: 'Sign in', run: () => location.assign(page.tendril?.local?.signInUrl ?? location.href) } }
+              : copy.action === 'sign-in' ? { action: signIn }
               : copy.action === 'reload' ? { action: { label: 'Reload and sign in', run: () => location.reload() } }
                 : { action: undefined }),
           });

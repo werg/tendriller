@@ -84,7 +84,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
  * A window as the page holds it: `isLocal` says which side, and a private one carries what opened it.
  * @typedef {DesktopWindow & { isLocal?: boolean, app?: Parameters<typeof mountLocalApp>[1]['app'], initialDir?: string, onReady?: (() => unknown) | null }} PageWindow
  */
-/** The page's session, with what the page session serves beside the log's own. @typedef {DesktopSession & Pick<import('@tendriller/core/browser-owner').BrowserPageSession, 'presence' | 'status' | 'onStatus' | 'extensions' | 'command'>} PageSession */
+/** The page's session, with what the page session serves beside the log's own. @typedef {DesktopSession & Pick<import('@tendriller/core/browser-owner').BrowserPageSession, 'presence' | 'refusedWrites' | 'status' | 'onStatus' | 'extensions' | 'command'>} PageSession */
 /** @typedef {{ kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }} LaunchOptions */
 /** An installed program as the window manager lists it. @typedef {{ descriptorRef: string }} AppSpec */
 /** @typedef {import('./process-views.mjs').ProcWindow} ProcWindow */
@@ -653,10 +653,10 @@ const boot = async () => {
     return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, allTrees: showAllProcesses });
   };
 
-  // A refused shared write is told once, where followRefusals tells it (toast and tray)
+  // A refused shared write is told once, by the Desktop's toast and tray (refused-writes.mjs)
   const reportError = (/** @type {unknown} */ error) => { if (!alreadyTold(error)) void showFailure(error, { status: $('status') }); };
   const command = (/** @type {string} */ topic, /** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ topic, command: name, input: { command: name, arguments: args } });
-  // `expected(code)`: refusals the caller handles itself (followRefusals does not tell them)
+  // `expected(code)`: refusals the caller handles itself (refused-writes.mjs does not tell them)
   /** @param {DesktopUpdate[]} updates @param {{ expected?: ((code: string) => unknown) | null }} [options] */
   async function submitShared(updates, { expected = null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
@@ -1117,7 +1117,7 @@ const boot = async () => {
   // Others show their latest signed step without loading the app (observed-window.mjs).
   const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
   const refusals = refusalLog();
-  mountRefusals({ log: refusals, button: /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ ($('sb-refused'))), count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
+  mountRefusals({ log: refusals, dismiss: id => session.refusedWrites.dismiss(id), sendAgain: id => session.refusedWrites.sendAgain(id), button: /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ ($('sb-refused'))), count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   let privateWorkspaceHydrated = false;
   const partHere = (/** @type {PageWindow} */ win) => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
@@ -3017,7 +3017,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     directLinks = attachment.rtc ?? null;
-    session = /** @type {PageSession} the page session, its writes guarded */ (/** @type {unknown} */ (followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add })));
+    session = /** @type {PageSession} the page session, its writes guarded */ (/** @type {unknown} */ (followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add, onGone: refusals.remove })));
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);

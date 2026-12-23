@@ -4,6 +4,7 @@
 // `upstreams.list`, `files`, `add`, `update` and `remove` take the arguments of the source tools of the
 // same name (contract/source-tools.mjs). `upstreams.start` gives a page made by "Use this app" its
 // source, once: a tendril.json that lists that app.
+import { notedWrites } from './log-refusals.mjs';
 import { sourceExtensions } from './log-source.mjs';
 
 /** @typedef {import('@chronolog/peer-session/log-service').LogApplicationSession} LogApplicationSession */
@@ -27,12 +28,14 @@ const READS = new Set(['upstreams.list', 'upstreams.files']);
 export function upstreamExtensions(app, { sandbox, builtins, fetch: reach } = {}) {
   const source = sourceExtensions(app).methods;
   const context = { ...(sandbox ? { sandbox } : {}), ...(builtins ? { builtins } : {}), ...(reach ? { fetch: reach } : {}) };
+  // A refused commit throws to whoever called, who tells it
+  const noted = notedWrites(id => app.acknowledgeRefusal(id));
   // The `source.*` methods by name, as a repository calls them
   const owner = /** @type {Record<string, (...args: unknown[]) => unknown>} */ (/** @type {unknown} */ (source));
   const repository = async () => (await import('../contract/source.mjs')).createSourceRepo(/** @type {import('../contract/source-types.mjs').SourceSession} */ (/** @type {unknown} */ ({
     identity: { publicKey: app.publicKeyHex }, content: app.content,
     query: (/** @type {string} */ topic, /** @type {unknown} */ input) => app.query(topic, input),
-    submit: (/** @type {Parameters<LogApplicationSession['submit']>[0]} */ params) => app.submit(params),
+    submit: (/** @type {Parameters<LogApplicationSession['submit']>[0]} */ params) => app.submit(params).then(noted),
     extensions: { call: async (/** @type {string} */ name, /** @type {unknown[]} */ args = []) => owner[name](...args) },
   })));
   /** @type {ReturnType<UpstreamMethods['upstreams.start']> | null} */

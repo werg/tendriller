@@ -40,6 +40,7 @@ const validName = (name: string) => name.length > 0 && name.length <= MAX_NAME &
 // root; the fallbacks are the design system's own defaults, for a page that does not adopt it
 const STYLE = `:host{font:15px/1.5 var(--ds-font,system-ui,sans-serif);color:var(--ds-ink,#14201b)}
 .n{position:fixed;inset:auto 12px max(var(--tendril-notice-bottom,12px),env(safe-area-inset-bottom)) 12px;z-index:2147483645;max-width:38rem;margin:0 auto;display:flex;flex-wrap:wrap;gap:.15rem .35rem;align-items:center;min-height:2.75rem;padding:.45rem .6rem .45rem .95rem;border-radius:var(--ds-r,14px);background:var(--ds-surface,#fff);color:var(--ds-ink,#14201b);border:1px solid var(--ds-line,#e3e8e5);box-shadow:var(--ds-shadow,0 6px 20px rgba(15,26,21,.10))}
+@media (max-width:52rem){.n{bottom:max(var(--tendril-notice-bottom,calc(var(--tendril-utility-height,0px) + var(--tendril-utility-inset-bottom,0px) + 22px)),env(safe-area-inset-bottom))}}
 @media (prefers-color-scheme:dark){.n{background:var(--ds-surface,#161d1a);color:var(--ds-ink,#eef3f0);border-color:var(--ds-line,#26332d)}}
 p{margin:0;flex:1 1 13rem}.lead{color:var(--ds-muted,#5b6b63)}
 button{font:inherit;font-size:.84rem;font-weight:600;min-height:2rem;padding:.3rem .7rem;border:0;border-radius:9px;background:transparent;color:var(--ds-muted,#5b6b63);cursor:pointer}
@@ -61,12 +62,14 @@ export function watchNameNotice(
 ): () => void {
   const call = extensions.call?.bind(extensions);
   if (typeof call !== "function" || typeof document === "undefined") return () => {};
+  // `shown` leaves with its measured height, which the page's other notices stand above
+  const away = () => { shown?.remove(); shown = null; document.documentElement?.style?.removeProperty(NOTICE_HEIGHT); };
   let shown: HTMLElement | null = null, done = false, checking = false;
   // A page that asks for the name itself (`tendril.hostUi.configure({ nameNotice: "page" })`) gets
   // no notice; one shown before the page said so goes away unanswered (the page asks instead).
   const pageAsks = () => hostUi?.settings.nameNotice === "page";
   const offSettings = hostUi?.onSettings(() => {
-    if (pageAsks()) { shown?.remove(); shown = null; }
+    if (pageAsks()) away();
     else void check();
   }) ?? (() => {});
   const check = async () => {
@@ -75,7 +78,7 @@ export function watchNameNotice(
     try {
       const state = await call("name.state", []) as NameNoticeState | null;
       if (pageAsks()) return;
-      if (showsNameNotice(state)) shown = showNameNotice(state!, call, () => { done = true; shown?.remove(); shown = null; });
+      if (showsNameNotice(state)) shown = showNameNotice(state!, call, () => { done = true; away(); });
       else if (state?.acknowledged || state?.mode === "agent") done = true;
     } catch { /* A page without names shows no notice. */ } finally { checking = false; }
   };
@@ -86,8 +89,11 @@ export function watchNameNotice(
     }) ?? (() => {});
   } catch { /* No pushes: the first check stands. */ }
   void check();
-  return () => { done = true; unsubscribe(); offSettings(); shown?.remove(); };
+  return () => { done = true; unsubscribe(); offSettings(); away(); };
 }
+
+/** The notice's height with the gap above it, for the notices above it (session/page-notices.mjs). */
+const NOTICE_HEIGHT = "--tendril-name-notice-height";
 
 function showNameNotice(initial: NameNoticeState, call: Call, finish: () => void): HTMLElement {
   const holder = document.createElement("div");
@@ -100,6 +106,9 @@ function showNameNotice(initial: NameNoticeState, call: Call, finish: () => void
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", "Your name on this page");
   root.append(style, box);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+    if (holder.isConnected) document.documentElement.style.setProperty(NOTICE_HEIGHT, `${Math.ceil(box.getBoundingClientRect().height) + 8}px`);
+  }).observe(box);
   let state = initial, error = "", busy = false, input: HTMLInputElement | null = null;
   const button = (text: string, action: string, onClick: () => void, primary = false) => {
     const b = document.createElement("button");

@@ -11,6 +11,8 @@ import { join, resolve } from 'node:path';
 import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
+/** Where to keep screenshots (none by default). */
+const SHOTS = process.env.HOME_SHOTS;
 const root = resolve(import.meta.dirname, '../../..');
 const homeDir = join(root, 'docs/tutorial/templates/home');
 const sdkDir = join(root, 'dist/sdk');
@@ -65,6 +67,7 @@ async function buildMockedHomeBundle() {
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             // Agents asking to be let into a private area (session/log-group-asks.mjs): none
             if (name === 'homePages.asks' || name === 'groups.asks') return [];
+            if (name === 'homeRecovery.methods') return { hosted: true, passkey: true };
             // Trusted contacts (session/log-home-guardians.mjs): none yet
             if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
             if (name === 'name.state') return { mode: 'member', signedIn: true, name: 'Ada Lovelace', suggested: 'Ada Lovelace', confirmed: 'Ada Lovelace', choice: 'account', acknowledged: true, alias: 'aaaa', guestWrites: false, onLog: 'Ada Lovelace' };
@@ -78,7 +81,7 @@ async function buildMockedHomeBundle() {
             links.delete(input.id);
           }
           for (const fn of listeners) fn();
-          return { ok: true };
+          return { ok: true, materialized: async () => ({ outcome: 'accepted' }) };
         },
         async query(topic, args) {
           if (topic === '$authority') return {value:{votes:{},grants:{}}};
@@ -86,6 +89,10 @@ async function buildMockedHomeBundle() {
             const arr = [...links.values()];
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
             return { value: { links: arr, folders } };
+          }
+          if (topic === 'links') {
+            const arr = [...links.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).filter(l => l.id > (args.after ?? ''));
+            return { value: { links: arr, total: links.size, limit: 2000 } };
           }
           if (topic === 'homeAccess') {
             if (args?.query === 'list') return { value: [] };
@@ -542,6 +549,29 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
       await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
+
+    // Home's contents: added from a file, then saved to one with the same numbers, counted from Home
+    await page.click('button[role="tab"]:has-text("Account & billing")');
+    await page.click('[data-action="home-contents"]');
+    const link = (id, folder) => ({ id, slug: '', title: `Page ${id}`, url: `https://${id}.example.test/`, folder, notes: 'mine', pinned: false, updatedAt: 1_000 });
+    const saved = { format: 'tendriller-home-contents/v1', savedAt: '2026-12-01T10:00:00.000Z', contents: { links: 3 }, links: [link('one', 'Work'), link('two', 'Work'), link('three', 'Family')],
+      notIncluded: [{ what: 'Recovery', now: ['Recovery code'], again: 'Set up recovery first.' }, { what: 'Agents', now: ['helper: Page one'], again: 'Give each agent its pages again.' }] };
+    const sheet = page.locator('[data-home-contents]');
+    await sheet.locator('input[type=file]').setInputFiles({ name: 'home.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(saved)) });
+    await sheet.getByText('In the file: 2 folders and 3 links.').waitFor();
+    await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+    await sheet.getByText(/^This Home now has \d folders and \d links\.$/u).waitFor();
+    const holds = /now has (.*?)\./u.exec(await sheet.innerText())?.[1];
+    await sheet.getByText('Set up again here, in this order').click();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `home-added-${label.replace(/\W+/gu, '-')}.png`) });
+    const [download] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: 'Save this Home’s contents' }).click()]);
+    const file = JSON.parse(await readFile(await download.path(), 'utf8'));
+    assert.ok(['one', 'two', 'three'].every(id => file.links.some(l => l.id === id)));
+    await sheet.getByText(`Saved: ${holds}.`).waitFor();
+    await sheet.getByText('Not in the file').click();
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, `home-saved-${label.replace(/\W+/gu, '-')}.png`) });
+    await page.keyboard.press('Escape');
+    if (SHOTS) { await page.locator('[data-action="home-contents"]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, `home-account-${label.replace(/\W+/gu, '-')}.png`) }); }
 
     // A failed image keeps the card usable and displays the deterministic letter avatar fallback.
     await pageIcon.dispatchEvent('error');

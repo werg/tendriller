@@ -57,7 +57,7 @@ async function provePageExport(session, args, signal) {
 
 const MCP_ADMIN_TOOL_NAMES = new Set([
   'page_devices', 'page_access', 'page_guests', 'page_retention', 'page_moderate',
-  'device_approve', 'device_remove', 'account_remove',
+  'device_approve', 'device_remove', 'account_remove', 'account_let_back_in',
   'page_observations', 'page_observation_export', 'page_observation_consent',
   'page_observation_prove', 'page_observation_share', 'page_observation_verify',
   'page_observation_connect', 'reducers_inspect',
@@ -77,6 +77,7 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
       access: state.access,
       administrator: state.administrator,
       members: state.members,
+      removed: state.removed,
       pending: state.pending,
       invites: state.invites,
     };
@@ -115,6 +116,7 @@ export async function handleMcpAdminTool({ name, args, session, signal }) {
   }
   if (name === 'device_remove') return session.extensions.call('admission.remove', [args.publicKey]);
   if (name === 'account_remove') return session.extensions.call('admission.removeAccount', [args.accountId]);
+  if (name === 'account_let_back_in') return session.extensions.call('admission.letBackIn', [args.accountId, args.role ?? 'writer']);
   if (name === 'page_observations') {
     const call = (/** @type {string} */ method, /** @type {unknown[]} */ list = []) => session.extensions.call(method, list);
     const connections = /** @type {{ name: string }[]} */ (await call('observations.connections'));
