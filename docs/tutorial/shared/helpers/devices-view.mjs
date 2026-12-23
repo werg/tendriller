@@ -177,7 +177,7 @@ const STYLE = `
 .dv .admission-notices li{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
 .dv .admission-notices li>span{flex:1 1 13rem;min-width:0}
 .dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
-.dv .person{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.dv .person{display:grid;grid-template-columns:auto minmax(11rem,1fr) auto;gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .dv .person .ds-avatar{grid-row:1/3}
 .dv .person .who{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;font-weight:650;min-width:0}
 .dv .person .who .you{font-weight:500;color:var(--ds-muted)}
