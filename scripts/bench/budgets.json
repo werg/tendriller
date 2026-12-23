@@ -271,8 +271,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 95,
-        "cbor.encode": 390,
+        "cbor.decode": 300,
+        "cbor.encode": 900,
         "finality.evaluations": 18,
         "finality.jetHits": 30,
         "finality.verifierCalls": 30,
@@ -288,10 +288,10 @@
         "mldsa65.sign:chronolog/log-signal/v1": 17,
         "mldsa65.verify": 17,
         "mldsa65.verify:chronolog/join-attestation/v4": 17,
-        "noticeTag": 24,
+        "noticeTag": 36,
         "programs.loads": 17,
         "session.live-fold.refolded": 15,
-        "sha256Sync": 160,
+        "sha256Sync": 250,
         "signal.sign:chronolog:presence": 17,
         "wasm.compile.async": 20,
         "wasm.compile.async:builtin-provider": 17,
@@ -408,8 +408,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 100,
-        "cbor.encode": 425,
+        "cbor.decode": 300,
+        "cbor.encode": 950,
         "finality.evaluations": 18,
         "finality.jetHits": 32,
         "finality.verifierCalls": 32,
@@ -425,10 +425,10 @@
         "mldsa65.sign:chronolog/log-signal/v1": 17,
         "mldsa65.verify": 18,
         "mldsa65.verify:chronolog/join-attestation/v4": 18,
-        "noticeTag": 25,
+        "noticeTag": 36,
         "programs.loads": 17,
         "session.live-fold.refolded": 15,
-        "sha256Sync": 167,
+        "sha256Sync": 260,
         "signal.sign:chronolog:presence": 17,
         "wasm.compile.async": 20,
         "wasm.compile.async:builtin-provider": 17,
@@ -570,7 +570,7 @@
     }
   },
   "checkpoints": {
-    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): 1-2 publications, 5 requests and 10,509,264 bytes for the full one (plus a 255,712-byte one early in the seeding). ownWritesRefused: the owner's own writes of the page its signers refused for good (Chronolog `session.ownWrite.refused:<code>`), always 0; a write refused as late is written again (`session.ownWrite.rewritten:late`, reported, not budgeted).",
+    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): one a minute while the writes turn final, plus small ones of the authority: 12 publications, 3 requests and 2,766,093 bytes each on average (2026-12-23, CI). ownWritesRefused: the owner's own writes of the page its signers refused for good (Chronolog `session.ownWrite.refused:<code>`), always 0; a write refused as late is written again (`session.ownWrite.rewritten:late`, reported, not budgeted).",
     "small": {
       "publications": [
         0,
@@ -590,7 +590,7 @@
     "bulk": {
       "publications": [
         1,
-        8
+        14
       ],
       "requestsPerPublication": 8,
       "bytesPerPublication": 14200000,
