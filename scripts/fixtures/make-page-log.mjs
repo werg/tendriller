@@ -1,12 +1,8 @@
 #!/usr/bin/env node
-// Make a page log as production holds it, written by the Chronolog pin of the service production
-// runs (scripts/compat/production.json `deployed`: the commit and its pin). The pin's tarball comes
-// from the production commit, so the log is made exactly as production's code makes it. The fixture
-// is never committed: scripts/test/production-log-compat.test.mjs makes it each run.
-//
-// One maker for every pin: after a production deploy, update `deployed` (commit, pin, revision)
-// and this maker writes that pin's logs. Check a pin before recording it with
-// `--pin <pin> --commit <commit>` (or `--production-dir .` for this checkout's own pin).
+// Make a page log as production holds it, written by the Chronolog of the service production runs
+// (scripts/compat/production.json `deployed`: the commit). That commit's test/artifacts/external.json
+// names the package and its SHA-256, so the log is made exactly as production's code makes it. The
+// fixture is never committed: scripts/test/production-log-compat.test.mjs makes it each run.
 //
 // The log is shaped like a private page: one private key group, attested admission whose issuer is
 // the page's sequencer, the owner's device, a second (writer) device admitted with its wrap key and
@@ -14,23 +10,22 @@
 // production keeps: the service's records (the page object's store), the owner device's local
 // store, the identities' secrets (test keys only), and what a reader must see.
 //
-// Usage: node scripts/fixtures/make-page-log.mjs --out <file.json> [--production-dir <checkout>]
-//          [--pin <8 hex>] [--commit <40 hex>]
+// Usage: node scripts/fixtures/make-page-log.mjs --out <file.json> [--production-dir <checkout>] [--commit <40 hex>]
 // `--production-dir` is a checkout of the production commit (CI's sparse checkout); without it the
-// tarball is read from git history at the commit.
+// commit is read from git history. Check a commit before recording it with `--commit`.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
+import { cachedArtifact } from '../fetch-artifacts.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const arg = name => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const record = JSON.parse(readFileSync(join(root, 'scripts/compat/production.json'), 'utf8')).deployed;
-const PIN = arg('--pin') ?? record.chronolog;
 const PRODUCTION = arg('--commit') ?? record.tendriller;
-if (!/^[0-9a-f]{8,40}$/u.test(PIN) || !/^[0-9a-f]{7,40}$/u.test(PRODUCTION)) throw Error('A pin (8 hex) and a commit are required.');
+if (!/^[0-9a-f]{40}$/u.test(PRODUCTION)) throw Error('A full commit is required.');
 if (!arg('--out')) throw Error('Pass --out <file.json>.');
 const out = resolve(arg('--out'));
 const productionDir = arg('--production-dir');
@@ -50,16 +45,19 @@ function linkDependency(modules, name, seen = new Set()) {
   for (const dependency of Object.keys(dependencies)) linkDependency(modules, dependency, seen);
 }
 
-const scratch = ownedTempDir(`chronolog-${PIN}-`);
+const manifestPath = 'test/artifacts/external.json';
+/** @type {{ name: string, file: string, url: string, sha256: string }[]} */
+const packages = JSON.parse(productionDir ? readFileSync(join(productionDir, manifestPath), 'utf8')
+  : execFileSync('git', ['-C', root, 'show', `${PRODUCTION}:${manifestPath}`], { encoding: 'utf8' }));
+const chronolog = packages.find(entry => entry.name === '@chronolog/peer-session');
+if (!chronolog) throw Error(`${manifestPath} of ${PRODUCTION} names no @chronolog/peer-session.`);
+
+const scratch = ownedTempDir('production-chronolog-');
 try {
-  // The production pin's package, beside the packages it imports (the same versions are installed here)
+  // Production's package, beside the packages it imports (the same versions are installed here)
   const pkg = join(scratch, 'peer-session');
   mkdirSync(pkg);
-  const artifact = `test/artifacts/chronolog-peer-session-${PIN}.tgz`;
-  const tarball = productionDir ? readFileSync(join(productionDir, artifact))
-    : execFileSync('git', ['-C', root, 'show', `${PRODUCTION}:${artifact}`], { maxBuffer: 64 << 20 });
-  writeFileSync(join(scratch, 'peer-session.tgz'), tarball);
-  execFileSync('tar', ['xzf', join(scratch, 'peer-session.tgz'), '-C', pkg, '--strip-components=1']);
+  execFileSync('tar', ['xzf', await cachedArtifact(chronolog), '-C', pkg, '--strip-components=1']);
   const { dependencies = {} } = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'));
   for (const dependency of Object.keys(dependencies)) linkDependency(join(scratch, 'node_modules'), dependency);
   const old = await import(pathToFileURL(join(pkg, 'log-service.mjs')).href);
@@ -133,7 +131,7 @@ try {
   };
   const fixture = {
     format: 'tendriller-compat-page-log/v1',
-    madeBy: { tendriller: PRODUCTION, chronolog: PIN, script: 'scripts/fixtures/make-page-log.mjs' },
+    madeBy: { tendriller: PRODUCTION, chronolog: chronolog.sha256, script: 'scripts/fixtures/make-page-log.mjs' },
     note: 'Test keys only. The service records are what the page object stored; the owner store is the owner device\'s local store.',
     secrets: Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, v.toString('hex')])),
     identityInfo: { prefix: 'chaos-compat/', accounts: { sequencer: 'tendriller-log-service', owner: 'acct-owner', device: 'acct-owner' } },
@@ -144,7 +142,7 @@ try {
     ownerRecords: await dump(ownerStore),
   };
   writeFileSync(out, JSON.stringify(fixture) + '\n');
-  console.log(JSON.stringify({ out, pin: PIN, logId: genesis.logId, serviceRecords: fixture.serviceRecords.length, ownerRecords: fixture.ownerRecords.length }));
+  console.log(JSON.stringify({ out, chronolog: chronolog.file, logId: genesis.logId, serviceRecords: fixture.serviceRecords.length, ownerRecords: fixture.ownerRecords.length }));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
