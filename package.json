@@ -78,7 +78,7 @@
     "@chronolog/wasm-os-apps": "file:test/artifacts/external/chronolog-wasm-os-apps-0.6.1.tgz",
     "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
     "@chronolog/wasm-os-tools": "file:test/artifacts/external/chronolog-wasm-os-tools-0.7.2.tgz",
-    "@cloudflare/vitest-plugin": "^1.8.1",
+    "@cloudflare/vitest-plugin": "^1.13.2",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
