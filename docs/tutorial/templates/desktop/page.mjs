@@ -25,6 +25,7 @@ import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
@@ -52,6 +53,7 @@ import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, window
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
+import { mountStoppedNotice } from './stopped-notice.mjs';
 import { mountNameHome } from './name-prompt.mjs';
 import { hostDock } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
@@ -75,6 +77,7 @@ const loadSimulationView = lazyModule(() => import('./simulation-view.mjs'));
 const loadTogether = lazyModule(() => import('./together.mjs'));
 const loadModeration = lazyModule(() => import('./moderation.mjs'));
 const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
+const loadRootRuns = lazyModule(() => import('./root-runs.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
 const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 
@@ -134,7 +137,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcMap} ProcMap */
 /**
  * What the page renders from: the snapshot reader's answer, or the empty one before the first read.
- * @typedef {Partial<import('./desktop-store.mjs').DesktopSnapshot> & Pick<import('./desktop-store.mjs').DesktopSnapshot, 'wm' | 'trees'> & { mail?: unknown[], sudo?: unknown[] }} PageSnapshot
+ * @typedef {Partial<import('./desktop-store.mjs').DesktopSnapshot> & Pick<import('./desktop-store.mjs').DesktopSnapshot, 'wm' | 'trees'> & { mail?: unknown[] }} PageSnapshot
  */
 /**
  * A mounted window body. Each kind implements what it can.
@@ -650,7 +653,7 @@ const boot = async () => {
   let lastWelcomeVfsKey = null;
   const derive = (/** @type {Parameters<ReturnType<Runtime['createDesktopSnapshotReader']>['read']>[0]} */ view) => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
-    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, allTrees: showAllProcesses });
+    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, needVotes: member, allTrees: showAllProcesses });
   };
 
   // A refused shared write is told once, by the Desktop's toast and tray (refused-writes.mjs)
@@ -3018,6 +3021,7 @@ const boot = async () => {
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     directLinks = attachment.rtc ?? null;
     session = /** @type {PageSession} the page session, its writes guarded */ (/** @type {unknown} */ (followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add, onGone: refusals.remove })));
+    mountStoppedNotice({ stopped: attachment.session.stopped, button: $('sb-stopped'), pop: $('stopped-pop'), explain: friendlyError, toast });
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
@@ -3121,6 +3125,7 @@ const boot = async () => {
       readFile: async (mode, path) => mode === 'private'
         ? localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
+      printed: mode => stepOutputReader(/** @type {Parameters<typeof stepOutputReader>[0]} what reads content */ (/** @type {unknown} */ (mode === 'private' ? ensureLocalSandboxBranch() : session)), { domain: resolveDesktopDomain(session) }),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
@@ -3355,6 +3360,15 @@ const boot = async () => {
       launcher?.addEventListener('pointerenter', warmPi);
       launcher?.addEventListener('focus', warmPi);
     }
+    /** @type {ReturnType<Awaited<ReturnType<typeof loadRootRuns>>['desktopRootRuns']> | null} */
+    let rootRuns = null;
+    // `sudo` and `pkg add` in a terminal ask this page's members (root-runs.mjs)
+    const watchRootRequests = async () => {
+      const { desktopRootRuns } = await loadRootRuns();
+      rootRuns ??= desktopRootRuns({ session, os, domain: resolveDesktopDomain(session), osTopic: OS_TOPIC,
+        me: () => ({ principals: [names?.account, session.publicKeyHex], administrator }) });
+      await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
+    };
     live = createLiveView({
       onChange: listener => session.onChange(listener),
       onStatus: listener => session.onStatus(listener),
@@ -3394,6 +3408,7 @@ const boot = async () => {
         snapshot = /** @type {PageSnapshot} what `derive` answered */ (snap.value);
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
+        if (snapshot.sudo?.length) void watchRootRequests().catch(warnOn('Following root requests'));
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();

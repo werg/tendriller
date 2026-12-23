@@ -6,7 +6,9 @@ import { connectLogApplication, serveLogApplication } from '@chronolog/peer-sess
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createOs, runOnOs } from '@chronolog/wasm-os';
 import { bindProcTree } from '@chronolog/wasm-os/proc-tree';
+import { pageEnv } from '../../../contract/page-env.mjs';
 import { runComputerTool } from '../lib/computer-tools.mjs';
+import { localPageEnvKit } from '../lib/page-env-kit.mjs';
 import { bindingExtensions } from '../../../session/log-bindings.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
@@ -43,30 +45,27 @@ test('local computer operations on real owner', async t => {
   t.after(() => { stop(); port1.close(); port2.close(); });
   const remote = await connectLogApplication(port2);
   // What this test reads of the tools' answers, which are untyped.
-  /** @typedef {{ lock: { packages: { jq: { ref: string } } }, accepted: boolean, plan: { transfer: string[] }, revision: number, changed: boolean,
-   *   materialized: { outcome: string }, processes: { pid: string }[], branchId: string, factIds: string[], result: { stdout: string }, writes: unknown[], operations: unknown[] }} ToolResult */
+  /** @typedef {{ accepted: boolean, processes: { pid: string }[], branchId: string, factIds: string[], result: { stdout: string }, writes: unknown[], operations: unknown[] }} ToolResult */
   /** @type {(name: string, args?: Record<string, unknown>) => Promise<ToolResult>} */
   const call = (name, args = {}) => /** @type {Promise<ToolResult>} */ (runComputerTool(remote, 'page_' + name, args));
-  const { lock } = await call('env_lock', { manifest: { format: 'chronolog-env/v1', packages: { jq: 'starter:jq' },
-    seeds: { '/mnt/work/seed': 'hello' }, sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } } });
-  const root = lock.packages.jq.ref.slice('cas:sha256-'.length);
-  const env = { lock, stageStarters: true };
-  const plan = (await call('env_apply', env));
-  assert.equal(plan.accepted, true);
-  assert.deepEqual(plan.plan.transfer, ['jq']);
-  const changed = structuredClone(lock);
-  changed.packages.jq.ref = 'cas:sha256-' + 'a'.repeat(64);
-  await assert.rejects(call('env_apply', { ...env, lock: changed, preview: false, operationId: 'bad.env' }),
-    { code: 'starter_pin_mismatch' });
-  assert.equal(await app.cas.get(root, 'public'), null);
-  assert.equal(((await call('env_inspect'))).revision, 0);
+  const kit = await localPageEnvKit(remote);
+  const manifest = { format: 'chronolog-env/v1', packages: { jq: 'starter:jq' },
+    seeds: { '/mnt/work/seed': 'hello' }, sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } };
+  const request = { manifest, topic: 'os/dev' };
+  const plan = await pageEnv(remote, kit, { ...request, preview: true });
+  assert.ok('changed' in plan && plan.changed);
+  assert.deepEqual(plan.installed.map(p => p.name), ['jq']);
+  await assert.rejects(pageEnv(remote, kit, { ...request, manifest: { ...manifest, packages: { jq: 'starter:no-such-tool' } } }));
+  const environment = async () => /** @type {{ envRevision: number }} */ (await remote.query('os/dev', { query: 'environment' }));
+  assert.equal((await environment()).envRevision, 0);
   const before = await remote.extensions.call('log.bindings', []);
-  assert.equal(((await call('env_apply', { ...env, preview: false, operationId: 'my.env' }))).materialized.outcome, 'accepted');
+  const applied = await pageEnv(remote, kit, { ...request, operationId: 'my.env' });
+  assert.ok('changed' in applied && applied.changed);
   assert.deepEqual(await remote.extensions.call('log.bindings', []), before);
-  assert.ok(await app.cas.get(root, 'public'));
   assert.equal((await runOnOs(app, { name: 'dev', cmd: 'jq -n 42' })).result.stdout, '42\n');
-  assert.equal(((await call('env_inspect'))).revision, 1);
-  assert.equal(((await call('env_apply', env))).changed, false);
+  assert.equal((await environment()).envRevision, 1);
+  const again = await pageEnv(remote, kit, request);
+  assert.ok('changed' in again && !again.changed);
   assert.equal(((await call('proc_list'))).processes[0].pid, 'watcher');
   assert.equal(((await call('proc_deliver', { pid: 'watcher', data: 'hello' }))).accepted, true);
   assert.equal(((await call('proc_signal', { pid: 'watcher', signal: 'SIGTERM' }))).accepted, true);

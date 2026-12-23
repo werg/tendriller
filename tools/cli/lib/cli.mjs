@@ -29,7 +29,7 @@ import { alreadyInitialized, attachOrOpenPageSession, ensurePublishRole, createP
 import { namluAgent, namluCommand } from './namlu.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
-import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
+import { buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
 
 /** @typedef {import('./workspace.mjs').Workspace} Workspace */
 /** @typedef {import('./args.mjs').Flags} Flags */
@@ -38,7 +38,8 @@ import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from
  * A page this command or its MCP server holds open: the daemon's attachment, or a public URL opened here.
  * Both serve the application session; its methods are typed as loosely as the daemon's.
  * @typedef {{ session: import('./agent.mjs').AttachedSession, detach(): Promise<unknown>, page?: unknown,
- *   roster?: (options?: { signal?: AbortSignal }) => Promise<unknown>, notify?: (payload: unknown, options?: import('@tendriller/core').RequestOptions) => Promise<unknown> }} CliEntry
+ *   roster?: (options?: { signal?: AbortSignal }) => Promise<unknown>, notify?: (payload: unknown, options?: import('@tendriller/core').RequestOptions) => Promise<unknown>,
+ *   app?: import('@chronolog/peer-session').LogApplicationSession }} CliEntry `app`: the page opened in this process (`--url`)
  * @typedef {{ atMs?: unknown, operationId?: unknown, author?: unknown, inReplyTo?: { author?: unknown, operationId?: unknown } | null } & Record<string, unknown>} ChatMessage
  */
 
@@ -46,7 +47,7 @@ import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from
  * The session as the sandbox tools and presence read it: every session held here is a log application session.
  * @param {{ session: unknown }} entry
  */
-const toolSession = entry => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession & import('@tendriller/core/presence').PresenceSession} */ (entry.session);
+const toolSession = entry => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession & import('@chronolog/peer-session').LogApplicationSession & import('@tendriller/core/presence').PresenceSession} */ (entry.session);
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -66,7 +67,7 @@ Start with a service origin or room URL (no workspace required):
   feedback --title TEXT --description TEXT [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
                                         File a bug or DX feedback report into the local stash (~/.tendriller/feedback/reports.jsonl, or forward with --forward)
   feedback list [--limit N] [--kind K] [--severity S]  List locally stashed feedback reports
-  os snapshot|chat|presence|fs|env|pkg|app ... [--page SLUG | --url URL | --context NAME] [--lock FILE] [--prune] [--name NAME] [--cargo] [--force] [--preview]
+  os snapshot|chat|presence|fs|env|app ... [--page SLUG | --url URL | --context NAME] [--lock FILE] [--prune] [--name NAME] [--cargo] [--force] [--preview]
                                         Inspect and control a Desktop OS VM: snapshot, Room Chat (read|send|wait), live presence, VFS files, environments, WASI/Nix packages, GUI apps (run \`tendril os --help\`)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
@@ -348,8 +349,8 @@ const flagsByCommand = {
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
-  os: ['page', 'url', 'context', 'project', 'local', 'name', 'dir', 'flake', 'file', 'cargo', 'force', 'preview', 'install', 'kind', 'title', 'description', 'topic', 'operation-id', 'remove',
-    'vfs-path', 'lock', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
+  os: ['page', 'url', 'context', 'project', 'local', 'name', 'dir', 'file', 'cargo', 'preview', 'title', 'topic', 'operation-id',
+    'vfs-path', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
   activity: ['after'], remove: ['yes'],
   namlu: ['namlu', 'name', 'description', 'helper', 'access', 'spaces', 'ttl', 'json', 'kind', 'app', 'cursor', 'title', 'release', 'apps', 'commit', 'move-log'],
@@ -361,7 +362,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
-  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 4], namlu: [1, 3] };
+  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 66], namlu: [1, 3] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host']);
 
 /**
@@ -842,40 +843,20 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (command === 'connect') return connectCommand(args, flags, { workspaceDir, signal });
   if (command === 'os') {
     const [group, sub, arg2, arg3] = args;
-    const hasRemoteTarget = Boolean(flags.page || flags.url || flags.context || flags.project);
     if (group === 'pkg' && sub === 'scaffold-nix') {
       const dir = arg2 || (typeof flags.dir === 'string' ? flags.dir : '');
       if (!dir) throw invalid('Use: tendril os pkg scaffold-nix <dir> [--name <tool>]');
       return await scaffoldNixWasiPackage(dir, { ...(typeof flags.name === 'string' ? { name: flags.name } : {}) });
     }
-    let prebuiltNix = null;
     if (group === 'pkg' && sub === 'build-nix') {
-      const target = arg2 || (typeof flags.flake === 'string' ? flags.flake : '.');
-      prebuiltNix = await buildNixWasiPackage(target, {
-        useCargo: Boolean(flags.cargo),
-        ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
-        signal,
-      });
-      if (!hasRemoteTarget && !flags.install) {
-        return {
-          ok: true,
-          name: prebuiltNix.name,
-          buildTool: prebuiltNix.buildTool,
-          wasmPath: prebuiltNix.path,
-          size: prebuiltNix.size,
-          sha256: prebuiltNix.sha256,
-          installed: false,
-        };
-      }
+      const built = await buildNixWasiPackage(arg2 || '.', { useCargo: Boolean(flags.cargo), ...(typeof flags.name === 'string' ? { name: flags.name } : {}), signal });
+      return { ok: true, name: built.name, buildTool: built.buildTool, wasmPath: built.path, size: built.size, sha256: built.sha256,
+        next: `tendril os env add ${built.name}=${built.path} --page <slug>` };
     }
-    if (group === 'pkg' && sub === 'add' && !hasRemoteTarget && !flags.install) {
-      const spec = arg2 || (typeof flags.flake === 'string' ? flags.flake : (typeof flags.file === 'string' ? flags.file : ''));
-      if (!spec) throw invalid('Use: tendril os pkg add <path.wasm|dir|flake> [--page <slug> | --url <url>] [--name <name>] [--cargo] [--force] [--preview]');
-      return await addNixOrWasiPackage(spec, {
-        useCargo: Boolean(flags.cargo),
-        ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
-        signal,
-      });
+    if (group === 'pkg') throw invalid('Packages are installed with `tendril os env add <spec...> --page <slug>` (also ./tool.wasm, a project folder or a flake). Here: tendril os pkg scaffold-nix <dir>, tendril os pkg build-nix <dir|flake>');
+    if (group === 'env' && sub === 'search') {
+      const { searchPagePackages } = await import('./page-env-kit.mjs');
+      return { found: await searchPagePackages(args.slice(2).join(' ')) };
     }
     /** @type {CliEntry} */
     let entry;
@@ -910,25 +891,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         desktopNotebookRun,
         desktopOpenApp,
         desktopSnapshot,
-        discoverLogTools,
-        findOsTopic,
-        pageEnvApply,
+        desktopInstallApp,
+        pageEnv,
         pageFsOp,
-        pagePackageInstall,
       } = await import('@tendriller/core/tool-discovery');
-      if (prebuiltNix) {
-        const res = await pagePackageInstall(toolSession(entry), {
-          kind: flags.kind === 'gui' ? 'gui' : 'cli',
-          name: prebuiltNix.name,
-          ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
-          ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
-          wasmBase64: prebuiltNix.bytes.toString('base64'),
-          preview: Boolean(flags.preview),
-          ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
-          ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-        });
-        return { ...res, buildTool: prebuiltNix.buildTool, wasmPath: prebuiltNix.path, size: prebuiltNix.size, sha256: prebuiltNix.sha256 };
-      }
       if (group === 'snapshot') {
         return await desktopSnapshot(toolSession(entry), {
           ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}),
@@ -1231,74 +1197,27 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         throw invalid('Use: tendril os fs list|read|write|delete <path> [--page <slug> | --url <url>]');
       }
       if (group === 'env') {
-        const osTopic = (await findOsTopic(toolSession(entry), typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
-        if (sub === 'inspect' || !sub) {
-          return await entry.session.query(osTopic, { query: 'environment', arguments: {} });
-        }
-        if (sub === 'diff' || sub === 'apply') {
-          const lockFile = typeof flags.lock === 'string' ? flags.lock : arg2;
-          if (!lockFile) throw invalid(`Use: tendril os env ${sub} --page <slug> --lock <file.json> [--prune]`);
-          const lock = JSON.parse(await readFile(lockFile, 'utf8'));
-          return await pageEnvApply(toolSession(entry), {
-            lock,
-            topic: osTopic,
-            prune: Boolean(flags.prune),
-            preview: sub === 'diff' || Boolean(flags.preview),
-            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-          });
-        }
-        throw invalid('Use: tendril os env inspect|diff|apply [--page <slug> | --url <url>] [--lock <file.json>] [--prune]');
-      }
-      if (group === 'pkg') {
-        if (sub === 'add') {
-          const spec = arg2 || (typeof flags.flake === 'string' ? flags.flake : (typeof flags.file === 'string' ? flags.file : ''));
-          if (!spec) throw invalid('Use: tendril os pkg add <path.wasm|dir|flake> [--page <slug> | --url <url>] [--name <name>] [--cargo] [--force] [--preview]');
-          return await addNixOrWasiPackage(spec, {
-            session: entry.session,
-            pagePackageInstall,
-            discoverLogTools,
-            kind: flags.kind === 'gui' ? 'gui' : 'cli',
-            ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
-            ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
-            ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
-            useCargo: Boolean(flags.cargo),
-            preview: Boolean(flags.preview),
-            force: Boolean(flags.force),
-            ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
-            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-            signal,
-          });
-        }
-        if (sub !== 'install' && sub !== 'remove') {
-          throw invalid('Use: tendril os pkg add|install|remove|build-nix|scaffold-nix <path|flake> [--page <slug> | --url <url>] [--name <name>] [--cargo] [--force] [--preview]');
-        }
-        const kind = flags.kind === 'gui' ? 'gui' : 'cli';
-        const isRemove = sub === 'remove' || Boolean(flags.remove);
-        const vfsPath = typeof flags['vfs-path'] === 'string' && flags['vfs-path'].trim() ? flags['vfs-path'].trim() : null;
-        let base64Payload = null;
-        let inferredName = typeof flags.name === 'string' ? flags.name : '';
-        if (!isRemove && !vfsPath) {
-          const filePath = arg2 || (typeof flags.file === 'string' ? flags.file : '');
-          if (!filePath) throw invalid('tendril os pkg install requires a local file path or --vfs-path <path-in-vm>');
-          const rawBytes = await readFile(filePath);
-          base64Payload = Buffer.from(rawBytes).toString('base64');
-          if (!inferredName) {
-            inferredName = /** @type {string} */ (filePath.split('/').pop()).replace(/\.(?:wasm|json)$/iu, '');
-          }
-        } else if (!isRemove && vfsPath && !inferredName) {
-          inferredName = /** @type {string} */ (vfsPath.split('/').pop()).replace(/\.(?:wasm|json)$/iu, '');
-        }
-        return await pagePackageInstall(toolSession(entry), {
-          kind,
-          name: inferredName,
-          ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
-          ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
-          ...(vfsPath ? { vfsPath } : (kind === 'gui' ? { packageBase64: base64Payload } : { wasmBase64: base64Payload })),
-          remove: isRemove,
+        const { localPageEnvKit } = await import('./page-env-kit.mjs');
+        const kit = () => localPageEnvKit(toolSession(entry), { app: entry.app ?? null, cargo: Boolean(flags.cargo), convert: true, signal });
+        const options = {
           preview: Boolean(flags.preview),
           ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
           ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-        });
+        };
+        const named = args.slice(2);
+        if (sub === 'list' || !sub) return await pageEnv(toolSession(entry), await kit(), options);
+        if (sub === 'add' || sub === 'remove') {
+          if (!named.length) throw invalid(`Use: tendril os env ${sub} ${sub === 'add' ? 'nixpkgs:figlet pypi:rich' : 'figlet rich'} --page <slug>`);
+          return await pageEnv(toolSession(entry), await kit(), { ...options, [sub]: named });
+        }
+        if (sub === 'apply') {
+          const file = arg2 ?? 'chronolog.env.json';
+          const text = await readFile(file, 'utf8').catch(error => {
+            throw error.code === 'ENOENT' ? invalid(`No ${file} here. Name one (tendril os env apply <file>), or install directly: tendril os env add nixpkgs:figlet --page <slug>`) : error;
+          });
+          return await pageEnv(toolSession(entry), await kit(), { ...options, manifest: JSON.parse(text), prune: Boolean(flags.prune) });
+        }
+        throw invalid('Use: tendril os env add|remove|search|list|apply [--page <slug> | --url <url>] [--preview]');
       }
       if (group === 'app') {
         if (sub === 'open') {
@@ -1331,9 +1250,21 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
             source,
           });
         }
-        throw invalid('Use: tendril os app open|draw|notebook ... [--page <slug> | --url <url>]');
+        if (sub === 'install' || sub === 'remove') {
+          const vfsPath = typeof flags['vfs-path'] === 'string' ? flags['vfs-path'] : null;
+          if (!arg2 && !vfsPath) throw invalid(`Use: tendril os app ${sub} ${sub === 'install' ? '<app.wasm> [--name <name>] [--title <title>]' : '<name>'} --page <slug>`);
+          const appName = typeof flags.name === 'string' ? flags.name : (arg2 ?? vfsPath ?? '').split('/').at(-1)?.replace(/\.wasm$/iu, '') ?? '';
+          return await desktopInstallApp(toolSession(entry), {
+            name: appName,
+            ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+            ...(sub === 'remove' ? { remove: true } : vfsPath ? { vfsPath } : { packageBase64: (await readFile(/** @type {string} checked above */ (arg2))).toString('base64') }),
+            preview: Boolean(flags.preview),
+            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
+          });
+        }
+        throw invalid('Use: tendril os app open|draw|notebook|install|remove ... [--page <slug> | --url <url>]');
       }
-      throw invalid('Use: tendril os snapshot|chat|presence|fs|env|pkg|app ... [--page <slug> | --url <url>]');
+      throw invalid('Use: tendril os snapshot|chat|presence|fs|env|app ... [--page <slug> | --url <url>]');
     } finally {
       await entry.detach();
     }
@@ -2531,8 +2462,16 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   tendril os app open <excalidraw|notebook|terminal|life|chess|freedoom|...> [--title T]
   tendril os app draw '<shapes-json>' [--window ID] [--replace]
   tendril os app notebook '<python-code>' [--window ID]
-  tendril os env inspect|diff|apply [--lock chronolog.lock.json] [--prune]
-  tendril os pkg add|install|remove|build-nix|scaffold-nix <path|flake> [--vfs-path /mnt/...] [--name NAME] [--kind cli|gui]`);
+  tendril os app install <app.wasm> [--name NAME] [--title T] | remove <name>
+
+  tendril os env add nixpkgs:figlet pypi:rich                    Install packages (also npm:NAME, ./tool.wasm, a project folder,
+                                                                 a flake, page:/shared/tool.wasm; rename with mytool=./tool.wasm)
+  tendril os env search <words>                                  Find packages; needs no page
+  tendril os env list                                            What the page has installed
+  tendril os env remove figlet
+  tendril os env apply [chronolog.env.json] [--prune]            Apply a whole environment, or its lock
+                                                                 Add --preview to any of these to see the plan only
+  tendril os pkg scaffold-nix <dir> | build-nix <dir|flake>      Start or build an own command, locally`);
     return;
   }
   if (flags.help || cmd === 'help' || cmd === undefined) { console.log(usage); return; }
@@ -2558,7 +2497,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     throw invalid('Use --wait local, synced, accepted, finalized or observed.');
   const osUsesDesktopTarget = cmd === 'os' && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||
-    (!flags.page && !(args[0] === 'snapshot' && args[1]) && !flags.workspace && !(args[0] === 'pkg' && ['scaffold-nix', 'build-nix', 'add'].includes(args[1]) && !flags.install))
+    (!flags.page && !(args[0] === 'snapshot' && args[1]) && !flags.workspace && !((args[0] === 'pkg' || args[0] === 'env' && args[1] === 'search')))
   );
   const sessionUsesDesktopTarget = session && !desktop && !recovery && (
     flags.context !== undefined || flags.project !== undefined || flags.url !== undefined ||

@@ -1764,6 +1764,12 @@ test('localSandboxExtensions persists private customization and private VFS acro
   });
   assert.equal(resFile.accepted, true);
   assert.equal((await sb1.methods['sandbox.info']()).persisted, true);
+  // What a private process stored is in the branch's own content, and read from there
+  const at = /** @type {{ pageRoot: string }} */ (await sb1.methods['sandbox.query']({ topic: 'vfs', input: { query: 'stat', arguments: { path: '/shared/private-note.txt' } } }));
+  const hash = at.pageRoot.slice('cas:sha256-'.length);
+  assert.ok((await sb1.methods['sandbox.content']({ hash }))?.byteLength);
+  assert.equal(await visit1.content.get(hash), null, 'the session itself does not have it');
+  assert.equal(await sb1.methods['sandbox.content']({ hash: 'f'.repeat(64) }), null);
   await sb1.close();
   await visit1.close();
 

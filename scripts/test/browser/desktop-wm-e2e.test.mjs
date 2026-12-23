@@ -35,6 +35,7 @@ import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
 import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
+import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkEgress } from './desktop-egress-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
@@ -88,7 +89,9 @@ let contextOptions = {};
 const anonTest = process.env.DESKTOP_ANON === '1';
 // The owner kicks, bans, undoes and unbans an anonymous guest from Who can do what (desktop-moderation-scenario.mjs)
 const moderationTest = process.env.DESKTOP_MODERATION === '1';
-const coop = !startupTest && !anonTest && !moderationTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+// A public page stopped at a command: who sees it, who may take it back (desktop-stopped-scenario.mjs)
+const stoppedTest = process.env.DESKTOP_STOPPED === '1';
+const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -205,6 +208,10 @@ async function world(directory) {
       let fixture = source.replace(marker,marker + `
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
+        // A command recorded without this device trying it first
+        window.fixtureRecord=async cmd=>{const op=await session.submit({domain:resolveDesktopDomain(session),operationId:'fixture.'+crypto.randomUUID(),attest:false,
+          updates:[{topic:'os/desktop',command:'run',input:{command:{cmd,cwd:'/mnt/shared'}}},{topic:'vfs',command:'applyFrom',input:{command:'applyFrom',arguments:{topic:'os/desktop'}}}]});
+          return op.materialized().then(done=>done.outcome,error=>error.code)};
         window.fixtureProgress = async () => ({canWrite:canWrite(),...await session.extensions.call('fixture.progress',[])});
         window.fixtureOperations = [];
         window.fixtureNotices = [];
@@ -338,7 +345,7 @@ globalThis.fetch=async(...args)=>{
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']));
     const page = await step('create the desktop page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
-    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']));
+    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest || stoppedTest ? 'write-anonymous' : 'write']));
     await step('deploy the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'deploy', 'desktop']));
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` }, signal: AbortSignal.timeout(60_000) });
@@ -363,6 +370,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
   [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
+  [stoppedTest, 'Desktop stopped at a command: who sees it, who may take it back, and everyone goes on'],
   [dungeon, 'Shared dungeon'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
@@ -435,6 +443,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
           return result;
         };
       });
+      if (stoppedTest) await withoutVerifier(ctx);
       const tab = await ctx.newPage();
       if(chatTest){
         await tab.route('**/_tendril/agents/cloud',async route=>{
@@ -478,6 +487,16 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       mark('moderation');
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
       await checkModeration(owner, url => openGuest(browser, url, { contextOptions, contexts, logs }), { publicUrl: w.publicUrl });
+      assertHealthy();
+      return;
+    }
+
+    if (stoppedTest) {
+      mark('stopped at a command');
+      await installStopping(w, agent);
+      const ada = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl), bob = await openUser('bob', BOB.token, w.publicUrl);
+      await checkStopped({ ada, bob, shots: process.env.DESKTOP_SHOTS,
+        openGuest: () => openGuest(browser, w.publicUrl, { contextOptions, contexts, logs, prepare: withoutVerifier }) });
       assertHealthy();
       return;
     }
