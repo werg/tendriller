@@ -45,17 +45,16 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
  * @param {(assertion: { relation: 'endorse' | 'withdraw_proposal', proposalId: string }) => Promise<unknown>} submit Signs with it.
  */
 export async function confirmOthers(app, publicKey, voter, submit) {
-  const waits = () => registersOf(app)?.joinRequests.has(publicKey) === true;
   const open = () => app.proposals().filter(p => p.assertions.some(a => a.relation === 'approve_join' && a.principalHex === publicKey));
   const person = personOf(app, voter), confirmed = (/** @type {{ readonly endorsers: readonly string[] }} */ p) => p.endorsers.some(key => key === voter || (person !== null && personOf(app, key) === person));
   await app.sync();
   const mine = open().filter(confirmed);
   for (const { proposalId } of open().filter(p => !confirmed(p))) {
-    if (!waits()) break;
+    if (app.isMember(publicKey)) break;
     await submit({ relation: 'endorse', proposalId }).catch(() => {}); // Decided or lapsed since
     await app.sync();
   }
-  if (waits()) return false;
+  if (!app.isMember(publicKey)) return false;
   for (const { proposalId } of mine) if (app.proposals().some(p => p.proposalId === proposalId)) await submit({ relation: 'withdraw_proposal', proposalId }).catch(() => {});
   return true;
 }
