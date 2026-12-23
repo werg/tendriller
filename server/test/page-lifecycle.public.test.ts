@@ -227,6 +227,6 @@ describe("page lifecycle", () => {
     });
     expect(del.status).toBe(303);
     expect(await row(brokenDelete.id)).toBeNull();
-    expect(await env.FILES.get(`t/${brokenDelete.id}/log-store/manifest`)).toBeNull();
+    expect((await env.FILES.list({ prefix: `t/${brokenDelete.id}/` })).objects).toEqual([]);
   });
 });

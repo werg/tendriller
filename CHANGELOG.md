@@ -15,6 +15,8 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   when you sign in, and could therefore read them. The texts now say so, and where to turn it off
   (in Home, for Home itself and for each page). A page that asks for approval of every device never
   had such a key.
+- **Fix: what withdrawing deletes.** `tendril page withdraw` said that the content of withdrawn entries
+  is deleted. The entries are, but files they named stay stored until the page is deleted.
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
