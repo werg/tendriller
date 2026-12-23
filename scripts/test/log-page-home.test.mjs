@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
-import { accountSubject, addOwnerAccount, setGrant } from '../../session/log-grants.mjs';
+import { accountRoleOf, accountSubject, addOwnerAccount, registersOf, setGrant } from '../../session/log-grants.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { HOME_LINK_SOURCE, requestHomeUnlock } from '../../session/home-link.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
@@ -231,16 +231,114 @@ test('where an administrator confirms last, a device that used its code opens Ho
   for (const s of [partner, phone]) await s.app.close();
 });
 
-test('two confirmations in the same moment let the device in: its code\'s and the other approver\'s', { timeout: 120_000 }, async () => {
-  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2);
+// Every order in which the code and the other approver can confirm, by what each page has read by then
+for (const role of /** @type {const} */ (['owner', 'admin'])) {
+  const other = role === 'owner' ? 'another owner' : 'an administrator';
+  /** The other approver's page, and the owner's new device waiting on both. */
+  const waiting = async () => {
+    const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, role);
+    await laptop.app.close();
+    const phone = await open(OWNER);
+    await phone.app.sync(); await partner.app.sync();
+    return { partner, phone, code: () => phone.home['homeRecovery.open'](CODES[0]), confirm: () => partner.methods['admission.approve'](phone.app.publicKeyHex),
+      /** The device is in, and no request about it is left over. */
+      done: async () => {
+        await partner.app.sync();
+        assert.equal((await phone.state()).phase, 'admitted');
+        assert.deepEqual(partner.app.proposals(), []);
+        for (const s of [partner, phone]) await s.app.close();
+      } };
+  };
+  if (role === 'owner') test('another owner who confirms first leaves only the code to come', { timeout: 120_000 }, async () => {
+    const { partner, phone, code, confirm, done } = await waiting();
+    const asked = await confirm();
+    assert.ok('proposed' in asked);
+    assert.deepEqual(asked.state.pending.map(r => [r.approval?.confirmed, r.approval?.missing, r.approval?.ownerFirst]), [[true, 1, false]]);
+    assert.equal(partner.app.isMember(phone.app.publicKeyHex), false);
+    await phone.app.sync();
+    assert.equal((await code()).recovered, true);
+    await done();
+  });
+  // An administrator cannot ask for a device that will do more than they can: a request of theirs would never let it in
+  else test('an administrator who confirms an owner\'s device first reads that an owner comes first, and completes it after them', { timeout: 120_000 }, async () => {
+    const { partner, code, confirm, done } = await waiting();
+    const pending = async () => { await partner.app.sync(); return (await partner.methods['admission.state']()).pending.map(r => [r.approval?.ownerFirst, r.approval?.confirmed, r.approval?.missing]); };
+    assert.deepEqual(await pending(), [[true, false, 2]]);
+    await assert.rejects(confirm(), { code: 'APPROVAL_OWNER_FIRST', message: /owner has to confirm this device first.*recovery code/u });
+    assert.deepEqual(partner.app.proposals(), [], 'no request that could never let it in');
+    assert.equal((await code()).recovered, false);
+    assert.deepEqual(await pending(), [[false, false, 1]]);
+    await confirm();
+    await done();
+  });
+  test(`${other} who confirms before their page heard of the code's confirmation completes it`, { timeout: 120_000 }, async () => {
+    const { code, confirm, done } = await waiting();
+    assert.equal((await code()).recovered, false);
+    await confirm();
+    await done();
+  });
+  if (role === 'owner') test('the code, used before the new device heard that another owner confirmed, completes it', { timeout: 120_000 }, async () => {
+    const { code, confirm, done } = await waiting();
+    await confirm();
+    assert.equal((await code()).recovered, true);
+    await done();
+  });
+  test(`the code and ${other} in the same moment let the device in`, { timeout: 120_000 }, async () => {
+    const { code, confirm, done } = await waiting();
+    await Promise.all([code(), confirm()]);
+    await done();
+  });
+}
+
+test('a confirmation that did not reach the page is an error, and pressing again completes it', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, 'admin');
   await laptop.app.close();
-  const phone = await open(OWNER);
+  const phone = await open(OWNER), key = phone.app.publicKeyHex;
   await phone.app.sync(); await partner.app.sync();
-  await Promise.all([phone.home['homeRecovery.open'](CODES[0]), partner.methods['admission.approve'](phone.app.publicKeyHex)]);
+  assert.equal((await phone.home['homeRecovery.open'](CODES[0])).recovered, false);
+  // The page takes this person's own request, and the answer to the other one is lost
+  const submit = partner.app.session.submitAuthority.bind(partner.app.session);
+  partner.app.session.submitAuthority = async (assertions, options) => {
+    if (assertions.some(a => a.relation === 'endorse')) throw Object.assign(Error('offline'), { code: 'LOG_SERVICE_UNREACHABLE' });
+    return submit(assertions, options);
+  };
+  await assert.rejects(partner.methods['admission.approve'](key), { code: 'LOG_SERVICE_UNREACHABLE' });
+  partner.app.session.submitAuthority = submit;
+  assert.equal(partner.app.isMember(key), false);
+  await partner.methods['admission.approve'](key);
   await partner.app.sync();
   assert.equal((await phone.state()).phase, 'admitted');
-  assert.equal(partner.app.proposals().length, 0);
+  assert.deepEqual(partner.app.proposals(), []);
   for (const s of [partner, phone]) await s.app.close();
+});
+
+test('confirming a device agrees to nothing else another approver put into their request', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, 'admin');
+  const phone = await open(OWNER), key = phone.app.publicKeyHex;
+  await partner.app.sync();
+  await partner.app.propose([{ relation: 'approve_join', principalHex: key }, { relation: 'grant', subject: accountSubject(PARTNER), role: 'owner', target: 'page' }]);
+  await laptop.app.sync();
+  const asked = await laptop.methods['admission.approve'](key);
+  assert.ok('proposed' in asked);
+  assert.deepEqual(asked.state.pending.map(r => [r.approval?.confirmed, r.approval?.missing]), [[true, 1]]);
+  assert.equal(laptop.app.isMember(key), false);
+  await partner.app.sync();
+  assert.equal(accountRoleOf(registersOf(partner.app), PARTNER), 'admin');
+  // The plain request is the one the other confirms next
+  await partner.methods['admission.approve'](key);
+  assert.equal((await phone.state()).phase, 'admitted');
+  assert.equal(accountRoleOf(registersOf(partner.app), PARTNER), 'admin');
+  for (const s of [laptop, partner, phone]) await s.app.close();
+});
+
+test('requiring approval takes the keyrings back, also where another device changed them at the same moment', { timeout: 120_000 }, async () => {
+  const { devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], null);
+  assert.equal(laptop.app.keyrings().length, 2);
+  // Neither page has heard of what the other is doing
+  const answers = await Promise.all([laptop, partner].map(d => d.methods['admission.paranoid'](true)));
+  assert.deepEqual(answers.map(a => a.paranoid), [true, true]);
+  for (const s of [laptop, partner]) { await s.app.sync(); assert.deepEqual(s.app.keyrings(), []); }
+  for (const s of [laptop, partner]) await s.app.close();
 });
 
 test('one person cannot require two approvals, whatever codes and devices they have, and reads why', { timeout: 120_000 }, async () => {

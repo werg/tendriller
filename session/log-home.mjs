@@ -15,7 +15,7 @@ import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
 import { removeDevice } from './log-removal.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
-import { approvalNeeded, codeLetsIn, confirmOthers, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
+import { approvalNeeded, codeLetsIn, confirmDevice, ownRecoveryCodes, RECOVERY_SCOPE, withKeyring } from './log-approval.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -367,8 +367,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
     if (!codeLetsIn(app, keyring.publicKeyHex, request.accountId)) throw notTheirs();
     try {
-      return (await app.approveJoinWith(keyring)).applied
-        || await confirmOthers(app, app.publicKeyHex, keyring.publicKeyHex, assertion => app.session.submitAuthorityAs(keyring, [assertion]));
+      if (app.approvalByProposal() === null && (await app.approveJoinWith(keyring)).applied) return true;
+      return await confirmDevice(app, app.publicKeyHex, withKeyring(app, keyring));
     } catch (error) {
       throw String(/** @type {{ code?: unknown } | null} */ (error)?.code ?? '').startsWith('AUTHORITY_') ? Object.assign(notTheirs(), { cause: error }) : error;
     }
