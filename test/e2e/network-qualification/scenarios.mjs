@@ -43,7 +43,7 @@ export async function runNetworkScenario(adapter, {
   onProgress = async () => {},
 } = {}) {
   assert.ok(NETWORK_PROFILES.includes(profile));
-  for (const duration of [pauseMs, phaseMs]) assert.ok(Number.isSafeInteger(duration) && duration > 0 && duration <= 60_000);
+  for (const duration of [pauseMs, phaseMs]) assert.ok(Number.isSafeInteger(duration) && duration > 0 && duration <= 120_000);
   assert.ok(Number.isSafeInteger(idleMs) && idleMs >= 1000 && idleMs <= 48 * 60 * 60 * 1000);
   signal?.throwIfAborted();
   const startedAt = new Date().toISOString();
