@@ -78,8 +78,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     yearlyPriceCents: 0,
     quotas: {
       doDailyRequests: 50_000,
-      doDailyRowsRead: 1_000_000,
-      doDailyRowsWritten: 20_000,
+      doDailyRowsRead: 20_000_000,
+      doDailyRowsWritten: 200_000,
       activePages: 20,
       residents: 20,
       storageBytes: 1 * GB,
@@ -113,8 +113,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     yearlyPriceCents: 10000,
     quotas: {
       doDailyRequests: 1_000_000,
-      doDailyRowsRead: 10_000_000,
-      doDailyRowsWritten: 250_000,
+      doDailyRowsRead: 200_000_000,
+      doDailyRowsWritten: 2_500_000,
       activePages: 100,
       residents: 100,
       storageBytes: 20 * GB,
@@ -148,8 +148,8 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     yearlyPriceCents: 32000,
     quotas: {
       doDailyRequests: 5_000_000,
-      doDailyRowsRead: 50_000_000,
-      doDailyRowsWritten: 1_000_000,
+      doDailyRowsRead: 1_000_000_000,
+      doDailyRowsWritten: 10_000_000,
       activePages: 1000,
       residents: 1000,
       storageBytes: 100 * GB,
