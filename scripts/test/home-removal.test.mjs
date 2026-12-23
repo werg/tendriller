@@ -4,9 +4,9 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogApplicationSession, LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, connectLogService, createLogServiceHandler } from '@chronolog/peer-session/log-service';
-import { bytesToHex, membersOf, pageRoleOf } from '@chronolog/peer-session';
+import { bytesToHex, hexToBytes, membersOf, pageRoleOf } from '@chronolog/peer-session';
 import { deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
-import { openHomeSeal } from '../../session/log-home-keyring.mjs';
+import { homeKeyringIdentity, openHomeSeal } from '../../session/log-home-keyring.mjs';
 import { accountSubject, registersOf } from '../../session/log-grants.mjs';
 import { madeBy } from '../../session/log-made-by.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -399,4 +399,30 @@ test('after a removal, the person’s other device and a new one open Home and a
   await tabletHome.app.close();
   const back = await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true }, mine.store);
   await until(async () => { await back.app.sync(); return texts(back.app).includes('from the tablet'); }, 'the phone to read the page alone');
+});
+
+test('a private page only the removed device had opened: the person’s other device gets every key through Home and writes', { timeout: 120_000 }, async () => {
+  const world = account(), id = 'privateaaaaa';
+  world.add(HOME_ID); const page = world.add(id);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const laptop = await openHome(world, LAPTOP);
+  const theirs = await openOn(page, { account: OWNER, browser: LAPTOP }, { privateLog: true });
+  await add(theirs.app, 'before');
+  await until(() => page.seal.seal, 'the page to be linked to Home');
+  await phone.app.sync(); await phone.app.sync();
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex);
+  assert.deepEqual([removed.done, states(removed)], [true, { [id]: 'done' }]);
+  for (const { app } of [laptop, theirs]) await app.close();
+
+  const mine = await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true });
+  await mine.app.sync();
+  const { secret } = await phone.methods['homeLink.secret']({ logId: page.logId, origin: new URL(page.base).origin, pageId: id, seal: page.seal.seal });
+  await mine.app.unlockWith(await homeKeyringIdentity(hexToBytes(secret), page.logId));
+  await mine.app.sync();
+  const groups = /** @type {any} */ (registersOf(mine.app)).groups;
+  for (const [group, { currentEpoch }] of groups) assert.equal(mine.app.session.getGroupKey(group, currentEpoch)?.epoch, currentEpoch, 'the newest key');
+  assert.equal(mine.app.status.awaitingKeys, false);
+  await add(mine.app, 'after');
+  assert.deepEqual(texts(mine.app), ['before', 'after']);
 });
