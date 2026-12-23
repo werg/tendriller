@@ -9,13 +9,13 @@
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
 import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
 import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
-import { SIGNED_IN, accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
+import { SIGNED_IN, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
 import { removeDevice } from './log-removal.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
-import { approvalNeeded, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
+import { approvalNeeded, codeLetsIn, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -339,9 +339,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (!request) {
       throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices, and this one has not asked yet. Check your connection, then use your code again.');
     }
-    // A code lets in its own person's devices; one the page can name nobody for, those of an account with a role here
-    const regs = registersOf(app), person = regs?.keyringOwners.get(keyring.publicKeyHex)?.accountId;
-    if (person === undefined ? !accountRoleOf(regs, request.accountId) : person !== request.accountId) throw notTheirs();
+    if (!codeLetsIn(app, keyring.publicKeyHex, request.accountId)) throw notTheirs();
     try { return (await app.approveJoinWith(keyring)).applied; } catch (error) {
       throw String(/** @type {{ code?: unknown } | null} */ (error)?.code ?? '').startsWith('AUTHORITY_') ? Object.assign(notTheirs(), { cause: error }) : error;
     }

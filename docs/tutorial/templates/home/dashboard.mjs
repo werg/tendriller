@@ -3298,7 +3298,7 @@ function renderAdmissionRecoveryBanner(state) {
     : phase === 'waiting-approval' ? waitingApprovalWords(state.approval).title : 'Waiting for access to your Home';
   const copy = phase === 'removed'
     ? 'This device no longer has access to Home. Re-open on another device, use your Passkey, or recover/replace Home.'
-    : phase === 'waiting-approval' && !state.recovery ? waitingApprovalWords(state.approval).detail
+    : phase === 'waiting-approval' && !state.recovery ? waitingApprovalWords(state.approval, { code: state.homeRecoveryEnabled }).detail
     : state.recovery && scopeParam === 'account' ? 'Ask your trusted contacts below, use a recovery method you set up, or approve this browser on another Home device.'
     : state.homeRecoveryEnabled ? 'Choose Recover Home to use a recovery method you set up. Your other devices can stay offline.'
     : 'Approve this browser on another Home device, use a configured passkey, or bring your local agent online.';
