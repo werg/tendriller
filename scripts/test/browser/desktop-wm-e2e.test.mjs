@@ -1396,7 +1396,9 @@ async function checkLifeTogether(a, b) {
     await b.mouse.click(padBox.x + padBox.width * 0.5, padBox.y + padBox.height * 0.5);
   }
   await holdsSeat(b, at);
-  assert.notEqual(await seatOf(a), await seatOf(b), 'each player sits at its own seat');
+  // Each tab shows its own join at once; two joins made together take their places in log order, which
+  // both tabs learn a moment later
+  await expect.poll(async () => new Set([await seatOf(a), await seatOf(b)]).size, { message: 'each player sits at its own seat', timeout: 30000 }).toBe(2);
   await view(a).locator('[data-sim="pause"]').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.paused === 'true', at, { timeout: 20000 });
   await clearLife(view(b));
