@@ -8,6 +8,7 @@ import {
   MIN_CAS_SINGLE_FILE_BYTES,
   partitionWriteTreeEntries,
   buildVfsCasWriteFacts,
+  registerVfsCasAdapter,
   resolveVfsBlobUploader,
 } from '../../contract/vfs-write-tree.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
@@ -20,7 +21,8 @@ function fakePutBlob() {
     store.set(hash, bytes);
     return { hash };
   };
-  return { putBlob, store };
+  const putList = async text => (await putBlob(text)).hash;
+  return { putBlob, putList, store };
 }
 
 function makeTar(files) {
@@ -75,7 +77,7 @@ test('partitionWriteTreeEntries preserves guards, non-ASCII, root files, prefix 
 test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact and spills flat overflow to CAS-ref writeFile', async () => {
   // 1. Multi-subdir tree (300 files across 5 fresh subdirs of 60 files each) -> 5 writeTree updates packed cleanly
   {
-    const { putBlob } = fakePutBlob();
+    const { putBlob, putList } = fakePutBlob();
     const entries = [];
     for (let d = 0; d < 5; d++) {
       for (let i = 0; i < 60; i++) {
@@ -84,6 +86,7 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
     }
     const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, {
       putBlob,
+      putList,
       checkDirExists: async p => p === '/shared',
     });
     assert.equal(inlineEntries.length, 0);
@@ -95,13 +98,14 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
 
   // 2. Oversized flat directory (320 files in 1 fresh dir) -> 2 native-splice writeTree chunks (230 + 90), respecting <= 240 content IDs/fact
   {
-    const { putBlob } = fakePutBlob();
+    const { putBlob, putList } = fakePutBlob();
     const entries = Array.from({ length: 320 }, (_, i) => ({
       path: `/shared/flat/f${String(i).padStart(4, '0')}.js`,
       text: `module.exports = ${i};`,
     }));
     const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, {
       putBlob,
+      putList,
       checkDirExists: async p => p === '/shared',
     });
     assert.equal(inlineEntries.length, 0);
@@ -114,13 +118,14 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
 
   // 3. Existing directory -> NEVER emits writeTree (avoids O(N^2) prollyRange scan!)
   {
-    const { putBlob } = fakePutBlob();
+    const { putBlob, putList } = fakePutBlob();
     const entries = Array.from({ length: 20 }, (_, i) => ({
       path: `/shared/existing/f${i}.js`,
       text: `v2-${i}`,
     }));
     const { facts } = await buildVfsCasWriteFacts(entries, {
       putBlob,
+      putList,
       checkDirExists: async () => true,
     });
     const allUpdates = facts.flatMap(f => f.updates);
@@ -130,11 +135,11 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
 
   // 4. Single large guarded file (>= 24 KiB) -> 1 CAS-ref writeFile preserving expectedVersion
   {
-    const { putBlob } = fakePutBlob();
+    const { putBlob, putList } = fakePutBlob();
     const bigText = 'a'.repeat(MIN_CAS_SINGLE_FILE_BYTES + 1024);
     const { facts, inlineEntries } = await buildVfsCasWriteFacts(
       [{ path: '/shared/page.mjs', text: bigText, expectedVersion: 7, concurrency: 'strict-cas' }],
-      { putBlob },
+      { putBlob, putList },
     );
     assert.equal(inlineEntries.length, 0);
     assert.equal(facts.length, 1);
@@ -160,9 +165,12 @@ test('resolveVfsBlobUploader treats { group } privacy as private and avoids publ
     genesis: { domains: [{ domain: 'app', privacy: { content: 'public' } }] },
     content: { put: async () => ({ hash: 'a'.repeat(64) }), get: async () => new Uint8Array() },
   };
-  const uploader = await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((publicProxy)), { domain: 'app' });
-  assert.equal(typeof uploader, 'function');
-  assert.deepEqual(await uploader(new Uint8Array([1, 2, 3])), { hash: 'a'.repeat(64) });
+  // Without the owner's extensions there is nobody to make a list: the writes go inline
+  assert.equal(await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((publicProxy)), { domain: 'app' }), null);
+  const owned = { ...publicProxy, extensions: { call: async () => 'b'.repeat(64) } };
+  const uploader = await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((owned)), { domain: 'app' });
+  assert.deepEqual(await uploader?.putBlob(new Uint8Array([1, 2, 3])), { hash: 'a'.repeat(64) });
+  assert.equal(await uploader?.putList(new Uint8Array([1]), []), 'b'.repeat(64));
 });
 
 test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarballs, and extracts >180 KiB files', async () => {
@@ -288,8 +296,8 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   const {
     LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
   } = await import('@chronolog/peer-session/log-service');
-  const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
-  await import('../../session/os-bridge.mjs'); // registers the putBlobDag CAS adapter
+  const { seedStandardModules, putBlobDag, readBlobDag, contentListNodes } = await import('@chronolog/peer-session/kernel');
+  registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
 
   const identity = createLogIdentity();
   const hostIdentity = createLogIdentity();
@@ -313,16 +321,16 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
     assert.equal(bound.ok, true);
     await app.sync();
 
-    const putBlob = await resolveVfsBlobUploader(app, { domain: 'app' });
-    assert.equal(typeof putBlob, 'function');
+    const uploader = await resolveVfsBlobUploader(app, { domain: 'app' });
+    assert.ok(uploader);
     const entries = Array.from({ length: 8 }, (_, i) => ({ path: `/mnt/src/f${i}.js`, text: `export const n = ${i};` }));
-    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, { putBlob, vfsTopic: 'vfs' });
+    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, { ...uploader, vfsTopic: 'vfs' });
     assert.equal(inlineEntries.length, 0);
     assert.deepEqual(facts.map(f => f.updates.map(u => u.command)), [['writeTree']]);
 
     const branch = await app.branch({ domain: 'app' });
     try {
-      // The nearest refusal: the same write without its declaration names the first file blob it reads
+      // The nearest refusal: the same write without its declaration names the list it reads
       const bare = await branch.submit({ updates: facts[0].updates });
       assert.equal(bare.accepted, false);
       assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);

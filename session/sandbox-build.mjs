@@ -20,7 +20,7 @@ import {
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.mjs';
-import { registerVfsCasAdapter } from '../contract/vfs-write-tree.mjs';
+import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.mjs';
 import { createSlsaBuildProvenance, SLSA_PROVENANCE_FORMAT, verifySlsaBuildProvenance } from '../contract/build-provenance.mjs';
 import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.mjs';
 import { MACHINE_FORK_COMPARE_FORMAT, runSpeculativeMachineForks } from '../contract/machine-fork-compare.mjs';
@@ -444,8 +444,8 @@ export const inspectPageAst = (session, opts) => inspectPageAstOnSandbox(session
 export async function buildPageOnSandbox(session, options = {}) {
   if (session?.cas) {
     try {
-      const { putBlobDag, readBlobDag } = await import('@chronolog/peer-session/kernel');
-      registerVfsCasAdapter({ putBlobDag, readBlobDag });
+      const { putBlobDag, readBlobDag, contentListNodes } = await import('@chronolog/peer-session/kernel');
+      registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
     } catch {}
   }
   const pageCas = session.cas;
@@ -473,15 +473,10 @@ export async function buildPageOnSandbox(session, options = {}) {
       if (!cas) return null;
       const blobs = /** @type {Map<string, Uint8Array>} */ (new Map());
       const files = /** @type {Map<string, Uint8Array>} */ (new Map());
-      const dec = new TextDecoder();
       /** @type {{ rel: string, hash: string }[]} */
       const pendingTreeFiles = [];
       for (const { prefix, hash } of treeRefs) {
-        const listBytes = await readBlobDag(cas, hash, 'any').catch(() => null);
-        if (!listBytes) continue;
-        const parsed = /** @type {{ readonly files?: readonly (readonly unknown[])[] } | null} */ (JSON.parse(dec.decode(listBytes)));
-        for (const entry of Array.isArray(parsed?.files) ? parsed.files : []) {
-          const [rel, ref] = entry;
+        for (const { path: rel, ref } of await readDriveFileList(`cas:sha256-${hash}`, { cas }) ?? []) {
           if (typeof rel === 'string' && typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
             pendingTreeFiles.push({ rel: prefix ? `${prefix}/${rel}` : rel, hash: ref.slice('cas:sha256-'.length) });
           }
@@ -859,31 +854,10 @@ async function readSourceFilesForBuild(session, ref) {
       ? ref
       : (await querySource(session, { kind: 'resolve', ref: String(ref).startsWith('refs/') ? ref : `refs/heads/${ref}`, peel: true }))?.sha ?? summary.head;
     if (!targetSha) return null;
-    const commitsRes = await querySource(session, { kind: 'commits', shas: [targetSha] });
-    const head = commitsRes?.commits?.[0];
-    if (!head?.treeRef) return null;
-    const { content } = session;
-    if (!content) return null;
-    const dec = new TextDecoder();
+    const { createSourceRepo } = await import('../contract/source.mjs');
+    const { files } = await createSourceRepo(/** @type {import('../contract/source-types.mjs').SourceSession} */ (/** @type {unknown} */ (session))).readAllFiles(targetSha);
     /** @type {Record<string, Uint8Array>} */
-    const out = {};
-    /** @param {import('../contract/source-types.mjs').SourceContentRef} treeRef @param {string} prefix @returns {Promise<void>} */
-    const walk = async (treeRef, prefix) => {
-      const bytes = await content.get(treeRef);
-      if (!bytes) return;
-      const parsed = /** @type {{ readonly entries?: readonly (readonly [name: string, mode: string, sha: string, ref: import('../contract/source-types.mjs').SourceContentRef])[] } | null} */ (JSON.parse(dec.decode(bytes)));
-      for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
-        const [name, mode, _sha, childRef] = item;
-        const rel = prefix ? `${prefix}/${name}` : name;
-        if (mode === '40000' || mode === '040000') {
-          await walk(childRef, rel);
-        } else if (childRef) {
-          const blob = await content.get(childRef);
-          if (blob) out[rel] = blob;
-        }
-      }
-    };
-    await walk(head.treeRef, '');
+    const out = Object.fromEntries([...files].map(([path, file]) => [path, file.bytes]));
     return Object.keys(out).length > 0 ? out : null;
   } catch {
     return null;

@@ -33,6 +33,7 @@ const {
 const {
   seedStandardModules,
   casRef,
+  contentListNodes,
   putBlobDag,
   putWasmContinuationProgram,
   putWasiProcV3Descriptor,
@@ -42,18 +43,17 @@ const {
 
 async function putDriveFileList(cas, entries, /** @type {import('@chronolog/peer-session').CasPartition} */ visibility = 'public') {
   const enc = new TextEncoder();
-  const blobHashes = [];
   const files = await Promise.all(entries.map(async ([rel, content]) => {
     const bytes = content instanceof Uint8Array ? content : enc.encode(String(content));
     const blob = await putBlobDag(cas, bytes, visibility);
-    blobHashes.push(blob.hash);
     return [rel, casRef(blob.hash), bytes.byteLength];
   }));
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const listBytes = enc.encode(JSON.stringify({ format: 'chronolog-file-list/v1', files }));
   const listBlob = await putBlobDag(cas, listBytes, visibility);
-  blobHashes.push(listBlob.hash);
-  return { ref: casRef(listBlob.hash), hashes: blobHashes, count: files.length };
+  const { root, nodes } = contentListNodes(casRef(listBlob.hash), files.map(([, ref]) => ref));
+  for (const node of nodes) await cas.put(node.bytes, node.links, 'public');
+  return { ref: casRef(root), hashes: [root], count: files.length };
 }
 
 const wasmOsDir = join(ROOT, 'node_modules/@chronolog/wasm-os');

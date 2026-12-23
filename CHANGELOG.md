@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Source folders and drive file lists are content lists (Chronolog 0.3.7).** A push is taken only
+  once the host holds every folder and file it names, and a file the host lacks is an error that names
+  it. Source and drive file lists stored by an earlier version are not read.
+  The daily clean-up of retired page content runs again.
+
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read

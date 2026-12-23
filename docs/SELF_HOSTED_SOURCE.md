@@ -53,11 +53,12 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
 - **Commits on the log, bytes in content.** The `chronolog/source` reducer keeps relational state
   (`chronolog:sqlite`): `commits` (the exact Git commit object, whose SHA-1 the reducer recomputes
   from its bytes), `parents`, `refs`, `requests` and `settings`. Trees and files never enter the log:
-  every directory is one `session.content` blob (`chronolog-source-tree/v1`) and every file one blob.
+  every directory is one `session.content` blob (`chronolog-source-tree/v2`) and every file one blob.
   Public pages store public blobs and private pages store private content under the page key
-  (`content.put`); there is no linking CAS node, and the content reaches the log service on the
-  device's next sync. The host holds only ciphertext on a private page, so it sees no filename and
-  no byte.
+  (`content.put`). A directory is named by its content list, a node in clear that links the text and
+  everything the text names (Chronolog `docs/WASI_PROCESSES.md`, "Content lists"): the log takes a
+  push only when the service holds all of it. The host holds only ciphertext on a private page, so it
+  sees no filename and no byte, only how many pieces a folder has.
 - **Lossless Git.** Commits and annotated tags travel as raw Git objects, so signatures (`gpgsig`),
   `mergetag`, taggers, and any other header round-trip with the exact same Git SHA-1. Readers verify
   every directory against its Git tree SHA and every file against its Git blob SHA, so a peer or

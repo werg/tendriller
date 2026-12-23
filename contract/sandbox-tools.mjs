@@ -55,7 +55,7 @@ import { readRunOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 /** @typedef {import('./sandbox-tools-types.mjs').ExcalidrawShape} ExcalidrawShape */
 /** @typedef {import('./sandbox-tools-types.mjs').ExcalidrawElement} ExcalidrawElement */
 
-/** @import { SourceContentRef, SourceQueryAnswers } from './source-types.mjs' */
+/** @import { SourceQueryAnswers } from './source-types.mjs' */
 
 /** What the first command of a submission answered: its exit code and output. */
 const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBranchResult, 'outcomes'>} */ { outcomes }) =>
@@ -99,8 +99,8 @@ export function decodeBase64Bytes(b64) {
 
 import { summarizeStops, withStops } from './page-stops.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
-import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
-export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
+import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
+export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader };
 
 /** @param {Uint8Array} bytes @returns {string} */
 export function encodeBase64Bytes(bytes) {
@@ -582,14 +582,14 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   });
 
   // Fast CAS path for bulk staging and large individual files (>= 24 KiB).
-  const putBlob = await resolveVfsBlobUploader(blobHost ?? target, { domain });
-  if (putBlob) {
+  const uploader = await resolveVfsBlobUploader(blobHost ?? target, { domain });
+  if (uploader) {
     const checkDirExists = async (/** @type {string} */ dirPath) => {
       const st = /** @type {DriveStat | null} */ (await target.query(drive, { query: 'stat', arguments: { path: dirPath } }).catch(() => null));
       return Boolean(st);
     };
     const { facts, inlineEntries } = await buildVfsCasWriteFacts(remainingEntries, {
-      putBlob,
+      ...uploader,
       vfsTopic: drive,
       checkDirExists,
     });
@@ -1047,22 +1047,6 @@ export async function runSandboxPageBuild(session, {
 }
 
 /**
- * The files a `writeTree` writes, from its `chronolog-file-list/v1` blob; null when it cannot be read.
- * @param {string | undefined} tree
- * @param {((hash: string) => Promise<Uint8Array | null>) | null} readBlob
- * @returns {Promise<{ path: string, ref: string, size: number }[] | null>}
- */
-async function readDriveFileList(tree, readBlob) {
-  if (!readBlob || typeof tree !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(tree)) return null;
-  try {
-    const bytes = await readBlob(tree.slice('cas:sha256-'.length));
-    const list = /** @type {{ format?: string, files?: [string, string, number][] } | null} */ (bytes && JSON.parse(UTF8_DECODER.decode(bytes)));
-    if (list?.format !== DRIVE_FILE_LIST_FORMAT || !Array.isArray(list.files)) return null;
-    return list.files.map(([path, ref, size]) => ({ path, ref, size }));
-  } catch { return null; }
-}
-
-/**
  * Create a warm incremental HMR build session over `runSandboxPageBuild`.
  *
  * Caches output bytes across consecutive edits so incremental rebuilds skip re-reading
@@ -1165,7 +1149,7 @@ export function createIncrementalHmrSession(session, {
         } else if (cmd.command === 'writeTree') {
           const base = args.path === '/' ? '/' : `${args.path.replace(/\/+$/u, '')}/`;
           if (!base.startsWith(outPrefix) && !outPrefix.startsWith(base)) continue;
-          const listed = await readDriveFileList(args.tree, readBlob);
+          const listed = await readDriveFileList(args.tree, session);
           // A list that cannot be read may have written any file below its path
           const written = listed ?? relPaths.map(p => outPrefix + p).filter(p => p.startsWith(base)).map(p => ({ path: p.slice(base.length) }));
           for (const { path, ...where } of written) {
@@ -2794,33 +2778,15 @@ async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {
     return { commitSha: null, files: null };
   }
   if (!commitSha || !withFiles) return { commitSha, files: null, defaultBranch };
-  const commitsRes = /** @type {SourceQueryAnswers['commits'] | null} */ (await session.query('source', { kind: 'commits', shas: [commitSha] }).catch(() => null));
-  const head = commitsRes?.commits?.[0];
-  if (!head?.treeRef) throw sourceUnreadable(commitSha, 'no commit tree');
-  const content = session.content;
-  if (typeof content?.get !== 'function') throw sourceUnreadable(commitSha, 'no content store');
-  const dec = new TextDecoder();
   /** @type {Record<string, Uint8Array>} */
   const files = {};
-  const read = async (/** @type {SourceContentRef} */ ref) => {
-    const bytes = await content.get(ref).catch(() => null);
-    if (!bytes) throw sourceUnreadable(commitSha, `missing ${String(ref).slice(0, 24)}`);
-    return bytes;
-  };
-  /** @param {SourceContentRef} treeRef @param {string} prefix @returns {Promise<void>} */
-  const walk = async (treeRef, prefix) => {
-    const parsed = /** @type {{ entries?: [name: string, mode: string, sha: string, ref: SourceContentRef | null][] } | null} */ (JSON.parse(dec.decode(await read(treeRef))));
-    for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
-      const [name, mode, _sha, childRef] = item;
-      const rel = prefix ? `${prefix}/${name}` : name;
-      if (mode === '40000' || mode === '040000') {
-        if (!childRef) throw sourceUnreadable(commitSha, `missing ${rel}`);
-        await walk(childRef, rel);
-      }
-      else if (childRef) files[rel] = await read(childRef);
-    }
-  };
-  await walk(head.treeRef, '');
+  try {
+    const { createSourceRepo } = await import('./source.mjs');
+    const read = await createSourceRepo(/** @type {import('./source-types.mjs').SourceSession} */ (/** @type {unknown} */ (session))).readAllFiles(commitSha);
+    for (const [path, file] of read.files) files[path] = file.bytes;
+  } catch (cause) {
+    throw sourceUnreadable(commitSha, /** @type {Error} */ (cause).message);
+  }
   return { commitSha, files: Object.keys(files).length > 0 ? files : null, defaultBranch };
 }
 
