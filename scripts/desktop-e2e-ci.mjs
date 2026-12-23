@@ -31,6 +31,7 @@ export const VARIANTS = Object.freeze({
   notebook: { file: WM, env: { DESKTOP_NOTEBOOK: '1' }, build: true, scenario: 'Desktop Notebook: merged cell edits, one shared kernel, and a forked kernel that diverges' },
   chess: { file: WM, env: { DESKTOP_CHESS: '1' }, build: true, scenario: 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork' },
   moderation: { file: WM, env: { DESKTOP_MODERATION: '1' }, build: true, scenario: 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban' },
+  stopped: { file: WM, env: { DESKTOP_STOPPED: '1' }, build: true, scenario: 'Desktop stopped at a command: who sees it, who may take it back, and everyone goes on' },
   anon: { file: WM, env: { DESKTOP_ANON: '1' }, build: true, scenario: 'Desktop anonymous collaboration, links, Invite and closing' },
   coop: { file: WM, env: { DESKTOP_COOP: '1' }, build: true, scenario: 'Desktop WM E2E co-op, admission, replay and disconnect' },
   a11y: { file: WM, env: { DESKTOP_A11Y: '1' }, build: true, scenario: 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours' },

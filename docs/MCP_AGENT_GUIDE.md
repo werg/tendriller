@@ -256,14 +256,12 @@ window is local to the visitor. Check [Desktop access and image requirements](WA
 Local MCP also exposes VFS and presence tools:
 `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` and `page_presence_announce`.
 
-1. Inspect `page_env_inspect`. Call `page_env_lock` with
-   `{"page":"demo","manifest":{"format":"chronolog-env/v1","packages":{"jq":"starter:jq"}}}`.
-   This resolves local starters and explicit CAS pins offline. Pass the returned
-   `lock` and `stageStarters:true` to `page_env_apply`. Review its plan and
-   simulation first. To apply, add `preview:false` and a stable `operationId`.
-   The owner needs bind authority to stage public starter packages. Other package
-   graphs must already be in the owner CAS. Only `prune:true` removes unlisted
-   package mounts.
+1. Install what the work needs with one call:
+   `page_env {"page":"demo","add":["nixpkgs:figlet","pypi:rich"]}`. It applies at once; `preview:true` only
+   shows the plan. `{"page":"demo"}` alone lists what is installed, and `search` finds packages. `manifest`
+   takes a whole `chronolog.env.json` or its lock, and `prune:true` then removes what it does not list. The
+   [spec table](tools/CLI.md#set-up-what-a-page-has-installed) lists every kind of package. An administrator's
+   change; for anyone else the error says how to ask the page's members.
 2. Call `page_branch_fork` with the OS domain (default `os`). Use its
    `branchId` with `page_branch_run` and either `argv` or `cmd`, such as
    `jq -n 42 > /mnt/result`. Inspect `page_branch_diff`. Pass its ordered
@@ -276,7 +274,7 @@ Local MCP also exposes VFS and presence tools:
    `{"page":"demo","pid":"watcher","data":"refresh","step":true}` delivers
    a message. To stage it, add `branchId` alone. For a live write, add
    `preview:false` and `operationId`. Include `drive:"vfs"` to apply file
-   writes in the same fact. Use a direct environment apply for new packages.
+   writes in the same fact.
 
 ### Build & publish from inside the page's Chronolog
 
@@ -309,11 +307,12 @@ process verifies the tree once and reuses it for subsequent builds.
 Use `describe_application` to check approved commands and queries. A
 connection its owner limited to some queries cannot use the tools that name
 their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
-`list_conflicts`, `read_application_events`, `source_*`), and one limited to
+`list_conflicts`, `read_application_events`, `page_env`, `source_*`), and one limited to
 some commands cannot write with them; both answer `operation_not_approved`.
-`page_env_inspect`, `page_proc_list`, `page_vfs_read` and `page_vfs_tree`
-require the corresponding declared queries (`environment`, `tree`, `readRange`,
-`readdir`). Process and VFS write commands (`page_proc_*`, `page_vfs_write`)
+`page_env` works as in the local server, with `applicationId` in place of `page`, for `nixpkgs:` and `page:`
+specs. `pypi:`, `npm:` and local builds are converted on your machine: use `tendril os env add` or the local
+server. `page_proc_list`, `page_vfs_read` and `page_vfs_tree`
+require the corresponding declared queries (`tree`, `readRange`, `readdir`). Process and VFS write commands (`page_proc_*`, `page_vfs_write`)
 use `applicationId` and the
 declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
 Pass `topic` if it differs from the default, and the public `route` name if

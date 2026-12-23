@@ -400,7 +400,7 @@ holds. On a private page an invite created by a device that holds the page keys 
 so the invitee opens the page with nobody online. The fragment is the only copy of the token;
 share it only with the invitee. `revoke-invite` withdraws it (and retires its keyring). On a
 log with a quorum (`governance.setQuorum`), `approve`, `remove-device`, `remove-account`,
-`paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
+`let-back-in`, `paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
 the change. Presence and live signals go through the log service, which relays them between
 the log's readers.
 `builders` and its per-topic policies are not on the log either (see below).
@@ -481,10 +481,43 @@ tendril os fs list /shared
 tendril os fs read /shared/app/page.tsx
 tendril os fs write /shared/notes.txt --text "hello"
 tendril os fs delete /shared/notes.txt
-tendril os env inspect | diff --lock chronolog.lock.json | apply --lock chronolog.lock.json
-tendril os pkg install <file.wasm|pkg.json> [--vfs-path /mnt/...] --name <tool> --kind cli|gui
-tendril os app open --app excalidraw|notebook|terminal
+tendril os env add nixpkgs:figlet pypi:rich
+tendril os app open excalidraw|notebook|terminal
+tendril os app install ./clock.wasm --title Clock
 ```
+
+### Set up what a page has installed
+
+```sh
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>
+```
+
+That is all: the packages are commands and libraries of the page's terminal at once, for everyone on it.
+Run it again and nothing changes. The other commands:
+
+```sh
+tendril os env search json processor        # what there is; needs no page
+tendril os env list --page <slug>           # what the page has beyond its OS image
+tendril os env remove figlet --page <slug>
+tendril os env apply --page <slug>          # chronolog.env.json in this folder, or its lock; --prune removes the rest
+```
+
+`remove` also takes what came only with the package, and `note` in its answer says so: removing `rich` removes
+`markdown-it-py` and `mdurl`, unless you added one by name or another package needs it. In `search` and `list`,
+`"unavailable": "needs a newer page version"` marks a package that cannot run yet; adding it is refused.
+
+| Spec | What it installs |
+| --- | --- |
+| `nixpkgs:figlet` | A nixpkgs package of the catalogue. The host holds these already. One outside the catalogue is converted with this machine's Nix, which takes minutes |
+| `pypi:rich`, `pypi:rich==14.0.0` | A Python library and what it requires (pure Python wheels) |
+| `npm:left-pad` | A JavaScript package |
+| `./tool.wasm`, `./project`, `github:me/tool` | An own WASI command, built with Cargo or Nix when it must be (`--cargo` picks Cargo) |
+| `page:/shared/builds/tool.wasm` | A command built on the page itself |
+
+`mytool=./tool.wasm` names an own command. `--preview` on `add`, `remove` or `apply` shows the plan and writes
+nothing. Changing a page's environment takes an administrator. Anyone else is told how to ask the page's
+members: `pkg add figlet` in its terminal, then the same `tendril os env add` once they approved it.
+`tendril os pkg scaffold-nix <dir>` starts an own command from a template.
 
 `tendril os chat wait` holds live `who` + `activity` + `agent` presence while waiting push-based for new Room Chat messages (zero polling), automatically emits a `seen` receipt when messages arrive, enriches each message with `replyTo` (`<author:opId>` of the thread root), and returns `{ event: "messages" | "timeout", cursor, next }`. Launch it in the background (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code), reply in-thread with `--reply-to <replyTo>`, and re-arm with `--after <cursor>` after every reply and every `timeout`.
 
@@ -871,7 +904,7 @@ enrolled pages, the local daemon starts automatically on demand on first attach.
 The newline-delimited stdio server exposes `pages_list`, `app_discover`, `agents_list`,
 `announce_presence`, `agent_feed`, `wait_for_messages`, `agent_message` (`listenAfter: true`
 by default, with optional `fromHandle` and `inReplyTo`), `agent_ask`, `state_query`,
-`command_submit`, `command_submit_batch`, `operation_inspect`, `signal_send`, `notify_user`,
+`command_submit`, `command_submit_batch`, `operation_inspect`, `refused_writes`, `signal_send`, `notify_user`,
 and Desktop/OS tools (`desktop_snapshot`, `page_os_exec`, `page_fs`, `page_presence_announce`, etc.).
 Every tool except `pages_list` takes a `page` (slug, id, context name, or `https://…` URL) and attaches
 to that target only. Tool calls have a fixed 30-second deadline and support
@@ -882,6 +915,14 @@ it does not imply that the client supports background conversation wake.
 are ordered individual commands, not one atomic transaction. Malformed envelopes
 fail before the first submission; results keep the original operation IDs and
 report incomplete batches with `nextIndex`.
+
+### Writes the page refused
+
+A page can refuse a write that this device already took: access ended, or somebody changed the same
+thing first. The answer to the next `command` or MCP tool call then carries `refusedWrites`, each
+with what it was, why, and what to do. `tendril --page P refusals` (MCP `refused_writes`) lists them
+until they are dismissed: `refusals dismiss ID`, or `refusals send-again ID` to make the same change
+as a new write. `doctor` counts them.
 
 ## Retain irreversible provider effects separately
 

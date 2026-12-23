@@ -498,7 +498,7 @@ async function routeInner(
       if (relay === null) return logGone();
       const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
         // The relay's calls name the authority the Worker last committed (the object reloads on a change)
-        ...(relay !== undefined ? { "x-tendril-authority": relay.authority_mark ?? "" } : {}),
+        ...(relay !== undefined ? { "x-tendril-authority": relay } : {}),
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,

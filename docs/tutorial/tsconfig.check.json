@@ -65,6 +65,8 @@
       "@tendriller/core/log-home": ["../../session/log-home.mjs"],
       "@tendriller/core/home-link": ["../../session/home-link.mjs"],
       "@tendriller/core/page-session": ["../../session/page-session.mjs"],
+      "@tendriller/core/page-notices": ["../../session/page-notices.mjs"],
+      "@tendriller/core/refused-writes": ["../../contract/refused-writes.mjs"],
       "@tendriller/core/tool-discovery": ["../../session/tool-discovery.mjs"],
       "@tendriller/core/feedback": ["../../contract/feedback.mjs"],
       "@tendriller/core/agent-listen": ["../../contract/agent-listen.mjs"],

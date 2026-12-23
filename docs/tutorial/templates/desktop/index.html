@@ -1956,6 +1956,13 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 #topbar #sb-os-update svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #os-update-pop p { margin: 0 0 8px; }
 #os-update-pop code { font: 12px var(--os-font-mono); padding: 1px 5px; border-radius: 5px; background: var(--hover); }
+/* The page stopped at a command: its popover says which one and what helps (stopped-notice.mjs) */
+#topbar #sb-stopped { flex: none; color: var(--os-danger); border-color: color-mix(in srgb, var(--os-danger) 45%, transparent); }
+#topbar #sb-stopped svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
+#stopped-pop p { margin: 0 0 8px; }
+#stopped-pop .stopped-command + .stopped-command { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--os-line); }
+#stopped-pop button.danger { background: var(--os-danger-soft); border-color: color-mix(in srgb, var(--os-danger) 40%, transparent); color: var(--os-danger); }
+#stopped-pop .stopped-status:not(:empty) { display: block; margin-top: 8px; color: var(--os-muted); }
 /* Refused changes: the count says what it counts */
 #topbar .sb-refused .sb-refused-word { font: 600 11.5px var(--sans); color: var(--os-danger); margin-left: 3px; }
 @media (max-width: 600px) { #topbar .sb-refused .sb-refused-word, #topbar #sb-os-update .sb-chip-text { display: none; } }
@@ -2199,6 +2206,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
             <span class="sb-chip-text">OS update</span>
           </button>
+          <button type="button" class="sb-chip sb-stopped" id="sb-stopped" popovertarget="stopped-pop" hidden title="This page stopped at a command: see which one and what helps">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+            <span class="sb-chip-text">Page stopped</span>
+          </button>
           <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b><span class="sb-refused-word">refused</span></button>
           <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings &amp; customize" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="sb-dot" id="sb-settings-dot" aria-hidden="true" hidden></span></button>
           <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
@@ -2212,6 +2223,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <ul id="refused-list" class="refused-list"></ul>
         <div class="pop-actions"><button type="button" id="refused-clear">Clear list</button></div>
       </div>
+      <div id="stopped-pop" class="sb-pop" popover aria-labelledby="stopped-title"></div>
       <div id="os-update-pop" class="sb-pop" popover aria-labelledby="os-update-title"></div>
       <div id="people-pop" class="sb-pop" popover aria-labelledby="session-pop-title">
         <h3 id="session-pop-title"><span id="session-pop-name">Private VM</span><small id="session-pop-sub">Saved in this browser. Only you see it.</small></h3>
@@ -2301,7 +2313,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <small id="rebase-help"></small>
         </div>
         <div class="pop-row pop-stack" id="http-settings" data-panel-only="settings">
-          <span>Internet access<small>Sites your programs may reach without asking. Requests go from this browser; only an origin that refuses it is fetched through this page's host.</small></span>
+          <span>Internet access<small>Sites your programs may reach without asking. Requests go from this browser only. A site that refuses them answers with an error.</small></span>
           <ul id="http-origins" role="list"></ul>
           <small id="http-origins-empty">No sites allowed yet. Programs ask first.</small>
         </div>

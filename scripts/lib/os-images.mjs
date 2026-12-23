@@ -4,7 +4,8 @@
 // its kit content (`kitContent`), the root over the installed `@chronolog/wasm-os-tools` and
 // `@chronolog/wasm-os-apps` (docs/tutorial/shared/helpers/kit-content.mjs), and the builds the OS
 // images' packages pin (`osImageBuilds`: the Python image's, the coding tools' and Clang's one-shot
-// builds, which no image's closure carries, so the host holds each as a root of its own). Computing them takes
+// builds, which no image's closure carries, so the host holds each as a root of its own), and the
+// catalogue of converted nixpkgs packages wasm-os ships the index of (`nixCatalogue`). Computing them takes
 // half a minute, so the answer is kept in .cache/ under a digest of what they are computed from: the
 // installed files of every package that goes into them (wasm-os, the image, the tools and apps,
 // peer-session's CAS encoding) and this builder's own code. A package swapped in place under an
@@ -21,7 +22,7 @@ import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 
 export const OS_IMAGE_PROFILES = Object.freeze([undefined, 'wasm-eh-v1']);
 /** Bumped when what the cache holds, or how its digest is taken, changes. */
-const CACHE_FORMAT = 'tendriller-shared-roots-cache/v4';
+const CACHE_FORMAT = 'tendriller-shared-roots-cache/v5';
 const KIT_CONTENT_MODULE = new URL('../../docs/tutorial/shared/helpers/kit-content.mjs', import.meta.url);
 
 /**
@@ -53,6 +54,24 @@ export async function kitContent() {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const kit = await kitContentRoot(cas, { wasmOsDir: resolveWasmOsDir() });
   return kit === null ? null : { cas, ref: kit.ref };
+}
+
+/**
+ * The nixpkgs catalogue's root. It comes from the index in wasm-os alone; `store()` also brings the
+ * packages (the archive of the release the index names, kept in the machine's cache) into a fresh CAS,
+ * the fill step's input. Null from a wasm-os without a catalogue.
+ */
+export async function nixCatalogue() {
+  const path = join(resolveWasmOsDir(), 'src/nix-catalogue-node.mjs');
+  if (!existsSync(path)) return null;
+  const { loadNixCatalogue, storeNixCatalogue } = await import(pathToFileURL(path).href);
+  const source = await loadNixCatalogue();
+  return { ref: source.catalogue.root, store: async () => {
+    const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    await storeNixCatalogue(cas, { source });
+    return cas;
+  } };
 }
 
 /** SHA-256 over every file under `dir` (paths and contents, in path order); null for no directory. */
@@ -141,19 +160,23 @@ async function computeSharedRoots() {
   }
   const kit = await kitContent();
   if (kit === null) throw unavailable('no kit content root', `neither @chronolog/wasm-os-tools nor @chronolog/wasm-os-apps has artifacts beside ${wasmOsDir}`);
-  return { osImages, kitContent: [kit.ref.slice('cas:sha256-'.length)], osImageBuilds: [...builds].sort() };
+  const catalogue = await nixCatalogue();
+  if (catalogue === null) throw unavailable('no nixpkgs catalogue', `the installed @chronolog/wasm-os ${version} (${wasmOsDir}) has none, so it is older than the release's`);
+  return { osImages, kitContent: [kit.ref.slice('cas:sha256-'.length)], nixCatalogue: [catalogue.ref.slice('cas:sha256-'.length)], osImageBuilds: [...builds].sort() };
 }
 
 const HEX = /^[0-9a-f]{64}$/u;
-/** Whether `roots` names a root for every OS image profile and one kit content root. */
 const builds = roots => (Array.isArray(roots?.osImageBuilds) ? roots.osImageBuilds : []).filter(r => HEX.test(r));
+const releaseRoots = roots => ({ osImages: roots.osImages, kitContent: roots.kitContent, nixCatalogue: roots.nixCatalogue, osImageBuilds: builds(roots) });
+const one = list => Array.isArray(list) && list.length === 1 && HEX.test(list[0]);
+/** Whether `roots` names a root for every OS image profile, one kit content root and one catalogue. */
 const complete = roots => Array.isArray(roots?.osImages) && roots.osImages.length === OS_IMAGE_PROFILES.length && roots.osImages.every(r => HEX.test(r))
-  && Array.isArray(roots?.kitContent) && roots.kitContent.length === 1 && HEX.test(roots.kitContent[0]);
+  && one(roots?.kitContent) && one(roots?.nixCatalogue);
 
 /**
- * The release's shared roots (64-hex hashes), `{ osImages, kitContent, osImageBuilds }`: from `root`'s cache when
+ * The release's shared roots (64-hex hashes), `{ osImages, kitContent, nixCatalogue, osImageBuilds }`: from `root`'s cache when
  * what they are computed from is unchanged (`sharedRootsInputs`), otherwise computed (`compute`)
- * and cached. Every OS image profile's root and the kit content root, or a SHARED_ROOTS_UNAVAILABLE
+ * and cached. Every OS image profile's root, the kit content root and the catalogue's, or a SHARED_ROOTS_UNAVAILABLE
  * error naming what is missing: never an empty list a deploy would ship.
  */
 export async function releaseSharedRoots(root, { compute = computeSharedRoots, keyOf = sharedRootsKey } = {}) {
@@ -162,15 +185,14 @@ export async function releaseSharedRoots(root, { compute = computeSharedRoots, k
   const cached = existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, 'utf8')) : null;
   // An incomplete cache (written before builds refused one) is computed again. A key that cannot
   // see a package change is never trusted, and never written
-  if (missing.length === 0 && cached?.key === key && complete(cached)) return { osImages: cached.osImages, kitContent: cached.kitContent, osImageBuilds: builds(cached) };
+  if (missing.length === 0 && cached?.key === key && complete(cached)) return releaseRoots(cached);
   const computed = await compute();
   if (!complete(computed)) throw unavailable('incomplete roots', `computed ${JSON.stringify(computed)}`);
-  const { osImages, kitContent: kitContentRoots } = computed;
-  const osImageBuilds = builds(computed);
-  if (missing.length > 0) return { osImages, kitContent: kitContentRoots, osImageBuilds };
+  const roots = releaseRoots(computed);
+  if (missing.length > 0) return roots;
   mkdirSync(join(root, '.cache'), { recursive: true });
-  writeFileSync(cachePath, JSON.stringify({ key, osImages, kitContent: kitContentRoots, osImageBuilds }, null, 2) + '\n');
-  return { osImages, kitContent: kitContentRoots, osImageBuilds };
+  writeFileSync(cachePath, JSON.stringify({ key, ...roots }, null, 2) + '\n');
+  return roots;
 }
 
 /** The identity a page bound to a shared release image will report. */

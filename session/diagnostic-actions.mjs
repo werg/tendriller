@@ -300,7 +300,7 @@ export const EXACT = Object.freeze({
   FAMILY_WRITE_PRIVATE: 'A private page\'s writes stay on its own log: they cannot target the page\'s copies or parent. Write to this page only, or make the shared topic public.',
   DELEGATION_VIEW_NO_DOMAIN: 'This log has no public domain to publish its delegation list from. Publish the list from a log with a public domain (a Home), or add one.',
   NOTICE_ACK_MALFORMED: 'The host sent a notice acknowledgement this device cannot read. Retry the sync; if it keeps failing, update this client and the host to matching releases.',
-  PRINCIPAL_SUSPENDED: 'The host suspended this device or account on this page, for example after it left the team or Home dropped it. Ask an administrator to restore access, then sign in again.',
+  PRINCIPAL_SUSPENDED: 'The host no longer serves this account here: its membership of the organization, team or Home that let it in ended or was not confirmed in time. Sign in again to confirm it, or ask an administrator for access. Writes stay on this device until then.',
   PAGE_LOG_NO_TOPICS: 'A page log needs at least one topic. Declare the application topics (and their modules) in the page definition before creating its log.',
   SIGNAL_REQUEST_REPLAYED: 'This signal request was already used. Send the signal again as a new request; a replayed request is refused so it cannot be delivered twice.',
   UNKNOWN_COMMAND: 'The application definition names no command by this name. Use one of the commands describe lists, or update the page definition to declare it.',

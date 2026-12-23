@@ -12,6 +12,8 @@
 // `TIME_TRAVEL_UNAVAILABLE`: the Desktop still shows what each window kept of that moment
 // (`retainedAt`) and says files need a newer Chronolog, never a guess.
 
+import { backgroundWrite } from '@tendriller/core/refused-writes';
+
 /** The error a write gets while the Desktop shows an earlier moment. */
 export function viewingPastError() {
   return Object.assign(new Error('You are looking at an earlier moment. Go back to now, or fork from here, to change things.'), { code: 'VIEWING_PAST' });
@@ -160,14 +162,9 @@ export function createMachineTimeline({ listMoments, openPast, onChange = () => 
 }
 
 /**
- * Background work that keeps running while a person looks at the past: process wake-ups that were
- * due, and a shared simulation's clock (its segments and saves), which others are playing in.
- */
-export const backgroundWrite = (/** @type {{ operationId?: string } | null | undefined} */ submission) => /^(?:wake|sim)\./u.test(submission?.operationId ?? '');
-
-/**
  * `session` with its writes (`submit`, `write`, `command`) refused with `VIEWING_PAST` while
- * `timeline.canWrite()` is false, except `background(submission)` work (`backgroundWrite`).
+ * `timeline.canWrite()` is false, except `background(submission)` work (`backgroundWrite`: process
+ * wake-ups that were due, and a shared simulation's clock, which others are playing in).
  * Everything else (reads, queries, branches) passes through. Restore and fork use the session
  * itself: they change the present, or a fork, on purpose.
  */

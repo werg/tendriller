@@ -26,6 +26,36 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-23-packages-in-one-step"></a>
+
+### 2026-12-23 · [Feature] Install packages on a page in one step
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-packages-in-one-step` · Changelog only
+
+`tendril os env add nixpkgs:figlet pypi:rich --page <slug>`, or the MCP tool `page_env`, installs packages from nixpkgs, PyPI and npm for everyone on the page.
+
+`tendril os env search <words>` finds packages, and `tendril os env apply` sets up a whole `chronolog.env.json`, without locking it first. Your own programs install the same way: a `.wasm` file, a project folder or a flake.
+
+Removing a package also removes what it alone brought in. Packages that need a newer page version are marked in `search` and `list`.
+
+In a Shared VM's terminal, `pkg add figlet` asks the other members and installs once one of them approves.
+
+`page_env` replaces the MCP tools `page_env_inspect`, `page_env_lock`, `page_env_apply` and `page_package_install`. Desktop window apps install with `desktop_install_app`. On the command line, `tendril os env` replaces `tendril os pkg add` and `tendril os pkg install`; window apps use `tendril os app install`.
+
+Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_INTEGRATION.md)
+
+<a id="2026-12-23-namlu-money"></a>
+
+### 2026-12-23 · [Breaking] Namlu: a page pays with its own key
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-namlu-money` · Changelog only
+
+namlu.pay and namlu.payment are gone. Use namlu.money(space): balance, pay, hold, capture, and an allowance the person agrees to.
+
+The page's Worker holds a key for each connected Space, so createNamlu needs the page's session. connect({ allow }) asks for an allowance in the same window. Allowances from before are gone too.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
 <a id="2026-12-22-signed-in-on-public-pages"></a>
 
 ### 2026-12-22 · [Feature] Public pages recognize you as soon as you sign in
