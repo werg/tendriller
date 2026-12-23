@@ -904,7 +904,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
       if (outcome.applied === true) return outcome.value;
-      if (name === 'admission.approve' && !outcome.proposed.applied && await confirmOthers(app, /** @type {string} */ (args[0]), self, ({ relation, proposalId }) =>
+      if (name === 'admission.approve' && !outcome.proposed.applied && await confirmOthers(app, /** @type {string} */ (args[0]), app.publicKeyHex, ({ relation, proposalId }) =>
         (relation === 'endorse' ? app.endorse(proposalId) : app.withdrawProposal(proposalId)))) return state();
       // One approver was enough: it is done
       return outcome.proposed.applied ? state() : { proposed: outcome.proposed, state: await state() };
