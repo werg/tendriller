@@ -52,7 +52,7 @@ devices opening at once leave one effective rebind, and a device without `bind` 
 Application schema and policy changes are ordinary signed writes.
 
 If the host lost the page's log (`log/page` names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`),
-the page never starts another log. An administrator's device or the agent that holds the whole
+the page never starts another log. A device of the owner that holds the whole
 verified history gives the host its log back (`app.restoreHost()`); any other device that kept it
 opens offline with `awaitingRestore`, and one that did not gets `PAGE_LOG_AWAITING_RESTORE`.
 
