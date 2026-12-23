@@ -44,12 +44,15 @@ export function processWake(proc, now) {
  * (`ownerKey`, the signing key) or its account did (`owner`). Every other device folds the steps
  * whoever runs them signs, and runs nothing.
  *
+ * `stepped` are the pids whose windows step them here (the coprocessor in process-views.mjs): two
+ * steppers would each submit every step, and one of the two is refused.
+ *
  * @template {Partial<ProcRecord>} P
  * @param {Readonly<Record<string, P>> | null | undefined} procs
- * @param {{ shown?: Iterable<string>, publicKeyHex?: string | null, principal?: string | null }} [options]
+ * @param {{ shown?: Iterable<string>, stepped?: readonly string[], publicKeyHex?: string | null, principal?: string | null }} [options]
  * @returns {Record<string, P>}
  */
-export function wakeableHere(procs, { shown = new Set(), publicKeyHex = null, principal = null } = {}) {
+export function wakeableHere(procs, { shown = new Set(), stepped = [], publicKeyHex = null, principal = null } = {}) {
   const all = procs ?? /** @type {Record<string, P>} */ ({});
   const seen = /** @type {Set<string>} */ (new Set());
   for (const queue = [...shown]; queue.length;) {
@@ -61,6 +64,8 @@ export function wakeableHere(procs, { shown = new Set(), publicKeyHex = null, pr
   }
   const out = /** @type {Record<string, P>} */ ({});
   for (const [pid, proc] of Object.entries(all)) {
+    // The window's stepper runs a yielded process on; a deadline or a queued input is still woken here
+    if (proc?.status === 'yielded' && stepped.includes(pid)) continue;
     const own = (publicKeyHex !== null && proc?.ownerKey === publicKeyHex) || (principal !== null && proc?.owner === principal);
     if (own || seen.has(pid)) out[pid] = proc;
   }

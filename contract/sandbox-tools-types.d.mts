@@ -39,7 +39,7 @@ export interface SandboxReader {
 }
 /** An isolated branch of the page's log: writes stay on it. */
 export interface SandboxBranch extends SandboxReader {
-  submit(submission: Pick<LogSubmission, 'operationId' | 'updates' | 'content'>): Promise<Pick<SandboxBranchResult, 'accepted' | 'outcomes' | 'states'>>;
+  submit(submission: Pick<LogSubmission, 'operationId' | 'authorTimeMs' | 'updates' | 'content'>): Promise<Pick<SandboxBranchResult, 'accepted' | 'outcomes' | 'states'>>;
   simulate?(submission: Pick<LogSubmission, 'updates'>): Promise<LogSimulation>;
   exportCas?: PeerBranch['exportCas'];
   close(): Promise<void>;

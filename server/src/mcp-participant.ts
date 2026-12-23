@@ -28,7 +28,7 @@ import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
 import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, unsavedFiles, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
 import { mayBan } from '../../session/log-removal.mjs';
@@ -1088,8 +1088,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const route = definition?.commands[commandName];
           if (!route || !bound) throw new HttpError(404, 'command_not_found');
           try {
-            const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            return json({ value: { preview: true, route: commandName, outcomes,
+            const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
+            const notSaved = unsavedFiles(states?.[route.topic]);
+            return json({ value: { preview: true, route: commandName, outcomes, ...(notSaved ? { notSaved } : {}),
               accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
         });

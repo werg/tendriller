@@ -443,13 +443,15 @@ test('a cooked line follows its original prompt through simulation and publicati
   }
 });
 
-test('shared CLI launches Python without a describe round trip',async()=>{
+test('shared CLI launches Python without a describe round trip, and keeps the files its start writes',async()=>{
   const session={
+    simulate:async(/** @type {Spec} */ spec)=>({outcomes:present(spec.updates).map(()=>({outcome:'accepted'})),states:{[present(spec.updates)[1].topic]:{procs:{},driveOutput:{commands:[{command:'writeFile'}]}}}}),
     extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
     query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
     submit:async(/** @type {object} */ spec)=>{
       const updates=present(/** @type {Spec} */ (spec).updates);
-      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow']);
+      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow','applyFrom']);
+      assert.deepEqual([updates[3].topic,updates[3].input.arguments],['vfs',{topic:updates[1].topic}]);
       assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
       assert.equal(updates[0].input.pid,updates[2].input.arguments.pid);
       assert.equal(updates[0].input.permissions.deliver,'anyone');
@@ -656,6 +658,7 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   const h=pendingShell({job:options=>commandJob({...options,onReady(){options.onReady();started.resolve();}})});
   const {session}=h;
   const query=session.query, submit=session.submit;
+  session.simulate=async spec=>({outcomes:/** @type {readonly unknown[]} */ (spec.updates).map(()=>({outcome:'accepted'})),states:{}});
   const base={argv:['nano','hello.txt'],incarnation:1,step:1,status:'waiting',waitReason:'stdin',
     stateRoot:'a'.repeat(64),fileGuard:{path:'/shared/hello.txt'},tty:{raw:true,echo:false,cols:80,rows:24},
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H'};

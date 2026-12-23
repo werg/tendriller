@@ -6,11 +6,14 @@ type Routes = {
   queries: Readonly<Record<string, { topic: string; query: string }>>;
 };
 
+// The approved command is the whole write here: nothing beside it puts a program's files on the drive.
+const NOT_SAVED = 'Files the program writes while it handles this are not saved; use a terminal for a program that writes files.';
+
 export const hostedComputerTools = [
   { name: 'page_proc_list', kind: 'query', operation: 'tree', topicKind: 'procs', description: 'List the process tree through an approved page query.' },
-  { name: 'page_proc_spawn', kind: 'command', operation: 'spawn', topicKind: 'procs', description: 'Start a process with the page’s declared spawn input.' },
-  { name: 'page_proc_deliver', kind: 'command', operation: 'deliver', topicKind: 'procs', description: 'Deliver a message or stdin to a process.' },
-  { name: 'page_proc_signal', kind: 'command', operation: 'signal', topicKind: 'procs', description: 'Send a signal to a process.' },
+  { name: 'page_proc_spawn', kind: 'command', operation: 'spawn', topicKind: 'procs', description: `Start a process with the page’s declared spawn input. ${NOT_SAVED}` },
+  { name: 'page_proc_deliver', kind: 'command', operation: 'deliver', topicKind: 'procs', description: `Deliver a message or stdin to a process. ${NOT_SAVED}` },
+  { name: 'page_proc_signal', kind: 'command', operation: 'signal', topicKind: 'procs', description: `Send a signal to a process. ${NOT_SAVED}` },
   { name: 'page_proc_fork', kind: 'command', operation: 'fork', topicKind: 'procs', description: 'Fork a process at its current checkpoint.' },
   { name: 'page_vfs_read', kind: 'query', operation: 'readRange', topicKind: 'vfs', description: 'Read a file from the page VFS through an approved page query.' },
   { name: 'page_vfs_tree', kind: 'query', operation: 'readdir', topicKind: 'vfs', description: 'List directory entries in the page VFS through an approved page query.' },
@@ -24,6 +27,15 @@ const TOPIC_SPEC: Record<ComputerTool['topicKind'], { defaultTopic: string; patt
   procs: { defaultTopic: 'procs', pattern: /^procs?(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
   vfs: { defaultTopic: 'vfs', pattern: /^vfs(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
 };
+
+/** What a preview says when the program it ran writes files. `state` is the previewed process tree's. */
+export function unsavedFiles(state: unknown): string | null {
+  const { procs, driveOutput } = (state ?? {}) as { procs?: unknown; driveOutput?: { commands?: { arguments?: { path?: unknown } }[] } | null };
+  const commands = procs ? driveOutput?.commands ?? [] : [];
+  if (!commands.length) return null;
+  const paths = [...new Set(commands.map(item => item?.arguments?.path).filter(path => typeof path === 'string'))];
+  return `The program writes files here${paths.length ? ` (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''})` : ''}, and this tool does not save them. Use a terminal for it.`;
+}
 
 /** Let describe_application identify each shortcut and its approved route, including
  * named sandboxes and applications with multiple names for the same operation. */

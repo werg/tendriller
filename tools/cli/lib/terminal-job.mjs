@@ -7,6 +7,7 @@ import { topicWake } from './terminal-delivery.mjs';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { followOutput, outputLength } from '../../../dist/kit/wasm-os/src/run-output.mjs';
 import { StringDecoder } from 'node:string_decoder';
+import { preparedProcessWrites } from '@tendriller/core/process-writes';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 
@@ -133,7 +134,17 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         const {text,dropped}=followOutput(seen,next);
         if (!dropped && text.startsWith(previous)) frame=text;
       }
-    } else spec={operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),updates};
+    } else {
+      // A start can already write files, and end
+      try {
+        spec=await preparedProcessWrites({operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),updates:/** @type {readonly { topic: string }[]} */ (updates)},
+          {simulate:one=>session.simulate({...one,domain:'os'})});
+      } catch (error) {
+        const { outcome, message }=/** @type {Error & { outcome?: string }} */ (error);
+        if (outcome==='rejected') throw jobError(message);
+        throw error;
+      }
+    }
     signal?.throwIfAborted();
     if (frame && frame!==previous && !grid?.painted && !grid?.choosing) { paint(frame); speculative=true; }
     try {
