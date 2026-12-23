@@ -31,6 +31,8 @@ test('someone else\'s window waits in the taskbar while this person uses the sta
     'a phone\'s one place is the focused window');
   assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'notes'], focused: 'game', inUse }), { stage: true, replaces: 'notes' },
     'a window this person is not using makes room');
+  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'terminal'], focused: 'game', inUse, mine: id => id === 'terminal' }), { stage: false, notice: true },
+    'their own terminal stays, also right after a reload, when nothing counts as used yet');
   assert.equal(arrivalNotice('Ada', 'Doom Clone'), 'Ada opened Doom Clone');
   assert.equal(arrivalNotice('someone', 'Chess'), 'Someone opened Chess', 'a sentence starts with a capital');
   assert.equal(arrivalNotice('Ada', 'Doom Clone · fork', 3), 'Ada opened Doom Clone · fork and 2 more', 'several at once: one notice');

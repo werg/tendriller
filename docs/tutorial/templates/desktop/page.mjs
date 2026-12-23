@@ -1387,7 +1387,7 @@ const boot = async () => {
   /** @type {boolean | null} */
   let readsRoom = null;
   // A shared window someone else opens (an app, a fork, a take-over) takes a stage place only when
-  // one is free or held by a window this person is not using: the focused one, one they play in,
+  // one is free or held by someone else's window this person is not using: the focused one, one they play in,
   // or one focused or typed into lately (stage-arrivals.mjs). Otherwise it waits in the taskbar,
   // minimized until shown, and one notice says who opened what. Windows this person opens, and
   // links they follow (both focus the window), take the stage as before. Arrivals count only once
@@ -1469,12 +1469,13 @@ const boot = async () => {
       const places = layout === 'focus' || narrowViewport || mounted.get(was ?? '')?.el?.classList.contains('wide') ? 1 : 2;
       const inUse = (/** @type {string} */ id) => windowInUse({ now, playing: playingIn(before.find(w => w.id === id)), focusedAt: focusedAt.get(id) ?? -Infinity,
         inputAt: inputAt.get(id) ?? -Infinity });
+      const mine = (/** @type {string} */ id) => before.some(w => w.id === id && ownWindow(w));
       let stage = lastStage.filter(id => before.some(w => w.id === id));
       /** @type {PageWindow[]} */
       const waiting = [];
       for (const win of live) {
         // A link this person follows focuses its window
-        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, caughtUp, stage, places, focused: was, inUse });
+        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, caughtUp, stage, places, focused: was, inUse, mine });
         // Off stage until shown (minimized: the stage's fallback focus passes it by too)
         if (!place.stage) {
           minimized.add(win.id);
