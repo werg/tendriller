@@ -21,6 +21,7 @@ import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.mjs';
 import { governed } from './log-governance.mjs';
 import { HOME_DELEGATION_VIEW, followHomeDelegation, homeDelegationOf, signsHomeList } from './log-home-delegation.mjs';
+import { confirmMemberKeys } from './log-member-keys.mjs';
 import { homeInboxId, homeKeyringIdentity, homeKeyrings, renewHomeKeyring } from './log-home-keyring.mjs';
 import { madeBy, takeBackInvites } from './log-made-by.mjs';
 import { removeDevice } from './log-removal.mjs';
@@ -246,7 +247,10 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
       try {
         await page.sync();
         if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
-        return await run(page);
+        const answer = await run(page);
+        // This session goes with its keys: the keyring must find those it made for the page
+        await confirmMemberKeys(page, page.publicKeyHex);
+        return answer;
       } finally { await close(); }
     };
     let secret = await secretOf();
