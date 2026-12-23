@@ -253,7 +253,7 @@ test('a private page holds a release switch until its newest private release is 
   });
   await page.goto('https://private-guard.test/');
   const steps = await page.evaluate(async () => {
-    const { guardPrivateSwitch, PRIVATE_RELEASE_PENDING } = await import(/** @type {string} */ ('/loader.mjs'));
+    const { followPrivateRelease, PRIVATE_RELEASE_PENDING } = await import(/** @type {string} */ ('/loader.mjs'));
     // The update controller's contract: a switch waits for every hold, then asks each before-reload handler
     const holds = new Set(); let handler; let reloads = 0;
     const attempt = async () => { if (holds.size === 0 && await handler({}) !== false) reloads++; };
@@ -265,7 +265,7 @@ test('a private page holds a release switch until its newest private release is 
     const fetched = [];
     const fetchRelease = async release => { if (!online) throw Object.assign(new Error('offline'), { code: 'private_content_missing' }); fetched.push(release.treeRoot); };
     const target = new EventTarget();
-    guardPrivateSwitch({ session: {}, publication, group: 'default', branch: 'main', running: 'r1', newest: async () => newest, fetchRelease, target });
+    followPrivateRelease({ session: {}, publication, group: 'default', branch: 'main', running: 'r1', newest: async () => newest, fetchRelease, target });
     const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     const state = () => ({ reloads, held: [...holds].map(h => h.reason), fetched: [...fetched] });
     const out = {};
@@ -282,6 +282,58 @@ test('a private page holds a release switch until its newest private release is 
   assert.deepEqual(steps.same, { reloads: 1, held: [], fetched: [] });
   assert.deepEqual(steps.offline, { reloads: 1, held: [steps.reason], fetched: [] });
   assert.deepEqual(steps.online, { reloads: 2, held: [], fetched: ['r2'] });
+});
+
+test('an open private page switches to a private release published after it, though the host announces nothing', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = {
+    ...await loaderScripts(),
+    '/updates.mjs': await bundle("export { watchPublicationUpdates } from './runtime/src/updates.ts';", 'updates.mjs'),
+  };
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <input id="note"><main id="app"></main><script type="module">
+    import { bootPrivateApp } from './loader.mjs';
+    import { watchPublicationUpdates } from './updates.mjs';
+    window.reloads = 0; window.opens = [];
+    // The page runtime's own update controller. The host's release (the shell) stays as it is
+    const publication = watchPublicationUpdates({ base: '/', version: 2, publication: {} }, { pinned: false, reload: () => { window.reloads++; }, prepare: async () => true });
+    publication.onUpdate(update => { window.update = update; });
+    window.tendril = { publication };
+    const release = n => ({ entry: 'app.mjs', files: [], treeRoot: 'tree:sha256-' + String(n).repeat(64) });
+    let current = release(1), changed;
+    window.publish = (n, topics = ['tendriller.releases']) => { current = release(n); changed({ kind: 'materialized', changedTopics: topics }); };
+    const code = 'export function mount(root) { root.textContent = "Mounted"; }';
+    const session = { onChange(listener) { changed = listener; return () => {}; }, extensions: { async call(method, [args] = []) {
+      if (method === 'privatePub.list') return { publicationsByGroup: { default: { defaultBranch: 'main', branches: { main: { current } } } } };
+      if (method !== 'privatePub.open') return null;
+      window.opens.push(args.release.treeRoot.slice(-1));
+      return { ...args.release, files: [{ path: 'app.mjs', bytes: new TextEncoder().encode(code), type: 'text/javascript' }], params: {}, css: [], lazy: [] };
+    } } };
+    await bootPrivateApp({ session });
+    window.booted = true;
+    </script>`;
+  await page.route('https://private-follow.test/**', route => {
+    const script = scripts[new URL(route.request().url()).pathname];
+    return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
+  });
+  await page.goto('https://private-follow.test/');
+  await page.waitForFunction(() => window.booted);
+  assert.equal(await page.evaluate(() => window.tendril.publication.updateAvailable), false);
+  // A typed draft defers this switch as it does any other; the release is fetched meanwhile
+  await page.locator('#note').pressSequentially('unsent');
+  await page.evaluate(() => window.publish(2));
+  await page.waitForFunction(() => window.tendril.publication.updateAvailable);
+  assert.deepEqual(await page.evaluate(() => ({ reloads: window.reloads, opens: window.opens, phase: window.update.phase })),
+    { reloads: 0, opens: ['1', '2'], phase: 'deferred' });
+  // Back to the release it runs: nothing to switch to
+  await page.evaluate(() => window.publish(1));
+  await page.waitForFunction(() => !window.tendril.publication.updateAvailable);
+  await page.evaluate(() => window.publish(3));
+  await page.waitForFunction(() => window.tendril.publication.updateAvailable);
+  await page.locator('#note').press('ControlOrMeta+a');
+  await page.locator('#note').press('Delete');
+  await page.waitForFunction(() => window.reloads === 1);
 });
 
 test('an encrypted page publishes its private release before the public shell that opens it', async () => {
