@@ -18,6 +18,10 @@ on:
         description: Compare the live release with itself (shows the noise)
         type: boolean
         default: false
+      against:
+        description: Commit of an earlier published release to compare with (empty takes what production runs)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,10 +50,12 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - name: The commit production runs
+      - name: The commit to compare with
         id: live
+        env:
+          AGAINST: ${{ inputs.against }}
         run: |
-          commit=$(node scripts/bench/live-release.mjs commit)
+          commit=${AGAINST:-$(node scripts/bench/live-release.mjs commit)}
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
