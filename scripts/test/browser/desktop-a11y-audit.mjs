@@ -92,7 +92,8 @@ export const layoutProblems = page => page.evaluate(() => {
       continue;
     }
     if (scroller && (r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom)) continue;
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) ?? document.elementFromPoint(x, y);
+    // Tried where the control shows: the centre of one partly scrolled out lies on whatever is beside the scroller
+    const hit = document.elementFromPoint(x, y);
     if (hit && !el.contains(hit) && !hit.contains(el) && !hit.closest('dialog[open], [popover]:popover-open, .os-toast'))
       out.push({ problem: 'covered', control: name(el), by: name(hit) });
     // Text cut off without an ellipsis
@@ -166,6 +167,15 @@ export async function auditA11y(a, { launch }) {
     for (const p of problems) console.log('DESKTOP_A11Y layout', label, JSON.stringify(p));
     layout.push(...problems.map(p => ({ label, ...p })));
     await shot(a, label);
+    if (label === 'zoom-200') {
+      // More windows than the taskbar holds: a mouse wheel alone reaches the last one
+      const strip = a.locator('#window-tabs');
+      const last = strip.locator('.wtab').last();
+      await expect(last).not.toBeInViewport({ ratio: 1 });
+      await strip.hover();
+      await a.mouse.wheel(0, 2000);
+      await expect(last).toBeInViewport({ ratio: 0.99 });
+    }
     // The shortcut help and Settings at this size
     await a.keyboard.press('Alt+Shift+Slash');
     await expect(a.locator('dialog.os-dialog[open]')).toBeVisible();
