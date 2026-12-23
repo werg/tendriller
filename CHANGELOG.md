@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: `npm install` works in a page's sandbox.** Every install failed with `chronolog:invalid_request`.
+  Version ranges such as `^2.1` or `typescript@^5` now find their version too. For packages with very
+  long version lists `npm` asks `api.npmjs.org`, an address the owner approves like the registry's own.
+- **Thirty new pages or agents a minute from one address,** up from five.
+
 - **Fix: an open private page follows a new version.** A private page's app is in its log, and publishing
   it again usually leaves the public shell as it was, so the host had nothing to announce and open tabs
   stayed on the old version until someone reloaded them. They now switch when the new version reaches
