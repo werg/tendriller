@@ -747,6 +747,13 @@ setInterval(() => {
     loadScenario('cold-agent', loads);
   });
 
+  /** Every other device of the pages goes: the owner's browser and the agent program. */
+  const everyoneElseLeaves = async () => {
+    for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
+    await owner.context.close().catch(() => {});
+    await stopAgent().catch(() => {});
+  };
+
   // solo-join: a new device of the owner's account opens the small page while no other device of
   // the page is online (the owner browser closed, the agent program stopped). It admits itself with
   // the host's sign-in attestation and must author at once: no member, admitter or peer to wait for.
@@ -755,9 +762,7 @@ setInterval(() => {
   // `pinnedCounts['solo-join']` (always, `pullsUntilOpened` too) and its time (warned). Runs last: it ends the owner's and
   // the agent's sessions.
   if (scenarios.includes('solo-join')) await runScenario('solo-join', async () => {
-    for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
-    await owner.context.close().catch(() => {});
-    await stopAgent().catch(() => {});
+    await everyoneElseLeaves();
     log('bench: owner browser closed and agent program stopped; a new device joins alone');
     const loads = [];
     for (let index = 0; index < runs; index++) {
@@ -778,6 +783,22 @@ setInterval(() => {
       await fresh.context.close().catch(() => {});
     }
     loadScenario('solo-join', loads);
+  });
+
+  // private-alone: the same with the private page, until its notes are on the screen: the keys, the
+  // sealed app and the notes all have to reach a new device that finds nobody else there.
+  if (scenarios.includes('private')) await runScenario('private-alone', async () => {
+    await everyoneElseLeaves();
+    log('bench: owner browser closed and agent program stopped; a new device opens the private page alone');
+    const loads = [];
+    for (let index = 0; index < runs; index++) {
+      const { fresh, load } = await coldLoad('private', smallItems, `private-alone-${index}`, { timeoutMs: 60_000 });
+      // `usable` is the notes and the right to write
+      if (load.timedOut || !Number.isFinite(load.metrics.usable)) throw Error(`a new device alone did not get into the private page: ${JSON.stringify(load.metrics)}`);
+      loads.push(load);
+      await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
+    }
+    loadScenario('private-alone', loads);
   });
 
   result.server.scenarios = aggregateRoutes([...hostItemsBeforeRestart, ...await hostLog.since(hostRestarted ? 0 : scenarioSeq)]);
@@ -810,7 +831,7 @@ setInterval(() => {
 function printReport(result) {
   const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'requestSteps', 'transferBytes', 'hostRequests', 'idleGapMs'];
   const rows = [];
-  for (const name of ['cold', 'warm', 'private', 'private-warm', 'fresh-large', ...LARGE_LOADS, 'solo-join']) {
+  for (const name of ['cold', 'warm', 'private', 'private-warm', 'fresh-large', ...LARGE_LOADS, 'solo-join', 'private-alone']) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable', 'pullsUntilOpened'] : []), ...(name.startsWith('private') ? PRIVATE_PHASES : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }

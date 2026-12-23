@@ -91,6 +91,9 @@ not comparable with a quiet run.
      open (the join's own; a pull that something else starts meanwhile is one round trip more to
      wait for). Both are pinned in `pinnedCounts` (always enforced); its `canAuthor` time is
      budgeted and warns.
+   - `private-alone` (with `private`, at the very end): the same with the private page. A new
+     owner-account device finds nobody else online and must show the notes and be able to write
+     (60 s at most, else the scenario fails).
    - `navigation`: open a real note card and close its sheet repeatedly, recording `openMs`, `closeMs`, and document requests. Every sample requires the same document, restored URL, and preserved unsent draft; any document request fails the scenario.
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
