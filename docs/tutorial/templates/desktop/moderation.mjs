@@ -316,12 +316,10 @@ function act(/** @type {string} */ label, /** @type {() => Promise<string | void
   };
 }
 
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { resolveDesktopDomain } from './domain-id.mjs';
 
 async function submit(/** @type {ModerationContext['session']} */ session, /** @type {ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['wm']} */ updates, /** @type {string} */ operationId) {
-  const { submission } = await withProcessWrites({ domain: resolveDesktopDomain(session), operationId, updates }, session);
-  const op = await session.submit({ ...submission, attest: true });
+  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates, attest: true });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }

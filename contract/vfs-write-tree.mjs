@@ -8,8 +8,8 @@
  * - Uploads file payloads to CAS in bounded parallel pools (preferring `putBlobDag(session.cas)`
  *   when available — ~275x faster than per-blob `content.put` and works identically on public and
  *   private domains; falling back to `session.content.put` on public browser Worker proxies).
- * - Walks a directory trie top-down and emits disjoint `writeTree` (`chronolog-file-list/v1`)
- *   commands ONLY on fresh directories with <= MAX_WRITE_TREE_FILES files, avoiding `chronolog/vfs`
+ * - Walks a directory trie top-down and emits disjoint `writeTree` (a content list whose text is
+ *   `chronolog-file-list/v1`) commands ONLY on fresh directories with <= MAX_WRITE_TREE_FILES files, avoiding `chronolog/vfs`
  *   `prollyRange` O(N^2) scans on existing directories and staying comfortably under QuickJS's
  *   1,000,000 reducer fuel budget.
  * - Spills oversized flat directories (e.g. 1,049-file `lodash`), writes into existing directories,
@@ -47,10 +47,18 @@
  * @typedef {object} VfsCasAdapter
  * @property {typeof import('@chronolog/peer-session/kernel').putBlobDag} putBlobDag
  * @property {typeof import('@chronolog/peer-session/kernel').readBlobDag} readBlobDag
+ * @property {typeof import('@chronolog/peer-session/kernel').contentListNodes} contentListNodes
  */
+/**
+ * Stores the text of a list and the content list over it and `names` (the references the text
+ * names), and answers the list's root hash.
+ * @typedef {(text: Uint8Array, names: readonly string[]) => Promise<string>} VfsPutList
+ */
+/** @typedef {{ readonly putBlob: VfsPutBlob, readonly putList: VfsPutList }} VfsUploader
 /**
  * @typedef {object} VfsCasWriteOptions
  * @property {VfsPutBlob} [putBlob]
+ * @property {VfsPutList} [putList]
  * @property {string} [vfsTopic]
  * @property {Set<string> | null} [existingDirs]
  * @property {((dirPath: string) => boolean | Promise<boolean>) | null} [checkDirExists]
@@ -65,10 +73,7 @@
 
 export const DRIVE_FILE_LIST_FORMAT = 'chronolog-file-list/v1';
 
-/**
- * Safe file count per `writeTree` update under Chronolog's `MAX_FACT_CONTENT <= 256` protocol
- * limit and native `chronolog:prolly` `spliceTree` host builtin (230 files + 1 list hash = 231 <= 240).
- */
+/** Files per `writeTree` update: one reducer invocation's work (the update names one list). */
 export const MAX_WRITE_TREE_FILES = 230;
 
 /**
@@ -94,14 +99,59 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 let registeredCasAdapter = null;
 
 /**
- * Register a fast CAS DAG adapter (`{ putBlobDag, readBlobDag }`) from the session layer
+ * Register a fast CAS DAG adapter (`{ putBlobDag, readBlobDag, contentListNodes }`) from the session layer
  * without introducing any `@chronolog/*` import into `contract/`.
  * @param {VfsCasAdapter} adapter
  */
 export function registerVfsCasAdapter(adapter) {
-  if (adapter && typeof adapter.putBlobDag === 'function' && typeof adapter.readBlobDag === 'function') {
+  if (adapter && typeof adapter.putBlobDag === 'function' && typeof adapter.readBlobDag === 'function' && typeof adapter.contentListNodes === 'function') {
     registeredCasAdapter = adapter;
   }
+}
+
+/**
+ * The files a `writeTree` writes, from the content list `tree`: read from the session's CAS, or by
+ * the page's owner (`list.read`) where the session has none. Null when it cannot be read.
+ * @param {string | undefined} tree
+ * @param {object | null | undefined} session
+ * @returns {Promise<{ path: string, ref: string, size: number }[] | null>}
+ */
+export async function readDriveFileList(tree, session) {
+  if (typeof tree !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(tree)) return null;
+  const { cas, extensions } = /** @type {{ cas?: import('@chronolog/peer-session/kernel').ContentAddressedStore, extensions?: { call?: (name: string, args: readonly unknown[]) => Promise<unknown> } }} */ (session ?? {});
+  try {
+    /** @type {Uint8Array} */
+    let bytes;
+    if (cas) bytes = await readDriveListText(cas, tree);
+    else if (typeof extensions?.call === 'function') bytes = /** @type {Uint8Array} */ (await extensions.call('list.read', [tree]));
+    else return null;
+    const list = /** @type {{ format?: string, files?: [string, string, number][] }} */ (JSON.parse(new TextDecoder().decode(bytes)));
+    if (list?.format !== DRIVE_FILE_LIST_FORMAT || !Array.isArray(list.files)) return null;
+    return list.files.map(([path, ref, size]) => ({ path, ref, size }));
+  } catch { return null; }
+}
+
+/**
+ * The text of the drive's content list `tree`, its nodes and text read from `cas`.
+ * @param {import('@chronolog/peer-session/kernel').ContentAddressedStore} cas @param {string} tree
+ */
+export async function readDriveListText(cas, tree) {
+  const [{ readContentList }, { readBlobDag, parseCasRef }] = await Promise.all([import('./source.mjs'), import('@chronolog/peer-session/kernel')]);
+  const missing = (/** @type {string} */ hash) => Object.assign(new Error(`${hash} of the file list ${tree} is not here.`), { code: 'CONTENT_MISSING' });
+  const { bytes } = await readContentList(tree, {
+    nodes: hashes => Promise.all(hashes.map(async hash => {
+      const node = await cas.get(hash, 'any');
+      if (!node) throw missing(hash);
+      return node;
+    })),
+    text: async ref => {
+      const hash = parseCasRef(/** @type {string} */ (ref));
+      const text = await readBlobDag(cas, hash, 'any');
+      if (!text) throw missing(hash);
+      return text;
+    },
+  });
+  return bytes;
 }
 
 /** @param {unknown} raw */
@@ -290,6 +340,7 @@ function buildCasRefWriteFileUpdate(vfsTopic, item, entry = null) {
  *
  * Returns `{ facts, inlineEntries }`, where each fact in `facts` has:
  * `{ updates, hashes, fileCount }` ready to pass to `session.submit({ domain, content: hashes, updates })`.
+ * A `writeTree`'s `hashes` is its list's root: the list links the files.
  *
  * - Automatically handles bulk installs (including 1,000+ flat files like `lodash` and deep trees
  *   like `zod`), overwriting existing directories safely without `prollyRange` fuel exhaustion,
@@ -301,6 +352,7 @@ function buildCasRefWriteFileUpdate(vfsTopic, item, entry = null) {
  */
 export async function buildVfsCasWriteFacts(entries, {
   putBlob,
+  putList,
   vfsTopic = 'vfs',
   existingDirs = null,
   checkDirExists = null,
@@ -313,7 +365,7 @@ export async function buildVfsCasWriteFacts(entries, {
   signal = null,
 } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return { facts: [], inlineEntries: [] };
-  if (typeof putBlob !== 'function') throw new TypeError('buildVfsCasWriteFacts requires putBlob(bytes).');
+  if (typeof putBlob !== 'function' || typeof putList !== 'function') throw new TypeError('buildVfsCasWriteFacts requires putBlob(bytes) and putList(text, names).');
 
   const { treeEntries, inlineEntries: rawInline } = partitionWriteTreeEntries(entries);
   const totalTreeBytes = treeEntries.reduce((sum, { entry }) => sum + approxByteLength(entry), 0);
@@ -381,16 +433,14 @@ export async function buildVfsCasWriteFacts(entries, {
     const sorted = [...fileItems].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     const files = sorted.map(f => [f.path.slice(prefix.length), f.ref, f.size]);
     const listBytes = TEXT_ENCODER.encode(JSON.stringify({ format: DRIVE_FILE_LIST_FORMAT, files }));
-    const listHash = normalizeCasHash(await putBlob(listBytes));
-    const hashSet = new Set(sorted.map(f => f.hash));
-    hashSet.add(listHash);
+    const listHash = normalizeCasHash(await putList(listBytes, sorted.map(f => f.ref)));
     plannedUpdates.push({
       update: {
         topic: vfsTopic,
         command: 'writeTree',
         input: { command: 'writeTree', arguments: { path: basePath, tree: `cas:sha256-${listHash}` } },
       },
-      hashes: [...hashSet],
+      hashes: [listHash],
       bytes: basePath.length + 140,
       isTree: true,
       fileCount: sorted.length,
@@ -524,17 +574,18 @@ export async function buildVfsWriteTreeBatches(treeEntries, options = {}) {
 }
 
 /**
- * Build a portable `putBlob(bytes)` adapter for a Chronolog session or ephemeral branch.
+ * Build the `{ putBlob, putList }` adapter of a Chronolog session or ephemeral branch.
  *
  * - Prefers `putBlobDag(session.cas, bytes, visibility)` when `session.cas` is available (~275x
  *   faster than per-blob `session.content.put` and supports BOTH public and private domains cleanly).
  * - Falls back to `session.content.put(bytes, { visibility: 'public' })` on public browser Worker
- *   proxies where `session.cas` is not directly exposed.
- * - Returns `null` on private Worker proxies without `session.cas` so callers safely fall back to
- *   guarded inline `writeFile` chunks.
+ *   proxies where `session.cas` is not directly exposed; the page's owner makes the lists
+ *   (`list.put`).
+ * - Returns `null` on private Worker proxies without `session.cas`, and on public ones without the
+ *   owner's extensions, so callers safely fall back to guarded inline `writeFile` chunks.
  * @param {Partial<SandboxReader> | null | undefined} session
  * @param {{ domain?: string | null, putBlobDag?: VfsCasAdapter['putBlobDag'] | null }} [options]
- * @returns {Promise<VfsPutBlob | null>}
+ * @returns {Promise<VfsUploader | null>}
  */
 export async function resolveVfsBlobUploader(session, { domain = null, putBlobDag = null } = {}) {
   const domainMeta = Array.isArray(session?.genesis?.domains)
@@ -545,11 +596,24 @@ export async function resolveVfsBlobUploader(session, { domain = null, putBlobDa
 
   const putDag = typeof putBlobDag === 'function' ? putBlobDag : registeredCasAdapter?.putBlobDag;
   const cas = session?.cas, content = session?.content;
-  if (cas && typeof putDag === 'function') {
-    return async bytes => putDag(cas, bytes, visibility);
+  const listNodes = registeredCasAdapter?.contentListNodes;
+  if (cas && typeof putDag === 'function' && typeof listNodes === 'function') {
+    const putBlob = async (/** @type {Uint8Array} */ bytes) => putDag(cas, bytes, visibility);
+    return {
+      putBlob,
+      async putList(text, names) {
+        const { root, nodes } = listNodes(`cas:sha256-${normalizeCasHash(await putBlob(text))}`, names);
+        for (const node of nodes) await cas.put(node.bytes, node.links, 'public');
+        return root;
+      },
+    };
   }
-  if (isPublic && typeof content?.put === 'function') {
-    return async bytes => content.put(bytes, { visibility: 'public' });
+  const call = /** @type {{ extensions?: { call?: (name: string, args: readonly unknown[]) => Promise<unknown> } } | null | undefined} */ (session)?.extensions;
+  if (isPublic && typeof content?.put === 'function' && typeof call?.call === 'function') {
+    return {
+      putBlob: async bytes => content.put(bytes, { visibility: 'public' }),
+      putList: async (text, names) => /** @type {string} */ (await call.call?.('list.put', [text, names])),
+    };
   }
   return null;
 }

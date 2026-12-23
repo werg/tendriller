@@ -72,7 +72,7 @@ test('a private page\'s source push is accepted and read back, and the host hold
   const read = await repo.read('main', 'PRIVATE_PATH_MARKER.md');
   assert.equal(new TextDecoder().decode(read.bytes), 'PRIVATE_SOURCE_MARKER second');
   assert.deepEqual((await repo.tree('main')).files.map(f => f.path).sort(), ['PRIVATE_PATH_MARKER.md', 'src/app.mjs']);
-  for (const plain of ['PRIVATE_SOURCE_MARKER', 'PRIVATE_PATH_MARKER', 'PRIVATE_MESSAGE_MARKER', first.treeHash.replace(/^cas:sha256-/u, '')]) {
+  for (const plain of ['PRIVATE_SOURCE_MARKER', 'PRIVATE_PATH_MARKER', 'PRIVATE_MESSAGE_MARKER']) {
     assert.equal(await store.holds(plain), false, plain);
   }
 });

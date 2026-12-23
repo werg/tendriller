@@ -317,7 +317,10 @@ use `applicationId` and the
 declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
 Pass `topic` if it differs from the default, and the public `route` name if
 multiple approved routes match. Writes simulate until you add `preview:false`
-and a stable `operationId`. Fork handles and environment installation require
+and a stable `operationId`. Approving a command does not approve the files its program
+writes: a connection limited to some commands runs a program that writes files only with a
+file-writing command among them. Otherwise nothing runs, the answer is `files_not_approved`,
+and it names the missing approval; a preview lists the files too. Fork handles and environment installation require
 the local attachment.
 
 #### Stay connected and listen (`agent_message` + `wait_for_messages`)

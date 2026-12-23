@@ -220,7 +220,7 @@ export async function runSandboxTestSuite(session, {
         input: { command: 'writeFile', arguments: { path: toVfsPath(guestPath(file)), text: inlineText(file), parents: true } },
       })) });
       const run = staged?.accepted
-        ? await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, drive, cmd, isBranch: true, applyDrive: false })
+        ? await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, cmd, isBranch: true, applyDrive: false })
         : { accepted: false, rejectionCode: refusalReason(staged?.outcomes) ?? 'refused', result: null };
       return { accepted: Boolean(run.accepted), rejectionCode: run.rejectionCode ?? null, exitCode: run.result?.exitCode ?? 1,
         stdout: run.result?.stdout ?? '', stderr: run.result?.stderr ?? '' };
@@ -287,7 +287,7 @@ export async function runSandboxTestSuite(session, {
       const readTestFile = async path => {
         const osPath = path.startsWith('/') ? path : `${cleanDir}/${path}`;
         if (isChronologVirtualPath(osPath)) {
-          const read = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, drive, cmd: `cat ${shellQuote(osPath)}`, isBranch: true, applyDrive: false });
+          const read = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, cmd: `cat ${shellQuote(osPath)}`, isBranch: true, applyDrive: false });
           const text = read.accepted && read.result?.exitCode === 0 ? read.result.stdout ?? '' : null;
           return text === null ? null : rebaseRelativeImports(text, osPath.slice(0, osPath.lastIndexOf('/')));
         }
@@ -331,7 +331,6 @@ export async function runSandboxTestSuite(session, {
         const run = await execOsCmd(branch, {
           topic: osTopic,
           domain: resolvedDomain,
-          drive,
           cmd: `js ${shellQuote(`${shimOsDir}/run.mjs`)}`,
           isBranch: true,
           applyDrive: false,

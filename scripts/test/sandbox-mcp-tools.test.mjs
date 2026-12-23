@@ -17,6 +17,7 @@ import {
 import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
+import { encodeGitTree, gitObjectSha, SOURCE_TREE_FORMAT } from '../../contract/source.mjs';
 
 /** @typedef {import('../../contract/sandbox-tools-types.mjs').SandboxSession} SandboxSession */
 /** A deliberately partial fake: only what the tool under test calls. @returns {SandboxSession} */
@@ -288,10 +289,13 @@ test('notebook status survives a malformed fetch URL', async () => {
 
 test('a source check runs its tests on the checked commit, and refuses a commit it cannot read', async () => {
   const enc = new TextEncoder();
-  const blobs = new Map([
-    ['tree-root', enc.encode(JSON.stringify({ entries: [['test.sh', '100644', 'x', 'blob-test']] }))],
-    ['blob-test', enc.encode('exit 0\n')],
-  ]);
+  const script = enc.encode('exit 0\n'), list = `cas:sha256-${'1'.repeat(64)}`;
+  const entry = { name: 'test.sh', mode: '100644', sha: gitObjectSha('blob', script) };
+  const treeSha = gitObjectSha('tree', encodeGitTree([entry]));
+  const row = { sha: 'b'.repeat(40), parents: [], treeSha, treeRef: list, treeHash: '1'.repeat(64), files: 1, bytes: script.length,
+    raw: Buffer.from(`tree ${treeSha}\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\ninit\n`).toString('base64') };
+  const blobs = new Map([['blob-test', script]]);
+  const directory = enc.encode(JSON.stringify({ format: SOURCE_TREE_FORMAT, entries: [[entry.name, entry.mode, entry.sha, { hash: 'blob-test' }]] }));
   const branchCalls = [];
   let liveRuns = 0;
   const branch = {
@@ -309,10 +313,11 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
       if (topic !== 'source') return null;
       if (req.kind === 'summary') return { defaultBranch: 'main', head: 'a'.repeat(40) };
       if (req.kind === 'resolve') return { sha: 'b'.repeat(40) };
-      if (req.kind === 'commits') return { commits: [{ treeRef: 'tree-root' }] };
+      if (req.kind === 'commits') return { commits: [row] };
       return null;
     },
-    content: { async get(ref) { return blobs.get(ref) ?? null; } },
+    content: { async get(ref) { return blobs.get(ref.hash) ?? null; } },
+    extensions: { async call(name) { return name === 'source.tree' ? directory : { bound: true }; } },
     async branch() { return branch; },
     async submit() { liveRuns += 1; return { materialized: async () => ({ outcome: 'accepted' }) }; },
   };
