@@ -259,8 +259,6 @@ predates both.
 | `--block` / `--write-block REGEX` (fail matching host routes throughout / during writes), `--no-links` (no RTCPeerConnection) | `mesh.mjs`, `desktop-os.mjs` | |
 | `--cpu-profile` also profiles the first warm reload; the cost model counts the object's socket pushes as calls into it (one per 50 ms burst) | `run.mjs`, `cost-model.mjs`, `front-worker.mjs` | |
 
-Tests: `node --test scripts/test/bench-mesh-cost.test.mjs scripts/test/bench-gate.test.mjs`.
-
 ## Ranked findings
 
 Ranked by user-visible wait first, then by server cost. "Gain" is an estimate from the counters

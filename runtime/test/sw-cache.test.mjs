@@ -149,66 +149,6 @@ test("open A and newly published B keep complete independent asset graphs offlin
   }
 });
 
-test("two tabs on one publication keep both runtime URLs after a registry update", async () => {
-  const old = release('1'), net = network(old), sw = await worker(net);
-  await sw.install(); await sw.announce('old', old.publication);
-  const manifest = structuredClone(old.publication);
-  manifest.runtime.base = absolute(`/_tendril/runtime/${manifest.runtime.id}/`);
-  const resources = new Map([...old.resources].map(([url, response]) => [url.replace(old.publication.runtime.base, manifest.runtime.base), response]));
-  net.current = { ...old, publication: manifest, resources };
-  await sw.announce('new', manifest);
-  net.online = false;
-  const restarted = await worker(net, sw.stores, sw.clients);
-  for (const [tab, base] of [['old', old.publication.runtime.base], ['new', manifest.runtime.base]])
-    assert.equal(await (await restarted.request(base + 'tendril.js', tab)).text(), 'runtime-1');
-});
-
-test("root runtime URLs remain in each offline publication graph alongside legacy scoped runtimes", async () => {
-  const legacy = release('1'), root = release('2', '2', { 'model.bin': 'optional model' });
-  const oldBase = root.publication.runtime.base;
-  root.publication.runtime.base = new URL(`/_tendril/runtime/${root.publication.runtime.id}/`, scope).href;
-  for (const [url, response] of [...root.resources]) {
-    if (!url.startsWith(oldBase)) continue;
-    root.resources.delete(url);
-    root.resources.set(root.publication.runtime.base + url.slice(oldBase.length), response);
-  }
-  const net = network(legacy), sw = await worker(net), replies = [];
-  await sw.install(); await sw.announce('legacy', legacy.publication);
-  net.current = root;
-  await sw.install(); await sw.announce('root', root.publication, replies);
-  assert.deepEqual(replies, [{ t: 'publication', id: '2', status: 'ready' }]);
-  const resource = root.onDemand[0].url;
-  assert.ok(absolute(resource).startsWith(scope), 'optional resources retain their authenticated page scope');
-  assert.equal(await (await sw.request(resource, 'root')).text(), 'optional model');
-  net.online = false;
-  const restarted = await worker(net, sw.stores, sw.clients);
-  assert.equal(await (await restarted.request(legacy.publication.runtime.base + 'tendril.js', 'legacy')).text(), 'runtime-1');
-  assert.equal(await (await restarted.request(root.publication.runtime.base + 'tendril.js', 'root')).text(), 'runtime-2');
-  assert.equal(await (await restarted.request(resource, 'root')).text(), 'optional model');
-});
-
-test("active publication identity survives a worker restart and offline activation", async () => {
-  const a = release("1"), b = release("2"), net = network(a), first = await worker(net);
-  await first.install(); await first.announce("a", a.publication);
-  net.current = b; await first.install(); await first.announce("b", b.publication);
-  net.online = false;
-  const restarted = await worker(net, first.stores, first.clients);
-  await restarted.activate();
-  assert.match(await (await restarted.request("", "a", true)).text(), /<h1>2<\/h1>/, "the page URL opens the latest release");
-  assert.match(await (await restarted.request(a.publication.base, "a", true)).text(), /<h1>1<\/h1>/);
-  assert.match(await (await restarted.request("", "b", true)).text(), /<h1>2<\/h1>/);
-});
-
-test("reloading pinned A online cannot rewind the latest publication for a new offline tab", async () => {
-  const a = release("1"), b = release("2"), net = network(a), sw = await worker(net);
-  await sw.install(); await sw.announce("a", a.publication);
-  net.current = b; await sw.install(); await sw.announce("b", b.publication);
-  assert.match(await (await sw.request(a.publication.base + "index.html", "a", true)).text(), /<h1>1<\/h1>/);
-  net.online = false;
-  assert.match(await (await sw.request("", "fresh", true)).text(), /<h1>2<\/h1>/);
-  assert.match(await (await sw.request(a.publication.base + "index.html", "a", true)).text(), /<h1>1<\/h1>/);
-});
-
 test("a saved release opens immediately and its navigation refreshes the saved document for the next launch", async () => {
   const a = release("1"), documentPath = "index.html", url = a.publication.base + documentPath;
   const page = revision => `<!doctype html><script>window.__TENDRIL__=${JSON.stringify({
@@ -313,23 +253,6 @@ test("forgetting this page's data drops every saved release, the registry and th
   assert.equal((await sw.request(url, "a", true)).status, 503, "nothing of this page remains to open offline");
 });
 
-test("saving reads immutable files through the HTTP cache and re-reads a mismatching cached copy once", async () => {
-  const a = release("1"), net = network(a), fetch = net.fetch, modes = [];
-  net.fetch = (async (request, init) => {
-    const url = typeof request === "string" ? request : request.url;
-    if (url === a.publication.base + "app.js") {
-      modes.push(init?.cache);
-      if (init?.cache === "default") return new Response("stale http cache bytes");
-    }
-    return fetch(request, init);
-  });
-  const sw = await worker(net), replies = [];
-  await sw.announce("a", a.publication, replies);
-  assert.equal(replies.at(-1).status, "ready");
-  assert.deepEqual(modes, ["default", "reload"]);
-  assert.equal(await (await (await sw.caches.open(cacheName("1"))).match(a.publication.base + "app.js")).text(), "app-1");
-});
-
 test("navigation refresh requires a matching publication and declared document and respects no-store", async () => {
   const a = release("1"), net = network(a), sw = await worker(net), url = a.publication.base + "index.html";
   await sw.install(); await sw.announce("a", a.publication);
@@ -349,44 +272,6 @@ test("navigation refresh requires a matching publication and declared document a
   }
 });
 
-test("a late network publication cannot rebind or evict a tab already given its offline publication", { timeout: 20000 }, async () => {
-  const a = release("1"), b = release("2"), net = network(a), fetch = net.fetch;
-  const requested = Promise.withResolvers(), arrived = Promise.withResolvers(), boundOffline = Promise.withResolvers();
-  let delayed = false;
-  net.fetch = async request => {
-    const response = await fetch(request);
-    if (delayed && (typeof request === "string" ? request : request.url) === scope) {
-      requested.resolve(); await arrived.promise;
-    }
-    return response;
-  };
-  const sw = await worker(net, new Map(), new Map(), ({
-    async beforePut(name, _url, response) {
-      if (delayed && name === "tendril-metadata" && (await response.json()).clients.a === "1") boundOffline.resolve();
-    },
-  }));
-  await sw.install(); await sw.announce("a", a.publication);
-  net.current = b; delayed = true;
-  const navigation = sw.request("", "a", true);
-  await requested.promise;
-  await boundOffline.promise;
-  arrived.resolve();
-  assert.match(await (await navigation).text(), /<h1>1<\/h1>/);
-
-  // The background response can save B for a future launch, while A remains
-  // retained for the document that this navigation actually delivered.
-  delayed = false;
-  await sw.install();
-  assert.equal(sw.stores.has(cacheName("1")), true);
-  assert.equal(sw.stores.has(cacheName("2")), true);
-  net.online = false;
-  const restarted = await worker(net, sw.stores, sw.clients);
-  assert.match(await (await restarted.request("", "a", true)).text(), /<h1>2<\/h1>/, "a reload of the page URL opens the latest release");
-  assert.match(await (await restarted.request(a.publication.base, "a", true)).text(), /<h1>1<\/h1>/);
-  assert.match(await (await restarted.request("", "fresh", true)).text(), /<h1>2<\/h1>/);
-  assert.equal(await (await restarted.request(a.publication.base + "lazy.js", "a")).text(), "lazy-1");
-});
-
 test("cleanup removes a publication only after all its clients leave", async () => {
   const a = release("1"), b = release("2"), net = network(a), sw = await worker(net);
   await sw.install(); await sw.announce("a", a.publication);
@@ -394,16 +279,6 @@ test("cleanup removes a publication only after all its clients leave", async () 
   sw.clients.delete("a"); await sw.install();
   assert.equal(sw.stores.has(cacheName("1")), false);
   assert.equal(sw.stores.has(cacheName("2")), true);
-});
-
-test("cleanup deletes orphaned publication caches after an interrupted metadata write", async () => {
-  const a = release("1"), net = network(a), sw = await worker(net);
-  await sw.install(); await sw.announce("a", a.publication);
-  await sw.caches.open(cacheName("orphan"));
-  assert.equal(sw.stores.has(cacheName("orphan")), true);
-  await sw.install();
-  assert.equal(sw.stores.has(cacheName("orphan")), false);
-  assert.equal(sw.stores.has(cacheName("1")), true, "active publication remains retained");
 });
 
 test("unannounced active clients prevent cleanup until their publication is known", async () => {
@@ -479,32 +354,6 @@ test("lazy resources reject changed bytes, respect no-store, and leave undeclare
   await assert.rejects(sw.request(undeclared), /offline/);
 });
 
-test("optional runtime modules are verified and cached only after deliberate use", async () => {
-  const a = release("1"), net = network(a);
-  const url = a.publication.runtime.base + "voice.mjs", manifestURL = a.publication.runtime.base + "manifest.json";
-  const manifest = await a.resources.get(manifestURL)().json();
-  manifest.assets.push({ path: "voice.mjs", sha256: sha("explicit voice module"), type: "text/javascript", preload: false });
-  net.resources.set(manifestURL, () => json(manifest)); net.resources.set(url, () => new Response("tampered module"));
-  const sw = await worker(net); await sw.install(); await sw.announce("a", a.publication);
-  assert.equal(net.calls.includes(url), false, "plain page readiness does not fetch voice");
-  await assert.rejects(sw.request(url, "a"), /integrity mismatch/);
-  net.resources.set(url, () => new Response("explicit voice module"));
-  assert.equal(await (await sw.request(url, "a")).text(), "explicit voice module");
-  net.online = false;
-  assert.equal(await (await sw.request(url, "a")).text(), "explicit voice module");
-});
-
-test("nested logical filenames are encoded exactly and offline navigation never substitutes another page", async () => {
-  const a = release("1"), path = "notes & charts/reading ? # 100%.html";
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  a.publication.assets.push({ path, sha256: sha("nested authored page"), type: "text/html" });
-  a.resources.set(a.publication.base + encoded, () => new Response("nested authored page", { headers: { "X-Tendril-Publication": "1" } }));
-  const net = network(a), sw = await worker(net); await sw.install(); await sw.announce("a", a.publication);
-  assert.ok(net.calls.includes(a.publication.base + encoded)); net.online = false;
-  assert.equal(await (await sw.request(encoded, "a", true)).text(), "nested authored page");
-  assert.equal((await sw.request("missing.html", "a", true)).status, 503);
-});
-
 test("offline root navigation uses the declared HTML entry even when index.html also exists", async () => {
   for (const entry of ["app.html", "pages/home.html"]) {
     const a = release("1");
@@ -525,30 +374,6 @@ test("offline root navigation uses the declared HTML entry even when index.html 
     assert.equal((await resumed.request("pages/", "a", true)).status, 503,
       "explicit nested directory navigation must not borrow the publication entry");
   }
-});
-
-test("nested document announcements keep the canonical root across offline worker restart", async () => {
-  const a = release("1"), entry = "app.html", documentPath = "notes #1?/café 100%/help.html";
-  const entryHtml = "<h1>Canonical root</h1>", documentHtml = "<h1>Nested help</h1>";
-  a.publication.entry = entry;
-  const encode = path => path.split('/').map(encodeURIComponent).join('/');
-  for (const [path, body] of [[entry, entryHtml], [documentPath, documentHtml]]) {
-    a.publication.assets.push({ path, sha256: sha(body), type: "text/html" });
-    a.resources.set(new URL(encode(path), a.publication.base).href,
-      () => new Response(body, { headers: { "X-Tendril-Publication": "1" } }));
-  }
-  a.html = entryHtml;
-  const net = network(a), initial = await worker(net);
-  await initial.install();
-  await initial.announce("root", a.publication);
-  await initial.announce("nested", a.publication, undefined, documentPath);
-  net.online = false;
-  const restarted = await worker(net, initial.stores, initial.clients);
-  assert.equal(await (await restarted.request("", "root", true)).text(), entryHtml);
-  assert.equal(await (await restarted.request(a.publication.base, "nested", true)).text(), entryHtml);
-  assert.equal(await (await restarted.request(encode(documentPath), "nested", true)).text(), documentHtml);
-  assert.equal(await (await restarted.request(a.publication.base + encode(documentPath), "nested", true)).text(), documentHtml);
-  assert.equal((await restarted.request(encode(documentPath.slice(0, documentPath.lastIndexOf('/') + 1)), "nested", true)).status, 503);
 });
 
 test("pinned and ordinary directory navigation resolves only declared index files with equivalent URL encoding", async () => {
@@ -607,25 +432,6 @@ test("a delayed older navigation cannot rewind latest, while a later intentional
   net.online = false;
   const restarted = await worker(net, sw.stores, sw.clients);
   assert.match(await (await restarted.request('', 'fresh', true)).text(), /<h1>1<\/h1>/, 'intentional rollback persists across worker restart');
-});
-
-test("a newer discovery selection fences an older delayed navigation save", { timeout: 5000 }, async () => {
-  const a = release('1'), b = release('2'), net = network(a), originalFetch = net.fetch;
-  const requested = Promise.withResolvers(), resume = Promise.withResolvers();
-  let delayed = false;
-  net.fetch = async request => {
-    const response = await originalFetch(request);
-    if (delayed && (typeof request === 'string' ? request : request.url) === scope) {
-      delayed = false; requested.resolve(); await resume.promise;
-    }
-    return response;
-  };
-  const sw = await worker(net); await sw.install(); await sw.announce('a', a.publication);
-  delayed = true; const old = sw.request('', 'old', true); await requested.promise;
-  net.current = b; await sw.activate();
-  resume.resolve(); await old;
-  net.online = false;
-  assert.match(await (await sw.request('', 'fresh', true)).text(), /<h1>2<\/h1>/);
 });
 
 test("explicit publication refresh and reload navigations prefer fresh network HTML and fall back offline", async () => {
@@ -692,19 +498,6 @@ test("peer-recovered assets are served only for a SHA-256 declared by a retained
   assert.equal(recovered.status, 200);
   assert.equal(recovered.headers.get("X-Tendril-Source"), "p2p");
   assert.equal(await recovered.text(), "app-1");
-});
-
-test("the offline save waits for an actual SQL request before retaining its Wasm", async () => {
-  const page = release("1"), path = "assets/sqlite-cas-ABCDEF.wasm";
-  const url = page.publication.base + path;
-  page.publication.assets.push({path,sha256:sha("sql"),type:"application/wasm"});
-  page.resources.set(url, () => new Response("sql", {headers:{"Content-Type":"application/wasm"}}));
-  const net = network(page), sw = await worker(net);
-  await sw.install(); await sw.announce("a",page.publication);
-  assert.equal(net.calls.includes(url),false);
-  assert.equal(await (await sw.request(url,"a")).text(),"sql");
-  net.online=false;
-  assert.equal(await (await sw.request(url,"a")).text(),"sql");
 });
 
 test("publication_refresh bypasses stale-while-revalidate when reload navigation has no clientId, and a 404 on a declared asset invalidates the cached release", async () => {

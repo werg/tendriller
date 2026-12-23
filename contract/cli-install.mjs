@@ -3,7 +3,7 @@
 // executable and its notices) listed in the release's SHA256SUMS. The scripts download that asset from the release the
 // service was built from, refuse it unless its SHA-256 equals the SHA256SUMS entry, and install the executable.
 
-/** Platform → executable inside its asset. Must equal scripts/sea-node-pin.mjs SEA_PLATFORMS (scripts/test/cli-install.test.mjs). */
+/** Platform → executable inside its asset. Must equal scripts/sea-node-pin.mjs SEA_PLATFORMS. */
 export const CLI_PLATFORMS = Object.freeze({
   'linux-x64': 'tendril-linux-x64',
   'linux-arm64': 'tendril-linux-arm64',

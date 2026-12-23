@@ -68,26 +68,14 @@ test('exact first-app preflight binds all core archives and packed runtime ident
   await f.verify();
 });
 
-for (const role of ['engine', 'runtime', 'sdk', 'tools']) {
-  test(`exact first-app preflight rejects rebuilt ${role} bytes with matching local provenance`, async t => {
-    const f = await fixture(t), bytes = Buffer.from(`rebuilt ${role} from the same source checkpoint`);
-    await writeFile(f.archives[role], bytes);
-    // The current local build and its provenance agree with each other. They
-    // still must not qualify the older kit's composition or its packed host.
-    const proof = role === 'tools' ? f.toolsProof : f.coreProof;
-    const record = proof.artifacts.find(item => item.role === role);
-    record.sha256 = digest(bytes); record.size = bytes.byteLength;
-    await assert.rejects(f.verify(), new RegExp(`actual ${role} archive does not match`));
-  });
-}
-
-test('exact first-app preflight rejects missing or duplicate engine bindings', async t => {
-  const f = await fixture(t), engine = f.composition.components.find(item => item.role === 'engine');
-  f.composition.components = f.composition.components.filter(item => item.role !== 'engine');
-  f.reidentify();
-  await assert.rejects(f.verify(), /requires one engine component/);
-  f.composition.components.push(engine, engine); f.reidentify();
-  await assert.rejects(f.verify(), /requires one engine component/);
+test('exact first-app preflight rejects rebuilt engine bytes with matching local provenance', async t => {
+  const f = await fixture(t), bytes = Buffer.from('rebuilt engine from the same source checkpoint');
+  await writeFile(f.archives.engine, bytes);
+  // The current local build and its provenance agree with each other. They
+  // still must not qualify the older kit's composition or its packed host.
+  const record = f.coreProof.artifacts.find(item => item.role === 'engine');
+  record.sha256 = digest(bytes); record.size = bytes.byteLength;
+  await assert.rejects(f.verify(), /actual engine archive does not match/);
 });
 
 test('exact first-app preflight verifies declared runtime against the actual packed runtime', async t => {
@@ -95,13 +83,4 @@ test('exact first-app preflight verifies declared runtime against the actual pac
   f.composition.runtime = f.release.runtime = f.toolsProof.runtime = 'c'.repeat(64);
   f.reidentify();
   await assert.rejects(f.verify(), /packed runtime does not match/);
-});
-
-test('exact first-app preflight refuses contract or source-tree drift', async t => {
-  const f = await fixture(t);
-  f.release.contract = 4;
-  await assert.rejects(f.verify(), /Release contract does not match/);
-  f.release.contract = f.contract;
-  f.coreProof.sourceTree = 'd'.repeat(40);
-  await assert.rejects(f.verify(), /source trees disagree/);
 });

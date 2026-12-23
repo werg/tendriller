@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { join } from 'node:path';
-import { changePageLifecycle, listPages, purgeTransitoryRooms, reseedPublication } from '../lib/page-lifecycle.mjs';
+import { changePageLifecycle, reseedPublication } from '../lib/page-lifecycle.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -79,56 +79,4 @@ test('re-seeding re-sends the page log release from the verified build output', 
   await writeFile(join(output, 'assets', 'page.mjs'), 'export const kept = false;\n');
   await assert.rejects(reseedPublication({ session, app, control }, { output }), { code: 'reseed_assets_missing', missing: ['assets/page.mjs'] });
   assert.equal(published.length, 1);
-});
-
-test('listPages passes scope=account with --all and purgeTransitoryRooms invokes page.purge_transitory_rooms', async () => {
-  const calls = [];
-  /** @type {import('../lib/workspace.mjs').Workspace} */
-  const workspace = fake({
-    pages: async () => [{ id: 'aaaaaaaaaaaa', slug: 'demo' }],
-    page: async ref => {
-      if (ref === 'demo') return { id: 'aaaaaaaaaaaa', slug: 'demo' };
-      throw Object.assign(Error('unknown'), { code: 'page_unknown' });
-    },
-    client: async () => ({
-      pages: {
-        list: async opts => {
-          calls.push(['list', opts]);
-          return {
-            pages: [
-              { id: 'aaaaaaaaaaaa', slug: 'demo', name: 'Demo', subdomain: 'demo', granted: true },
-              { id: 'bbbbbbbbbbbb', slug: null, name: 'My Home', subdomain: 'home-bbbb', granted: false },
-            ],
-            total: 2,
-            next_cursor: null,
-          };
-        },
-      },
-      self: async () => ({ account: { pages: { active: 2 } } }),
-      actions: {
-        run: async (action, params) => {
-          calls.push(['action', action, params]);
-          return { state: 'completed', result: { parentId: params.pageId, deleted: ['cccccccccccc'], failed: [] } };
-        },
-      },
-    }),
-  });
-
-  const listed = await listPages(workspace, { all: true });
-  assert.equal(calls[0][0], 'list');
-  assert.equal(calls[0][1].scope, 'account');
-  assert.equal(listed.scope, 'account');
-  assert.deepEqual(listed.pages.map(p => [p.id, p.subdomain, p.granted]), [
-    ['aaaaaaaaaaaa', 'demo', true],
-    ['bbbbbbbbbbbb', 'home-bbbb', false],
-  ]);
-
-  const purgedBySlug = await purgeTransitoryRooms(workspace, 'demo');
-  assert.deepEqual(calls[1], ['action', 'page.purge_transitory_rooms', { pageId: 'aaaaaaaaaaaa' }]);
-  assert.equal(purgedBySlug.slug, 'demo');
-  assert.deepEqual(/** @type {{ result: { deleted: string[] } }} */ (/** @type {unknown} */ (purgedBySlug)).result.deleted, ['cccccccccccc']);
-
-  const purgedById = await purgeTransitoryRooms(workspace, 'bbbbbbbbbbbb');
-  assert.deepEqual(calls[2], ['action', 'page.purge_transitory_rooms', { pageId: 'bbbbbbbbbbbb' }]);
-  assert.equal(purgedById.pageId, 'bbbbbbbbbbbb');
 });

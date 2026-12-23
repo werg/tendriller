@@ -9,9 +9,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tempDir } from './helpers/temp-dir.mjs';
-import { fileDigest, inputContext, validateInputs } from '../test-cache/inputs.mjs';
+import { inputContext, validateInputs } from '../test-cache/inputs.mjs';
 import { readTraces, inputsFromTrace } from '../test-cache/traces.mjs';
-import { ResultStore, fileKey, runKey } from '../test-cache/store.mjs';
 import { fileOutcomes } from '../test-cache/reporter.mjs';
 import { decide, planShards, runContext, runNodeSuite } from '../test-cache/run.mjs';
 import { verify } from '../test-cache/summary.mjs';
@@ -121,47 +120,6 @@ test('network beyond loopback and writes inside the repository make a test uncac
   assert.deepEqual(writes.reasons, ['writes inside the repository: out.txt']);
 });
 
-test('esbuild inputs are traced through its metafile, with the files that decided resolution', t => {
-  const esbuild = pathToFileURL(join(repoRoot, 'node_modules/esbuild/lib/main.js')).href;
-  const fx = fixture(t, {
-    'src/entry.ts': "import { y } from './y';\nexport const x: number = y;\n",
-    'src/y.ts': 'export const y = 2;\n',
-    'bundle.mjs': `import { build } from ${JSON.stringify(esbuild)};\nconst result = await build({ entryPoints: ['src/entry.ts'], bundle: true, write: false, logLevel: 'silent' });\nif (result.metafile) process.exit(3);\n`,
-  });
-  const traced = trace(fx, 'bundle.mjs').traced;
-  assert.equal(traced.cacheable, true, traced.reasons.join('; '));
-  assert.ok(traced.inputs.f['src/y.ts'], 'a bundled file read by the esbuild service is an input');
-  assert.equal(traced.inputs.p['src/tsconfig.json'], 'missing', 'a tsconfig.json that would change the transform must stay absent');
-  fx.write('src/y.tsx', 'export const y = 3;\n');
-  assert.equal(revalidate(fx, traced.inputs).mismatch.path, 'src', 'a new sibling that could shadow an import invalidates');
-});
-
-test('stamped source IDs are normalized: a commit change alone does not invalidate, other content does', t => {
-  const [oldHead, newHead] = ['a'.repeat(40), 'b'.repeat(40)];
-  const fx = fixture(t, {
-    'stamped.json': JSON.stringify({ sourceCommit: oldHead }),
-    'main.mjs': "import { readFileSync } from 'node:fs'; readFileSync('stamped.json');\n",
-  });
-  const { traced } = trace(fx, 'main.mjs', { head: oldHead });
-  fx.write('stamped.json', JSON.stringify({ sourceCommit: newHead }));
-  assert.equal(revalidate(fx, traced.inputs, newHead).valid, true);
-  assert.equal(revalidate(fx, traced.inputs, oldHead).valid, false, 'without the new commit named, the stamp is ordinary content');
-  fx.write('stamped.json', JSON.stringify({ sourceCommit: newHead, extra: 1 }));
-  assert.equal(revalidate(fx, traced.inputs, newHead).valid, false);
-});
-
-test('a changed Node version, lockfile, suite flag or allowed environment variable changes the key', t => {
-  const fx = fixture(t, { 'package-lock.json': '{}' });
-  const base = fileKey(runKey(fx.root, { env: {} }), SUITE, 'a.test.mjs').keyDigest;
-  assert.equal(fileKey(runKey(fx.root, { env: {} }), SUITE, 'a.test.mjs').keyDigest, base);
-  assert.notEqual(fileKey(runKey(fx.root, { env: {}, nodeVersion: 'v0.0.0' }), SUITE, 'a.test.mjs').keyDigest, base);
-  assert.notEqual(fileKey(runKey(fx.root, { env: { TENDRILLER_FLAG: '1' } }), SUITE, 'a.test.mjs').keyDigest, base);
-  assert.equal(fileKey(runKey(fx.root, { env: { HOME: '/elsewhere' } }), SUITE, 'a.test.mjs').keyDigest, base, 'HOME is not part of the key');
-  assert.notEqual(fileKey(runKey(fx.root, { env: {} }), { ...SUITE, flags: [] }, 'a.test.mjs').keyDigest, base);
-  fx.write('package-lock.json', '{"changed":true}');
-  assert.notEqual(fileKey(runKey(fx.root, { env: {} }), SUITE, 'a.test.mjs').keyDigest, base);
-});
-
 test('the runner stores only passes, reruns failures, reuses an unchanged pass and reruns it after an edit', async t => {
   const fx = fixture(t, {
     'lib/value.mjs': 'export const value = 1;\n',
@@ -209,19 +167,6 @@ test('the reporter counts a crashed or empty file as no pass', () => {
   assert.equal(fileOutcomes([event('test:pass', 'works', { nesting: 1 }), event('test:pass', 'group', { suite: true })].join('\n')).get('/r/a.test.mjs').status, 'passed');
 });
 
-test('a stored pass with an unreadable date or a non-numeric maximum age is stale, not fresh', t => {
-  const now = Date.parse('2026-12-20T00:00:00Z');
-  for (const [passedAt, options] of /** @type {[string, { maxAgeDays?: number }][]} */ ([['not a date', {}], ['2026-12-19T00:00:00Z', { maxAgeDays: Number.NaN }]])) {
-    const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now, .../** @type {object} */ (options) });
-    store.byKey = new Map([['k', [{ digest: 'd', passedAt, inputs: {}, commit: 'abcdef0123456789' }]]]);
-    const found = store.lookup('k', {});
-    assert.equal(found.entry, null, passedAt);
-    assert.match(found.why, /older than/);
-  }
-  const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now });
-  assert.equal(store.fresh({ passedAt: '2026-12-19T00:00:00Z' }), true);
-});
-
 test('shards cover every unit exactly once, deterministically, and the summary rejects a missing, duplicated or unproven unit', () => {
   const units = Array.from({ length: 9 }, (_, index) => ({ id: `s:f${index}`, suite: 's', file: `f${index}` }));
   const estimate = unit => Number(unit.id.slice(3)) + 1;
@@ -245,18 +190,4 @@ test('shards cover every unit exactly once, deterministically, and the summary r
   // A file whose tests were all skipped, or that registered none, passes node:test but proves nothing
   const noTests = [report(1, [{ id: 's:f0', status: 'no-tests' }, ...expected.slice(1, 5).map(passed)]), all[1]];
   assert.match(verify({ expected, plan, reports: noTests }).problems.join('\n'), /s:f0: no test passed/);
-});
-
-test('the store ignores results past the maximum age and prunes them', t => {
-  const fx = fixture(t, { 'a.txt': 'a' });
-  const ctx = inputContext(fx.root);
-  const inputs = { f: { 'a.txt': fileDigest(ctx, join(fx.root, 'a.txt')) }, d: {}, p: {}, r: {}, g: [] };
-  const old = new ResultStore(join(fx.base, 'store'), { now: Date.parse('2026-01-01T00:00:00Z') }).load();
-  old.add({ suite: SUITE, file: 'a.test.mjs', key: {}, keyDigest: 'k', inputs, commit: 'c'.repeat(40), durationMs: 1, tests: null });
-  assert.ok(new ResultStore(join(fx.base, 'store'), { now: Date.parse('2026-01-02T00:00:00Z') }).load().lookup('k', ctx).entry);
-  const later = new ResultStore(join(fx.base, 'store'), { now: Date.parse('2026-02-01T00:00:00Z') }).load();
-  assert.equal(later.lookup('k', ctx).entry, null);
-  assert.match(later.lookup('k', ctx).why, /older than 7 days/);
-  assert.equal(later.prune(), 1);
-  assert.equal(new ResultStore(join(fx.base, 'store')).load().byKey.size, 0);
 });

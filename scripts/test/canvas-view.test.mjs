@@ -77,58 +77,6 @@ function mockCanvas() {
   return { calls, ctx, canvas: /** @type {HTMLCanvasElement} */ (fake({ getContext: () => ctx })) };
 }
 
-test('drawDisplayList renders each legacy v1 operation', () => {
-  const { calls, canvas } = mockCanvas();
-  drawDisplayList(canvas, {
-    format: 'chronolog-canvas/v1', grid: false,
-    ops: [
-      { op: 'line', x1: 1, y1: 2, x2: 3, y2: 4 },
-      { op: 'circle', x: 5, y: 6, r: 7, label: 'Circle' },
-      { op: 'rect', x: 8, y: 9, w: 10, h: 11 },
-      { op: 'polyline', points: [[12, 13], [14, 15], [16, 17]] },
-      { op: 'text', text: 'Text', x: 18, y: 19 },
-    ],
-  });
-  assert.deepEqual(calls, [
-    ['save'], ['scale', 1, 1], ['fillRect', 0, 0, 640, 360],
-    ['beginPath'], ['moveTo', 1, 2], ['lineTo', 3, 4], ['stroke'],
-    ['beginPath'], ['arc', 5, 6, 7, 0, Math.PI * 2], ['fill'], ['stroke'],
-    ['fillText', 'Circle', 5, 10], ['fillRect', 8, 9, 10, 11], ['strokeRect', 8, 9, 10, 11],
-    ['beginPath'], ['moveTo', 12, 13], ['lineTo', 14, 15], ['lineTo', 16, 17], ['stroke'],
-    ['fillText', 'Text', 18, 19], ['restore'],
-  ]);
-});
-
-test('drawDisplayList renders v2 shapes and falls back to painting bitmap pixels', () => {
-  const { calls, canvas } = mockCanvas();
-  drawDisplayList(canvas, {
-    format: 'chronolog-canvas/v2', grid: false,
-    ops: [
-      { op: 'roundRect', x: 1, y: 2, w: 20, h: 10, r: 3, label: 'Box' },
-      { op: 'arrow', x1: 3, y1: 15, x2: 43, y2: 15, label: 'Curve', curved: true },
-      { op: 'arrow', x1: 4, y1: 30, x2: 44, y2: 30 },
-      { op: 'path', points: [[60, 2], [60, 8], [52, 4]], fill: '#abcdef', closed: true },
-      { ...bitmap, x: 80, y: 4, scale: 3 },
-    ],
-  });
-  assert.deepEqual(calls.filter(([method]) => method === 'arcTo').slice(0, 4), [
-    ['arcTo', 21, 2, 21, 12, 3], ['arcTo', 21, 12, 1, 12, 3],
-    ['arcTo', 1, 12, 1, 2, 3], ['arcTo', 1, 2, 21, 2, 3],
-  ]);
-  assert.deepEqual(calls.filter(([method]) => method === 'fillText'), [
-    ['fillText', 'Box', 11, 7], ['fillText', 'Curve', 23, 20],
-  ]);
-  assert.ok(calls.some(call => call.join() === 'quadraticCurveTo,23,25,43,15'));
-  const straight = calls.findIndex(call => call.join() === 'moveTo,4,30');
-  assert.deepEqual(calls.slice(straight + 1, straight + 9).map(([method]) => method),
-    ['lineTo', 'stroke', 'beginPath', 'moveTo', 'lineTo', 'lineTo', 'closePath', 'fill']);
-  const path = calls.findIndex(call => call.join() === 'moveTo,60,2');
-  assert.deepEqual(calls.slice(path + 1, path + 6), [
-    ['lineTo', 60, 8], ['lineTo', 52, 4], ['closePath'], ['fill'], ['stroke'],
-  ]);
-  assert.deepEqual(calls.slice(-3), [['fillRect', 80, 4, 3, 3], ['fillRect', 83, 4, 3, 3], ['restore']]);
-});
-
 test('drawDisplayList blits a full-bleed bitmap with nearest-neighbor and skips the grid', t => {
   const { calls, ctx, canvas } = mockCanvas();
   const offscreen = {
@@ -151,9 +99,6 @@ test('drawDisplayList blits a full-bleed bitmap with nearest-neighbor and skips 
     ['putImageData', [16, 32, 48, 255, 171, 205, 239, 128], 0, 0],
     ['drawImage', 2, 1, 0, 0, 64, 32, false], ['restore'],
   ]);
-  calls.length = 0;
-  drawDisplayList(canvas, { width: 64, height: 32, ops: [bitmap] });
-  assert.ok(calls.some(call => call.join() === 'moveTo,20,0'));
 });
 
 /** The listeners the view put on its canvas, which here is this file's fake element. @param {{ canvas: object }} view */

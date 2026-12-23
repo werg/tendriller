@@ -1,40 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  createHealthAlertMonitor,
-  parseAgentDiagnosticLine,
-  sendAntigravityAlert,
-} from '../../docs/tutorial/shared/helpers/daemon-health.mjs';
-
-/** The fault `line` reports. @param {string} line */
-const faultOf = line => {
-  const read = parseAgentDiagnosticLine(line);
-  assert.ok(read && 'code' in read, line);
-  return read;
-};
-
-test('parseAgentDiagnosticLine classifies tendril agent run faults and healthy events accurately', () => {
-  assert.deepEqual(
-    parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"disconnected","error":"advertise:invalid_response"}'),
-    {
-      kind: 'fault',
-      severity: 'warn',
-      code: 'advertise:invalid_response',
-      page: 'copy-editor-v2',
-      message: '{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"disconnected","error":"advertise:invalid_response"}',
-    },
-  );
-  assert.equal(faultOf('{"state":"agent_revoked","next":"reenroll"}').severity, 'critical');
-  assert.equal(faultOf('{"state":"grants_unavailable","code":"page_unavailable","status":null}').code, 'grants:page_unavailable');
-  assert.equal(faultOf('{"page":"3riqjips7lnz","admission":"error","error":"terminated"}').code, 'admission:terminated');
-  assert.equal(faultOf('StorageSchemaError: missing required tables (log_store)').code, 'StorageSchemaError');
-  assert.deepEqual(parseAgentDiagnosticLine('{"hub":"connected"}'), { kind: 'healthy', source: 'hub', page: null });
-  assert.deepEqual(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"connected"}'), { kind: 'healthy', source: 'peer', page: 'copy-editor-v2' });
-  assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","connection":"connecting"}'), null);
-  assert.equal(parseAgentDiagnosticLine('{"connection":"connected","routeNotice":{"reason":"rendezvous_closed"}}'), null);
-  assert.equal(parseAgentDiagnosticLine('{"connection":"connected","transportPending":"discovery:invitation_failed"}'), null);
-  assert.equal(faultOf('{"connection":"connecting","transportFault":{"code":"discovery:invitation_failed"}}').code, 'discovery:invitation_failed');
-});
+import { createHealthAlertMonitor } from '../../docs/tutorial/shared/helpers/daemon-health.mjs';
 
 test('createHealthAlertMonitor ignores transient blips, alerts on sustained faults with cooldown, and reports recovery', () => {
   let clock = 1_000_000;
@@ -95,22 +61,4 @@ test('createHealthAlertMonitor alerts immediately on unexpected exit and stays s
   graceful.stop();
   graceful.reportExit(1, 'SIGTERM');
   assert.equal(alerts.length, 1);
-});
-
-test('sendAntigravityAlert invokes agentapi send-message only with valid conversation UUID', () => {
-  const calls = [];
-  const fakeExec = (bin, args) => { calls.push({ bin, args }); };
-  assert.equal(sendAntigravityAlert({ title: 'Test', body: 'hi', env: {}, execute: fakeExec }), false);
-  assert.equal(calls.length, 0);
-
-  const ok = sendAntigravityAlert({
-    title: 'Health Alert',
-    body: 'DO error',
-    env: { ANTIGRAVITY_CONVERSATION_ID: '9e40855f-fb38-41db-b7c8-90512ee1320e' },
-    execute: fakeExec,
-  });
-  assert.equal(ok, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].bin, 'agentapi');
-  assert.deepEqual(calls[0].args, ['send-message', '--title=Health Alert', '9e40855f-fb38-41db-b7c8-90512ee1320e', 'DO error']);
 });

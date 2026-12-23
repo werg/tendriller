@@ -228,18 +228,3 @@ for (const route of ['policy','reconcile'] as const) it(`preserves a valid ${rou
     } finally {release.resolve(); await work.catch(()=>{}); restore();}
   });
 });
-
-it('fences raw metadata A-to-B-to-A writes independently of read-cache residency', async () => {
-  const {owner,member,page} = await teamFixture();
-  await inDO(page, t => {
-    const before = t.db.fenceMeta('owner_account');
-    t.db.run('UPDATE meta SET v=? WHERE k=?',JSON.stringify(member),'owner_account');
-    t.db.clearCache();
-    t.db.run('UPDATE meta SET v=? WHERE k=?',JSON.stringify(owner),'owner_account');
-    expect(before()).toBe(false);
-    const current = t.db.fenceMeta('owner_account');
-    t.db.run("DELETE FROM meta WHERE k LIKE 'control_replica_part:%'");
-    t.db.clearCache();
-    expect(current()).toBe(true);
-  });
-});

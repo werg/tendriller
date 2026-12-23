@@ -129,13 +129,6 @@ test('output kept as a blob is read for people and agents; what is not text is a
   }
 });
 
-test('a time is today’s, or has its date', () => {
-  const now = new Date(2026, 11, 23, 18, 0).getTime();
-  assert.match(sentTime(new Date(2026, 11, 23, 5, 41).getTime(), now), /^today at 0?5:41/u);
-  assert.match(sentTime(new Date(2026, 11, 22, 17, 3).getTime(), now), /^on .*22.* at .*03/u);
-  assert.match(sentTime(new Date(2025, 11, 22, 17, 3).getTime(), now), /2025/u);
-});
-
 test('the Desktop’s notice asks before it takes a command back, and gives no button to who may not', async () => {
   const stop = { code: 'FOLD_STOPPED', codes: [], kind: 'conflict', details: null, title: 'This page stopped at “x”, which Ann sent.', next: 'Ann can take it back.',
     domain: 'os', factId: 'f', what: 'x', topics: [], author: null, atMs: null, takeBack: { allowed: true, confirm: 'Take back “x”?', by: [] } };

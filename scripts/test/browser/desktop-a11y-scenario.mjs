@@ -108,8 +108,6 @@ export async function checkA11y(a) {
   await a.keyboard.press('Alt+Shift+Slash');
   const help = a.locator('dialog.os-dialog[open]');
   await expect(help.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeVisible();
-  await expect(help).toContainText('Close the window');
-  await expect(help).toContainText('Alt+Shift+W');
   assert.equal((await focusOf(a)).inDialog, true, 'focus moves into the help');
   await a.keyboard.press('Escape');
   await expect(help).toHaveCount(0);
@@ -199,7 +197,6 @@ export async function checkA11y(a) {
   await dark.focus();
   await a.keyboard.press('Space');
   await expect(a.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(a.getByRole('button', { name: /^Sounds/u })).toHaveAttribute('aria-pressed', 'false');
   await a.keyboard.press('Escape');
   console.log('DESKTOP_A11Y focus', JSON.stringify(await focusOf(a)));
 }

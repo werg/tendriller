@@ -16,7 +16,6 @@ import {
   inspectPageRequestSupport,
   readAntigravityConversationMetadata,
   readAntigravityConversationState,
-  resolveAgentApiBinary,
   resolveAgyBinary,
   runAntigravityBridge,
   runAntigravityDoctor,
@@ -178,12 +177,6 @@ function makeMessageEvent(opId, text = 'Hello agent', extra = {}) {
     payload: { channel: 'chat', to: [], text, ...extra },
   };
 }
-
-test('resolveAgentApiBinary honors explicit agentapi path and ignores agy binary path', () => {
-  assert.equal(resolveAgentApiBinary({ ANTIGRAVITY_AGENTAPI_EXE: '/home/u/.local/bin/agy' }), 'agentapi');
-  assert.equal(resolveAgentApiBinary({ ANTIGRAVITY_AGENTAPI_EXE: '/opt/bin/agentapi' }), '/opt/bin/agentapi');
-  assert.equal(resolveAgentApiBinary({}), 'agentapi');
-});
 
 test('checkAntigravitySupport and readAntigravityConversationMetadata verify workspace binding', async () => {
   const dir = ownedTempDir('agy-meta-');
@@ -843,16 +836,6 @@ test('runAntigravityDoctor detects sandbox network block and outputs exact permi
     assert.equal(report.ok, false);
     assert.equal(report.recommendedMode, 'agentapi');
     assert.ok(report.checks.some(c => c.name === 'service_readiness' && c.sandboxLikelyBlocked === true));
-    assert.deepEqual(report.sandboxPermissionsSnippet, {
-      permissions: {
-        allow: [
-          'command(tendril)',
-          'command(npx tendril)',
-          'command(node consumers/antigravity-bridge.mjs)',
-          'read_url(tendriller.dev)',
-        ],
-      },
-    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

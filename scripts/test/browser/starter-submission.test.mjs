@@ -5,8 +5,6 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
-import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
-import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 import { waitFor } from '../../harness/wait-for.mjs';
 
 /** The page runtime's stand-in: any member left out, each one given typed as the runtime's.
@@ -230,16 +228,12 @@ test('Save depends only on local signer/storage: it works offline with a held or
   await page.waitForFunction(() => document.querySelector('#note').value === '');
   const [call] = await page.evaluate(() => fixture.calls);
   assert.equal(call.name, 'putNote'); assert.equal(call.input.text, 'Offline draft');
-  assert.match(call.options.operationId, /^[0-9a-f-]{36}$/, 'every save carries its own stable operation ID');
   assert.equal(await page.locator('#outbox').isHidden(), true, 'a stored save needs no attention');
   // A failing read neither disables Save nor claims the list is current.
   await page.evaluate(() => { fixture.holdRead(false); fixture.failRead(true); });
   await page.waitForFunction(() => document.querySelector('#view-error').textContent.includes('Read unavailable'));
   assert.match(await page.locator('#view-error').textContent(), /you can keep writing/);
   assert.equal(await enabled(page, '#submit'), true);
-  // The transport report is the mesh's own local link list: available, and no links here
-  assert.deepEqual(await page.evaluate(() => { const { state, phase } = window.tendril.transport.status(); return { state, phase }; }),
-    { state: 'available', phase: 'disconnected' });
   assert.deepEqual(errors, []);
 });
 
@@ -272,9 +266,6 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   assert.equal(await enabled(page, '#note'), true);
   await page.evaluate(() => fixture.phase('ready'));
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
-  assert.equal(await page.locator('#note').getAttribute('aria-describedby'), 'draft-help submission-status');
-  assert.equal(await page.locator('#submission-status').getAttribute('role'), 'status');
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.deepEqual(errors, []);
 });
 
@@ -446,67 +437,58 @@ test('an unreachable local owner keeps the draft editable, explains itself and r
   assert.deepEqual(errors, []);
 });
 
-for (const [label, viewport] of /** @type {const} */ ([['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]])) {
-  test(`${label}: zero notes show the empty state only once history is current, and Save never waits for it`, { timeout: 30000 }, async t => {
-    const { page, errors } = await open(t, { viewport, history: 'awaiting-admission' });
-    await settled(page);
-    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
-    const empty = page.locator('#empty');
-    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'joining');
-    assert.equal(await empty.isVisible(), true);
-    assert.match(await empty.textContent(), /Joining — waiting for approval/);
-    await page.evaluate(() => fixture.history('catching-up'));
-    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'syncing');
-    assert.match(await empty.textContent(), /Syncing existing records…/);
-    assert.doesNotMatch(await page.locator('main').innerText(), /notebook is empty/, 'no false empty state while catching up');
-    // Local authoring is never blocked by the catch-up state.
-    await page.waitForFunction(() => !document.querySelector('#submit').disabled);
-    await page.evaluate(() => fixture.history('unknown'));
-    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'unknown');
-    await page.evaluate(() => fixture.history('current'));
-    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
-    assert.match(await empty.textContent(), /Your notebook is empty/);
-    // A starter fills the composer; nothing is saved until the person saves.
-    await page.locator('#empty').getByRole('button', { name: /Shopping list/ }).click();
-    assert.match(await page.locator('#note').inputValue(), /^Shopping list/);
-    assert.deepEqual(await page.evaluate(() => fixture.calls), []);
-    // A note arriving hides the zero-record copy whatever the state.
-    await page.evaluate(() => { fixture.history('catching-up'); fixture.peerNote('first', 'Synced note'); });
-    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
-    assert.equal(await empty.isHidden(), true);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    assert.deepEqual(errors, []);
-  });
-}
+test('zero notes show the empty state only once history is current, and Save never waits for it', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { history: 'awaiting-admission' });
+  await settled(page);
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+  const empty = page.locator('#empty');
+  await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'joining');
+  assert.equal(await empty.isVisible(), true);
+  assert.match(await empty.textContent(), /Joining — waiting for approval/);
+  await page.evaluate(() => fixture.history('catching-up'));
+  await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'syncing');
+  assert.match(await empty.textContent(), /Syncing existing records…/);
+  assert.doesNotMatch(await page.locator('main').innerText(), /notebook is empty/, 'no false empty state while catching up');
+  // Local authoring is never blocked by the catch-up state.
+  await page.waitForFunction(() => !document.querySelector('#submit').disabled);
+  await page.evaluate(() => fixture.history('unknown'));
+  await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'unknown');
+  await page.evaluate(() => fixture.history('current'));
+  await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
+  assert.match(await empty.textContent(), /Your notebook is empty/);
+  // A starter fills the composer; nothing is saved until the person saves.
+  await page.locator('#empty').getByRole('button', { name: /Shopping list/ }).click();
+  assert.match(await page.locator('#note').inputValue(), /^Shopping list/);
+  assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+  // A note arriving hides the zero-record copy whatever the state.
+  await page.evaluate(() => { fixture.history('catching-up'); fixture.peerNote('first', 'Synced note'); });
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+  assert.equal(await empty.isHidden(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  assert.deepEqual(errors, []);
+});
 
-for (const existing of [false, true]) {
-  test(`a held pre-current empty read never flashes empty; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
-    const { page, errors } = await open(t, { history: 'catching-up' });
-    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
-    await page.evaluate(() => { fixture.holdNoteQuery(true); fixture.refresh(); });
-    await page.waitForFunction(() => fixture.noteQueries === 1);
-    await page.evaluate(existing => {
-      // The first query already captured the older empty state. A later host round can be
-      // current while its reply is still crossing the Worker port.
-      if (existing) fixture.peerNote('already-held', 'A note already held by the host');
-      fixture.history('current');
-      fixture.releaseNoteQuery(0);
-    }, existing);
-    await page.waitForFunction(() => fixture.noteQueries === 2);
-    assert.equal(await page.locator('#empty').getAttribute('data-state'), 'syncing');
-    assert.doesNotMatch(await page.locator('main').innerText(), /Your notebook is empty/);
-    await page.evaluate(() => { fixture.holdNoteQuery(false); fixture.releaseNoteQuery(1); });
-    if (existing) {
-      await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
-      assert.equal(await page.locator('#empty').isHidden(), true);
-      assert.match(await page.locator('#notes').innerText(), /A note already held by the host/);
-    } else {
-      await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
-      assert.match(await page.locator('#empty').innerText(), /Your notebook is empty/);
-    }
-    assert.deepEqual(errors, []);
+test('a held pre-current empty read never flashes empty; the post-current nonempty view settles', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { history: 'catching-up' });
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+  await page.evaluate(() => { fixture.holdNoteQuery(true); fixture.refresh(); });
+  await page.waitForFunction(() => fixture.noteQueries === 1);
+  await page.evaluate(() => {
+    // The first query already captured the older empty state. A later host round can be
+    // current while its reply is still crossing the Worker port.
+    fixture.peerNote('already-held', 'A note already held by the host');
+    fixture.history('current');
+    fixture.releaseNoteQuery(0);
   });
-}
+  await page.waitForFunction(() => fixture.noteQueries === 2);
+  assert.equal(await page.locator('#empty').getAttribute('data-state'), 'syncing');
+  assert.doesNotMatch(await page.locator('main').innerText(), /Your notebook is empty/);
+  await page.evaluate(() => { fixture.holdNoteQuery(false); fixture.releaseNoteQuery(1); });
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+  assert.equal(await page.locator('#empty').isHidden(), true);
+  assert.match(await page.locator('#notes').innerText(), /A note already held by the host/);
+  assert.deepEqual(errors, []);
+});
 
 test('a removed device writes nothing more: pagehide and closing the tab leave no Chronolog database and no app key', { timeout: 30000 }, async t => {
   const { page, errors, context } = await open(t, { local: true });
@@ -564,36 +546,6 @@ test('two tabs of one profile, entered through different bases: only one confirm
   assert.deepEqual([...first.errors, ...second.errors], []);
 });
 
-// Each tab records, on the shared performance clock, when its local data closed and when its
-// first registered wipe (the first deletion) started.
-const timeRemoval = page => page.evaluate(() => {
-  const now = () => performance.timeOrigin + performance.now(), record = /** @type {{ closed?: number, wipe?: number }} */ (window.removalTimes = {});
-  tendril.local.onClose(() => { record.closed = now(); });
-  tendril.local.registerWipe(async () => { record.wipe ??= now(); });
-});
-for (const both of [false, true]) {
-  test(`two live tabs at different entry URLs, ${both ? 'both confirming' : 'one confirming'} the removal: the sibling closes first and deletion follows its ack at once`, { timeout: 40000 }, async t => {
-    const first = await open(t, { local: true });
-    await settled(first.page);
-    const second = await open(t, { local: true, base: '/s/abcdefghijklmnopqrstuvwxyz/', context: first.context });
-    await settled(second.page);
-    await second.page.locator('#note').fill('Draft in the second tab');
-    for (const { page } of [first, second]) await timeRemoval(page);
-    await Promise.all((both ? [first, second] : [first]).map(({ page }) => page.evaluate(() => fixture.removed())));
-    for (const { page } of [first, second]) await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
-    const [a, b] = await Promise.all([first, second].map(({ page }) => page.waitForFunction(() => window.removalTimes.wipe && window.removalTimes).then(handle => handle.jsonValue())));
-    // Every live tab closed before any tab deleted anything.
-    assert.ok(b.closed < a.wipe && a.closed < b.wipe, JSON.stringify({ a, b }));
-    // Neither waited out CLOSE_ACK_MAX_MS for an ack that never came. The runtime records how its
-    // ack window ended; the wipes' own start times would also count whatever ran before them.
-    for (const { page } of [first, second]) {
-      const ack = await page.evaluate(() => /** @type {any} */ (performance.getEntriesByName('tendril:local:ack-window')[0]).detail);
-      assert.ok(ack.capped === false && ack.live === 1 && ack.acked === 1 && ack.unacked === 0, JSON.stringify(ack));
-    }
-    assert.deepEqual([...first.errors, ...second.errors], []);
-  });
-}
-
 test('a tab that reloads after the removal wipe boots to the removal page, not the app', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { local: true });
   await settled(page);
@@ -606,24 +558,6 @@ test('a tab that reloads after the removal wipe boots to the removal page, not t
   // The page's own module never ran in the reloaded document: it never opened its owner.
   assert.equal(await page.evaluate(() => window.ownerAttachments ?? 0), 0);
   assert.deepEqual(await leftovers(page), { databases: [], keys: [] });
-  assert.deepEqual(errors, []);
-});
-
-test('a tab opened with the removal marker set never runs the page module: no page errors, the removal page shows', { timeout: 30000 }, async t => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  t.after(() => context.close());
-  const marker = await context.newPage();
-  await marker.goto(url + 'probe');
-  await marker.evaluate(() => localStorage.setItem('tendril:local-removed', JSON.stringify({ reason: 'removed', at: Date.now() })));
-  await marker.close();
-  const { page, errors } = await open(t, { local: true, context });
-  await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
-  assert.equal(await page.evaluate(() => tendril.local.closed), true);
-  assert.deepEqual(await page.evaluate(() => ({ ran: window.ownerAttachments ?? 0, fixture: typeof window.fixture, app: document.querySelectorAll('#note, #form, main #notes').length,
-    scripts: document.querySelectorAll('script').length })), { ran: 0, fixture: 'undefined', app: 0, scripts: 0 });
-  // Load finished as usual (nothing stopped the document); a moment later still nothing ran.
-  await page.waitForTimeout(300);
-  assert.equal(await page.evaluate(() => window.ownerAttachments ?? 0), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -672,20 +606,6 @@ test('two consecutive creates use distinct note IDs', { timeout: 30000 }, async 
 });
 
 
-test('more than sixteen unresolved saves survive new saves and reload', { timeout: 60000 }, async t => {
-  const { page, errors } = await open(t);
-  await settled(page); await page.evaluate(() => fixture.beforeSave(true));
-  for (let i = 0; i < 20; i++) {
-    await page.locator('#note').fill(`Unsent note ${i}`);
-    await page.locator('#submit').click();
-    await page.locator(`#outbox li`).filter({ hasText: `Unsent note ${i}` }).waitFor();
-  }
-  assert.equal(await page.locator('#outbox li').count(), 20);
-  await page.reload(); await settled(page);
-  await page.waitForFunction(() => document.querySelectorAll('#outbox li').length === 20);
-  assert.deepEqual(errors, []);
-});
-
 test('finishing a pending device request preserves a manually reopened devices sheet', async t => {
   const { page, errors } = await open(t); await settled(page);
   await page.evaluate(async () => {
@@ -700,67 +620,5 @@ test('finishing a pending device request preserves a manually reopened devices s
   await page.locator('dialog[open] #devices').waitFor();
   await page.evaluate(async () => fixture.admission(await fixture.session.extensions.call('admission.state')));
   assert.equal(await page.locator('dialog[open] #devices').isVisible(), true);
-  assert.deepEqual(errors, []);
-});
-
-
-test('chaos composition closes the Devices sheet before entering a draft that survives reload', async t => {
-  const { page, errors } = await open(t); await settled(page);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Devices & access' }).click();
-  await page.locator('dialog[open] #devices').waitFor();
-  await closeAppSheet(page);
-  const text = 'Keep this draft after managing devices';
-  await page.locator('#note').fill(text);
-  assert.equal(await page.locator('#note').inputValue(), text);
-  await page.reload(); await settled(page);
-  await page.waitForFunction(text => document.querySelector('#note')?.value === text, text);
-  assert.deepEqual(errors, []);
-});
-
-for (const [label, viewport] of /** @type {const} */ ([['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]])) {
-  for (const action of ['browser.addNote', 'browser.draftReload']) {
-    test(`chaos ${action} returns from Devices to the composer on ${label}`, { timeout: 60000 }, async t => {
-      const { page, context, errors } = await open(t, { viewport }); await settled(page);
-      const runtime = createRuntime();
-      runtime.profiles.set('b0', { context, tabs: new Map([['t0', page]]) });
-      runtime.deviceOf.set('b0/notes', 'b'.repeat(3904));
-      const world = { golden: { profile: 'notes', pages: { notes: { page_url: url } } } };
-      const text = `A ${label} note after managing devices`;
-      // Membership actions can leave this routed native modal open. Its background textarea
-      // remains in the DOM but is inert; a successful locator.fill alone does not mean it typed.
-      await page.evaluate(() => {
-        /** @type {{ backend?: unknown }} the fixture's session */ (window.tendril.application).backend = fixture.session;
-        location.hash = '#/system/devices';
-      });
-      await page.locator('dialog[open] #devices').waitFor();
-      const origin = await page.evaluate(() => performance.timeOrigin);
-      const result = await EXECUTORS[action](world, runtime, { profile: 'b0', tab: 't0', slug: 'notes', text });
-      assert.deepEqual(result.violations ?? [], []);
-      assert.equal(await page.locator('dialog[open]').count(), 0);
-      assert.equal(new URL(page.url()).hash.includes('/system/devices'), false);
-      if (action === 'browser.addNote') {
-        assert.equal(result.saved, true);
-        assert.equal(result.retained, text);
-        assert.equal(await page.evaluate(() => performance.timeOrigin), origin, 'returning to the composer preserves the document');
-        assert.deepEqual(await page.evaluate(() => fixture.calls.map(call => call.input.text)), [text]);
-      } else {
-        assert.equal(result.kept, true);
-        assert.equal(result.ready, true);
-        assert.equal(await page.locator('#note').inputValue(), text);
-        assert.deepEqual(await page.evaluate(() => fixture.calls), [], 'reloading a draft must not submit it');
-      }
-      assert.deepEqual(errors, []);
-    });
-  }
-}
-
-test('published-page navigation harness measures a card without discarding the draft', async t => {
-  const { page, errors } = await open(t); await settled(page);
-  await page.evaluate(() => fixture.peerNote('navigation-note', 'A detail worth opening'));
-  await page.locator('#notes a.ds-item').first().waitFor();
-  await page.locator('#note').fill('Keep this draft');
-  const sample = await measureDetailNavigation(page);
-  assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
 });

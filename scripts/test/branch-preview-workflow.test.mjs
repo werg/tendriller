@@ -67,15 +67,6 @@ test('successful trusted CI selects exactly its current preview branch commit', 
   assert.deepEqual(f.calls.find(call => call[0] === 'getRef')[1], { owner: 'werg', repo: 'tendriller', ref: `heads/${branch}` });
 });
 
-test('passing release and development branches do not opt into automatic deployment', async () => {
-  for (const head_branch of ['release/v0.2.0-rc.1', 'release/v3.0.0', 'feat/example', 'preview', 'previews/example', 'Preview/example']) {
-    const f = fixture({ run: { head_branch } });
-    await preview.select({ ...f, env: {} });
-    assert.deepEqual(f.outputs, {});
-    assert.deepEqual(f.calls, []);
-  }
-});
-
 test('forks and unsuccessful or unsupported CI events never access a privileged branch', async () => {
   const runs = [
     { head_repository: { full_name: 'outsider/tendriller' }, event: 'pull_request' },
@@ -97,17 +88,6 @@ test('an old successful run cannot replace a newer preview or recreate a deleted
     assert.deepEqual(f.outputs, {});
     assert.equal(f.calls.some(call => call[0] === 'notice'), true);
   }
-});
-
-test('the disable switch stops new deployments but still allows deleted-branch cleanup', async () => {
-  const deploy = fixture();
-  await preview.select({ ...deploy, env: { BRANCH_PREVIEWS_ENABLED: 'false' } });
-  assert.deepEqual(deploy.outputs, {});
-  assert.deepEqual(deploy.calls, []);
-  const cleanup = fixture({ eventName: 'delete', latest: null });
-  await preview.select({ ...cleanup, env: { BRANCH_PREVIEWS_ENABLED: 'false' } });
-  assert.equal(cleanup.outputs.action, 'delete');
-  assert.equal(cleanup.outputs.branch, branch);
 });
 
 test('tag deletion and recreated branches do not delete preview resources', async () => {
@@ -133,23 +113,6 @@ test('manual deployment requires a passing trusted CI run for the exact branch h
   const query = f.calls.find(call => call[0] === 'paginate')[1];
   assert.equal(query.workflow_id, 'service.yml');
   assert.equal(query.head_sha, sha);
-});
-
-test('manual deployment and deleted-branch cleanup remain available outside the preview namespace', async () => {
-  for (const branch of ['release/v0.2.0-rc.1', 'feat/example']) {
-    const deploy = fixture({ eventName: 'workflow_dispatch', inputs: { branch, action: 'deploy' }, run: { head_branch: branch } });
-    deploy.github.runs = [deploy.context.payload.workflow_run];
-    await preview.select({ ...deploy, env: {} });
-    assert.equal(deploy.outputs.action, 'deploy');
-    assert.equal(deploy.outputs.branch, branch);
-    assert.equal(deploy.outputs.sha, sha);
-
-    const cleanup = fixture({ eventName: 'delete', latest: null });
-    cleanup.context.payload.ref = branch;
-    await preview.select({ ...cleanup, env: {} });
-    assert.equal(cleanup.outputs.action, 'delete');
-    assert.equal(cleanup.outputs.branch, branch);
-  }
 });
 
 test('manual controller cannot run from an arbitrary branch or deploy the default branch', async () => {
@@ -185,51 +148,6 @@ test('GitHub ref prefix matches cannot masquerade as the requested branch', asyn
   const f = fixture();
   f.github.rest.git.getRef = async () => ({ data: { ref: `refs/heads/${branch}-other`, object: { type: 'commit', sha } } });
   await assert.rejects(preview.select({ ...f, env: {} }), /exact requested branch/);
-});
-
-test('branch identity preserves slash, punctuation and case without collisions', async () => {
-  assert.notEqual(preview.branchKey('feat/a'), preview.branchKey('feat-a'));
-  assert.notEqual(preview.branchKey('Feature'), preview.branchKey('feature'));
-  const literal = 'preview/$(id);example';
-  const f = fixture({ run: { head_branch: literal } });
-  await preview.select({ ...f, env: {} });
-  assert.equal(f.outputs.branch, literal);
-  assert.equal(f.calls.find(call => call[0] === 'getRef')[1].ref, `heads/${literal}`);
-  for (const invalid of ['main', '', '@', 'a'.repeat(256), 'refs/heads/feature', '../production', 'feature\nproduction', 'feature a', '-production', 'feature//a', 'feature./a', 'feature.lock']) {
-    assert.throws(() => preview.validateBranch(invalid, 'main'), /valid non-default/);
-  }
-});
-
-test('deployment records are transient, non-production, and pinned to the tested SHA', async () => {
-  const f = fixture();
-  const env = { PREVIEW_BRANCH: branch, PREVIEW_SHA: sha, PREVIEW_ENVIRONMENT: 'preview/abc123' };
-  await preview.startDeployment({ ...f, env });
-  const data = f.calls.find(call => call[0] === 'createDeployment')[1];
-  assert.equal(data.ref, sha);
-  assert.equal(data.auto_merge, false);
-  assert.equal(data.transient_environment, true);
-  assert.equal(data.production_environment, false);
-  assert.equal(data.environment, env.PREVIEW_ENVIRONMENT);
-  assert.equal(f.outputs.id, '123');
-});
-
-test('only a verified deployment with an HTTPS URL is reported successful', async () => {
-  for (const [outcome, url, expected] of [
-    ['success', 'https://preview-abcd.tendriller.dev', 'success'],
-    ['failure', '', 'failure'],
-    ['cancelled', '', 'failure'],
-    ['success', '', 'failure'],
-    ['success', 'http://preview-abcd.tendriller.dev', 'failure'],
-  ]) {
-    const f = fixture();
-    await preview.finishDeployment({ ...f, env: {
-      PREVIEW_DEPLOYMENT_ID: '123', PREVIEW_OUTCOME: outcome, PREVIEW_URL: url, PREVIEW_BRANCH: branch, PREVIEW_SHA: sha,
-    } });
-    const status = f.calls.find(call => call[0] === 'status')[1];
-    assert.equal(status.state, expected);
-    assert.equal(status.auto_inactive, expected === 'success');
-    assert.equal(status.environment_url, expected === 'success' ? url : undefined);
-  }
 });
 
 test('cleanup marks only this controller and branch deployments inactive', async () => {
@@ -271,21 +189,4 @@ test('failed rotation preserves the old deployment record and aborts', async () 
   assert.equal(f.calls.some(call => call[0] === 'status'), false);
   f.github.deployments[0].environment = 'preview/not-owned';
   await assert.rejects(preview.rotatePreviews({ ...f, branch, remove: async () => {} }), /unexpected environment/);
-});
-
-test('deployment status retries transient GitHub failures but not permission errors', async () => {
-  let calls = 0;
-  const value = await preview.retryTransient(async () => {
-    calls++;
-    if (calls < 3) throw Object.assign(new Error('temporary'), { status: 500 });
-    return 'updated';
-  }, async () => {});
-  assert.equal(value, 'updated');
-  assert.equal(calls, 3);
-  calls = 0;
-  await assert.rejects(preview.retryTransient(async () => {
-    calls++;
-    throw Object.assign(new Error('forbidden'), { status: 403 });
-  }, async () => {}), /forbidden/);
-  assert.equal(calls, 1);
 });

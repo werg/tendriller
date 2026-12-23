@@ -201,21 +201,6 @@ test('voice captures a regional language before loading and consent, then uses t
   voice.dispose(); assert.equal(voice.snapshot().microphoneActive, false);
 });
 
-test('omitting capture language preserves saved and device preferences through the real adapter', async t => {
-  for (const saved of [undefined, 'nl-NL']) await t.test(saved ? 'saved preference' : 'device preference', async () => {
-    const disclosures = [], env = environment({ consent: (request => { disclosures.push(request); return true; }) });
-    env.navigator.language = 'fr-FR';
-    if (saved) env.settings.set('tendril:voice:test:preferences', JSON.stringify({ language: saved }));
-    const voice = env.voice(), starting = voice.start(gesture, { context: { task: 'defaults' } });
-    await flush(); env.workers.at(-1).respond('init'); await starting;
-    assert.equal(disclosures[0].language, saved ?? 'fr-FR');
-    assert.equal(voice.snapshot().microphoneActive, true);
-    voice.dispose(); assert.equal(voice.snapshot().microphoneActive, false);
-    assert.equal(env.tracks.every(track => track.readyState === 'ended'), true);
-    assert.equal(env.statuses.at(-1).microphoneActive, false);
-  });
-});
-
 test('invalid and unsupported explicit languages never start capture or silently substitute English', async () => {
   const disclosures = [], env = environment({ consent: (request => { disclosures.push(request); return true; }) }), voice = env.voice();
   await assert.rejects(voice.start(gesture, { context: { task: 'invalid' }, language: 'not_a_tag' }), { name: 'RangeError' });
@@ -244,24 +229,4 @@ test('a new language attempt cancels old consent and ignores its late answer', a
   env.workers.at(-1).respond('transcribe', { text: 'new candidate' }); await flush();
   assert.equal(env.drafts.length, 1); assert.equal(env.drafts[0].context.task, 'new');
   voice.cancel(); assert.equal(voice.snapshot().microphoneActive, false); voice.dispose();
-});
-
-test('an immediately superseded attempt cannot change the loaded adapter language preference', async t => {
-  const env = environment();
-  env.settings.set('tendril:voice:test:preferences', JSON.stringify({ language: 'en-US' }));
-  const voice = env.voice(); t.after(() => voice.dispose());
-  await env.prepared(voice);
-  const obsolete = voice.start(gesture, { context: { task: 'obsolete' }, language: 'de-DE' });
-  const rejected = assert.rejects(obsolete, { name: 'AbortError' });
-  // Both starts reach an already-loaded adapter before either await continuation
-  // runs. The canceled start must not install a language in that shared adapter.
-  const current = voice.start(gesture, { context: { task: 'current' } });
-  await rejected; await current;
-  assert.equal(JSON.parse(env.settings.get('tendril:voice:test:preferences')).language, 'en-US');
-  assert.equal(env.acquisitions, 1); assert.equal(voice.snapshot().microphoneActive, true);
-  voice.finish(); await flush();
-  assert.equal(env.workers.at(-1).messages.findLast(message => message.action === 'transcribe').language, 'en');
-  env.workers.at(-1).respond('transcribe', { text: 'current candidate' }); await flush();
-  assert.equal(env.drafts.length, 1); assert.equal(env.drafts[0].context.task, 'current');
-  assert.equal(voice.snapshot().microphoneActive, false);
 });

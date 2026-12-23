@@ -143,7 +143,6 @@ existing page session or `attached.session` returned by `attachPage`
 pattern use `topic: 'agent/message'`.
 
 ```js
-// native-event-consumer-example
 const BATCH = 64;
 const stale = () => Object.assign(Error('EVENT_CURSOR_STALE: the feed changed before this cursor'), { code: 'EVENT_CURSOR_STALE' });
 

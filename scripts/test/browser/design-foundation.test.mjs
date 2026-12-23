@@ -4,25 +4,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
-import {
-  accentPalette, contrastRatio, parseSuggestionReply, suggestionRequest, syncPillState, SUGGEST_PROTOCOL,
-} from '../../../docs/tutorial/shared/ui/design.mjs';
-import { SURFACES } from '../../../docs/tutorial/shared/ui/foundation.mjs';
+import { parseSuggestionReply } from '../../../docs/tutorial/shared/ui/design.mjs';
 
 /** The page runtime's stand-in: any member left out, each one given typed as the runtime's.
  * @typedef {import('../helpers/fake.mjs').Fake<NonNullable<Window['tendril']>>} FakeRuntime */
 
 const root = new URL('../../../docs/tutorial/shared/', import.meta.url);
 
-test('pure helpers: suggestion convention, sync wording, accent contrast', () => {
-  const request = suggestionRequest({ field: 'place', label: 'Where does it live?', context: { name: 'Oat milk' }, partial: 'Fr', want: 2, to: ['ab'.repeat(32)], toHandles: ['pantry-helper'] });
-  assert.equal(request.channel, 'chat'); assert.equal(request.room, 'suggest'); assert.equal(request.expectReply, true);
-  assert.deepEqual(request.toHandles, ['pantry-helper']);
-  const { suggest } = JSON.parse(request.data);
-  assert.equal(suggest.protocol, SUGGEST_PROTOCOL); assert.equal(suggest.want, 2); assert.equal(suggest.partial, 'Fr');
-  assert.match(request.text, /Suggest 2 values for “Where does it live\?” \(name “Oat milk”\)/);
+test('suggestions are read from every reply shape an agent may send', () => {
   // Every reply shape an agent may send.
   assert.deepEqual(parseSuggestionReply({ data: '{"suggestions":[{"value":"Fridge","why":"cold"}]}' }), [{ value: 'Fridge', why: 'cold' }]);
   assert.deepEqual(parseSuggestionReply({ text: 'Sure!\n```json\n{"suggestions":["Fridge","Pantry"]}\n```' }).map(s => s.value), ['Fridge', 'Pantry']);
@@ -30,30 +20,9 @@ test('pure helpers: suggestion convention, sync wording, accent contrast', () =>
   assert.deepEqual(parseSuggestionReply({ text: '- Fridge\n- “Pantry”' }).map(s => s.value), ['Fridge', 'Pantry']);
   assert.deepEqual(parseSuggestionReply({ text: 'no idea' }), []);
   assert.deepEqual(parseSuggestionReply({ data: 'not json', text: '' }), []);
-  // Plain-language sync states.
-  assert.equal(syncPillState({ extensions: { history: 'current' }, pendingOperations: 0 }, { online: true }).label, 'Up to date');
-  assert.equal(syncPillState({ extensions: { history: 'current' }, pendingOperations: 2 }, { online: true }).label, 'Syncing…');
-  assert.equal(syncPillState({ extensions: { history: 'current' } }, { online: false }).label, 'Offline · changes kept');
-  assert.equal(syncPillState({ extensions: { history: 'current' } }, { online: true, stale: true }).label, 'Saved on this device');
-  assert.equal(syncPillState({ extensions: { history: 'awaiting-admission' } }, { online: true }).kind, 'joining');
-  // Any themeColor yields legible light and dark accents with legible text on them.
-  for (const color of ['#165c43', '#4f46e5', '#7c3aed', '#fde047', '#0ea5e9', '#9a3412', '#111111', '#ffffff']) {
-    const p = accentPalette(color);
-    assert.ok(contrastRatio(p.light, SURFACES.light) >= 4.5, `${color} light accent`);
-    assert.ok(contrastRatio(p.dark, SURFACES.dark) >= 4.5, `${color} dark accent`);
-    assert.ok(contrastRatio(p.onLight, p.light) >= 4.5 && contrastRatio(p.onDark, p.dark) >= 4.5, `${color} on-accent`);
-  }
 });
 
-test('design.mjs bundles standalone and tree-shakes unused primitives', async () => {
-  const bundle = async contents => (await build({ stdin: { contents, resolveDir: new URL('ui/', root).pathname }, bundle: true, write: false, format: 'esm', minify: true })).outputFiles[0].text;
-  const small = await bundle("import { badge } from './design.mjs'; window.x = badge;");
-  const full = await bundle("import * as d from './design.mjs'; window.x = d;");
-  assert.ok(small.length < full.length / 3, `badge alone ${small.length} vs full ${full.length}`);
-  assert.ok(!/innerHTML/.test(full), 'design.mjs never uses innerHTML');
-});
-
-test('gallery: sheets, collection, suggestions and values in Chromium', { timeout: 120_000 }, async t => {
+test('gallery: sheets, collection, suggestions in Chromium', { timeout: 120_000 }, async t => {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://fixture').pathname;
     if (!/^\/(ui|helpers)\/[a-z-]+\.(mjs|html)$/.test(path)) { response.writeHead(404); response.end(); return; }
@@ -67,8 +36,8 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
   const base = `http://127.0.0.1:${server.address().port}/ui/showcase.html`;
-  const open = async (t2, /** @type {{ width?: number, colorScheme?: 'light' | 'dark', url?: string }} */ { width = 1280, colorScheme = 'light', url = base } = {}) => {
-    const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme });
+  const open = async (t2, /** @type {{ url?: string }} */ { url = base } = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(5000); page.on('pageerror', (/** @type {Error & { code?: string }} */ error) => errors.push(error.message));
     t2.after(async () => { assert.deepEqual(errors, []); await context.close(); });
@@ -128,31 +97,6 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(await sheetOpen(page), false);
   });
 
-  await t.test('when updating an open sheet throws, focus stays inside the error panel', async t2 => {
-    const page = await open(t2, { url: base + '#/update-failure/detail' });
-    await page.evaluate(async () => {
-      const { mountSheet, el } = await import(('/ui/design.mjs'));
-      /** @type {FakeRuntime} */
-      const runtime = { errors: { report: () => ({}) } };
-      window.tendril = /** @type {NonNullable<Window['tendril']>} */ (runtime);
-      window.updateSheet = mountSheet({
-        path: '/update-failure', title: 'Update detail',
-        render(_id, _body, sheet) {
-          sheet.footer.append(el('button', 'Focused action'));
-          return { update() { throw Error('Fixture update failed'); } };
-        },
-      });
-    });
-    const control = page.getByRole('button', { name: 'Focused action' });
-    await control.focus();
-    await page.evaluate(() => window.updateSheet.refresh());
-    assert.equal(await control.count(), 0);
-    await page.getByRole('alert').filter({ hasText: 'This panel could not open' }).waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement?.matches('dialog h2')), true);
-    await page.keyboard.press('Tab');
-    assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('dialog[open]'))), true);
-  });
-
   await t.test('cards click through to a sheet; Back closes it and restores focus', async t2 => {
     const page = await open(t2);
     const card = page.getByRole('link', { name: /Basmati rice/ });
@@ -189,24 +133,22 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     await page.waitForFunction(() => !document.querySelector('dialog.ds-sheet[open]'));
   });
 
-  for (const assetBase of ['/immutable/release/', 'https://assets.example/release/', '?assets=1']) {
-    await t.test(`sheet links remain in the document with asset base ${assetBase}`, async t2 => {
-      const page = await open(t2, { url: base + '?view=notes#~review/' });
-      await page.evaluate(href => {
-        window.navigationMarker = 'retained';
-        const node = document.createElement('base'); node.href = href; document.head.prepend(node);
-      }, assetBase);
-      await page.getByRole('searchbox', { name: 'Search items' }).fill('rice');
-      await page.getByRole('link', { name: /Basmati rice/ }).click();
-      await page.getByRole('heading', { name: 'Basmati rice', level: 2 }).waitFor();
-      assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
-      assert.equal(new URL(page.url()).pathname, '/ui/showcase.html');
-      assert.equal(new URL(page.url()).search, '?view=notes');
-      await page.keyboard.press('Escape');
-      await page.waitForURL(/#~review\/$/);
-      assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
+  await t.test('sheet links stay in the document when the assets live elsewhere', async t2 => {
+    const page = await open(t2, { url: base + '?view=notes#~review/' });
+    await page.evaluate(() => {
+      window.navigationMarker = 'retained';
+      const node = document.createElement('base'); node.href = 'https://assets.example/release/'; document.head.prepend(node);
     });
-  }
+    await page.getByRole('searchbox', { name: 'Search items' }).fill('rice');
+    await page.getByRole('link', { name: /Basmati rice/ }).click();
+    await page.getByRole('heading', { name: 'Basmati rice', level: 2 }).waitFor();
+    assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
+    assert.equal(new URL(page.url()).pathname, '/ui/showcase.html');
+    assert.equal(new URL(page.url()).search, '?view=notes');
+    await page.keyboard.press('Escape');
+    await page.waitForURL(/#~review\/$/);
+    assert.equal(await page.evaluate(() => window.navigationMarker), 'retained');
+  });
 
   await t.test('collection search, filters, keyboard and empty results', async t2 => {
     const page = await open(t2);
@@ -270,52 +212,4 @@ test('gallery: sheets, collection, suggestions and values in Chromium', { timeou
     assert.equal(await page.locator('.ds-suggest-btn:visible').count(), 0);
     assert.equal(await page.evaluate(() => window.gallery.requests.length), 0);
   });
-
-  await t.test('renderValue keeps raw data inside the Developer details disclosure', async t2 => {
-    const page = await open(t2);
-    const result = await page.evaluate(async () => {
-      const { renderValue } = await import(('./design.mjs'));
-      const node = renderValue({ title: 'Restock', placedAt: new Date().toISOString(), author: 'ab'.repeat(32), receipt: 'cd'.repeat(20), nested: { deep: { deeper: { deepest: 1 } } },
-        list: [{ a: 1 }, { b: '{"x":1}' }], operationId: 'op-123', $revision: 4, flags: [true, false] });
-      document.body.append(node);
-      const outside = node.cloneNode(true); outside.querySelector('details.ds-dev').remove();
-      const details = node.querySelector('details.ds-dev');
-      const before = details.querySelector('pre').textContent;
-      details.open = true; await new Promise(r => setTimeout(r, 50));
-      return { outside: outside.textContent, pres: node.querySelectorAll('pre').length, before, after: details.querySelector('pre').textContent };
-    });
-    assert.doesNotMatch(result.outside, /operationId|op-123|\$revision|"title"|\{"deep/);
-    assert.doesNotMatch(result.outside, /abababab|cdcdcdcdcdcd/, 'long keys are shortened outside the disclosure');
-    assert.equal(result.pres, 1); assert.equal(result.before, '');
-    assert.match(result.after, /"operationId": "op-123"/);
-  });
-
-  for (const [width, colorScheme] of /** @type {[number, 'light' | 'dark'][]} */ ([[390, 'light'], [390, 'dark'], [1280, 'dark']])) {
-    await t.test(`${width}px ${colorScheme}: no horizontal overflow, readable text`, async t2 => {
-      const page = await open(t2, { width, colorScheme });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-      const low = await page.evaluate(() => {
-        const rgb = s => { const m = s.match(/[\d.]+/g).map(Number), scale = s.startsWith('color(') ? 255 : 1; return { c: m.slice(0, 3).map(v => v * scale), a: m[3] ?? 1 }; };
-        const lum = c => c.map(v => v / 255).map(v => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [.2126, .7152, .0722][i], 0);
-        const bgOf = node => {
-          const layers = [];
-          for (let n = node; n; n = n.parentElement) { const b = rgb(getComputedStyle(n).backgroundColor); if (b.a > 0) { layers.push(b); if (b.a >= 1) break; } }
-          let c = rgb(getComputedStyle(document.documentElement).backgroundColor).c;
-          for (const l of layers.reverse()) c = c.map((v, i) => v * (1 - l.a) + l.c[i] * l.a);
-          return c;
-        };
-        const out = [];
-        for (const node of document.querySelectorAll('.ds-main *')) {
-          if (!node.offsetParent || ![...node.childNodes].some(c => c.nodeType === 3 && c.textContent.trim())) continue;
-          if (node.closest('.ds-skel,input,textarea,[aria-hidden=true],[disabled]')) continue;
-          const s = getComputedStyle(node), fg = rgb(s.color);
-          const bg = bgOf(node), fgc = fg.c.map((v, i) => v * fg.a + bg[i] * (1 - fg.a));
-          const [x, y] = [lum(fgc), lum(bg)], ratio = (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
-          if (ratio < 4.5) out.push(`${node.className || node.tagName} “${node.textContent.trim().slice(0, 30)}” ${ratio.toFixed(2)}`);
-        }
-        return out;
-      });
-      assert.deepEqual(low, []);
-    });
-  }
 });

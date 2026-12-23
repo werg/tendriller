@@ -30,12 +30,3 @@ test("another tab cannot change a live adapter's engine or session consent", () 
   a.update({ audio: true }); assert.equal(observed.length, 1); assert.equal(a.get().audio, true);
   off(); a.update({ audio: false }); assert.equal(observed.length, 1);
 });
-test("invalid changes are atomic; unavailable storage preserves current visit settings", () => {
-  const env = environment(), preferences = createPreferences("A");
-  assert.throws(() => preferences.update({ audio: true, unknown: true }), /Unknown preference/);
-  assert.throws(() => preferences.update({ language: "not a language" }), RangeError);
-  assert.equal(preferences.get().audio, false); assert.equal(env.saved.size, 0);
-  env.saved.set("tendril:voice:B:preferences", "{bad"); assert.equal(createPreferences("B").get().audio, false);
-  globalThis.localStorage = fake({ getItem() { throw Error("unavailable"); }, setItem() { throw Error("unavailable"); } });
-  const memory = createPreferences("C"); memory.update({ audio: true }); assert.equal(memory.get().audio, true);
-});

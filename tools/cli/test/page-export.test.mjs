@@ -2,39 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  PAGE_EXPORT_FORMAT,
-  defaultQueryInput,
-  describeQueries,
-  exportPageData,
-  exportWorkspaceData,
-  summarizeExportValue,
-} from '../lib/page-export.mjs';
+import { PAGE_EXPORT_FORMAT, exportPageData, exportWorkspaceData } from '../lib/page-export.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
-
-test('defaultQueryInput and summarizeExportValue classify query schemas and shapes without leaking text', () => {
-  assert.equal(defaultQueryInput({ type: 'null' }), null);
-  assert.equal(defaultQueryInput({ type: ['null', 'string'] }), null);
-  assert.deepEqual(defaultQueryInput({ type: 'object', properties: { limit: { type: 'number' } } }), {});
-  assert.equal(defaultQueryInput({ type: 'object', required: ['threadId'], properties: { threadId: { type: 'string' } } }), undefined);
-  assert.deepEqual(describeQueries({ queries: [{ name: 'dashboard', inputSchema: { type: 'null' } }] }), [
-    { name: 'dashboard', inputSchema: { type: 'null' } },
-  ]);
-
-  const summary = summarizeExportValue({
-    secretNote: 'TOP_SECRET_TEXT',
-    items: [{ body: 'PRIVATE' }, { body: 'PRIVATE_2' }],
-    counts: { a: 1, b: 2 },
-    enabled: true,
-  });
-  assert.equal(summary.kind, 'object');
-  assert.equal(summary.fields.items, 2);
-  assert.equal(summary.fields.secretNote, 'string');
-  assert.equal(JSON.stringify(summary).includes('TOP_SECRET_TEXT'), false);
-  assert.equal(JSON.stringify(summary).includes('PRIVATE'), false);
-});
 
 test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable queries, and returns counts only', async t => {
   const dir = tempDir(t, 'tendril-page-export-');

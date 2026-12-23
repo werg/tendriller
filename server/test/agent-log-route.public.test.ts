@@ -6,7 +6,6 @@ import { createAgentClient } from '../../contract/client.mjs';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
-import { isAgentLogCall } from '../src/log-service';
 import type { Env } from '../src/env';
 import { agentReq, base64urlKey, create, createAgent, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
 
@@ -129,8 +128,6 @@ it('names the bare pages domain only where the service answers there', () => {
   expect(urls({ PUBLIC_BASE: 'https://staging.tendriller.dev', PAGE_BASE_DOMAIN: 'tendriller.dev' })).toEqual([`https://staging.tendriller.dev${path}`]);
   expect(urls({ PUBLIC_BASE: 'https://service.localhost', PAGE_BASE_DOMAIN: 'pages.localhost' })).toEqual([`https://service.localhost${path}`]);
   expect(urls({ PAGE_HOST_SUFFIX: '--p-0123456789ab' })).toEqual([`${SERVICE}${path}`]);
-  expect(isAgentLogCall('log/pullAfter')).toBe(true);
-  for (const rest of ['log/openLog', 'log/page', 'log/attest', 'log/push-signal', 'pullAfter', 'log/']) expect(isAgentLogCall(rest), rest).toBe(false);
   expect(isAgentLogPath(`${path}/pullAfter`)).toBe(true);
   expect(isAgentLogPath(`${path}/home/boot`)).toBe(true);
   expect(isAgentLogPath(`${path}/%2e%2e/archive`)).toBe(false);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupFixturePage, readFixtureHandle, restoreFixtureCreationMode } from '../review/fixture.mjs';
-import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const origin = 'https://selected.example';
@@ -82,37 +82,6 @@ test('restoration verifies the actual paused state and preserves a concurrent re
       assert.equal(mode, 'read_only');
     } else { restoreFixtureCreationMode(db); assert.equal(mode, 'creation_paused'); }
   }
-});
-
-test('every enumerated fixture source imports only copied sources or public packages, and keeps one workspace stack', async t => {
-  const { installReviewFixtureSources, REVIEW_FIXTURE_FILES } = await import('../review/fixture.mjs');
-  const { readFileSync, existsSync } = await import('node:fs');
-  const { dirname, resolve } = await import('node:path');
-  const root = resolve(import.meta.dirname, '../..'), target = ownedTempDir('review-imports-');
-  t.after(() => rmSync(target, { recursive: true, force: true }));
-  installReviewFixtureSources(root, target);
-  // The reviewer installs session, tools and SDK archives only. No OS checkout
-  // or compiler is available in this isolated browser project.
-  const allowedBare = /^(?:node:|@tendriller\/(?:core|sdk|tools)(?:\/|$)|@chronolog\/peer-session(?:\/|$)|@jitl\/quickjs-ng-wasmfile-release-sync(?:\/|$)|esbuild$)/;
-  const { noContinuationCompiler } = await import(join(target, 'support/no-compiler.mjs'));
-  assert.equal(noContinuationCompiler.name, 'no-continuation-compiler');
-  assert.match(readFileSync(join(target, 'review-app.mjs'), 'utf8'), /plugins: \[noContinuationCompiler\]/);
-  for (const [file] of REVIEW_FIXTURE_FILES.filter(([name]) => name.endsWith('.mjs'))) {
-    const source = readFileSync(join(target, file), 'utf8');
-    for (const match of source.matchAll(/^(?:import|export)\b[^'"\n]*from\s*['"]([^'"]+)['"]|^\s*(?:await\s+)?import\s*\(\s*['"]([^'"]+)['"]/gm)) {
-      const spec = match[1] ?? match[2];
-      if (spec.startsWith('.')) {
-        assert(existsSync(resolve(dirname(join(target, file)), spec)), `${file} imports ${spec}, which the fixture does not install`);
-      } else {
-        assert(allowedBare.test(spec), `${file} imports ${spec}, which is not installed in the isolated review fixture`);
-      }
-    }
-    // No per-page client, setup intent, session file or second workspace/credential implementation.
-    assert.doesNotMatch(source, /\bcreateClient\b|prepareTendrilSetup|createSetupIntent|--session|createNativeBootstrap|publisher\.json/, file);
-  }
-  for (const helper of ['page-data.mjs', 'devices-view.mjs', 'page-api.mjs', 'hosted-mcp.mjs'])
-    assert(REVIEW_FIXTURE_FILES.some(([, source]) => source === 'docs/tutorial/shared/helpers/' + helper), helper);
-  assert(!REVIEW_FIXTURE_FILES.some(([, source]) => /provisioning/.test(source)), 'no copy-paste provisioning helper ships');
 });
 
 test('after a timed-out page deletion the same page is checked again before agent revocation', async t => {

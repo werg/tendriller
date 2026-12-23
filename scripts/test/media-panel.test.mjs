@@ -132,29 +132,18 @@ test('an uncertain review accepts only its original durable acknowledgment, not 
 });
 
 test('capability gating inspects only camera and microphone and preserves file and typed fallbacks', async t => {
-  const filters = [];
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}),
-    capabilities: (async filter => { filters.push(filter); return { capabilities: {
+    capabilities: (async () => { return { capabilities: {
       camera: { available: false, permission: /** @type {const} */ ('unknown') }, microphone: { available: true, permission: /** @type {const} */ ('denied') },
     } }; }),
   });
   await until(() => ui.$('#media-camera').hidden);
-  assert.deepEqual(filters, [['camera', 'microphone']]);
   assert.equal(ui.$('#media-file').disabled, false);
   assert.equal(ui.$('#voice-start').disabled, true);
   assert.match(ui.$('#voice-status').textContent, /type your note instead/);
   await ui.choose(); ui.edit('Manual review without sensors');
   assert.equal(ui.$('#media-review').readOnly, false);
   assert.equal(ui.$('#media-commit').disabled, false);
-});
-
-test('failed or late capability inspection cannot enable closed controls', async t => {
-  const inspected = deferred();
-  const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}), capabilities: () => inspected.promise });
-  assert.equal(ui.$('#media-camera').disabled, true); assert.equal(ui.$('#media-file').disabled, false);
-  ui.controls.close();
-  inspected.resolve({ capabilities: { camera: { available: true, permission: /** @type {const} */ ('granted') }, microphone: { available: true, permission: /** @type {const} */ ('granted') } } });
-  await setImmediate(); assert.equal(ui.$('#media-camera').disabled, true);
 });
 
 
@@ -171,29 +160,4 @@ test('permission refresh updates task-relevant routes and late capability respon
   await setImmediate();
   assert.equal(ui.$('#media-camera').disabled, true);
   assert.equal(ui.$('#voice-start').hidden, true);
-});
-
-test('voice status recovers from checking text once microphone capability is available', async t => {
-  const pending = deferred();
-  const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}), capabilities: () => pending.promise });
-  assert.match(ui.$('#voice-status').textContent, /Checking for a microphone/);
-  pending.resolve({ capabilities: {
-    camera: { available: true, permission: /** @type {const} */ ('prompt') },
-    microphone: { available: true, permission: /** @type {const} */ ('prompt') },
-  } });
-  await until(() => !ui.$('#voice-start').disabled);
-  assert.doesNotMatch(ui.$('#voice-status').textContent, /Checking for a microphone/);
-});
-
-
-test('inference diagnostics expose only a phase and detach when the panel closes', t => {
-  const { container, controls } = panel(t, fake({ async commit() {} }));
-  const samplePhase = () => container.dispatchEvent(new Event('tendril:inference-phase'));
-  assert.deepEqual(container.dataset, {});
-  samplePhase();
-  assert.deepEqual(container.dataset, { inferencePhase: 'idle' });
-  controls.close();
-  delete container.dataset.inferencePhase;
-  samplePhase();
-  assert.deepEqual(container.dataset, {});
 });

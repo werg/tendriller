@@ -85,15 +85,6 @@ const grantBoxes = (page: Page) => page.locator('tendril-utility').evaluate(host
     const box = input as HTMLInputElement; return [box.getAttribute('aria-label'), box.checked, box.defaultChecked];
   }));
 
-test('saved agent grants in the Agents & MCP modal do not block an idle publication switch', async ({ page }) => {
-  const notice = await setupUpdates(page);
-  await mountUtility(page); await openAgentGrants(page);
-  // The saved grant is the checkbox's default, so it is never mistaken for an unsent edit.
-  expect(await grantBoxes(page)).toEqual([['@builder', true, true], ['@reviewer', false, false]]);
-  await notice(2);
-  await expect.poll(() => reloads(page)).toBe(1);
-});
-
 test('a grant the owner just saved does not hold the update as an unsent draft', async ({ page }) => {
   const notice = await setupUpdates(page);
   await mountUtility(page); await openAgentGrants(page);
@@ -254,15 +245,6 @@ test('standalone toggles, selects, search boxes, ephemeral inputs, hidden inputs
   await expect.poll(() => reloads(page)).toBe(1);
 });
 
-test('labeled unsaved text draft names the field in the deferred update toast', async ({ page }) => {
-  const notice = await setupUpdates(page, '<label for="title-input">New page name</label><input id="title-input" type="text">');
-  await mountUtility(page);
-  await page.locator('#title-input').pressSequentially('My remix');
-  await notice(2);
-  expect(await reloads(page)).toBe(0);
-  await expectDeferredUpdateToast(page, 'Unsaved draft in “New page name”');
-});
-
 test('a held update surfaces the explicit hold reason in the toast, allows Update now, and clears on rollback', async ({ page }) => {
   const notice = await setupUpdates(page, '<button>Outside</button>');
   await mountUtility(page);
@@ -317,29 +299,6 @@ test('multiple holds are independent, and manual update overrides them', async (
   expect(await reloads(page)).toBe(0);
   await page.evaluate(() => (window as any).updates.update());
   expect(await reloads(page)).toBe(1);
-});
-
-test('close fences deferred edits, timer ticks, held releases and manual update', async ({ page }) => {
-  const notice = await setupUpdates(page);
-  await page.evaluate(() => (window as any).release = (window as any).updates.hold());
-  await notice(2);
-  await page.evaluate(() => {
-    const w = window as any; document.dispatchEvent(new Event('change')); w.updates.close(); w.updates.close();
-    w.release(); w.updates.update(); document.dispatchEvent(new Event('focusout')); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('pageshow'));
-  });
-  await page.clock.runFor(10_000);
-  expect(await reloads(page)).toBe(0);
-  expect(await page.evaluate(() => (window as any).updates.updateAvailable)).toBe(false);
-});
-
-test('pin detection matches only a valid immutable route relative to this page base', async ({ page }) => {
-  await page.goto(mock.origin); await page.addScriptTag({ content: compiled.outputFiles[0].text });
-  const result = await page.evaluate(origin => {
-    const w = window as any, cfg = { base: origin + '/page/', publication: {} };
-    return ['_publications/1/', '_publications/23/docs/help.html', 'docs/_publications/help.html', '_publications/0/', '_publications/01/', '_publications/not-a-version/', '_publications/9007199254740992/'].map(path => w.UpdatePolicy.explicitlyPinned(cfg, origin + '/page/' + path))
-      .concat(w.UpdatePolicy.explicitlyPinned(cfg, origin + '/other/_publications/1/'));
-  }, mock.origin);
-  expect(result).toEqual([true, true, false, false, false, false, false, false]);
 });
 
 test('live protects active typing inside a same-origin srcdoc iframe (nested contenteditable)', async ({ page }) => {

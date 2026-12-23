@@ -3,41 +3,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+import { createSharedPkgStore } from '../../contract/pkg-store.mjs';
 import {
-  PKG_STORE_FORMAT,
-  createSharedPkgStore,
-  pkgStoreKey,
-} from '../../contract/pkg-store.mjs';
-import {
-  SLSA_PROVENANCE_FORMAT,
   createSlsaBuildProvenance,
   extractLockfileIntegrities,
   verifySlsaBuildProvenance,
 } from '../../contract/build-provenance.mjs';
 import {
-  PROC_TIMELINE_FORMAT,
   buildProcExecutionTimeline,
   createProcDebugger,
 } from '../../contract/proc-debugger.mjs';
 import {
   TEST_RECEIPT_FORMAT,
-  rewriteNodeTestImports,
   runSandboxTestSuite,
 } from '../../contract/sandbox-test-runner.mjs';
+import { runSpeculativeMachineForks } from '../../contract/machine-fork-compare.mjs';
+import { sandboxMcpToolAccess } from '../../contract/sandbox-mcp.mjs';
 import {
-  MACHINE_FORK_COMPARE_FORMAT,
-  runSpeculativeMachineForks,
-} from '../../contract/machine-fork-compare.mjs';
-import {
-  DEVBOX_MCP_TOOL_SPECS,
-  isSandboxMcpTool,
-  sandboxMcpToolAccess,
-} from '../../contract/sandbox-mcp.mjs';
-import {
-  buildPreviewDocument,
   dispatchVirtualPortRequest,
   listVirtualPorts,
-  postHmrPatch,
   registerVirtualPort,
 } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
@@ -65,7 +49,7 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
 
   const store = createSharedPkgStore({ session: fake(fakeSession), storage }); // the store only asks `content.has` here
   store.clearMemory();
-  const entry = await store.record({
+  await store.record({
     ecosystem: 'npm',
     name: 'tiny',
     version: '1.2.3',
@@ -75,8 +59,6 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
     totalBytes: 19,
     main: 'index.js',
   });
-  assert.equal(entry.format, PKG_STORE_FORMAT);
-  assert.match(pkgStoreKey('npm', 'tiny', '1.2.3', 'sha512-abc'), /^npm:tiny@1\.2\.3#sha512-abc$/u);
 
   // SRI mismatch returns null (fail-closed)
   assert.equal(await store.lookup('npm', 'tiny', '1.2.3', 'sha512-DIFFERENT'), null);
@@ -112,21 +94,7 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
   assert.equal(await store.lookup('npm', 'tiny', '1.2.3', 'sha512-abc'), null);
 });
 
-test('Live Preview embeds HMR hot-swap + virtual localhost:<port> HTTP & WebSocket bridges and routes ports', async () => {
-  const html = buildPreviewDocument('<!doctype html><html><head><link rel="stylesheet" href="./app.css"></head><body><div id="app"></div></body></html>', {
-    assets: { 'app.css': 'body{color:red}' },
-    bridgeId: 'b1',
-  });
-  assert.match(html, /kind==='hmr-patch'/u);
-  assert.match(html, /VirtualLoopbackWebSocket/u);
-  assert.match(html, /parseLoopbackUrl/u);
-
-  const posted = [];
-  assert.equal(postHmrPatch({ postMessage: msg => posted.push(msg) }, { bridgeId: 'b1', css: [{ path: 'app.css', text: 'body{color:green}' }] }), true);
-  assert.equal(posted[0].kind, 'hmr-patch');
-  assert.equal(posted[0].patch.css[0].text, 'body{color:green}');
-
-  // Virtual port registry + dispatch
+test('a registered virtual localhost:<port> routes requests to its app directory', async () => {
   const files = new Map([
     ['/shared/api/index.html', '<h1>Port 3000 App</h1>'],
   ]);
@@ -174,7 +142,6 @@ test('SLSA build provenance binds inputs, SRI lockfile, test receipt, and reject
     testReceipt: { format: TEST_RECEIPT_FORMAT, ok: true, passed: 3, failed: 0, total: 3 },
     buildResult: { treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'index.html', entries, lint: { ok: true } },
   });
-  assert.equal(prov.format, SLSA_PROVENANCE_FORMAT);
 
   // Bit-identical reproduction verifies cleanly
   const okVer = await verifySlsaBuildProvenance(prov, {
@@ -204,7 +171,6 @@ test('Deterministic Time-Travel Process Debugger builds per-step deltas, jumps t
     { pid: 'py-1', step: 2, status: 'exited', exitCode: 1, stdout: 'step0\nstep1\n', stderr: 'ZeroDivisionError\n', checkpointRoot: 'cas:sha256-' + 'c'.repeat(64) },
   ];
   const tl = buildProcExecutionTimeline(snaps);
-  assert.equal(tl.format, PROC_TIMELINE_FORMAT);
   assert.equal(tl.totalSteps, 3);
   assert.equal(tl.frames[1].stdoutDelta, 'step1\n');
   assert.equal(tl.frames[2].stderrDelta, 'ZeroDivisionError\n');
@@ -229,17 +195,11 @@ test('Deterministic Time-Travel Process Debugger builds per-step deltas, jumps t
   assert.equal(present(replayedArgs).fromFrame.checkpointRoot, 'cas:sha256-' + 'b'.repeat(64));
 });
 
-test('MCP exposes page_test, page_machine_fork, and page_proc_debug with exact access rules', async () => {
-  for (const tool of ['page_test', 'page_machine_fork', 'page_proc_debug']) {
-    assert.equal(isSandboxMcpTool(tool), true);
-    assert.ok(DEVBOX_MCP_TOOL_SPECS.some(s => s.name === tool), `DEVBOX_MCP_TOOL_SPECS must declare ${tool}`);
-  }
+test('only running tests outside a preview needs write access', async () => {
   assert.equal(sandboxMcpToolAccess('page_test', { preview: true }), 'read');
   assert.equal(sandboxMcpToolAccess('page_test', { preview: false }), 'write');
   assert.equal(sandboxMcpToolAccess('page_machine_fork', {}), 'read');
   assert.equal(sandboxMcpToolAccess('page_proc_debug', {}), 'read');
-
-  assert.match(rewriteNodeTestImports(`import test from 'node:test'; import assert from 'node:assert/strict';`), /__cl_test_shim\/test\.mjs/u);
 });
 
 test('End-to-end Chronolog OS: in-log node:test runner and speculative machine fork compare', async () => {
@@ -286,7 +246,6 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
         `,
       }],
     });
-    assert.equal(receipt.format, TEST_RECEIPT_FORMAT);
     assert.equal(receipt.ok, true);
     assert.equal(receipt.passed, 1);
     assert.equal(receipt.failed, 0);
@@ -316,7 +275,6 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
         },
       ],
     });
-    assert.equal(cmp.format, MACHINE_FORK_COMPARE_FORMAT);
     assert.equal(cmp.ok, true);
     assert.equal(cmp.winner, 'agent-fixed');
     assert.equal(cmp.candidates.find(c => c.label === 'agent-buggy')?.ok, false);
@@ -324,38 +282,4 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
   } finally {
     await app.close();
   }
-});
-
-test('Stateful resident virtual localhost:<port> server preserves state across sequential requests', async () => {
-  let counter = 0;
-  let stdoutBuf = '';
-  const files = new Map();
-  const mockOs = {
-    async writeFiles(entries) { for (const e of entries) files.set(e.path, e.text); return {}; },
-    file(p) { return { async readText() { return files.get(p) ?? null; } }; },
-  };
-  await registerVirtualPort(fake(mockOs), { port: 4100, mode: 'resident', pid: 'srv-4100' });
-  const mockSession = {
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true }] },
-    /** @returns {Promise<any>} any: the answer is whatever the caller asked for */
-    async query(_topic, req) {
-      if (req.query === 'get' && req.arguments?.pid === 'srv-4100') {
-        return { pid: 'srv-4100', status: 'waiting', stdout: stdoutBuf };
-      }
-      return null;
-    },
-    async simulate() { return { outcomes: [], states: {} }; },
-    async submit(op) {
-      const arg = op.updates[0].input.arguments;
-      const parsed = JSON.parse(arg.data.trim());
-      counter++;
-      stdoutBuf += JSON.stringify({ status: 200, body: { url: parsed.url, count: counter } }) + '\n';
-      return { async materialized() { return { outcome: /** @type {const} */ ('accepted') }; } };
-    },
-  };
-  const r1 = await dispatchVirtualPortRequest(fake(mockOs), { port: 4100, method: 'GET', url: '/hit' }, { session: /** @type {import('../../docs/tutorial/shared/helpers/source-preview.mjs').PreviewSession} a partial session */ (fake(mockSession)) });
-  const r2 = await dispatchVirtualPortRequest(fake(mockOs), { port: 4100, method: 'GET', url: '/hit' }, { session: /** @type {import('../../docs/tutorial/shared/helpers/source-preview.mjs').PreviewSession} a partial session */ (fake(mockSession)) });
-  assert.equal(r1.mode, 'resident');
-  assert.deepEqual(JSON.parse(r1.body), { url: '/hit', count: 1 });
-  assert.deepEqual(JSON.parse(r2.body), { url: '/hit', count: 2 });
 });

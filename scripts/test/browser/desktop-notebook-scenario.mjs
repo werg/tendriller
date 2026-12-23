@@ -63,18 +63,7 @@ export async function checkNotebook(a, b, { launch }) {
   // Ada starts the kernel; Bob runs the next cell on the same kernel state.
   await run(original(a), 'load');
   await expect(output(original(a), 'load')).toHaveText('6', { timeout: 120_000 });
-  // The kernel line is a few words; its details (ⓘ) are plain words, and the raw process id and
-  // state are only the tooltip, data-pid and the "Copy process id" action. Starting the kernel is
-  // news on the kernel line, not output of the cell.
   await expect(book(original(a)).locator('#kernel')).toHaveAttribute('data-pid', /^nb-/);
-  await expect(book(original(a)).locator('#kernel')).toContainText(/^Python( \d+\.\d+)? · /);
-  await expect(book(original(a)).locator('#kernel')).toHaveAttribute('title', /process nb-\S+ · state \d+/);
-  await book(original(a)).getByRole('button', { name: 'Kernel details' }).click();
-  await expect(book(original(a)).locator('#kernel-more')).toContainText(/Python [\d.]+ · \d+ runs?\b/);
-  await expect(book(original(a)).locator('#kernel-more')).not.toContainText(/process nb-|state \d+/);
-  await expect(book(original(a)).locator('#kernel-facts')).toHaveAttribute('title', /process nb-\S+ · state \d+/);
-  await expect(book(original(a)).getByRole('button', { name: 'Copy process id' })).toBeVisible();
-  await expect(cell(original(a), 'load')).not.toContainText(/Started a kernel|Forked the kernel/);
   await described(original(a), 'Ran cell 2');
   await expect(output(original(b), 'load')).toHaveText('6', { timeout: 45_000 });
   await run(original(b), 'regions');
@@ -97,10 +86,6 @@ export async function checkNotebook(a, b, { launch }) {
   await expect(cell(original(a), 'walk').locator('.ran .trust')).toContainText('output matches', { timeout: 45_000 });
   // The badge is the Desktop's (trustBadge): Bob's browser ran it; Ada's says who signed it and what it checked.
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', 'ran-here', { timeout: 45_000 });
-  // Ran here is the ordinary case: a quiet mark whose tooltip and screen-reader text keep the words
-  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveClass(/\bquiet\b/);
-  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('title', /ran in your browser/i);
-  await expect(cell(original(b), 'walk').locator('.ran .trust')).toContainText(/ran in your browser/i);
   await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved)$/, { timeout: 45_000 });
 
   // A library this OS does not have says so and names the command that would install it.

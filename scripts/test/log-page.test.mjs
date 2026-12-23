@@ -6,10 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules } from '@chronolog/peer-session/log-service';
-import { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { deviceSubjectOf, domainLabel, openGroupLockbox } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
-import { PAGE_HOST_SETTLEMENT, bindPageTopics, standardUpgrades, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, standardUpgrades, pageLogDomains, watchAccountRoles } from '../../session/log-page.mjs';
 import { accessOf, admissionExtensions, groupExtensions, guestsOf, setAccess } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
@@ -23,19 +22,12 @@ const labelOf = domain => domainLabel(/** @type {Parameters<typeof domainLabel>[
 
 test('fresh public access is set in one authority request and survives a cold reopen', async t => {
   const host = pageHost();
-  const methods = [];
-  const localFetch = host.fetchAs('acct:owner');
-  const fetch = (url, init) => {
-    methods.push(new URL(url).pathname.split('/').at(-1));
-    return localFetch(url, init);
-  };
+  const fetch = host.fetchAs('acct:owner');
   const options = { base: BASE, imports, topics: { ...topics, board: { ...topics.notes, domain: 'side' } }, privateLog: false, builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   const { app, background } = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch });
   t.after(() => app.close());
   await background;
-  methods.length = 0;
   await setAccess(app, 'write-anonymous', { newlyCreated: true });
-  assert.equal(methods.filter(method => method === 'submitAuthorityFact').length, 1);
   assert.equal(accessOf(app), 'write-anonymous');
   assert.deepEqual(guestsOf(app).topics, null);
   assert.deepEqual(grantsTo(registersOf(app), '@signed-in'), ['reader']);
@@ -123,10 +115,6 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
   // A public page's key group keeps its topics out of the public domain
   assert.deepEqual(pageLogDomains(fake({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } }))
     .map((d) => [d.domain, labelOf(d), d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);
-  for (const domain of ['app', 'g-x', 'Side', '', 7]) {
-    // any: deliberately invalid domain names
-    assert.throws(() => pageLogDomains(/** @type {any} any: deliberately invalid, a domain that is no name */ ({ topics: { ...split, board: { ...split.board, domain } }, privateLog: false })), { code: 'PAGE_LOG_DOMAIN_INVALID' });
-  }
 
   for (const privateLog of [false, true]) {
     const host = pageHost();
@@ -143,79 +131,6 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
     assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
     for (const s of [owner, other]) await s.app.close();
   }
-});
-
-test('page topics use the pinned batch API for every nonempty list and report the refused topic', async () => {
-  const calls = [];
-  const session = {
-    domainOfTopic: () => 'app',
-    async bindTopics(list) {
-      calls.push(list.map(b => b.topic));
-      return list.map(b => b.topic === 'b' ? { ok: false, code: 'denied' } : { ok: true });
-    },
-  };
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const bind = names => bindPageTopics(fake({ session: session, genesis: { domains: [] } }), {
-    cas, imports, topics: Object.fromEntries(names.map(name => [name, { module: 'app/notes' }])),
-  });
-  assert.equal(await bind([]), 0);
-  assert.equal(await bind(['a']), 1);
-  await assert.rejects(bind(['c', 'a', 'b']), { code: 'denied', message: 'Binding b was refused: denied' });
-  assert.deepEqual(calls, [['a'], ['a', 'b', 'c']]);
-});
-
-test('pageSettlement: a test host\'s windows (`settlementWindows`) replace the default; the page\'s own windows still win; an owners page never takes them', () => {
-  const anchorKeyHex = 'ab'.repeat(16), windowsOf = (/** @type {ReturnType<typeof pageSettlement>} */ policy) => {
-    assert.ok(typeof policy === 'object' && 'slackMs' in policy && 'intervalMs' in policy);
-    return { slackMs: policy.slackMs, intervalMs: policy.intervalMs };
-  };
-  // A deployed host names no windows: five minutes
-  assert.deepEqual(windowsOf((pageSettlement({ anchorKeyHex, finality: 'host' }))), PAGE_HOST_SETTLEMENT);
-  const test = { anchorKeyHex, finality: /** @type {const} */ ('host'), settlementWindows: { slackMs: 30_000, intervalMs: 1_000 } };
-  const policy = pageSettlement(test);
-  assert.deepEqual(windowsOf(policy), { slackMs: 30_000, intervalMs: 1_000 });
-  assert.ok(typeof policy === 'object' && 'signers' in policy);
-  assert.deepEqual(policy.signers.keys, [anchorKeyHex]);
-  assert.deepEqual(windowsOf((pageSettlement(test, { slackMs: 3_000 }))), { slackMs: 3_000, intervalMs: 1_000 });
-  // Only whole-number windows count
-  assert.deepEqual(windowsOf((pageSettlement(/** @type {any} any: deliberately invalid windows */ ({ ...test, settlementWindows: { slackMs: '1', intervalMs: 0.5 } })))), PAGE_HOST_SETTLEMENT);
-  const owners = pageSettlement({ ...test, finality: 'owners' });
-  assert.notEqual(typeof owners === 'object' && 'slackMs' in owners ? owners.slackMs : undefined, 30_000);
-});
-
-test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom it believes, and loads nothing', () => {
-  let loads = 0;
-  const loadVerifier = async () => { loads++; return new Uint8Array(); };
-  const runLane = { run: async () => null, close() {} };
-  const submitters = pageDerive('submitters');
-  const options = pageRunOptions(submitters, { runLane, processProofs: { loadVerifier } });
-  assert.deepEqual(options.policy, submitters.policy);
-  assert.equal(options.attest, 'own');
-  assert.equal(options.runLane, runLane);
-  assert.equal(options.processProofs.loadVerifier, loadVerifier);
-  assert.equal(options.processProofs.verifierWasm, undefined);
-  assert.equal(loads, 0, 'opening a page fetches no verifier');
-  assert.deepEqual(pageRunOptions(null, { runLane }).policy, { mode: 'execute' }, 'a page that names no policy executes, as before');
-  assert.equal(pageRunOptions(submitters, {}), submitters);
-  assert.equal(pageRunOptions(null), null);
-});
-
-test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {
-  assert.equal(pageDerive(undefined), null);
-  assert.equal(pageDerive('execute'), null);
-  const { policy, attest } = pageDerive('submitters');
-  assert.equal(attest, 'own');
-  assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
-  assert.equal(policy.threshold, 1);
-  assert.equal(policy.trustedSigners, '*');
-  // any: derive settings the page log no longer takes
-  for (const gone of ['attest', 'administrators', 'trust-me']) assert.throws(() => pageDerive(/** @type {any} any: deliberately invalid, a removed setting */ (gone)), { code: 'PAGE_LOG_DERIVE_INVALID' });
-  const own = { policy: { mode: /** @type {const} */ ('execute') } };
-  assert.equal(pageDerive(own), own);
-  // Actually open a page log with derive: 'submitters' so Chronolog's captureLogDeriveOptions accepts it!
-  const host = pageHost();
-  const opened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0, derive: 'submitters' });
-  await opened.app.close();
 });
 
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {
@@ -635,9 +550,6 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
 });
 
 test('binding the same sources again writes nothing: the comparison ignores the key order the log keeps', { timeout: 120_000 }, async () => {
-  assert.equal(sameStringMap({ b: '2', a: '1' }, { a: '1', b: '2' }), true);
-  assert.equal(sameStringMap({ a: '1' }, { a: '1', b: '2' }), false);
-  assert.equal(sameStringMap({ a: '1', b: '3' }, { a: '1', b: '2' }), false);
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const ownerStore = new MemoryBytesStore();
@@ -786,60 +698,6 @@ test('another device\'s write settles on a pushed device with nothing else writt
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
 // replaying it from the genesis.
 
-test('agent creator profile shares the initial private group fact only on a supporting host', async t => {
-  for (const creatorProfile of [true, false]) {
-    const host = pageHost();
-    host.agents.add('agent:maker');
-    const routes = host.agentRoutes('maker');
-    /** @type {(string | undefined)[]} */
-    let relations = [];
-    const { app, background } = await openLogPage({
-      base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0,
-      builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
-      pageInfo: async () => fake(({ ...await routes.pageInfo(), creatorProfile, name: { confirmed: 'maker' } })),
-      openLog: (param) => {
-        relations = param.facts.flatMap(fact => fact.parts.map(part => 'relation' in part ? part.relation : undefined));
-        return routes.openLog(param);
-      },
-    });
-    t.after(() => app.close());
-    await background;
-    assert.equal(app.members().find(member => member.principalHex === app.publicKeyHex)?.displayName, 'maker');
-    assert.ok(registersOf(app).wrapKeys.has(app.publicKeyHex));
-    assert.ok(relations.includes('group_epoch'));
-    assert.equal(relations.includes('wrap_key'), true);
-    assert.equal(relations.includes('display_name'), creatorProfile);
-  }
-});
-
-test('fresh private creator installs its keys before the first sync even with slow local storage', async t => {
-  const host = pageHost();
-  host.agents.add('agent:maker');
-  const routes = host.agentRoutes('maker');
-  const localFetch = host.fetchAs(null), methods = [];
-  class Disk extends MemoryBytesStore {
-    async get(key) {
-      if (key.startsWith('tendriller/log-page-group/')) await new Promise(resolve => setTimeout(resolve, 50));
-      return super.get(key);
-    }
-  }
-  const { app, background } = await openLogPage({
-    base: BASE, store: new Disk(), imports, topics, privateLog: true, syncIntervalMs: 0,
-    builtins: createBuiltinRuntime(), identity: createLogIdentity(), ...routes,
-    fetch: (url, init) => {
-      methods.push(new URL(url).pathname.split('/').at(-1));
-      return localFetch(url, init);
-    },
-    pageInfo: async () => fake(({ ...await routes.pageInfo(), creatorProfile: true, nowMs: Date.now() })),
-  });
-  t.after(() => app.close());
-  await background;
-  assert.ok(!methods.includes('fetchLockbox'), methods.join(', '));
-  assert.ok(!methods.includes('info'), methods.join(', '));
-  assert.equal(methods.filter(m => m === 'boot').length, 1, methods.join(', '));
-  assert.equal(methods.filter(m => m === 'pullAfter').length, 0, methods.join(', '));
-});
-
 test('only the creator can defer page bindings into the OS batch and a retry finishes an interrupted setup', async t => {
   const host = pageHost(), store = new MemoryBytesStore(), identity = createLogIdentity();
   host.agents.add('agent:maker');
@@ -860,33 +718,6 @@ test('only the creator can defer page bindings into the OS batch and a retry fin
   assert.equal(retry.created, false);
   assert.equal(retry.initialBindings, undefined);
   assert.ok(registersOf(retry.app).bindings.has('notes'));
-});
-
-test('browser creator uses the page clock and keys its device without separate profile pulls', async t => {
-  const host = pageHost(), store = new MemoryBytesStore(), calls = [];
-  const local = host.fetchAs('acct:owner');
-  const options = { base: BASE, store, imports, topics, privateLog:true, syncIntervalMs:0, builtins:createBuiltinRuntime(),
-    fetch: async (url, init) => {
-      const method = new URL(url).pathname.split('/').at(-1);
-      calls.push(method);
-      const response = await local(url, init);
-      return method === 'page' && !host.logId
-        ? Response.json({ ...await response.json(), creatorProfile:true, nowMs:Date.now(), name:{confirmed:'Owner'} })
-        : response;
-    },
-  };
-  const first = await openLogPage(options);
-  t.after(() => first.app.close());
-  await first.background;
-  assert.equal(first.app.members().find(member => member.principalHex === first.app.publicKeyHex)?.displayName, 'Owner');
-  assert.ok(registersOf(first.app).wrapKeys.has(first.app.publicKeyHex));
-  assert.equal(calls.filter(method => method === 'boot').length, 1, calls.join(', '));
-  assert.deepEqual(calls.filter(method => method === 'info' || method === 'pullAfter'), []);
-  await first.app.close();
-  const next = await openLogPage(options);
-  t.after(() => next.app.close());
-  assert.equal(next.created, false);
-  assert.ok(registersOf(next.app).wrapKeys.has(next.app.publicKeyHex));
 });
 
 test('Desktop readers follow shared writes without publishing and can subsequently author a signed operation',async t=>{

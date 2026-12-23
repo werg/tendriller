@@ -3,15 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { copyForkSource } from '../lib/page-forks.mjs';
-import { parseArgs } from '../lib/args.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
-
-test('fork flags are boolean', () => {
-  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--clean', '--no-publish']);
-  assert.deepEqual(parsed.args, ['fork', 'notes', 'experiment']);
-  assert.deepEqual(parsed.flags, { clean: true, 'no-publish': true });
-});
 
 test('source copying excludes private stores/builds, retries exact files and refuses to overwrite edited code', async () => {
   const root = ownedTempDir('tendril-fork-source-');

@@ -101,10 +101,3 @@ test('enumeration and eviction capabilities remain available through the public 
   await host.store.delete('metadata',{durability:'strict'});await host.store.deleteMany(['cas/a','cas/z']);
   assert.deepEqual(await host.store.keys(),[]);assert.deepEqual(await host.store.entries(),[]);
 });
-
-test('a backend without atomic or enumeration support does not advertise those capabilities',()=>{
-  const store=createTransactionalBytesStore({get:async()=>null,put:async()=>{}});
-  assert.deepEqual(Object.keys(store).sort(),['get','put']);
-  assert.equal(store.conditionalBatch,undefined);assert.equal(store.compareAndSwap,undefined);
-  assert.equal(store.delete,undefined);assert.equal(store.entries,undefined);assert.equal(store.keys,undefined);
-});

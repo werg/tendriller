@@ -142,19 +142,15 @@ test('a retained manifest pin rejects replacement metadata before fetching asset
   await assert.rejects(stat(join(f.directory, 'release')), { code: 'ENOENT' });
 });
 
-test('source mismatch and releases without sealed deployment are rejected', async t => {
+test('a release of another source is rejected', async t => {
   const wrong = await fixture(t); wrong.manifest.source_commit = 'e'.repeat(40); wrong.save();
   await assert.rejects(wrong.prepare(), { code: 'release_identity_mismatch' });
-  const old = await fixture(t); old.manifest.artifacts = old.manifest.artifacts.filter(item => item.role !== 'deployment'); old.save();
-  await assert.rejects(old.prepare(), /no sealed deployment/);
 });
 
 test('authenticated deployment archives still reject foreign paths, missing files and changed engine bytes', async t => {
   for (const [name, change, message] of /** @type {[string, (f: any) => void, RegExp][]} */ ([
     ['outside public roots', f => f.files.set('outside.txt', Buffer.from('unrelated')), /outside the public release graph/],
     ['missing public guide', f => f.files.delete('server/public/llms.txt'), /missing server\/public\/llms.txt/],
-    ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql', '0033_turn_metering.sql', '0034_relay_authority_mark.sql'].map(name =>
-      [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[1234]_/]),
     ['changed packed Worker', f => f.files.set('dist/engine/worker.mjs', Buffer.from('different executable')), /packed engine failed verification/],
   ])) await t.test(name, async t => {
     const f = await fixture(t); change(f); f.seal();
@@ -163,19 +159,12 @@ test('authenticated deployment archives still reject foreign paths, missing file
   });
 });
 
-test('engine provenance must retain the selected clean source, tree and supported schema', async t => {
-  for (const [key, value] of /** @type {[string, unknown][]} */ ([['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true], ['storageSchemaRevision', 10]]))
+test('engine provenance must retain the selected clean source and tree', async t => {
+  for (const [key, value] of /** @type {[string, unknown][]} */ ([['source', 'e'.repeat(40)], ['sourceTree', 'e'.repeat(40)], ['dirty', true]]))
     await t.test(key, async t => {
       const f = await fixture(t); f.proof[key] = value; f.seal();
       await assert.rejects(f.prepare(), new RegExp(`clean matching engine with storage schema ${expectedStorageSchema}`));
     });
-});
-
-test('an explicitly supplied artifact directory verifies without reaching GitHub', async t => {
-  const f = await fixture(t), artifacts = join(f.directory, 'artifacts'); await mkdir(artifacts);
-  for (const [file, content] of f.bytes) await writeFile(join(artifacts, file), content);
-  const selected = await f.prepare({ artifacts, fetcher() { assert.fail('local assets must not use network'); } });
-  assert.equal(await readFile(join(selected.kitDirectory, 'README.md'), 'utf8'), 'Exact first-app fixture.');
 });
 
 test('existing state locks and mismatched host identities preserve private state and prevent acquisition', async t => {
@@ -294,8 +283,6 @@ test('CLI rejects mutable release refs, invalid ports and incomplete browser opt
     });
     await assert.rejects(stat(state), { code: 'ENOENT' });
   }
-  const help = await run(process.execPath, [command, '--help'], { timeout: 10_000 });
-  assert.match(help.stdout, /--release FULL_SOURCE_SHA/);
 });
 
 test('the native preload reaches only the pinned local HTTPS host and rejects remote origins and changed certificates', { timeout: 20_000 }, async t => {

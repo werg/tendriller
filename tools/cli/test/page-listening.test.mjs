@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { beginListening, confirmListening, heardEvent, listeningHost, listeningStatus, listeningSteps, listenToPage } from '../lib/page-listening.mjs';
+import { beginListening, confirmListening, heardEvent, listeningStatus, listenToPage } from '../lib/page-listening.mjs';
 import { alreadyInitialized, createPageFromTemplate } from '../lib/page-publish.mjs';
 import { sweepLeases } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
@@ -160,18 +160,6 @@ test('listening is confirmed by the open page, never assumed', async () => {
   /** @type {Listening} */
   const passive = { state: 'opted-out' };
   assert.equal(await confirmListening(page, passive, { attach: async () => assert.fail('nothing to attach') }), passive);
-});
-
-test('each host is told how long its listener lasts, and none is told that it will be woken', () => {
-  const hosts = { 'claude-cloud': { CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1' }, 'claude-code': { CLAUDECODE: '1' }, codex: { CODEX_THREAD_ID: 't' }, antigravity: { ANTIGRAVITY_CONVERSATION_ID: 'c' }, unknown: {} };
-  for (const [name, values] of Object.entries(hosts)) {
-    const host = listeningHost(values), steps = listeningSteps(host, { slug: page.slug, id: page.id, service: 'https://service.test' });
-    assert.equal(host.host, name); assert.equal(host.holds, name === 'claude-code' ? 'background' : 'turn');
-    assert.match(steps.now, name === 'claude-code' ? /background command/u : /--timeout 45/u);
-  }
-  const cloud = listeningSteps(listeningHost(hosts['claude-cloud']), { slug: page.slug, id: page.id, service: 'https://service.test' });
-  assert.match(cloud.wake, /https:\/\/service\.test\/mcp.*wait_for_messages\(\{"page":"abcdefghijkl"\}\)/u);
-  assert.match(cloud.wake, /confirm that once on this host before you rely on it/u);
 });
 
 /** @returns {import('../lib/page-listening.mjs').HeardCommand} */

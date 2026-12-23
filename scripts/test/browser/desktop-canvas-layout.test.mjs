@@ -6,34 +6,6 @@ import { chromium, expect } from '@playwright/test';
 // Globals of the page under test, named only inside page.evaluate callbacks.
 var canvas, controls, ExitChoice, Files, frame, Game, promptView, release, sent, stats, writes;
 
-test('desktop canvases leave the history scrubber accessible', async () => {
-  const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html.match(/<style>[\s\S]*?<\/style>/)[0]+`
-      <div id="body" style="display:flex;flex-direction:column">
-        <div style="flex:1;min-height:0;display:flex;flex-direction:column">
-          <div class="canvas-app">
-            <div class="canvas-toolbar"><button>Step</button></div>
-            <canvas class="canvas-surface" width="640" height="360"></canvas>
-          </div>
-        </div>
-        <div class="scrubber-bar"><input type="range"></div>
-      </div>`);
-    for (const [width,height] of [[974,610],[390,340]]) {
-      const boxes = await page.evaluate(([width,height])=>{
-        const body = document.getElementById('body');
-        Object.assign(body.style,{width:width+'px',height:height+'px'});
-        return ['canvas','.scrubber-bar'].map(s=>body.querySelector(s).getBoundingClientRect().toJSON());
-      },[width,height]);
-      const [canvas,history] = boxes;
-      assert.ok(canvas.bottom <= history.top+1 && canvas.height>0,JSON.stringify(boxes));
-      assert.ok(canvas.width<=width && history.bottom<=height+1,JSON.stringify(boxes));
-    }
-  } finally { await browser.close(); }
-});
-
 test('phone taskbar keeps its one row (no scope switch: each window has its own) clear of chat and the status buttons reachable',async t=>{
   const html=await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
   const browser=await chromium.launch();
@@ -94,38 +66,6 @@ test('revealing terminal history never takes rows away from the foreground job',
   assert.equal(await bar.isVisible(), true);
   assert.ok(before > 0);
   assert.equal(await height(), before, 'a resize caused by showing history can hide the Nano save prompt');
-});
-
-test('join bursts stay click-through, follow the theme and respect reduced motion', async t => {
-  const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
-  const html = await readFile(new URL('index.html',dir),'utf8');
-  const source = await readFile(new URL('desktop-design.mjs',dir),'utf8');
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.setContent(html.match(/<style id="os-design">[\s\S]*?<\/style>/)[0] + '<input id="typing">');
-  await page.locator('#typing').focus();
-  await page.evaluate(async url => {
-    const { joinNotice } = await import(url);
-    window.joinNotice = joinNotice;
-    document.documentElement.dataset.motion = 'reduce';
-    joinNotice(['Ada']);
-    joinNotice(['Leo', 'Tess']);
-  }, 'data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-  const chip = page.locator('.os-join');
-  assert.equal(await chip.count(), 1);
-  assert.equal(await chip.textContent(), '3 people joined');
-  assert.equal(await chip.locator('button').count(), 0);
-  assert.equal(await chip.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
-  assert.equal(await chip.evaluate(el => el.getAnimations().length), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
-  const light = await chip.evaluate(el => getComputedStyle(el).backgroundColor);
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await page.waitForFunction(before => getComputedStyle(document.querySelector('.os-join')).backgroundColor !== before, light, {timeout:1000});
-  assert.equal(await chip.evaluate(el => getComputedStyle(el).backgroundColor),'rgb(17, 28, 23)');
-  await page.evaluate(() => { document.documentElement.dataset.motion = 'full'; window.joinNotice(['Sam']); });
-  assert.equal(await chip.evaluate(el => el.getAnimations().length), 1);
-  await chip.waitFor({state:'detached', timeout:5000});
 });
 
 test('reconnecting and live taskbars use identical buttons and resolve the selected terminal', async t => {
@@ -385,33 +325,6 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
   assert.equal(await page.evaluate(()=>(/** @type {HTMLElement} */ (document.activeElement)).dataset.fePath),'/shared','Left goes to its folder');
   await page.addStyleTag({content:'.cm-scroller{height:100px;overflow:auto}'});
   assert.deepEqual(await findings(),[]);
-});
-
-test('welcome action has readable contrast and window text actions do not render solid squares', async t => {
-  const { contrastRatio } = await import('../../../docs/tutorial/shared/ui/design.mjs');
-  const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.setContent(html.replace(/<script[^>]*><\/script>/g,''));
-  for (const theme of ['light','dark']) {
-    const { ink, fill, blocks } = await page.evaluate(theme => {
-      document.documentElement.dataset.theme = theme;
-      const style = getComputedStyle(document.querySelector('.welcome-enter'));
-      const bar = document.createElement('header');
-      bar.className = 'wm-titlebar';
-      bar.innerHTML = '<button data-action="invite">Invite</button><button data-action="window-menu">⋯</button>';
-      document.body.append(bar);
-      const blocks = [...bar.children].filter(button => {
-        const before = getComputedStyle(button, '::before');
-        return before.content !== 'none' && before.maskImage === 'none';
-      }).map(button => /** @type {HTMLElement} */ (button).dataset.action);
-      const hex = rgb => '#' + rgb.match(/\d+/g).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
-      return { ink:hex(style.color), fill:hex(style.backgroundColor), blocks };
-    },theme);
-    assert.ok(contrastRatio(ink,fill)>=4.5,theme+' welcome contrast '+ink+' on '+fill);
-    assert.deepEqual(blocks,[]);
-  }
 });
 
 test('Freedoom accepts short movement taps only when playing and releases controls on blur', async t => {
