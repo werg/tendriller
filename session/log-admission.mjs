@@ -15,7 +15,7 @@ import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
-import { approvalNeeded, approves, keyringOrigin } from './log-approval.mjs';
+import { approvalNeeded, approves, codeForWaiting, keyringOrigin } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
@@ -498,8 +498,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** For administrators: members whose membership of an organization the page names has ended (`admission.removeDeparted`). */
     departures: /** @type {(Departure & { readonly label: string, readonly can: ViewRole | null, readonly named: boolean })[]} */ ([]),
     keyrings: allKeyrings,
-    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
-    homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
+    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. A waiting device learns it only where the code is its person's (`codeForWaiting`). */
+    homeRecoveryEnabled: member ? keyrings.some(k => k.scope === 'recovery') : codeForWaiting(app),
     /**
      * Trusted contacts (guardian recovery, session/log-recovery.mjs): how many must help, the wait,
      * and pending requests with their match codes, so any live device of the account can cancel one

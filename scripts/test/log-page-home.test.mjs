@@ -103,6 +103,8 @@ test('Home recovery on an approval-required Home: the private code approves its 
   await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
   // Another account's device on the same Home is not the code's to approve
   const stranger = await open('acct:guest');
+  const asked = await (admissionExtensions(stranger.app).methods)['admission.state']();
+  assert.deepEqual([asked.phase, asked.homeRecoveryEnabled], ['waiting-approval', false], 'and it is not told that there is one');
   await assert.rejects(homeExtensions(stranger.app, { identity: stranger.identity, backup: fake(backup) }).methods['homeRecovery.open'](code), { code: 'HOME_RECOVERY_APPROVAL' });
   for (const s of [phone, stranger]) await s.app.close();
 });
@@ -141,6 +143,7 @@ test('a sole owner of an approving page lets their second device in from the fir
     const phone = await open(OWNER);
     const waiting = await phone.state();
     assert.equal(waiting.phase, 'waiting-approval');
+    assert.equal(waiting.homeRecoveryEnabled, true, 'the waiting device can offer the recovery code');
     assert.deepEqual(waiting.approval && [waiting.approval.missing, waiting.approval.own, waiting.approval.code], threshold === null ? null : [1, 'device', true]);
     const [request] = (await laptop.state()).pending;
     assert.deepEqual([request.publicKey, request.own, request.fingerprint], [phone.app.publicKeyHex, true, waiting.fingerprint]);

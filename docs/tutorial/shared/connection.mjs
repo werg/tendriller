@@ -162,7 +162,7 @@ function describeAccess(status, admission) {
     return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail: detail + waitingProgress(status, admission)};
   }
   if (phase === 'waiting-approval') {
-    const { title, detail } = waitingApprovalWords(admission?.approval);
+    const { title, detail } = waitingApprovalWords(admission?.approval, { code: admission?.homeRecoveryEnabled });
     return { phase: 'key-required', admissionPhase: phase, title, detail: detail + waitingProgress(status, admission) };
   }
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
