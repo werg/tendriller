@@ -48,6 +48,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
 
+- **A text of any length can be pasted into a program.** A program takes about 48 KB of waiting input
+  at once, and a longer paste was refused whole. It now goes in pieces, each as soon as there is room,
+  with what is typed meanwhile behind it. Ctrl-C drops the rest. In the Desktop and `tendril shell`.
+
+- **A program that computes without end pauses and asks.** After 2,000 steps in a row in which it
+  printed nothing, read nothing, waited for nothing and saved no file, its window says so, with the
+  time, steps and instructions it took so far, and offers *Keep running* and *Stop*; `tendril shell` takes Enter or Ctrl-C. An endless loop gets there after
+  20 minutes to 3 hours; the longest silent work we measured takes about 60 steps.
+
 - **Fix: files that a program in the terminal writes after running for a while are saved.** So are
   those it writes in its first moments, after input, or while it is being ended, in private and shared
   windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if

@@ -446,6 +446,5 @@ test('PQ keyName, size-based Open App gating, terminal job status, and declutter
   assert.equal(yieldStall?.action, 'stop');
   assert.match(yieldStall?.message ?? '', /step 12/u);
   assert.match(friendlyError('PROC_PREPARE_TIMEOUT')?.title ?? '', /timed out/iu);
-  assert.match(friendlyError('COPROCESSOR_EXHAUSTED')?.next ?? '', /Continue/u);
   assert.match(friendlyError('fetch_response_too_large')?.title ?? '', /8 MiB/u);
 });

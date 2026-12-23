@@ -89,6 +89,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-builds-session', '@tendriller/kit/helpers/builds-session', 'kit', 'helpers/builds-session'],
   ['kit-provisional-proc', '@tendriller/kit/helpers/provisional-proc', 'kit', 'helpers/provisional-proc'],
   ['kit-process-scheduler', '@tendriller/kit/helpers/process-scheduler', 'kit', 'helpers/process-scheduler'],
+  ['kit-silent-steps', '@tendriller/kit/helpers/silent-steps', 'kit', 'helpers/silent-steps'],
   ['kit-canvas-view', '@tendriller/kit/helpers/canvas-view', 'kit', 'helpers/canvas-view'],
   ['kit-vfs-bridge', '@tendriller/kit/helpers/vfs-bridge', 'kit', 'helpers/vfs-bridge'],
   ['kit-room-agents', '@tendriller/kit/helpers/room-agents', 'kit', 'helpers/room-agents'],
@@ -172,6 +173,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['wasm-os-run-output', '@chronolog/wasm-os/run-output', 'wasm-os', 'run-output'],
   ['wasm-os-step-refusals', '@chronolog/wasm-os/step-refusals', 'wasm-os', 'step-refusals'],
   ['wasm-os-timeline', '@chronolog/wasm-os/timeline', 'wasm-os', 'timeline'],
+  ['wasm-os-typed-input', '@chronolog/wasm-os/typed-input', 'wasm-os', 'typed-input'],
   ['wasm-os-zk-verifier', '@chronolog/wasm-os/zk-verifier', 'wasm-os', 'zk-verifier'],
 ]);
 
