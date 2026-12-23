@@ -8,6 +8,7 @@ import {
   MIN_CAS_SINGLE_FILE_BYTES,
   partitionWriteTreeEntries,
   buildVfsCasWriteFacts,
+  readDriveListText,
   registerVfsCasAdapter,
   resolveVfsBlobUploader,
 } from '../../contract/vfs-write-tree.mjs';
@@ -96,7 +97,7 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
     assert.ok(facts.every(f => f.hashes.length <= 240));
   }
 
-  // 2. Oversized flat directory (320 files in 1 fresh dir) -> 2 native-splice writeTree chunks (230 + 90), respecting <= 240 content IDs/fact
+  // 2. Oversized flat directory (320 files in 1 fresh dir) -> 2 native-splice writeTree chunks (230 + 90) in one fact, each naming its list alone
   {
     const { putBlob, putList } = fakePutBlob();
     const entries = Array.from({ length: 320 }, (_, i) => ({
@@ -112,8 +113,7 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
     const allUpdates = facts.flatMap(f => f.updates);
     assert.equal(allUpdates.length, 2);
     assert.ok(allUpdates.every(u => u.command === 'writeTree' && u.input.arguments.path === '/shared/flat'));
-    assert.equal(facts.length, 2);
-    assert.ok(facts.every(f => f.hashes.length <= 240), 'every fact must respect MAX_FACT_CONTENT <= 256');
+    assert.deepEqual(facts.map(f => [f.updates.length, f.hashes.length]), [[2, 2]]);
   }
 
   // 3. Existing directory -> NEVER emits writeTree (avoids O(N^2) prollyRange scan!)
@@ -330,11 +330,14 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
 
     const branch = await app.branch({ domain: 'app' });
     try {
-      // The nearest refusal: the same write without its declaration names the list it reads
-      const bare = await branch.submit({ updates: facts[0].updates });
+      // The nearest refusal: a list that does not link a file it names
+      const tree = facts[0].updates[0].input.arguments.tree;
+      const text = await readDriveListText(app.cas, tree);
+      const names = JSON.parse(new TextDecoder().decode(text)).files.map((/** @type {[string, string, number]} */ file) => file[1]);
+      const short = await uploader.putList(text, names.slice(1));
+      const bare = await branch.submit({ content: [short], updates: [{ topic: 'vfs', command: 'writeTree', input: { command: 'writeTree', arguments: { path: '/mnt/src', tree: `cas:sha256-${short}` } } }] });
       assert.equal(bare.accepted, false);
-      assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);
-      assert.ok(facts[0].hashes.includes(bare.outcomes[0].reason.slice('content:undeclared: '.length)));
+      assert.match(bare.outcomes[0].reason, /^vfs:invalid_tree/u);
 
       const staged = await branch.submit({ content: facts[0].hashes, updates: facts[0].updates });
       assert.equal(staged.accepted, true, JSON.stringify(staged.outcomes));

@@ -73,10 +73,7 @@
 
 export const DRIVE_FILE_LIST_FORMAT = 'chronolog-file-list/v1';
 
-/**
- * Safe file count per `writeTree` update under Chronolog's `MAX_FACT_CONTENT <= 256` protocol
- * limit and native `chronolog:prolly` `spliceTree` host builtin (230 files + 1 list hash = 231 <= 240).
- */
+/** Files per `writeTree` update: one reducer invocation's work (the update names one list). */
 export const MAX_WRITE_TREE_FILES = 230;
 
 /**
