@@ -130,6 +130,9 @@ export function fixtureBrowserOptions(/** @type {{ certificatePin: string, port?
 async function fillFixtureImages({ service, directory, log, timeoutMs, env }) {
   const preload = await writeLocalNetworkPreload(join(directory, 'images-network.mjs'));
   const { TENDRIL_SANDBOX_ROOT: _sandbox, ...childEnv } = env;
+  // The package catalogue comes from its release on GitHub, which the preload refuses: into the machine's cache first
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { nixCatalogue } from ${JSON.stringify(pathToFileURL(join(REPOSITORY, 'scripts/lib/os-images.mjs')).href)};
+await (await nixCatalogue())?.store();`], { cwd: REPOSITORY, env: childEnv, timeout: timeoutMs });
   const child = spawn(process.execPath, ['--import', preload, FILL_SCRIPT, service], { cwd: REPOSITORY, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   const tail = [];
   for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', line => {
