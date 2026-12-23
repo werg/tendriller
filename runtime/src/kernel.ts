@@ -157,12 +157,13 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   // (stale-while-revalidate HTML, immutable assets) without requiring a manual "Save
   // offline" click. Registering installs the worker, which saves the whole release (every
   // chunk, also the ones boot never loads); that must not compete with boot, so it waits
-  // until the page reports ready or BOOT_GRACE_MS, then AFTER_READY_MS more (ready is the
+  // until the page reports ready (or BOOT_GRACE_MS, for a page that never does: long enough
+  // that a first visit over a slow line has finished), then AFTER_READY_MS more (ready is the
   // session; the page still renders its first data and links its peers after it, all
   // through the same host), then for an idle period. Honors `__TENDRIL_NO_SW__` for
   // tests/isolation.
   if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !window.__TENDRIL_NO_SW__) {
-    const BOOT_GRACE_MS = 10_000, AFTER_READY_MS = 3_000;
+    const BOOT_GRACE_MS = 60_000, AFTER_READY_MS = 3_000;
     // A failed registration (a 5xx or a dropped connection for sw.js) retries later in this
     // session: 5 s doubling to 5 min, at most 8 times, and at once when the device comes online.
     const SW_RETRY_MS = 5_000, SW_RETRY_MAX_MS = 300_000, SW_RETRIES = 8;
