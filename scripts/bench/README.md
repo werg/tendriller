@@ -297,6 +297,35 @@ npm run bench:home-scale -- --no-server --quick # session side only, small scale
   five more devices. A single trial measures a smaller membership history.
 - Synthetic owner session with an explicit separate-page access choice before measurement; no OAuth provider or first-run Home setup latency.
 
+## Against the live release
+
+The `load-comparison` job (`.github/workflows/load-comparison.yml`) says whether a commit opens
+pages slower than the release production runs. Absolute times are no use for that: medians of one
+build vary by 1.8 times between GitHub's runners. So both builds are measured on one runner:
+
+```sh
+node scripts/bench/live-release.mjs commit            # what https://tendriller.dev runs
+git worktree add ../live <commit>                     # plus that checkout's external artifacts
+node scripts/bench/live-release.mjs fetch ../live     # its published packages, nothing built
+node scripts/bench/paired.mjs --live ../live --out .results/load-comparison -- --scenarios cold,warm,fresh-large
+node scripts/bench/compare.mjs --gate \
+  .results/load-comparison/live-1.json,.results/load-comparison/live-2.json \
+  .results/load-comparison/candidate-1.json,.results/load-comparison/candidate-2.json
+```
+
+`paired.mjs` runs this checkout's `run.mjs` twice at once, one per build, each with its own host.
+The two take turns visit by visit (`turns.mjs`, A B B A), so only one measures at a time and drift
+falls on both. `compare.mjs --gate` pairs the visits and is red when `dataRendered`, `usable`,
+`canAuthor`, `requests`, `transferBytes` or `requestBytes` is worse by more than 5% and the 99%
+interval of the paired change is above zero, or when the candidate fails a scenario the live release
+runs. A scenario the live release cannot run is reported. `gh workflow run load-comparison.yml -f
+self=true` compares the live release with itself, which shows the noise. No deployment waits.
+
+What the noise allows depends on the runner. With 30 pairs the small-page and fresh-device times
+had a noise of ±3 to ±8% and warm `dataRendered` (about 150 ms) ±12 to ±17%; with 12 pairs the
+large page's times had ±10 to ±33%. A slowdown is reliably red only when it is well above both 5%
+and the noise, which the table states per row. Requests and bytes repeat to within 1%.
+
 ## Compare pinned page builds
 
 Run `npm run build`, then `node scripts/bench/page-sdk.mjs` from the repository
