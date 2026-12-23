@@ -488,7 +488,8 @@ export async function stopFollowingHome(app) {
   if (signedInRoleOf(registersOf(app)) === null && genesisRole !== null) {
     const regs = registersOf(app);
     const members = new Set(app.members().map(m => m.principalHex));
-    for (const [principalHex, accountId] of regs?.settledJoins ?? []) {
+    for (const principalHex of regs?.settledJoins.keys() ?? []) {
+      const accountId = regs?.accounts.get(principalHex);
       if (members.has(principalHex) || regs?.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
       await app.removeMember(principalHex);
     }

@@ -22,7 +22,7 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
-const PORT = Number(process.env.REFUSED_WRITES_PORT ?? 8803);
+const PORT = Number(process.env.REFUSED_WRITES_PORT ?? 8806);
 /** Where to keep screenshots (none by default). */
 const SHOTS = process.env.REFUSED_WRITES_SHOTS;
 delete process.env.TENDRIL_WORKSPACE;
@@ -100,8 +100,8 @@ test('a note written offline that comes too late is told once, and Dismiss takes
   await write(here.tab, 'Written online');
   await elsewhere.tab.locator('#notes li', { hasText: 'Written online' }).waitFor({ timeout: 60_000 });
 
-  // The page opens offline once its Service Worker is active: the release is saved
-  await here.tab.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated', null, { timeout: 60_000 });
+  // A page prepares itself for offline use some seconds after it opened; here at once, as its menu does
+  await here.tab.evaluate(() => window.tendril.publication.saveOffline());
   await here.context.setOffline(true);
   await write(here.tab, 'Written on the train');
   await here.tab.locator('#notes li', { hasText: 'Written on the train' }).waitFor({ timeout: 30_000 });

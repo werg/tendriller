@@ -103,7 +103,7 @@ function reasonOf(/** @type {unknown} */ error) {
 export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, cameBack }) {
   /** @type {Map<string, { running: Promise<void> | null, home: RemovalView['home'], pages: Map<string, RemovalPage>, summaries: Map<string, PageAccessSummary>, everyBrowser: boolean, others: readonly ListedPage[], skipped: Set<string>, homeBrowsers: ReadonlySet<string> }>} */
   const work = new Map();
-  const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? registersOf(app)?.settledJoins.get(app.publicKeyHex) ?? null;
+  const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
   const save = async (/** @type {string} */ command, /** @type {object} */ input) => { await (await app.write('homeAccess', command, { command, arguments: input })).materialized(); };
   const onHome = (/** @type {string} */ device) => app.members().some(m => m.principalHex === device);
   /** Keys and browsers the person said are the removed device's. @type {Map<string, Set<string>>} */

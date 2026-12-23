@@ -247,7 +247,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
         { relation: 'member_wrap_key', principalHex: offer.keyring, wrapKeyHex: offer.wrapKey },
       ]);
       await activateForeignImport(service, logId, {
-        activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', sourceGenesis: source.genesis,
+        activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', held: null, sourceGenesis: source.genesis,
         cut: source.cut, grants: { set: source.grants, removed: [] },
       });
       // Follow the roster up to admin (a higher source role gives admin), and take away the page's
