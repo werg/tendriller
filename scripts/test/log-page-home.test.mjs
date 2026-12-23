@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
-import { admissionExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
+import { addOwnerAccount } from '../../session/log-grants.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { HOME_LINK_SOURCE, requestHomeUnlock } from '../../session/home-link.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
@@ -104,6 +105,112 @@ test('Home recovery on an approval-required Home: the private code approves its 
   const stranger = await open('acct:guest');
   await assert.rejects(homeExtensions(stranger.app, { identity: stranger.identity, backup: fake(backup) }).methods['homeRecovery.open'](code), { code: 'HOME_RECOVERY_APPROVAL' });
   for (const s of [phone, stranger]) await s.app.close();
+});
+
+/** An approval-required Home of `people`, each with one device and a recovery code; a quorum of `threshold` of them. */
+async function approvingHome(/** @type {string[]} */ people, /** @type {number | null} */ threshold) {
+  const host = pageHost(), builtins = createBuiltinRuntime();
+  const backup = async (/** @type {object | undefined} */ input) => { if (!input) return { accountStorage: false, passkeyStorage: false }; throw Error('an approval-required Home keeps no copies'); };
+  const open = async (/** @type {string} */ account) => {
+    const { app, identity } = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+    const methods = pageOwnerExtensions(app).methods, home = homeExtensions(app, { identity, backup: fake(backup) }).methods;
+    return { app, methods, home, state: async () => { await app.sync(); return methods['admission.state'](); } };
+  };
+  const [owner, ...others] = people, first = await open(owner);
+  const devices = [first];
+  for (const account of others) {
+    await addOwnerAccount(first.app, account);
+    const device = await open(account);
+    await first.app.sync();
+    // The page takes the device for this person's itself, not by the sign-in's word
+    await first.app.admitMember({ principalHex: device.app.publicKeyHex, role: 'owner', accountId: account });
+    devices.push(device);
+  }
+  await first.methods['admission.paranoid'](true);
+  for (const [i, device] of devices.entries()) { await device.app.sync(); await device.home['homeRecovery.enable'](CODES[i], {}); await first.app.sync(); }
+  if (threshold !== null) await first.methods['governance.setQuorum']({ threshold, roles: [], accounts: people });
+  for (const device of devices) await device.app.sync();
+  return { open, devices };
+}
+const CODES = ['a1'.repeat(32), 'b2'.repeat(32), 'c3'.repeat(32)];
+const OWNER = 'acct:owner', PARTNER = 'acct:partner';
+
+test('a sole owner of an approving page lets their second device in from the first, or with their recovery code', { timeout: 120_000 }, async () => {
+  for (const threshold of [null, 1]) {
+    const { open, devices: [laptop] } = await approvingHome([OWNER], threshold);
+    const phone = await open(OWNER);
+    const waiting = await phone.state();
+    assert.equal(waiting.phase, 'waiting-approval');
+    assert.deepEqual(waiting.approval && [waiting.approval.missing, waiting.approval.own, waiting.approval.code], threshold === null ? null : [1, 'device', true]);
+    const [request] = (await laptop.state()).pending;
+    assert.deepEqual([request.publicKey, request.own, request.fingerprint], [phone.app.publicKeyHex, true, waiting.fingerprint]);
+    const answer = await laptop.methods['admission.approve'](phone.app.publicKeyHex);
+    assert.equal('proposed' in answer, false, 'nobody else has to confirm');
+    assert.equal((await phone.state()).phase, 'admitted');
+    assert.equal(phone.app.can('admin'), true);
+    await laptop.app.close(); await phone.app.close();
+
+    const next = await open(OWNER);
+    assert.equal((await next.home['homeRecovery.open'](CODES[0])).recovered, true);
+    assert.deepEqual([(await next.state()).phase, next.app.can('admin')], ['admitted', true]);
+    await next.app.close();
+  }
+});
+
+test('with a quorum of two, a new device of one owner is in once both confirmed it', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2);
+  const phone = await open(OWNER), key = phone.app.publicKeyHex;
+  const needed = async () => { const { approval } = await phone.state(); return approval && [approval.missing, approval.own]; };
+  assert.deepEqual(await needed(), [2, 'device']);
+  await laptop.app.sync();
+  const asked = await laptop.methods['admission.approve'](key);
+  assert.ok('proposed' in asked);
+  assert.deepEqual(asked.state.pending.map(r => [r.own, r.approval?.confirmed, r.approval?.missing]), [[true, true, 1]]);
+  assert.deepEqual(await needed(), [1, 'confirmed']);
+  assert.deepEqual((await partner.state()).pending.map(r => [r.own, r.approval?.confirmed, r.approval?.missing]), [[false, false, 1]]);
+  // The same button confirms what is asked already
+  assert.equal('proposed' in await partner.methods['admission.approve'](key), false);
+  assert.equal((await phone.state()).phase, 'admitted');
+  assert.equal(phone.app.can('admin'), true);
+  assert.equal(partner.app.proposals().length, 0);
+  for (const s of [laptop, partner, phone]) await s.app.close();
+});
+
+test('with a quorum of two, a recovery code is its own person\'s confirmation; a new code replaces only theirs', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2);
+  const old = laptop.app.publicKeyHex;
+  await laptop.app.close();
+  const phone = await open(OWNER);
+  await assert.rejects(phone.home['homeRecovery.open'](CODES[1]), { code: 'HOME_RECOVERY_APPROVAL' }, 'the partner\'s code is not the owner\'s');
+  const used = await phone.home['homeRecovery.open'](CODES[0]);
+  assert.equal(used.recovered, false);
+  assert.deepEqual('approval' in used && [used.approval?.missing, used.approval?.own], [1, 'confirmed']);
+  await partner.app.sync();
+  await partner.methods['admission.approve'](phone.app.publicKeyHex);
+  assert.equal((await phone.state()).phase, 'admitted');
+
+  // The lost device goes on its person's word; the code made there is listed as that
+  assert.equal('proposed' in /** @type {object} */ (await phone.methods['admission.remove'](old)), false);
+  const codes = async () => (await phone.state()).keyrings.filter(k => k.scope === 'recovery');
+  assert.deepEqual((await codes()).map(k => [k.made?.accountId, k.made?.mine, k.made?.deviceGone]).sort(), [[OWNER, true, true], [PARTNER, false, false]].sort());
+  // A new one waits for the other approver, and the earlier one stays until it is taken back
+  const made = await phone.home['homeRecovery.enable'](CODES[2], {});
+  assert.ok('proposed' in made && made.proposed);
+  await partner.app.sync();
+  for (const p of partner.app.proposals()) await partner.methods['governance.endorse'](p.proposalId);
+  await phone.app.sync();
+  assert.equal((await phone.home['homeRecovery.enable'](CODES[2], {})).proposed, undefined, 'confirmed: the same code finishes');
+  assert.deepEqual((await codes()).map(k => [k.made?.accountId, k.made?.deviceGone]).sort(), [[OWNER, false], [PARTNER, false]].sort());
+  await assert.rejects(phone.home['homeRecovery.open'](CODES[0]), { code: 'HOME_RECOVERY_CODE_STALE' });
+  for (const s of [partner, phone]) await s.app.close();
+});
+
+test('one person cannot require two approvals, whatever codes and devices they have, and reads why', { timeout: 120_000 }, async () => {
+  const { devices: [laptop] } = await approvingHome([OWNER], null);
+  await assert.rejects(laptop.methods['governance.setQuorum']({ threshold: 2, roles: ['owner'], accounts: [] }),
+    { code: 'AUTHORITY_QUORUM_LOCKOUT', message: /2 people.*counts once.*somebody else an administrator/su });
+  assert.equal((await laptop.methods['governance.state']()).quorum, null);
+  await laptop.app.close();
 });
 
 test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {

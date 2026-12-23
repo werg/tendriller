@@ -1,0 +1,78 @@
+// Pages that approve each device and ask several approvers for access changes (a quorum,
+// session/log-governance.mjs): there a new device of an approver is let in by a proposal. What a
+// waiting device and the approvers are told about it, and whose recovery codes the page knows.
+import { registersOf } from './log-grants.mjs';
+
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {ReturnType<LogApplicationSession['keyrings']>[number]} KeyringMember */
+/**
+ * What still has to happen before a waiting device is in.
+ * @typedef {object} ApprovalNeeded
+ * @property {string | null} proposalId The request the approvers confirm, once there is one.
+ * @property {number} missing How many approvers have to confirm still.
+ * @property {number} threshold How many have to in all. A person counts once, whatever devices they have.
+ * @property {'confirmed' | 'device' | null} own The waiting device's own person: they confirmed, can on a device that is in, or neither.
+ * @property {boolean} code They can confirm with a recovery code.
+ * @property {boolean} confirmed This device's person confirmed.
+ */
+
+/** The scope a recovery code's keyring is admitted under (`keyring:recovery`). */
+export const RECOVERY_SCOPE = 'recovery';
+
+/** The person behind a key: its account (a waiting device's: the one it signed in as), or for a keyring the account of who enrolled it. @param {LogApplicationSession} app @param {string} key */
+function personOf(app, key) {
+  const regs = registersOf(app);
+  return regs?.accounts.get(key) ?? regs?.settledJoins.get(key) ?? regs?.keyringOwners.get(key)?.accountId ?? regs?.joinRequests.get(key)?.accountId ?? null;
+}
+
+/**
+ * Who has to confirm a waiting device (this one by default), or null where an administrator alone lets it in.
+ * @param {LogApplicationSession} app
+ * @param {string} [publicKey]
+ * @returns {ApprovalNeeded | null}
+ */
+export function approvalNeeded(app, publicKey = app.publicKeyHex) {
+  const needed = app.approvalByProposal(publicKey);
+  if (needed === null) return null;
+  const endorsers = app.proposals().find(p => p.proposalId === needed.proposalId)?.endorsers ?? [];
+  const confirmed = (/** @type {string | null} */ account) => account !== null && endorsers.some(key => personOf(app, key) === account);
+  return {
+    proposalId: needed.proposalId, missing: needed.missing, threshold: needed.threshold,
+    own: confirmed(needed.accountId) ? 'confirmed' : app.quorumApprovers().includes(`account:${needed.accountId}`) ? 'device' : null,
+    code: app.keyrings({ scope: RECOVERY_SCOPE, accountId: needed.accountId }).length > 0,
+    confirmed: confirmed(personOf(app, app.publicKeyHex)),
+  };
+}
+
+/** Whether this device approves access changes under the page's quorum. @param {LogApplicationSession} app */
+export function approves(app) {
+  if (!app.quorum) return false;
+  const account = registersOf(app)?.accounts.get(app.publicKeyHex), approvers = app.quorumApprovers();
+  return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.publicKeyHex}`);
+}
+
+/**
+ * This person's recovery codes on the page, oldest first: those made on a device of theirs, and
+ * those the page can name no person for.
+ * @param {LogApplicationSession} app
+ * @returns {KeyringMember[]}
+ */
+export function ownRecoveryCodes(app) {
+  const mine = personOf(app, app.publicKeyHex);
+  return app.keyrings({ scope: RECOVERY_SCOPE }).filter(k => k.keyringOwner?.accountId === undefined || k.keyringOwner.accountId === mine)
+    .sort((a, b) => (a.keyringOwner?.atMs ?? 0) - (b.keyringOwner?.atMs ?? 0));
+}
+
+/**
+ * Who made a keyring, when, and on which device: the device's label while it is in, null once it is
+ * not (what it made stays valid until somebody takes it back).
+ * @param {LogApplicationSession} app
+ * @param {Pick<KeyringMember, 'keyringOwner'>} keyring
+ * @param {(publicKey: string) => string | null} labelOf
+ */
+export function keyringOrigin(app, { keyringOwner }, labelOf) {
+  if (!keyringOwner) return null;
+  const accountId = keyringOwner.accountId ?? null;
+  return { accountId, mine: accountId !== null && accountId === personOf(app, app.publicKeyHex), publicKey: keyringOwner.principalHex,
+    device: app.isMember(keyringOwner.principalHex) ? labelOf(keyringOwner.principalHex) : null, deviceGone: !app.isMember(keyringOwner.principalHex), atMs: keyringOwner.atMs };
+}

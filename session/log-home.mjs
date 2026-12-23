@@ -15,6 +15,7 @@ import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
 import { removeDevice } from './log-removal.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
+import { approvalNeeded, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -103,9 +104,6 @@ export { rosterDelegationSource };
  * @property {LogServiceApi | null} [roster]
  * @property {HomeGuardianRoutes | null} [guardians]
  */
-
-/** The scope Home's recovery keyring is admitted under (`keyring:recovery`). */
-const RECOVERY_SCOPE = 'recovery';
 
 /**
  * The role a member holds on Home through Home's own log: what its delegations (the team's roster)
@@ -237,14 +235,15 @@ async function passkeyCipher(prf, logId, enrollment) {
  * @param {LogApplicationSession} app @param {HomeExtensionsOptions} options
  */
 export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null }) {
-  /** The active recovery keyring on the log, if any: its key and enrollment id. */
+  /** This person's newest recovery code on the log, if any: its keyring's key and enrollment id. */
   const active = async () => {
-    const found = app.keyrings({ scope: RECOVERY_SCOPE }).at(-1);
+    const found = ownRecoveryCodes(app).at(-1);
     return found ? { publicKey: found.principalHex, enrollment: await recoveryEnrollmentId(found.principalHex) } : null;
   };
+  const off = () => refused('HOME_RECOVERY_DISABLED', 'Home recovery is off.');
   const requireActive = async () => {
     const kit = await active();
-    if (!kit) throw refused('HOME_RECOVERY_DISABLED', 'Home recovery is off.');
+    if (!kit) throw off();
     return kit;
   };
   const manager = () => {
@@ -289,33 +288,36 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const key = await passkeyCipher(prf, app.logId, enrollment);
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: keyBytes(sealed.slice(0, 24)) }, key, keyBytes(sealed.slice(24))));
   }
-  /** Open Home on this device with a recovery code: take the keys sealed to its keyring. */
-  async function open(/** @type {unknown} */ seed) {
+  /**
+   * Open Home on this device with a recovery code: take the keys sealed to its keyring. On a Home that
+   * approves each device the code (its person's alone there: the host keeps no copy) lets this one in
+   * first; where several approve it is its person's confirmation, and Home opens once the others confirm.
+   * @param {unknown} seed
+   * @returns {Promise<{ recovered: true, keys: number } | { recovered: false, approval: import('./log-approval.mjs').ApprovalNeeded | null }>}
+   */
+  async function open(seed) {
     return withCode(seed, async (_bytes, keyring) => {
-      const kit = await requireActive();
-      if (kit.publicKey !== keyring.publicKeyHex) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
-      if (!app.isMember()) await approveWithCode(keyring);
+      const codes = app.keyrings({ scope: RECOVERY_SCOPE });
+      if (codes.length === 0) throw off();
+      if (!codes.some(k => k.principalHex === keyring.publicKeyHex)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+      if (!app.isMember() && !await approveWithCode(keyring)) return { recovered: false, approval: approvalNeeded(app) };
       const keys = await app.unlockWith(keyring);
       return { recovered: true, keys };
     });
   }
-  /**
-   * An approval-required Home: the device waits as a join request, and the recovery code (the
-   * owner's alone there: the host keeps no copy) approves it. Its keyring is an owner on such a
-   * Home and admits the device with its account's role.
-   * @param {LogPrincipalIdentity} keyring
-   */
+  const notTheirs = () => refused('HOME_RECOVERY_APPROVAL', 'This recovery code cannot let this device in: it belongs to somebody else, or this Home did not approve the device it was made on. Approve this device from another Home device.');
+  /** Let this waiting device in with the code's keyring; false while other approvers have to confirm still. @param {LogPrincipalIdentity} keyring */
   async function approveWithCode(keyring) {
     const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
-    const approver = app.members().find(m => m.principalHex === keyring.publicKeyHex);
-    const accountRole = request ? accountRoleOf(registersOf(app), request.accountId) : null;
-    if (!request || !approver?.capabilities.includes('admit') || !accountRole) {
-      throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices: approve this device from another Home device, then use your code again.');
+    if (!request) {
+      throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices, and this one has not asked yet. Check your connection, then use your code again.');
     }
-    // Approved with no role of its own: the device holds its account's grant
-    const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'approve_join', principalHex: app.publicKeyHex }]);
-    if (res.ok !== true) throw refused('HOME_RECOVERY_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
-    await app.sync();
+    // A code lets in its own person's devices; one the page can name nobody for, those of an account with a role here
+    const regs = registersOf(app), person = regs?.keyringOwners.get(keyring.publicKeyHex)?.accountId;
+    if (person === undefined ? !accountRoleOf(regs, request.accountId) : person !== request.accountId) throw notTheirs();
+    try { return (await app.approveJoinWith(keyring)).applied; } catch (error) {
+      throw String(/** @type {{ code?: unknown } | null} */ (error)?.code ?? '').startsWith('AUTHORITY_') ? Object.assign(notTheirs(), { cause: error }) : error;
+    }
   }
   const links = () => /** @type {HomeLinks} */ (app.topic('homeAccess') ?? {});
   const roster = (/** @type {HomeLinks} */ l = {}) => homeRoster(app, l);
@@ -528,10 +530,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return { removed: home.applied, ...(home.applied === true ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
   const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute });
-  /** Remove every recovery keyring but `except`; returns how many left (each removal rotates the page keys). */
+  /** Take back this person's recovery codes but `except`; returns how many left (each removal rotates the page keys). */
   const removeRecoveryKeyrings = async (/** @type {string | null} */ except = null) => {
     let removed = 0;
-    for (const m of app.keyrings({ scope: RECOVERY_SCOPE })) if (m.principalHex !== except) { await app.removeMember(m.principalHex); removed += 1; }
+    for (const m of ownRecoveryCodes(app)) if (m.principalHex !== except) { await app.revokeKeyring(m.principalHex); removed += 1; }
     return removed;
   };
   return {
@@ -575,12 +577,20 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           }
           // Recovery counts as on (`homeRecoveryEnabled`) only once all of this has finished
           return settingUpKeyring(app, keyring.publicKeyHex, async () => {
-            // On an approval-required Home the code approves its own new device: its keyring is an
-            // owner (only owners admit owner devices), as the code is the owner's alone there.
+            // On an approval-required Home the code lets its person's new device in: its keyring is an
+            // owner (only owners admit owner devices), as the code is that person's alone there.
             // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
+            if (app.admissionMode === 'approval' && app.members().find(m => m.principalHex === app.publicKeyHex)?.attested) {
+              throw refused('HOME_RECOVERY_DEVICE', 'Make the recovery code on a device this Home approved: this one is in by its sign-in only, so a code made here could not let your next device in.');
+            }
             const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(app.admissionMode === 'approval' ? { role: 'owner' } : {}) });
-            await enroll();
-            // One code at a time: the previous keyring leaves (its groups rotate)
+            const first = await governed(app, enroll);
+            if (first.applied === false) {
+              // Where several approve, the code counts once they confirmed it; an earlier one stays until then
+              if (!first.proposed.applied) return { enrollment: await recoveryEnrollmentId(keyring.publicKeyHex), proposed: first.proposed };
+              await enroll();
+            }
+            // One code a person: their previous keyring leaves (its groups rotate)
             if (await removeRecoveryKeyrings(keyring.publicKeyHex) > 0) {
               // The host holds the keyring's wrap key and the lockboxes of the epochs the removal
               // started, so the code opens Home on a new device
