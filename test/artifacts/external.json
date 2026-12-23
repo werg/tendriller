@@ -15,7 +15,7 @@
     "name": "@chronolog/wasm-os",
     "file": "chronolog-wasm-os-0.9.1-nix.tgz",
     "url": "https://registry.npmjs.org/@chronolog/wasm-os/-/wasm-os-0.9.1.tgz",
-    "sha256": "8fe0fc3d824b0a7bbe7f4ecc3420f8074c742d2145876c67ab8aa7040a408033"
+    "sha256": "71ed5ac890c05037cc8118b6cbbfd7a2dda74ac1494221a1681cd60060dadbcd"
   },
   {
     "name": "@chronolog/wasm-os-apps",
