@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-23-namlu-money"></a>
+
+### 2026-12-23 · [Breaking] Namlu: a page pays with its own key
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-namlu-money` · Changelog only
+
+namlu.pay and namlu.payment are gone. Use namlu.money(space): balance, pay, hold, capture, and an allowance the person agrees to.
+
+The page's Worker holds a key for each connected Space, so createNamlu needs the page's session. connect({ allow }) asks for an allowance in the same window. Allowances from before are gone too.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
 <a id="2026-12-22-signed-in-on-public-pages"></a>
 
 ### 2026-12-22 · [Feature] Public pages recognize you as soon as you sign in

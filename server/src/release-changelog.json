@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-23-namlu-money",
+      "date": "2026-12-23",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "Namlu: a page pays with its own key",
+      "summary": "namlu.pay and namlu.payment are gone. Use namlu.money(space): balance, pay, hold, capture, and an allowance the person agrees to.",
+      "body": "The page's Worker holds a key for each connected Space, so createNamlu needs the page's session. connect({ allow }) asks for an allowance in the same window. Allowances from before are gone too.",
+      "docs_path": "/docs/NAMLU.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-22-signed-in-on-public-pages",
       "date": "2026-12-22",
       "category": "feature",
