@@ -1,4 +1,6 @@
 import { env, exports } from 'cloudflare:workers';
+// @ts-expect-error Workers have node:zlib (nodejs_compat), their types do not declare it
+import { brotliDecompressSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { hostedMcpTools } from '../src/mcp-gateway';
 import { route } from '../src/router';
@@ -35,7 +37,7 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
       expect(small.headers.get('Access-Control-Allow-Origin')).toBe('*');
       const bytes = new Uint8Array(await small.arrayBuffer());
       expect(bytes.length).toBeLessThan(module.length / 2);
-      expect(await (await exports.default.fetch(url, { headers: { 'Accept-Encoding': 'br' } })).text()).toBe(module);
+      expect(new TextDecoder().decode(brotliDecompressSync(bytes))).toBe(module);
       // Its own validator: a revalidation is answered, and the plain module's tag is another
       const tag = small.headers.get('ETag')!;
       expect(tag).not.toBe(plain.headers.get('ETag'));
@@ -67,6 +69,18 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
         const wire = await exports.default.fetch(url, { headers: { 'Accept-Encoding': 'br' } });
         expect(new Uint8Array(await wire.arrayBuffer())).toEqual(whole);
       }
+    }
+  });
+
+  it('gives a browser a module compressed once, on a page\'s address and the service\'s', async () => {
+    const service = env.PUBLIC_BASE ?? 'https://tendriller.dev', page = 'https://abcdefghijkl.tendriller.site';
+    const module = await (await route(new Request(`${service}/_tendril/sdk/kit-page-worker.mjs`), env)).text();
+    expect(module).toContain('servePageWorker');
+    for (const base of [service, page, `${page}/s/${'a'.repeat(26)}`]) {
+      // Through the Worker's own fetch handler, and read as a client reads it: one layer comes off
+      const response = await exports.default.fetch(`${base}/_tendril/sdk/kit-page-worker.mjs`, { headers: { 'Accept-Encoding': 'br' } });
+      expect([response.status, response.headers.get('Content-Encoding')], base).toEqual([200, 'br']);
+      expect(await response.text(), base).toBe(module);
     }
   });
 

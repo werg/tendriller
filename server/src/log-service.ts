@@ -17,6 +17,7 @@ import {
   LogSession,
   sealGroupLockbox,
   decodeLogWire,
+  deviceSubjectOf,
   encodeLogWire,
   parseDelegationViewEntries,
   activateForeignImport,
@@ -63,11 +64,11 @@ import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
-import { centralAccessOffer, centralAccessStatus, centralKeysFor, handleCentralAccess, noteCentralAuthority } from './central-access';
+import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysFor, forgetCentralKey, handleCentralAccess, noteCentralAuthority, type CentralOffer } from './central-access';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { LEVEL, PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
+import { AGENTS_GROUP, inviteSignsIn, LEVEL, OWNERS_GROUP, PAGE, SIGNED_IN, accountSubject, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -113,6 +114,7 @@ export function abandonLostLog(tendril: Tendril): string | null {
   if (lost === null) return null;
   tendril.db.set(DELETED_LOG_KEY(lost), true);
   tendril.db.set(LAST_DELETED_LOG_KEY, lost);
+  forgetCentralKey(tendril);
   return lost;
 }
 
@@ -681,25 +683,42 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
 /** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, and its own profile. */
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
 // its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
-// session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis.
+// session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis, but
+// for the host's own keyring, admitted just as the host offers it (central-access.ts), and for the
+// page's owner, to whom the agent hands the page over.
 const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
 const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
-const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }): boolean => {
+const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }, besides: ReadonlySet<string>): boolean => {
   const relation = String(part.relation);
-  if (AGENT_GENESIS_RELATIONS.has(relation)) return true;
+  if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(JSON.stringify([relation, part.tuple]))) return true;
   const at = AGENT_GENESIS_KEY_RELATIONS[relation];
   const target = at === undefined || !Array.isArray(part.tuple) ? undefined : part.tuple[at];
   return typeof target === 'string' && target.startsWith('keys:');
 };
+/** What admits the host's keyring to a log, word for word (session/log-central-access.mjs `firstCentralAccess`). */
+const admissionOf = ({ keyring, wrapKey }: CentralOffer): readonly (readonly [string, readonly unknown[]])[] => [
+  ['admit', [keyring, null, CENTRAL_KEYRING_SCOPE]],
+  ['grant', [deviceSubjectOf(keyring), CENTRAL_KEYRING_ROLE, PAGE]],
+  ['member_wrap_key', [keyring, wrapKey]],
+];
+/** What hands a page an agent makes to its owner, the agent left an administrator (session/log-page.mjs `handover`). */
+const handoverTo = (owner: string, agent: string): readonly (readonly [string, readonly unknown[]])[] => [
+  ['group_member', [OWNERS_GROUP, accountSubject(owner), 'add']],
+  ['grant', [OWNERS_GROUP, 'owner', PAGE]],
+  ['group_member', [AGENTS_GROUP, accountSubject(agent), 'add']],
+  ['grant', [accountSubject(agent), 'admin', PAGE]],
+  ['revoke_grant', [accountSubject(agent), 'owner', PAGE]],
+];
 /** The longest sign-in attestation a page log may accept (a day). */
 const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
- * log an agent opens starts with its own profile, key groups and their policies.
+ * log an agent opens starts with its own profile, key groups and their policies, and the keyring the
+ * host offers the page (`central`); it may hand the page to its `owner` right there.
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host'): string | null {
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null, owner: string | null = null): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
@@ -711,9 +730,10 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   const settlement = refuseSettlement(genesis as Parameters<typeof refuseSettlement>[0], serviceKeyHex, finality);
   if (settlement !== null) return settlement;
   if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
+    const besides = new Set([...(central ? admissionOf(central) : []), ...(owner !== null ? handoverTo(owner, accountId) : [])].map(stated => JSON.stringify(stated)));
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
-        if (part.kind === 'assertion' && !agentMayState(part)) {
+        if (part.kind === 'assertion' && !agentMayState(part, besides)) {
           return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
         }
       }
@@ -741,7 +761,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril));
+      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril), tendril.db.get<string | null>('owner_account', null));
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
@@ -777,9 +797,12 @@ export async function keyringOf(secretHex: string, logId: string): Promise<LogPr
 }
 export const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
-/** The public keys of the keyring a 64-hex secret derives on a log (contract/keyring.mjs): what an admitter admits. */
-export async function keyringPublicKeys(secretHex: string, logId: string): Promise<{ publicKeyHex: string; wrapKeyHex: string }> {
-  const identity = await keyringOf(secretHex, logId);
+/** A keyring the host keeps the secret of (central-access.ts): its keys derive from the secret and a salt, 32 bytes each. */
+export interface HostKeyring { readonly secretHex: string; readonly saltHex: string }
+
+/** The public keys of the keyring a secret derives (contract/keyring.mjs): what an admitter admits. */
+export async function keyringPublicKeys({ secretHex, saltHex }: HostKeyring): Promise<{ publicKeyHex: string; wrapKeyHex: string }> {
+  const identity = await keyringOf(secretHex, saltHex);
   try { return { publicKeyHex: identity.publicKeyHex, wrapKeyHex: hexOf(identity.wrapPublicKey) }; } finally { wipeIdentity(identity); }
 }
 
@@ -792,9 +815,9 @@ const DELIVERY_CHECKS_MAX = 65_536;
  */
 const keyringSessions = new WeakMap<Tendril, { readonly key: string; readonly host: LogServiceHost; readonly session: LogSession; readonly identity: LogPrincipalIdentity }>();
 
-async function keyringSession(tendril: Tendril, logId: string, secretHex: string): Promise<LogSession> {
+async function keyringSession(tendril: Tendril, logId: string, of: HostKeyring): Promise<LogSession> {
   // A keyring acts for no account (it is admitted under its scope)
-  const keyring = await keyringOf(secretHex, logId);
+  const keyring = await keyringOf(of.secretHex, of.saltHex);
   const key = `${logId}:${keyring.publicKeyHex}`;
   const host = logServiceHost(tendril);
   const kept = keyringSessions.get(tendril);
@@ -809,8 +832,8 @@ async function keyringSession(tendril: Tendril, logId: string, secretHex: string
  * The group keys a keyring whose secret the host keeps (central access) holds, for mcp-events.ts:
  * one group epoch's key, or null when the keyring was not sealed it.
  */
-export async function keyringGroupKeys(tendril: Tendril, logId: string, secretHex: string): Promise<(group: string, epoch: number) => Promise<Uint8Array | null>> {
-  const session = await keyringSession(tendril, logId, secretHex);
+export async function keyringGroupKeys(tendril: Tendril, logId: string, of: HostKeyring): Promise<(group: string, epoch: number) => Promise<Uint8Array | null>> {
+  const session = await keyringSession(tendril, logId, of);
   await session.bootFromHost();
   let adopted = false;
   return async (group, epoch) => {
@@ -832,12 +855,12 @@ export type GroupLockbox = Awaited<ReturnType<typeof sealGroupLockbox>>;
  * epoch needs a pseudonym an administrator's device lists with its lockbox: it waits for one.
  * Returns the lockboxes it sealed and stored (a join's answer carries the joiner's, central-access.ts).
  */
-export async function sealKeyringKeys(tendril: Tendril, secretHex: string): Promise<GroupLockbox[]> {
+export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promise<GroupLockbox[]> {
   const logId = pageLogId(tendril);
   if (logId === null) return [];
   const host = logServiceHost(tendril);
   const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), cachedGenesis(host.service, logId)]);
-  const session = await keyringSession(tendril, logId, secretHex);
+  const session = await keyringSession(tendril, logId, of);
   await session.bootFromHost();
   const view=session.authority;
   if (!view) return [];
@@ -911,7 +934,7 @@ export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedV
  * goes through the keyring's session. Returns the import's cutTimeMs, or null when the page has no
  * such import.
  */
-export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: string, alias: string, source: DelegationSource, pushed?: DelegationChanges): Promise<number | null> {
+export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyring, alias: string, source: DelegationSource, pushed?: DelegationChanges): Promise<number | null> {
   const logId = pageLogId(tendril);
   if (logId === null) return null;
   const host = logServiceHost(tendril);
@@ -929,7 +952,7 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
   const cut = changes?.pages[0];
   if (cut !== undefined && cut.cutTimeMs <= declared.cutTimeMs) return declared.cutTimeMs;
   const entries = changes?.pages.flatMap(p => p.entries) ?? [];
-  const keyring = await keyringOf(secretHex, logId);
+  const keyring = await keyringOf(of.secretHex, of.saltHex);
   try {
     if (cut === undefined || entries.reduce((n, e) => n + e.key.byteLength, 0) > DIRECT_IMPORT_BYTES) {
       const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
@@ -1188,6 +1211,22 @@ const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u;
 /** The host-side email binding of a log invite (`invite_email:<inviteId>`), when it has one. */
 export function inviteEmail(tendril: Tendril, inviteId: string): string | null {
   return tendril.db.get<string | null>(`invite_email:${inviteId}`, null);
+}
+
+/**
+ * The invite this visit joins the page's log with, or null: the one its link was made for, unless
+ * that is used up, withdrawn or over and the account is a member. Its next device then joins as the
+ * account's, like any other, also when the person opens the invitation again. `deviceHex`: the
+ * device that asks; one the invitation let in may still say whose it is.
+ */
+async function inviteToJoinWith(tendril: Tendril, principal: { readonly role: string; readonly accountId: string | null; readonly linkId: string | null } | null, deviceHex: string | null = null): Promise<{ readonly inviteId: string; readonly signsIn: boolean } | null> {
+  const inviteId = principal?.role === 'guest' ? inviteOfLink(tendril, principal.linkId) : null, logId = pageLogId(tendril);
+  if (inviteId === null || logId === null) return null;
+  const { service } = logServiceHost(tendril), [genesis, regs] = await Promise.all([cachedGenesis(service, logId), service.authorityRegisters(logId)]), invite = regs.invites.get(inviteId);
+  const usable = invite !== undefined && !invite.revoked && invite.uses < invite.maxUses && invite.expiresAtMs > tendril.now();
+  if (!usable && principal!.accountId !== null && memberAccountIds(genesis, regs).has(principal!.accountId)) return null;
+  const accepted = invite !== undefined && deviceHex !== null && invite.redeemers.includes(deviceHex) && !regs.revoked.has(deviceHex);
+  return { inviteId, signsIn: (usable || accepted) && inviteSignsIn(genesis, regs, invite.role) };
 }
 
 /** The log invite a guest page link was made for (`claimInvite`), when it was. */
@@ -1588,12 +1627,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const owner = principal?.role === 'owner';
     const transitory = isTransitoryRoom(tendril);
     const roomInfo = roomParticipantInfo(tendril);
-    const [name, homeInbox, home, rosterLogId, centralAccess] = await Promise.all([
+    const [name, homeInbox, home, rosterLogId, centralAccess, invite] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       owner ? ownerHomeInbox(tendril) : null,
       owner ? homeOfPage(tendril).catch(() => null) : null,
       owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
       owner ? centralAccessOffer(tendril) : null,
+      inviteToJoinWith(tendril, principal),
     ]);
     return json({
       logId,
@@ -1618,7 +1658,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
       ...(principal?.accountId ? { name } : {}),
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
-      ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
+      ...(invite !== null ? { invite: invite.inviteId } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
@@ -1628,7 +1668,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { homeLogId: home?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts), on a team's page or its Home: followed like Home's list
       ...(principal?.role === 'owner' ? { rosterLogId } : {}),
-      // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
+      // The host's central-access keyring (null: off, paranoid or a public page), which the owner's
+      // device admits: in the first fact of the log it makes, or later
       ...(principal?.role === 'owner' ? { centralAccess } : {}),
       ...(principal?.role === 'owner' ? openerHints(tendril) : {}),
     });
@@ -1723,6 +1764,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     }
     if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
     const host = logServiceHost(tendril);
+    const invite = await inviteToJoinWith(tendril, principal, body.deviceHex);
+    if (invite?.signsIn === false && !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'invite_without_account', 'This invitation is joined without an account');
     // The account's verified organization groups ride along: the log's org group rules read them
     const groups = (await accountVerifiedGroups(tendril.env, principal.accountId).catch(() => [] as string[]))
       .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
@@ -1815,7 +1858,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   if (method === 'completeRestore' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);
   if (method === 'deleteLog' && res.ok) {
     const deleted = (decodeLogWire(await res.clone().text()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
-    if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); }
+    if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); forgetCentralKey(tendril); }
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
   }
@@ -1987,7 +2030,7 @@ export async function refreshNotaryProjection(t: Tendril) {
   const state = await notaryPageState(t.env,t.tid);
   if (!state) return;
   if (state.deleted && state.logId === null) {
-    t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); return;
+    t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); forgetCentralKey(t); return;
   }
   if (state.logId && state.logId !== pageLogId(t)) await noteRestoredLog(t,state.logId);
   if (!state.logId) return;
