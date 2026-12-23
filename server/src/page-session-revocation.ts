@@ -15,6 +15,7 @@ export function synchronizePageOwner(t: Tendril, owner: string | null): void {
   t.transaction(() => {
     t.db.set('owner_account', owner);
     t.db.run("DELETE FROM page_sessions WHERE role = 'owner' AND (? IS NULL OR account_id != ?)", owner, owner);
+    t.db.run('DELETE FROM device_browsers WHERE ? IS NULL OR account_id != ?', owner, owner);
   });
 }
 

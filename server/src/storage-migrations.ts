@@ -47,6 +47,13 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = Object.freeze([
     readableFrom: 23,
     sql: 'CREATE INDEX version_files_hash ON version_files(hash);',
   },
+  {
+    revision: 26,
+    summary: 'The browser of each page sign-in and of the devices attested through it (device-browsers.ts)',
+    readableFrom: 23,
+    sql: `ALTER TABLE page_sessions ADD COLUMN browser TEXT;
+    CREATE TABLE device_browsers(device TEXT PRIMARY KEY, account_id TEXT NOT NULL, browser TEXT NOT NULL, noted_at INTEGER NOT NULL) WITHOUT ROWID;`,
+  },
 ]);
 
 const IDENTIFIER = '["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?';

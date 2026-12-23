@@ -13,7 +13,7 @@ import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendrill
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
-import { branchExtensions, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
+import { branchExtensions, publishPageRelease, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
 import { logPeerExtensions, nativePeerHandles } from '@tendriller/core/log-peers';
 
@@ -98,11 +98,14 @@ function agentPageRoutes(context) {
  * restored page: `preparePublication` checks a release's files, `publish` stores the files the
  * host does not hold yet (`/log/assets`) and states the release on the log (`publishRelease`,
  * which the host serves once it settles). A release already current on the log is not stated again.
+ * While the host waits for its log (`awaitingRestore`) it serves the files without one, so that an
+ * owner can open the page and give the log back.
  * @param {Pick<PageContext, 'host'>} context
  * @param {Definition | undefined} definition
  * @param {LogApp} app
+ * @param {{ awaitingRestore?: boolean }} [options]
  */
-export function publicationControl(context, definition, app) {
+export function publicationControl(context, definition, app, { awaitingRestore = false } = {}) {
   const current = () => app.releases().main ?? null;
   return Object.freeze({
     definition: async () => ({ definition: describeApplication(/** @type {Definition} */ (definition)) }),
@@ -121,7 +124,9 @@ export function publicationControl(context, definition, app) {
     async publish(/** @type {{ payload?: { entry?: string, treeRoot?: string, files?: readonly ReleaseFile[] } } | null | undefined} */ publication, /** @type {Parameters<typeof uploadReleaseAssets>[2]} */ assets) {
       const { entry, treeRoot, files } = publication?.payload ?? {};
       if (typeof treeRoot !== 'string' || !Array.isArray(files)) throw Object.assign(Error('Prepare the publication first (preparePublication).'), { code: 'publication_unprepared' });
-      const uploaded = await uploadReleaseAssets((path, init) => context.host.request(path, init), files, assets);
+      const request = (/** @type {string} */ path, /** @type {Parameters<typeof context.host.request>[1]} */ init) => context.host.request(path, init);
+      if (awaitingRestore) return publishPageRelease({ request, files, assets, treeRoot, entry });
+      const uploaded = await uploadReleaseAssets(request, files, assets);
       const unchanged = current()?.treeRoot === treeRoot;
       if (!unchanged) await app.publishRelease({ branch: 'main', treeRoot, entry: /** @type {string} */ (entry), files: releaseFileRecord(files) });
       return { branch: 'main', treeRoot, uploaded, ...(unchanged ? { unchanged: true } : {}) };
@@ -245,7 +250,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
     initialBindings: opened.initialBindings,
     finishHandover: opened.finishHandover,
     ...(opened.awaitingRestore ? { awaitingRestore: true } : {}),
-    control: publicationControl(context, definition, app),
+    control: publicationControl(context, definition, app, { awaitingRestore: opened.awaitingRestore }),
     /** Serve the session to an attached terminal under its binding's policy. */
     attach: (/** @type {Parameters<typeof serveLogApplication>[1]} */ port, /** @type {AttachPolicy | null | undefined} */ policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions: served }),
     close: () => closing ??= traceSpan('session:close', async () => {

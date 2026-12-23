@@ -377,7 +377,7 @@ const submission = createSubmissionState(state => {
 function friendlySubmission(s) {
   if (!s.attached) return 'Opening your notebook… you can start typing.';
   if (s.admissionPhase === 'removed') return 'This browser was removed from the notebook.';
-  if (s.admissionPhase === 'waiting-approval') return 'Waiting for an owner to approve this browser.';
+  if (s.admissionPhase === 'waiting-approval') return 'This browser is waiting for approval: see Devices and access.';
   if (s.readOnly) return 'You can read this notebook, but not edit it.';
   if (!s.keyReady) return 'This browser isn’t set up to write here yet. Your draft is kept.';
   if (!s.storageReady) return 'This browser can’t store notes right now. Keep this tab open.';

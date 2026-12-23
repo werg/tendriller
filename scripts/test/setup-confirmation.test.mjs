@@ -70,7 +70,7 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   assert.equal(again.created, false);
   assert.equal(again.repaired, true, 'it stored what the host lacked');
   state = await admission.methods['admission.state']();
-  assert.deepEqual(state.keyrings, [{ publicKey: again.keyring, scope: 'account' }], 'now it is on');
+  assert.deepEqual(state.keyrings.map(k => [k.publicKey, k.scope, k.settingUp, k.made.mine]), [[again.keyring, 'account', undefined, true]], 'now it is on');
   await owner.app.close(); // nobody who holds a key is online
 
   // The passkey opens the page on a new device of the account: the host really holds the keys
@@ -204,7 +204,7 @@ async function connectArrivalModule() {
     name: 'stub-imports',
     setup(b) {
       b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.mjs$)/ }, args => ({ path: args.path, namespace: 'stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, accountGet = () => {}, openHome = () => {};', loader: 'js' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, waitingApprovalWords = () => ({}), accountGet = () => {}, openHome = () => {};', loader: 'js' }));
     },
   }] });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);

@@ -390,7 +390,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.equal(enrolled.created, true);
   assert.deepEqual(await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { ...enrolled, created: false, repaired: false }, 'Enrolling again is a no-op');
   const listed = await owner.methods['admission.state']();
-  assert.deepEqual(listed.keyrings, [{ publicKey: enrolled.keyring, scope: 'account' }]);
+  assert.deepEqual(listed.keyrings.map(k => [k.publicKey, k.scope, k.made?.mine]), [[enrolled.keyring, 'account', true]]);
   assert.equal(listed.members.find(m => m.publicKey === enrolled.keyring)?.subject, 'keyring');
   // A guest joins and is removed: the page key rotates, and the keyring gets the new epoch too
   const guest = await open('acct:guest');
