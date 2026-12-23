@@ -226,8 +226,8 @@ export class Tendril extends DurableObject<Env> {
     if (this.db.get<number>("last_access", 0) < through) this.db.set("last_access", through);
   }
 
-  async checkPagePolicy(visitor: string | null = null) {
-    const status = await pagePolicy(this, visitor);
+  async checkPagePolicy(visitor: string | null = null, sessionHash: string | null = null) {
+    const status = await pagePolicy(this, visitor, sessionHash);
     if (status === "page" && this.db.get<string | null>("owner_account", null)) {
       this.db.set("disabled", true);
       this.db.set("disabled_at", this.db.get<number | null>("disabled_at", null) ?? this.now());
@@ -1386,7 +1386,7 @@ export class Tendril extends DurableObject<Env> {
         await this.recordVisitorSignal("display", req.headers.get("x-visitor-ip") ?? "");
         if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
       }
-      const status = await this.checkPagePolicy(principal.role === "display" ? null : principal.accountId);
+      const status = await this.checkPagePolicy(principal.role === "display" ? null : principal.accountId, principal.sessionHash);
       if (status === "page") throw new HttpError(403, "disabled");
       if (status === "visitor" || !currentPrincipal(this, principal, bare ? undefined : key)) throw new HttpError(401, "unauthorized");
       if (!pinnedAsset && !pinnedGrant) return json({ role: principal.role });
@@ -1424,7 +1424,8 @@ export class Tendril extends DurableObject<Env> {
       // A sign-in an organization's rule let in lasts as long as the membership is confirmed
       const ends = b.role === "guest" && !publicGuest && namedOrgGroups(this).length ? await membershipEndsAt(this.env.ACCOUNTS, this.tid, b.account_id, this.now()) : null;
       if (ends !== null && ends <= this.now()) throw new HttpError(403, "org_membership_ended", "The membership that gave you access to this page has ended");
-      this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)", b.hash, b.account_id, b.role, Math.min(this.now() + 30 * DAY, ends ?? Infinity));
+      this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at, browser) VALUES (?, ?, ?, ?, ?)", b.hash, b.account_id, b.role, Math.min(this.now() + 30 * DAY, ends ?? Infinity),
+        typeof b.browser === "string" && /^[0-9a-f]{32}$/.test(b.browser) ? b.browser : null);
       return json({ ok: true });
     }
     if (url.pathname === "/claim/team" && req.method === "POST") {

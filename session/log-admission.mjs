@@ -10,7 +10,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel, isQuorumRequired } from './log-primitives.mjs';
 import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
@@ -428,7 +428,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       self: m.principalHex === self,
       subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : isHomeVisit(app, m.principalHex) ? 'Home, removing a device' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
       // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
       displayName: m.displayName ?? null,
@@ -438,6 +438,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       writer: m.capabilities.includes('write'),
       attested: m.accountId !== undefined,
       via: m.accountId !== undefined ? 'account' : 'grant',
+      // Home, here for the length of removing a device; it leaves by itself
+      ...(isHomeVisit(app, m.principalHex) ? { visiting: true } : {}),
       // The device that created the page's log (its genesis names it)
       ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
       scopes: m.keyringScope !== undefined ? [`keyring:${m.keyringScope}`, ...m.capabilities] : m.capabilities,

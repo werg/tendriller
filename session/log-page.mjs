@@ -30,7 +30,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, actsAsCreator, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
 /** @typedef {import('./log-page-types.mjs').PageLogInfo} PageLogInfo */
 /** @typedef {import('./log-page-types.mjs').PageTopicBinding} PageTopicBinding */
@@ -957,7 +957,7 @@ export async function openLogPage({
     if (restoring) {
       // Chronolog completeRestore also accepts the original creator device.
       // After handover it can still administer the page without owning it.
-      const managingCreator = app.publicKeyHex === genesis.creatorPublicKeyHex && app.can('administrator');
+      const managingCreator = actsAsCreator(app) && app.can('administrator');
       if (app.status.canRestoreHost && (app.isAdministrator() || managingCreator)) {
         try {
           restored = await app.restoreHost();

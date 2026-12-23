@@ -173,7 +173,9 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'cas
 const SIGNED_WRITES = new Set(['submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'putContent', 'publishCheckpoint', 'publishExportedView', 'storeLockboxes']);
 /** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
 const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
-export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): LogServiceHost {
+/** `callFromHome`: a call through the owner's Home (`handleOwnerLogProxy`), the one way a held Home keyring still acts. */
+export type PageLogHost = LogServiceHost & { callFromHome(method: LogServiceMethod, args: readonly unknown[]): Promise<unknown> };
+export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): PageLogHost {
   const identity = serviceIdentityForPage(env, tid);
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
@@ -196,7 +198,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     openLogServiceHost({ ...serviceOpts, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
-  const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
+  const run = async (method: keyof typeof front.service, args: unknown[], fromHome = false): Promise<unknown> => {
     let wrote = null as DomainLogGenesis | null;
     const { value, notify } = await transact(env, tid, async ({ store, casStore }) => {
       wrote = null;
@@ -232,6 +234,11 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
       const proof = readProof(method, args), reader = proof?.principal ?? proof?.signer ?? null;
       if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader);
+      const held = [...(state?.held ?? []), ...(state?.heldHome && !fromHome ? [state.heldHome] : [])];
+      if (id && held.length) {
+        const refused = refuseHeldDevice(held, await service.authorityRegisters(id), method, args);
+        if (refused) return { ...refused, notify };
+      }
       const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
       const invoke = () => (removal ? removal.admit(apply) : apply(args));
       let value: unknown;
@@ -262,7 +269,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       }
       if (state && opts.pageRpc) {
         if (method === 'deleteLog') await writeState(store, { logId: null, deleted: id });
-        if (method === 'completeRestore') await writeState(store, { logId: id! });
+        if (method === 'completeRestore') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
         if ((method === 'submitAuthorityFact' || method === 'selfAdmit') && (value as { ok?: boolean }).ok)
           await writeState(store, { ...state, authority: crypto.randomUUID() });
         if (method === 'publishCheckpoint' && !state.sweep) await writeState(store, { ...state, sweep: true });
@@ -289,7 +296,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   return Object.assign(
     front,
     Object.fromEntries(LOG_SERVICE_METHODS.map((m) => [m, (...args: unknown[]) => call(m, args)])),
-    { service, call },
+    { service, call, callFromHome: (method: LogServiceMethod, args: readonly unknown[]) => run(method as keyof typeof front.service, [...args], true) },
   );
 }
 
@@ -298,6 +305,7 @@ import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGe
 const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
 import { type Level, cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
+import { refuseHeldDevice } from './held-devices';
 import { removalOf } from './removed-accounts';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
@@ -317,6 +325,10 @@ interface PageState {
   deleted?: string;
   authority?: string;
   sweep?: boolean;
+  /** Device keys their person ended (`holdNotaryDevices`): their calls are refused until the log has removed them. */
+  held?: readonly string[];
+  /** The Home keyring those devices may know: only Home itself still acts with it, until it renewed it. */
+  heldHome?: string;
 }
 const pageStateKey = 'tendriller/page';
 const readState = async (s: BytesStore): Promise<PageState | null> => {
@@ -325,6 +337,16 @@ const readState = async (s: BytesStore): Promise<PageState | null> => {
 };
 const writeState = (s: BytesStore, state: PageState) => s.put(pageStateKey, encoder.encode(JSON.stringify(state)));
 export const notaryPageState = (env: Env, tid: string) => readState(createPureR2LogStore(env, tid));
+/** Most device keys a page holds at once. */
+export const HELD_DEVICES_MAX = 32;
+/** Refuse these devices' calls, and those made with the Home keyring `home` elsewhere than in Home, from now on; `waits` says which of those held earlier still wait for the log. */
+export async function holdNotaryDevices(env: Env, tid: string, keys: readonly string[], home: string | null, waits: (key: string) => boolean): Promise<void> {
+  await transact(env, tid, async ({ store }) => {
+    const state = await readState(store);
+    if (state) await writeState(store, { ...state, held: [...new Set([...(state.held ?? []).filter(waits), ...keys])].slice(-HELD_DEVICES_MAX), ...(home ? { heldHome: home } : {}) });
+    return { value: null, notify: [] };
+  });
+}
 export const setNotaryPageState = (env: Env, tid: string, state: PageState) =>
   writeState(createPureR2LogStore(env, tid), state);
 
