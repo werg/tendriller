@@ -15,7 +15,7 @@ import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
-import { approvalNeeded, approves, codeForWaiting, keyringOrigin } from './log-approval.mjs';
+import { approvalNeeded, approves, codeForWaiting, confirmOthers, keyringOrigin } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
@@ -904,6 +904,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
       if (outcome.applied === true) return outcome.value;
+      if (name === 'admission.approve' && !outcome.proposed.applied && await confirmOthers(app, /** @type {string} */ (args[0]), self, ({ relation, proposalId }) =>
+        (relation === 'endorse' ? app.endorse(proposalId) : app.withdrawProposal(proposalId)))) return state();
       // One approver was enough: it is done
       return outcome.proposed.applied ? state() : { proposed: outcome.proposed, state: await state() };
     };
