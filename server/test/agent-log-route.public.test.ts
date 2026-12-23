@@ -3,6 +3,7 @@ import { env, exports } from 'cloudflare:workers';
 import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, LogSession, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
+import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
 import { isAgentLogCall } from '../src/log-service';
@@ -186,4 +187,43 @@ it('an agent opens a private page and hears a person on it while its network ref
     await agent.app.close();
     client.close();
   }
+});
+
+it('an agent makes a page for its owner with an area agents do not read', { timeout: 60_000 }, async () => {
+  const identity = createLogIdentity();
+  const h = await create({ agentKeys: { publicKey: base64urlKey(identity.publicKeyHex), wrapKey: Array.from(identity.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('') } });
+  const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`, client = createAgentClient({ service: SERVICE, token: h.token }, { fetch: confined(h.token).fetch }), page = client.page(h.id);
+  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
+  const program = {
+    imports: { 'app/notes': 'export default { reduce: (state, tx) => ({ ok: true, state: [...(state ?? []), tx.payload.arguments.text] }) };' },
+    topics: { notes: { module: 'app/notes', initialState: [] }, journal: { module: 'app/notes', initialState: [] } }, groups: { own: { members: ['owner'], agents: false, topics: ['journal'] } },
+    privateLog: true, syncIntervalMs: 0, peers: false, signals: false };
+  const agent = await openLogPage({ ...program, base, identity, store: new MemoryBytesStore(), sandbox: sandbox(), fetch: page.logTransport({ pageUrl: base }).fetch,
+    pageInfo: () => page.request('/log/page'),
+    attest: (deviceHex: string) => page.request('/log/attest', { method: 'POST', body: { deviceHex } }),
+    openLog: async (param: unknown) => {
+      const answer = await page.fetch(`${page.base}/log/openLog`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]) });
+      return (decodeLogWire(await answer.text()) as { result: unknown }).result;
+    } } as any);
+  let owner: Awaited<ReturnType<typeof openLogPage>> | undefined;
+  try {
+    expect(agent.created).toBe(true);
+    // The page is its owner's from its first entry on, and the agent stays an administrator
+    const regs = registersOf(agent.app);
+    expect([accountRoleOf(regs, h.account!), accountRoleOf(regs, `agent:${h.agent.id}`)]).toEqual(['owner', 'admin']);
+    expect(agent.app.keyrings({ scope: 'central' })).toHaveLength(1);
+    await agent.background;
+    // Its owner makes that area's key, and writes there
+    owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(), sandbox: sandbox(),
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as any);
+    await owner.background;
+    for (let i = 0; i < 40 && (!owner.app.isMember() || owner.app.status.awaitingKeys); i++) { await owner.app.sync(); await sleep(50); }
+    await owner.app.write('journal', 'add', { command: 'add', arguments: { text: 'for me alone' } });
+    for (let i = 0; i < 40 && owner.app.status.pendingOperations > 0; i++) { await owner.app.sync(); await sleep(50); }
+    expect(owner.app.topic('journal')).toEqual(['for me alone']);
+    expect(owner.app.status.pendingOperations).toBe(0);
+    await agent.app.sync();
+    const own = agent.app.groupOfTopic('journal')!;
+    expect([agent.app.holdsGroup(own), agent.app.session.getGroupKey(own), agent.app.topic('journal')]).toEqual([false, null, []]);
+  } finally { await owner?.app.close(); await agent.app.close(); client.close(); }
 });

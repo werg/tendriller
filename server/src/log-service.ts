@@ -68,7 +68,7 @@ import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centra
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { inviteSignsIn, LEVEL, PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
+import { AGENTS_GROUP, inviteSignsIn, LEVEL, OWNERS_GROUP, PAGE, SIGNED_IN, accountSubject, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -684,7 +684,8 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
 // its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis, but
-// for the host's own keyring, admitted just as the host offers it (central-access.ts).
+// for the host's own keyring, admitted just as the host offers it (central-access.ts), and for the
+// page's owner, to whom the agent hands the page over.
 const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
 const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
 const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }, besides: ReadonlySet<string>): boolean => {
@@ -700,6 +701,14 @@ const admissionOf = ({ keyring, wrapKey }: CentralOffer): readonly (readonly [st
   ['grant', [deviceSubjectOf(keyring), CENTRAL_KEYRING_ROLE, PAGE]],
   ['member_wrap_key', [keyring, wrapKey]],
 ];
+/** What hands a page an agent makes to its owner, the agent left an administrator (session/log-page.mjs `handover`). */
+const handoverTo = (owner: string, agent: string): readonly (readonly [string, readonly unknown[]])[] => [
+  ['group_member', [OWNERS_GROUP, accountSubject(owner), 'add']],
+  ['grant', [OWNERS_GROUP, 'owner', PAGE]],
+  ['group_member', [AGENTS_GROUP, accountSubject(agent), 'add']],
+  ['grant', [accountSubject(agent), 'admin', PAGE]],
+  ['revoke_grant', [accountSubject(agent), 'owner', PAGE]],
+];
 /** The longest sign-in attestation a page log may accept (a day). */
 const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 
@@ -707,9 +716,9 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
  * log an agent opens starts with its own profile, key groups and their policies, and the keyring the
- * host offers the page (`central`).
+ * host offers the page (`central`); it may hand the page to its `owner` right there.
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null): string | null {
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null, owner: string | null = null): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
@@ -721,7 +730,7 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   const settlement = refuseSettlement(genesis as Parameters<typeof refuseSettlement>[0], serviceKeyHex, finality);
   if (settlement !== null) return settlement;
   if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
-    const besides = new Set((central ? admissionOf(central) : []).map(stated => JSON.stringify(stated)));
+    const besides = new Set([...(central ? admissionOf(central) : []), ...(owner !== null ? handoverTo(owner, accountId) : [])].map(stated => JSON.stringify(stated)));
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
         if (part.kind === 'assertion' && !agentMayState(part, besides)) {
@@ -752,7 +761,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril));
+      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril), tendril.db.get<string | null>('owner_account', null));
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);

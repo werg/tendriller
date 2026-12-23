@@ -4,10 +4,13 @@
   "category": "feature",
   "core_version": "0.3.0-rc.17",
   "title": "Fix: people who were invited can open the page on their other devices too",
-  "summary": "Whoever accepts an invitation to write on a private page now opens it on their other devices by signing in, with nobody else online. A new private page opens on the owner's other devices from its first moment.",
-  "body": "Until now the page knew only the device that accepted the invitation, and refused the person's next one. This applies to invitations accepted from now on, by e-mail or by link, on pages and on Home. Somebody invited only to read still needs an invitation for each device.\n\nA page's keys are now with the service as soon as the page exists. Before, a page closed right after it was made could keep the owner's other devices waiting until the first one opened it again. Making a page also takes fewer requests.",
+  "summary": "Whoever accepts an invitation to write on a private page now opens it on their other devices by signing in. A new private page opens on the owner's other devices from its first moment.",
+  "body": "Until now the page knew only the device that accepted the invitation, and refused the person's next one. This applies to invitations accepted from now on, by e-mail or by link, on pages and on Home. On a page whose owner has a Home, somebody invited to write can open it on a second device once a device of the owner or of an administrator has opened the page after they accepted. Somebody invited only to read still needs an invitation for each device.\n\nA page's keys are now with the service as soon as the page exists. Before, a page closed right after it was made could keep the owner's other devices waiting until the first one opened it again. Making a page also takes fewer requests.\n\nAn agent can again make a private page for its owner that has an area agents do not read.",
   "docs_url": "/docs/SECURITY_SCENARIOS.md",
   "broadcast": false,
-  "audiences": ["agents", "mcp"],
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
   "expires_after_days": 30
 }
