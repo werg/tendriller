@@ -18,12 +18,15 @@ import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptions
 import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
+import { takeTurns } from './turns.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
 const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'private', 'large', 'navigation', 'agent', 'cold-agent', 'solo-join'];
 // `large` (a long-lived page: thousands of ops, megabytes of notes) is opt-in.
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
+/** The turn names (turns.mjs) of a scenario that takes turns under more than its own. */
+const TURNS = /** @type {Record<string, string[]>} */ ({ private: ['private', 'private-warm'], large: ['large', 'large-phone'] });
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
 // Report rows of the large-page load scenarios.
 const LARGE_LOADS = ['large', 'large-warm', 'large-catchup', 'large-phone', 'large-phone-warm'];
@@ -61,9 +64,12 @@ const USAGE = `Usage: npm run bench -- [options]
   --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
-  --keep              keep the temporary world directory`;
+  --keep              keep the temporary world directory
+  --turns DIR         take turns, visit by visit, with a second run using the same directory (paired.mjs)
+  --side a|b          this run's side of the turns
+  --turn-start 0|1    which side measures first (0: a)`;
 /** The parsed flags: switches are booleans, everything else a string (the large-page flags are read by `largeOptionsFromFlags`).
- * @typedef {Record<'runs' | 'ops' | 'scenarios' | 'large-runs' | 'large-gap' | 'large-phone-cpu' | 'items' | 'small-items' | 'shape' | 'cpu' | 'latency' | 'port' | 'root' | 'out' | 'rate-limit' | 'write-block', string>
+ * @typedef {Record<'turns' | 'side' | 'turn-start' | 'runs' | 'ops' | 'scenarios' | 'large-runs' | 'large-gap' | 'large-phone-cpu' | 'items' | 'small-items' | 'shape' | 'cpu' | 'latency' | 'port' | 'root' | 'out' | 'rate-limit' | 'write-block', string>
  *   & Partial<Record<'help' | 'skip-cold-object' | 'heap-snapshot' | 'throttle' | 'headed' | 'keep' | 'cpu-profile' | 'h1' | 'frames', boolean>> & { [flag: string]: string | boolean | undefined }} Flags */
 const values = /** @type {Flags} */ (parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
@@ -72,6 +78,7 @@ const values = /** @type {Flags} */ (parseArgs({ options: {
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
+  turns: { type: 'string' }, side: { type: 'string' }, 'turn-start': { type: 'string', default: '0' },
   help: { type: 'boolean' },
 } }).values);
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -144,6 +151,12 @@ const result = {
   setup: {}, scenarios: {}, server: {},
 };
 log(`bench: engine ${build.engineSha256.slice(0, 12)} built ${build.engineArchiveBuiltAt}; throttle ${JSON.stringify(throttle)}`);
+
+if (values.turns && !['a', 'b'].includes(values.side)) throw Error(`--turns needs --side a or b. ${USAGE}`);
+const turns = values.turns ? await takeTurns({ directory: resolve(values.turns), side: /** @type {'a' | 'b'} */ (values.side), start: int('turn-start', 0) }) : null;
+/** A measured visit, in its turn when a second run shares this machine.
+ * @template T @param {string} scenario @param {number} index @param {() => Promise<T>} work @returns {Promise<T>} */
+const inTurn = (scenario, index, work) => turns ? turns.turn(scenario, index, work) : work();
 
 const directory = ownedTempDir('tbn-', { keep: values.keep });
 let world, browser, agent, front;
@@ -244,6 +257,7 @@ try {
       result.failures = [...(result.failures ?? []), name];
       log(`bench: ${name} FAILED after ${Date.now() - started} ms: ${message.split('\n')[0]}`);
     }
+    for (const left of TURNS[name] ?? [name]) await turns?.leave(left);
     await checkpoint();
   };
   /** Start the agent program (admitted by the online owner browser) unless it runs; every stdout line is timestamped. */
@@ -386,16 +400,18 @@ setInterval(() => {
     await page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
     log(`bench: ${name} reload ${index + 1}/${runs}`);
     await sleep(500);
-    return measureLoad({ profile: fresh, page, reload: true, hostLog, ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-reload`) } : {}) });
+    return inTurn(name, index, () => measureLoad({ profile: fresh, page, reload: true, hostLog, ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-reload`) } : {}) }));
   };
   let warm;
   if (scenarios.includes('cold')) await runScenario('cold', async () => {
     const loads = [];
     for (let index = 0; index < runs; index++) {
       log(`bench: cold load ${index + 1}/${runs} (fresh profile, small page)`);
-      const { fresh, load } = await coldLoad('small', smallItems, `cold-${index}`);
-      loads.push(load);
-      await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
+      await inTurn('cold', index, async () => {
+        const { fresh, load } = await coldLoad('small', smallItems, `cold-${index}`);
+        loads.push(load);
+        await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
+      });
     }
     loadScenario('cold', loads);
   });
@@ -474,9 +490,11 @@ setInterval(() => {
     const loads = [];
     for (let index = 0; index < runs; index++) {
       log(`bench: fresh device on ${items}-note page ${index + 1}/${runs}`);
-      const { fresh, load } = await coldLoad('large', items, `fresh-large-${index}`);
-      loads.push(load);
-      await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
+      await inTurn('fresh-large', index, async () => {
+        const { fresh, load } = await coldLoad('large', items, `fresh-large-${index}`);
+        loads.push(load);
+        await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
+      });
     }
     loadScenario('fresh-large', loads);
   });
@@ -500,7 +518,7 @@ setInterval(() => {
     for (let index = 0; index < runs; index++) {
       log(`bench: private cold load ${index + 1}/${runs} (fresh profile)`);
       if (visited) { await visited.fresh.context.close(); profiles.splice(profiles.indexOf(visited.fresh), 1); }
-      visited = await coldLoad('private', smallItems, `private-${index}`);
+      visited = await inTurn('private', index, () => coldLoad('private', smallItems, `private-${index}`));
       loads.push(visited.load);
     }
     loadScenario('private', loads);
@@ -551,7 +569,7 @@ setInterval(() => {
     let keep = null;
     for (const [name, viewport, cpu] of /** @type {[string, { width: number, height: number }, number][]} */ ([['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]])) {
       const loads = [], reopens = [], catchups = [];
-      for (let index = 0; index < largeRuns; index++) {
+      for (let index = 0; index < largeRuns; index++) await inTurn(name, index, async () => {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
         const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs, profileUntil: 'historyCurrent',
           ...(values['heap-snapshot'] && name === 'large' && index === 0 ? { heapSnapshot: outPath.replace(/\.json$/, '') + '-host.heapsnapshot' } : {}) });
@@ -598,7 +616,8 @@ setInterval(() => {
         // The last desktop profile (admitted, release saved) makes the cold page-object visit.
         if (name === 'large' && index === largeRuns - 1 && !values['skip-cold-object']) keep = fresh;
         else { await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1); }
-      }
+      });
+      await turns?.leave(name);
       loadScenario(name, loads);
       loadScenario(`${name}-warm`, reopens);
       if (catchups.length) loadScenario(`${name}-catchup`, catchups);
@@ -764,6 +783,7 @@ setInterval(() => {
   if (result.failures?.length) process.exitCode = 1;
   console.log(`\nbench: wrote ${outPath}`);
 } finally {
+  await turns?.leave().catch(() => {});
   for (const value of profiles) await value.context.close().catch(() => {});
   await browser?.close().catch(() => {});
   await front?.close().catch(() => {});
