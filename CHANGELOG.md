@@ -15,6 +15,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   8,000. The storage limits are now set to stop only a client that runs away. The CLI and its MCP
   tools wait and go on when the host asks them to come back within a minute.
 
+- **More page service a day.** Free accounts get 20 million storage rows read and 200,000 written a
+  day (from 1 million and 20,000), Pro 200 million and 2.5 million (from 10 million and 250,000),
+  Team 1 billion and 10 million (from 50 million and 1 million). A refusal now says when it goes on
+  and what you can do.
+
 - **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
   a page that may come back, so the tab asked again for as long as it was open, and each try for the
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without

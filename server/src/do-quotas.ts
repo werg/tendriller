@@ -123,7 +123,9 @@ export async function enforcePreDoQuota(env: Env, pageId: string): Promise<PreDo
 
   const hit = globalResult.exceeded ? globalResult : (accountResult.exceeded ? accountResult : null);
   if (hit) {
-    throw new HttpError(429, 'do_daily_quota_exceeded', 'Daily page service quota reached.', {
+    const wait = retryAfterSeconds < 3600 ? `${Math.ceil(retryAfterSeconds / 60)} min` : `${Math.ceil(retryAfterSeconds / 3600)} h`;
+    const remedy = hit.scope === 'account' ? ' To go on now, the page\'s owner can choose a larger plan under Billing in the dashboard.' : '';
+    throw new HttpError(429, 'do_daily_quota_exceeded', `Daily page service quota reached. It goes on at 00:00 UTC, in about ${wait}.${remedy}`, {
       scope: hit.scope,
       metric: hit.metric,
       used: hit.used,
