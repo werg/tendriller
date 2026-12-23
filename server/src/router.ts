@@ -236,11 +236,18 @@ async function publicDocText(env: Env, url: URL, path: string): Promise<string |
   return text;
 }
 
+/** The host's service worker, on a page's keyed or bare address. */
+const HOST_WORKER_PATH = /^(?:\/s\/[a-z2-7]{26})?\/_tendril\/sw\.js$/;
+
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
   configureBrand(env);
   const reqUrl = new URL(req.url);
   if (isTunnelPreviewHost(reqUrl, env)) {
     return routeTunnelPreview(req, reqUrl);
+  }
+  // A page's address has one service worker, the host's: no other file is served as one
+  if (req.headers.get("Service-Worker") === "script" && !HOST_WORKER_PATH.test(reqUrl.pathname)) {
+    return errorResponse(403, "service_worker_refused", "A page's own files can't be service workers", undefined, { "Cache-Control": "no-store" });
   }
   // Ahead of host resolution: every page host answers it without a lookup.
   if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
