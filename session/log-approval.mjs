@@ -5,16 +5,7 @@ import { registersOf } from './log-grants.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {ReturnType<LogApplicationSession['keyrings']>[number]} KeyringMember */
-/**
- * What still has to happen before a waiting device is in.
- * @typedef {object} ApprovalNeeded
- * @property {string | null} proposalId The request the approvers confirm, once there is one.
- * @property {number} missing How many approvers have to confirm still.
- * @property {number} threshold How many have to in all. A person counts once, whatever devices they have.
- * @property {'confirmed' | 'device' | null} own The waiting device's own person: they confirmed, can on a device that is in, or neither.
- * @property {boolean} code They can confirm with a recovery code.
- * @property {boolean} confirmed This device's person confirmed.
- */
+/** @typedef {import('./log-admission.mjs').ApprovalNeeded} ApprovalNeeded */
 
 /** The scope a recovery code's keyring is admitted under (`keyring:recovery`). */
 export const RECOVERY_SCOPE = 'recovery';
