@@ -161,11 +161,16 @@ async function finishSubmits(
 }
 
 type PublicParentRef = { readonly tid: string; readonly logId: string };
+type AuthorityChange = Parameters<NonNullable<Service['authorityListener']>>[1];
 type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity' | 'autoAnchor'> & {
   pageRpc?: boolean;
   /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
   onR2Stats?: (stats: R2TransactStats) => void;
+  /** Whether the host refuses an account a sign-in the log has not seen yet. */
+  noSignIn?: (account: string) => boolean;
+  /** Awaited once a call that changed a log's authority is committed, before it answers. */
+  onAuthority?: (logId: string, change: AuthorityChange) => Promise<void>;
   /** Public ancestor logs on this host whose immutable `cas/pub/` content this forked log reads through. */
   publicParents?: readonly PublicParentRef[];
 };
@@ -178,7 +183,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
-  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, publicParents, ...serviceOpts } = opts;
+  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, publicParents, noSignIn, onAuthority, ...serviceOpts } = opts;
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
   // content (shared-content.ts), plus any public ancestor page's immutable public CAS for same-host
   // forks (zero-copy lineage read-through).
@@ -198,13 +203,15 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
     let wrote = null as DomainLogGenesis | null;
+    let changed: [string, AuthorityChange][] = [];
     const { value, notify } = await transact(env, tid, async ({ store, casStore }) => {
-      wrote = null;
+      wrote = null; changed = [];
       // Accounts an administrator removed, by the same copy of the log the call is judged by
       let removal: ReturnType<typeof removalOf> | null = null;
       const service = open(store, casStore, (logId, account) => removal?.refused(account) === true || opts.suspendedAccount?.(logId, account) === true).service;
       const notify: (() => void)[] = [];
       service.authorityListener = (...a) => {
+        changed.push(a);
         notify.push(() => listeners.authorityListener?.(...a));
       };
       service.signalListener = (logId, signal) => {
@@ -231,7 +238,10 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
         throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
       const proof = readProof(method, args), reader = proof?.principal ?? proof?.signer ?? null;
-      if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader);
+      if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader, noSignIn);
+      // A device gets a private domain's checkpoint with its `boot`, and signs for its lockboxes
+      if (method === 'getLatestCheckpoint' && (await service.genesisOf(id!)).domains.find(d => d.domain === args[1])?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
+      if (method === 'fetchLockbox' && !proof) throw Error('LOCKBOX_FETCH_UNAUTHORIZED: a lockbox is asked for with a signed request');
       const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
       const invoke = () => (removal ? removal.admit(apply) : apply(args));
       let value: unknown;
@@ -271,6 +281,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     }, onR2Stats);
     rememberSignedRead(method, args, tid, opts.now ?? Date.now);
     for (const send of notify) send();
+    for (const [logId, change] of changed) await onAuthority?.(logId, change);
     if (wrote) onAnchorDue?.(wrote);
     return value;
   };
@@ -297,7 +308,7 @@ import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGe
 // The host may not load Chronolog's application package here (scripts/check-boundaries.mjs)
 const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
-import { type Level, cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
+import { type AuthorityRegisters, type Level, cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
 import { removalOf } from './removed-accounts';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
@@ -498,6 +509,8 @@ export async function handleStatelessLogRoute(
         waits ||= refused && accounts!.ended(id);
         return refused;
       },
+      // The standing a join needs is the one its account has now
+      noSignIn: (id) => accounts?.refused('selfAdmit', id) ?? false,
       pageRpc: true,
       ...(publicParents.length > 0 ? { publicParents } : {}),
       onR2Stats: (s) => { r2 = s; },
@@ -597,16 +610,12 @@ export async function handleStatelessLogRoute(
       authorityMark = crypto.randomUUID();
       // The Worker that committed the change is authoritative for these columns (a lagging page
       // object never writes them): open reads and writes, paranoid mode, and who takes part
-      await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,paranoid=?,authority_mark=? WHERE id=?')
-        .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), +registersParanoid(after), authorityMark, tid)
-        .run();
+      await authorityStatement(env, tid, after, authorityMark).run();
       invalidateNotaryPage(tid);
       if (effectiveLogId) {
         // The change is committed: a failure here is logged, never turned into a failed write the client retries
         try {
-          const genesis = await cachedGenesis(host.service, effectiveLogId);
-          const participants = participantStatements(env.ACCOUNTS, tid, memberAccountIds(genesis, before), memberAccountIds(genesis, after), Date.now());
-          const statements = [...participants, ...orgMemberStatements(env.ACCOUNTS, tid, genesis, before, after, Date.now())];
+          const statements = memberStatements(env, tid, await cachedGenesis(host.service, effectiveLogId), before, after);
           if (statements.length) await env.ACCOUNTS.batch(statements);
         } catch (err) {
           console.error('page participants mirror failed', tid, err);
@@ -670,6 +679,25 @@ export async function handleStatelessLogRoute(
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
   };
   return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null) : load();
+}
+
+/** What D1 says of the page after an authority change, under the mark that names the change. */
+const authorityStatement = (env: Env, tid: string, after: AuthorityRegisters, mark: string) =>
+  env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,paranoid=?,authority_mark=? WHERE id=?')
+    .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), +registersParanoid(after), mark, tid);
+/** Who takes part, and who does through an organization, as an authority change left it. */
+const memberStatements = (env: Env, tid: string, genesis: DomainLogGenesis, before: AuthorityRegisters, after: AuthorityRegisters, now = Date.now()) => [
+  ...participantStatements(env.ACCOUNTS, tid, memberAccountIds(genesis, before), memberAccountIds(genesis, after), now),
+  ...orgMemberStatements(env.ACCOUNTS, tid, genesis, before, after, now),
+];
+/**
+ * The same for a change the page's object committed itself (Home acting on the page, the host moving
+ * it to a list it follows). Nothing is written when the change says nothing new there.
+ */
+export async function mirrorObjectAuthority(env: Env, tid: string, genesis: DomainLogGenesis, { before, after }: AuthorityChange): Promise<void> {
+  const members = memberStatements(env, tid, genesis, before, after);
+  const said = (regs: AuthorityRegisters) => [openReads(openRolesOf(regs)), openWrites(openRolesOf(regs)), registersParanoid(regs)].join();
+  if (members.length || said(before) !== said(after)) await env.ACCOUNTS.batch([authorityStatement(env, tid, after, crypto.randomUUID()), ...members]);
 }
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */

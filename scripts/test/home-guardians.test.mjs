@@ -19,7 +19,7 @@ import { fake } from './helpers/fake.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAGE = 'https://notes.test/';
-const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact']);
+const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact']);
 
 /** A page host (Home or a private page) on a shared fake clock: its log service and the page routes. */
 function pageHost(clock, { owner }) {
