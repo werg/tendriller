@@ -146,7 +146,7 @@ test('a removed device is out of Home and every page: it writes and reads nothin
   world.state.calls = 0;
   const again = await openHome(world, PHONE, phone.store);
   // By itself: nobody has to press anything
-  await until(() => again.methods['homeRemoval.state']().length === 0, 'Home to finish');
+  await until(async () => (await again.methods['homeRemoval.state']()).removals.length === 0, 'Home to finish');
   t.diagnostic(`${world.state.calls} requests for Home and three pages, one of them not done before`);
 
   for (const id of ids) {
@@ -242,7 +242,7 @@ test('Home closed while it was on a page for a moment: the next opening takes th
   const listed = (await admissionExtensions(devices[PHONE].app, fake({})).methods['admission.state']()).members.find((/** @type {any} */ m) => m.visiting);
   assert.equal(listed?.label, 'Home, removing a device');
   const again = await openHome(world, PHONE, homes[PHONE].store);
-  await until(() => again.methods['homeRemoval.state']().length === 0, 'Home to finish');
+  await until(async () => (await again.methods['homeRemoval.state']()).removals.length === 0, 'Home to finish');
   assert.deepEqual(await guests(), []);
   assert.deepEqual([await onPage(LAPTOP), await onPage(PHONE)], [false, true]);
 });

@@ -79,5 +79,20 @@ export async function takeBackInvites(app, invites) {
   return gone;
 }
 
+/**
+ * What a recovery code let in, itself included, and what it and they gave to others: taking the code
+ * back removes the devices, not the invitations and roles.
+ * @param {App} app @param {string} keyring
+ * @returns {Promise<{ readonly devices: string[], readonly invites: MadeInvite[], readonly grants: MadeGrant[] }>}
+ */
+export async function throughKeyring(app, keyring) {
+  // `returned` names the keyring each device came back with (Chronolog 0.3.7)
+  const returned = /** @type {{ readonly returned?: ReadonlyMap<string, { readonly keyringHex: string }> } | null} */ (/** @type {unknown} */ (registersOf(app)))?.returned ?? new Map();
+  const keys = new Set([keyring]);
+  for (let size = 0; size !== keys.size;) { size = keys.size; for (const [device, via] of returned) if (keys.has(via.keyringHex)) keys.add(device); }
+  const { invites, grants } = await madeBy(app, [...keys]);
+  return { devices: [...keys].filter(key => key !== keyring && app.members().some(m => m.principalHex === key)), invites, grants };
+}
+
 /** Take back roles given to other accounts, all in one entry. @param {App} app @param {readonly Pick<MadeGrant, 'accountId' | 'role'>[]} grants */
 export const takeBackGrants = (app, grants) => governed(app, () => submitAssertions(app, grants.map(({ accountId, role }) => ({ relation: /** @type {const} */ ('revoke_grant'), subject: accountSubject(accountId), role, target: PAGE }))));

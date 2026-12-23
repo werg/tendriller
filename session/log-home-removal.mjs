@@ -51,7 +51,7 @@ import { removeDevice } from './log-removal.mjs';
 /** @typedef {ListedPage & { readonly reason: OpenReason }} OpenPage */
 /** @typedef {(device: string) => Promise<{ readonly browser: string | null, readonly pages: readonly ListedPage[], readonly others: readonly ListedPage[] }>} SignOut Ends the sign-ins of the browser that holds a Home device (server/src/home-account-api.ts), and names the person's pages and those of others they are on. */
 
-const MAX_OPEN = 500, PAGES_AT_ONCE = 5, HOLDS_AT_ONCE = 10, PAGE_ID = /^[a-z2-7]{12}$/u;
+const RESUME_IDLE_MS = 2_000, MAX_OPEN = 500, PAGES_AT_ONCE = 5, HOLDS_AT_ONCE = 10, PAGE_ID = /^[a-z2-7]{12}$/u;
 const VISIT_INFO = 'tendriller/home-visit/v1', VISIT_KEYS = 8;
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 const codeOf = (/** @type {unknown} */ error) => String(/** @type {{ code?: unknown } | null} */ (error)?.code ?? '');
@@ -79,6 +79,7 @@ function reasonOf(/** @type {unknown} */ error) {
  * Home's `homeRemoval.*` methods.
  * @param {App} app Home's log.
  * @param {object} options
+ * @param {Promise<unknown>} options.ready
  * @param {HomePageRoutes | null} options.pages
  * @param {SignOut | null} options.signOut
  * @param {() => void} options.accessHolder Refuses unless this device holds Home's private directory.
@@ -90,8 +91,9 @@ function reasonOf(/** @type {unknown} */ error) {
  * @param {(logId: string) => { readonly secret: string, readonly origin: string, readonly pageId: string } | undefined} options.linkOf
  * @param {(pageId: string) => void} options.forget Closes what Home holds open of a page.
  * @param {() => Promise<unknown>} options.publishList
+ * @param {import('./log-home-delegation.mjs').DeviceNote} options.cameBack `'1'` since this device came back with a recovery code.
  */
-export function homeRemovalExtensions(app, { pages, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList }) {
+export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, cameBack }) {
   /** @type {Map<string, { running: Promise<void> | null, home: RemovalView['home'], pages: Map<string, RemovalPage>, summaries: Map<string, PageAccessSummary>, everyBrowser: boolean, others: readonly ListedPage[], skipped: Set<string>, homeBrowsers: ReadonlySet<string> }>} */
   const work = new Map();
   const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? registersOf(app)?.settledJoins.get(app.publicKeyHex) ?? null;
@@ -334,21 +336,21 @@ export function homeRemovalExtensions(app, { pages, signOut, accessHolder, recor
     at.running ??= run(device, only).finally(() => { at.running = null; });
     return at.running;
   }
-  // Closed in the middle, Home goes on when it opens again: once, as soon as its directory is read
-  const resume = () => {
-    const open = Object.values(records()).filter(r => r.open === null);
-    if (app.topic('homeAccess') === undefined || !app.isMember()) return;
-    stopResume();
-    for (const { device } of open) if (device !== app.publicKeyHex) void go(device).catch(() => {});
-  };
-  const stops = [app.onChange(resume), app.onStatus(resume)];
-  const stopResume = () => { for (const stop of stops.splice(0)) stop(); };
-  app.signal?.addEventListener('abort', stopResume, { once: true });
+  // Closed in the middle, Home goes on when it opens again: once, after everything a person waits for
+  void ready.catch(() => {}).then(() => {
+    const later = setTimeout(() => {
+      if (app.isMember()) for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex) void go(device).catch(() => {});
+    }, RESUME_IDLE_MS);
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (later)).unref?.();
+    app.signal?.addEventListener('abort', () => clearTimeout(later), { once: true });
+  });
 
   return {
     methods: {
-      /** The removals under way or done since Home opened, and how far each page is. */
-      'homeRemoval.state': () => Object.values(records()).map(view),
+      /** The removals not finished, and how far each page is; `cameBack`: this device came back with a recovery code, and nobody said yet whether another one was lost. */
+      'homeRemoval.state': async () => ({ removals: Object.values(records()).map(view), cameBack: await cameBack.get().catch(() => null) === '1' }),
+      /** No device was lost, or it is dealt with: this device asks no more. */
+      'homeRemoval.settled': async () => { await cameBack.set(''); },
       /**
        * Remove one of the person's own devices from Home and all their pages. Answers when it has gone
        * through them; `homeRemoval.state` tells how far it is meanwhile.
@@ -362,6 +364,7 @@ export function homeRemovalExtensions(app, { pages, signOut, accessHolder, recor
           if (device === app.publicKeyHex) throw refused('HOME_REMOVAL_SELF', 'This is the device you are using. Remove it from another one of yours.');
           if (!member || member.keyringScope !== undefined || member.accountId === undefined || member.accountId !== own()) throw refused('HOME_REMOVAL_OWN', 'Only your own devices are removed from all your pages.');
           await save('removal', { device, label: label.slice(0, 200), browser: null, inbox: inboxSeed(), visit: null, keep: [], open: null });
+          await cameBack.set('').catch(() => {});
         }
         return settle(device);
       },
@@ -387,6 +390,6 @@ export function homeRemovalExtensions(app, { pages, signOut, accessHolder, recor
         return settle(device);
       },
     },
-    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'homeRemoval.state': 'read', 'homeRemoval.start': 'write', 'homeRemoval.continue': 'write', 'homeRemoval.sort': 'write' }),
+    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'homeRemoval.state': 'read', 'homeRemoval.settled': 'write', 'homeRemoval.start': 'write', 'homeRemoval.continue': 'write', 'homeRemoval.sort': 'write' }),
   };
 }

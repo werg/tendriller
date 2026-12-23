@@ -23,7 +23,7 @@ import { HOME_KEYRING_ROLE, homeInboxId, homeKeyringIdentity, openHomeSeal } fro
 import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
-import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
 /** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
@@ -67,6 +67,8 @@ export { rosterDelegationSource };
  * @property {DelegationSummary | null} [rosterDelegation]
  */
 /** @typedef {import('./log-home-types.mjs').HomePageAnswers} HomePageAnswers */
+/** @typedef {import('./log-home-removal.mjs').RemovalView} RemovalView */
+/** @typedef {import('./log-home-removal.mjs').RemovalPage} RemovalPage */
 /**
  * Home's route to the account's pages' logs (`homePageRoutes`).
  * @typedef {object} HomePageRoutes
@@ -106,6 +108,8 @@ export { rosterDelegationSource };
  * @property {CentralAccessRoute | null} [central]
  * @property {LogServiceApi | null} [roster]
  * @property {HomeGuardianRoutes | null} [guardians]
+ * @property {Promise<unknown>} [ready] Settled once Home is open and its housekeeping done: Home's list and a removal left off wait for it.
+ * @property {{ readonly list: import('./log-home-delegation.mjs').DeviceNote, readonly cameBack: import('./log-home-delegation.mjs').DeviceNote } | null} [notes] What this device keeps for itself: how it left Home's list, and whether it came back with a recovery code.
  */
 
 /**
@@ -237,7 +241,7 @@ async function passkeyCipher(prf, logId, enrollment) {
  * following it on for a page along with Home's list.
  * @param {LogApplicationSession} app @param {HomeExtensionsOptions} options
  */
-export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null, ready = Promise.resolve(), notes = null }) {
   /** This person's newest recovery code on the log, if any: its keyring's key and enrollment id. */
   const active = async () => {
     const found = ownRecoveryCodes(app).at(-1);
@@ -305,6 +309,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       if (!codes.some(k => k.principalHex === keyring.publicKeyHex)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
       if (!app.isMember() && !await approveWithCode(keyring)) return { recovered: false, approval: approvalNeeded(app) };
       const keys = await app.unlockWith(keyring);
+      await cameBack.set('1').catch(() => {});
       return { recovered: true, keys };
     });
   }
@@ -323,11 +328,13 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
   }
   const links = () => /** @type {HomeLinks} */ (app.topic('homeAccess') ?? {});
+  /** Said once this device came back with a recovery code: the lost device is the first thing to deal with. */
+  const cameBack = notes?.cameBack ?? memoryNote();
   /** Devices being removed from Home and the pages, by their key (a reserved entry of the directory). */
   const removals = () => /** @type {{ readonly removals?: Record<string, import('./log-home-removal.mjs').RemovalRecord> }} */ (/** @type {unknown} */ (links())).removals ?? {};
   const roster = (/** @type {HomeLinks} */ l = {}) => homeRoster(app, l);
   // Home's delegation view follows its own list: published whenever the people Home names change
-  const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()));
+  const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()), { ready, kept: notes?.list ?? null });
   const accessHolder = () => {
     const group = app.groupOfTopic('homeAccess');
     if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
@@ -540,10 +547,12 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         } catch { pendingAccess.push(pageId); }
       }
     }
-    return { removed: home.applied, ...(home.applied === true ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
+    // The pages follow the list an owner's device signs
+    const awaitsOwner = accountGone && !signsHomeList(app);
+    return { removed: home.applied, ...(awaitsOwner ? { awaitsOwner: true } : {}), ...(home.applied === true ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
   const removal = homeRemovalExtensions(app, {
-    pages, signOut: pages?.signOut ?? null, accessHolder, records: removals, openSeal, linkOf: logId => links()[logId], publishList: () => delegation.flush(),
+    ready, cameBack, pages, signOut: pages?.signOut ?? null, accessHolder, records: removals, openSeal, linkOf: logId => links()[logId], publishList: () => delegation.flush(),
     inboxSeed: () => links()[HOME_INBOX_ENTRY]?.secret ?? null,
     inboxKey: async () => { const pair = await inbox({ publish: true }); pair.privateKey.fill(0); return pair.publicKey; },
     renewInbox: async () => { (await inbox({ publish: true, renew: true })).privateKey.fill(0); },
@@ -815,4 +824,20 @@ export function homeRecoveryBackup(base, fetcher = globalThis.fetch) {
     if (!response.ok) throw Object.assign(Error(data?.error?.message || `Home recovery storage failed (${response.status})`), { code: data?.error?.code ?? 'home_recovery_storage' });
     return data;
   };
+}
+
+/**
+ * A short text this device keeps in its page store.
+ * @param {Pick<import('@chronolog/peer-session/log-service').BytesStore, 'get' | 'put'>} store @param {string} key
+ * @returns {import('./log-home-delegation.mjs').DeviceNote}
+ */
+export const deviceNote = (store, key) => ({
+  get: async () => { const bytes = await store.get(key); return bytes ? new TextDecoder().decode(bytes) : null; },
+  set: value => store.put(key, new TextEncoder().encode(value)),
+});
+/** A note nobody keeps past this session. @returns {import('./log-home-delegation.mjs').DeviceNote} */
+function memoryNote() {
+  /** @type {string | null} */
+  let held = null;
+  return { get: async () => held, set: async value => { held = value; } };
 }
