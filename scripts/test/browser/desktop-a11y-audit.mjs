@@ -170,6 +170,15 @@ export async function auditA11y(a, { launch }) {
     for (const p of problems) console.log('DESKTOP_A11Y layout', label, JSON.stringify(p));
     layout.push(...problems.map(p => ({ label, ...p })));
     await shot(a, label);
+    if (label === 'zoom-200') {
+      // More windows than the taskbar holds: a mouse wheel alone reaches the last one
+      const strip = a.locator('#window-tabs');
+      const last = strip.locator('.wtab').last();
+      await expect(last).not.toBeInViewport({ ratio: 1 });
+      await strip.hover();
+      await a.mouse.wheel(0, 2000);
+      await expect(last).toBeInViewport({ ratio: 0.99 });
+    }
     // The shortcut help and Settings at this size
     await a.keyboard.press('Alt+Shift+Slash');
     await expect(a.locator('dialog.os-dialog[open]')).toBeVisible();
