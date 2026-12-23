@@ -28,7 +28,8 @@
 // write and per member-minute, sockets per member and the modelled USD per page-month are
 // enforced; formation, write, signal and presence times only with --enforce-times.
 // Every result is also checked by the finality-wait guard (finality-guard.mjs, `finalityWaits`):
-// a new `.finalized(` call in shipped code fails.
+// a new `.finalized(` call in shipped code fails. Every page result is checked for the size of the
+// kit's main file (kit-main.mjs, `kitMain`).
 // Pinned counters (`pinnedCounters.<scenario>`) are ceilings a baseline never rewrites: what an open
 // may do at all, not what it did last time (a warm open of an unchanged page runs no reducer; a
 // fresh device folds and checks only the facts after the page's checkpoint). An absent counter is 0.
@@ -44,6 +45,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkFinality } from './finality-guard.mjs';
+import { checkKitMain } from './kit-main.mjs';
 
 /** One line of the gate's report. @typedef {{ scenario: string, kind: string, metric: string, value: unknown, budget: unknown, ok: boolean, enforced: boolean, reported?: boolean, pinned?: boolean }} Row */
 
@@ -384,15 +386,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Pinned counters and counts and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
     const written = only && kept ? mergeBudgets(kept, fresh)
       : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.pinnedCounts ? { pinnedCounts: kept.pinnedCounts } : {}),
-        ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}) };
+        ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}), ...(kept?.kitMain ? { kitMain: kept.kitMain } : {}) };
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
     const budgets = JSON.parse(readFileSync(values.budgets, 'utf8'));
     const gate = mesh ? checkMesh : desktop ? checkDesktop : check;
     const rows = gate(result, budgets, { enforceTimes: values['enforce-times'] });
-    // The measured checkout's shipped code must not add a finality wait.
-    if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
+    // The measured checkout's shipped code must not add a finality wait, nor its kit's main file grow.
+    const measured = resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname);
+    if (budgets.kitMain && !mesh && !desktop) rows.push(...checkKitMain(measured, budgets.kitMain));
+    if (budgets.finalityWaits) rows.push(...checkFinality(measured, budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
     for (const row of rows.filter(row => row.kind !== 'counter' || row.pinned))
       console.log(`${row.reported ? 'info' : row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)}${row.reported ? '' : ` / ${row.budget}`}`);

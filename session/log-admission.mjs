@@ -10,14 +10,16 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel, isQuorumRequired } from './log-primitives.mjs';
 import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
+import { approvalNeeded, approves, codeForWaiting, confirmOthers, keyringOrigin } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
+import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
 import { observationExtensions } from './log-observations.mjs';
@@ -43,7 +45,19 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
 /** @typedef {{ readonly reader: boolean, readonly writer: boolean, readonly administrator: boolean, readonly publisher: boolean }} OwnerGrant */
 /** @typedef {string | { readonly administrator?: boolean, readonly writer?: boolean, readonly reader?: boolean, readonly inherit?: boolean }} RoleInput A role by name, or the CLI's approve flags. */
 /** @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }} AdmissionNotice */
-/** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true }} KeyringEntry */
+/**
+ * What still has to happen before a waiting device is in.
+ * @typedef {object} ApprovalNeeded
+ * @property {string | null} proposalId The request the approvers confirm, once there is one.
+ * @property {number} missing How many approvers have to confirm still.
+ * @property {number} threshold How many have to in all. A person counts once, whatever devices they have.
+ * @property {'confirmed' | 'device' | null} own The waiting device's own person: they confirmed, can on a device that is in, or neither.
+ * @property {boolean} code They can confirm with a recovery code.
+ * @property {boolean} confirmed This device's person confirmed.
+ */
+/** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly admits: boolean, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device; `admits`: it may let devices in, so only its person or an owner takes it back. */
+/** @typedef {import('./log-made-by.mjs').MadeInvite} MadeInvite */
+/** @typedef {import('./log-made-by.mjs').MadeGrant} MadeGrant */
 /** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
 /** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
 /** @typedef {(body: { readonly inviteId: string, readonly email: string }) => Promise<{ readonly link: string }>} InviteEmail Binds a log invite to an email address on the host. */
@@ -303,7 +317,7 @@ function ownerGrantRole(input) {
 // (session/log-central-access.mjs). The devices view names an invite's keyrings `invite`.
 const keyringScopeOf = (/** @type {Pick<LogMember, 'keyringScope'> | undefined} */ m) => (m?.keyringScope === undefined ? null : inviteOfKeyring(m.keyringScope) ? 'invite' : m.keyringScope);
 /** @type {Readonly<Record<string, string>>} */
-const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
+const KEYRING_LABELS = { recovery: 'Home recovery code', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
 /** Whether a listed member (its `scopes`) is an invite's keyring. */
 const invitedKeyring = (/** @type {readonly string[]} */ scopes) => scopes.some(s => s.startsWith('keyring:') && inviteOfKeyring(s.slice('keyring:'.length)) !== null);
@@ -379,9 +393,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   // A keyring this device is still enrolling (or whose enrollment failed) is listed as `settingUp`
   // and counts for nothing below: it is on only once the host holds its keys (log-member-keys.mjs)
   const settingUp = keyringsSettingUp(app);
+  const labelOf = (/** @type {string} */ key) => members.find(m => m.principalHex === key)?.displayName ?? anonymousLabel(key);
   /** @type {KeyringEntry[]} */
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
+    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const waitingForKeys = member && needsKeys(app);
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
@@ -390,9 +405,15 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   // A removal is a settled revoke_device on the log's authority: the runtime wipes this
   // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
   const selfRemoved = !member && app.session.authority?.latest().registers.revoked?.has(self) === true;
+  // Who lets devices in: administrators, and under a quorum its approvers
+  const admits = administrator || member && approves(app);
+  const ownAccount = members.find(m => m.principalHex === self)?.accountId ?? null;
+  const waits = !member && requests.some(r => r.principalHex === self);
   return {
-    phase: member ? 'admitted' : selfRemoved ? 'removed' : requests.some(r => r.principalHex === self) ? 'waiting-approval' : 'waiting-admission',
+    phase: member ? 'admitted' : selfRemoved ? 'removed' : waits ? 'waiting-approval' : 'waiting-admission',
     ...(selfRemoved ? { selfRemoved: true } : {}),
+    /** While this device waits on a page where several approve: who has to confirm it still (`approvalNeeded`). */
+    approval: waits ? approvalNeeded(app) : null,
     logId: app.logId,
     publicKey: self,
     /** What an approver compares with this device: the first 16 hex digits of its key, in fours. */
@@ -420,7 +441,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       self: m.principalHex === self,
       subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : isHomeVisit(app, m.principalHex) ? 'Home, removing a device' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
       // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
       displayName: m.displayName ?? null,
@@ -430,6 +451,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       writer: m.capabilities.includes('write'),
       attested: m.accountId !== undefined,
       via: m.accountId !== undefined ? 'account' : 'grant',
+      // Home, here for the length of removing a device; it leaves by itself
+      ...(isHomeVisit(app, m.principalHex) ? { visiting: true } : {}),
       // The device that created the page's log (its genesis names it)
       ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
       scopes: m.keyringScope !== undefined ? [`keyring:${m.keyringScope}`, ...m.capabilities] : m.capabilities,
@@ -448,10 +471,14 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       carriesKeys: members.some(m => inviteOfKeyring(m.keyringScope) === i.inviteId),
     })),
     // Devices that signed in while the page requires approval, or that nothing on the page names
-    pending: administrator ? requests.map(r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
+    pending: admits ? requests.map(r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
       publicKey: r.principalHex,
       accountId: r.accountId,
       label: r.accountId,
+      // A new device of this person's own
+      own: r.accountId === ownAccount,
+      // Where only the approvers together let it in: how far that is (null: an administrator alone does)
+      approval: approvalNeeded(app, r.principalHex),
       // The name its join carried (null: it asked anonymously)
       displayName: r.displayName ?? null,
       // Paranoid mode holds every device back; a page that follows Home, accounts its list does not name
@@ -472,8 +499,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** For administrators: members whose membership of an organization the page names has ended (`admission.removeDeparted`). */
     departures: /** @type {(Departure & { readonly label: string, readonly can: ViewRole | null, readonly named: boolean })[]} */ ([]),
     keyrings: allKeyrings,
-    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
-    homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
+    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. A waiting device learns it only where the code is its person's (`codeForWaiting`). */
+    homeRecoveryEnabled: member ? keyrings.some(k => k.scope === 'recovery') : codeForWaiting(app),
     /**
      * Trusted contacts (guardian recovery, session/log-recovery.mjs): how many must help, the wait,
      * and pending requests with their match codes, so any live device of the account can cancel one
@@ -660,6 +687,12 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
       await letDeviceBackIn(app, publicKey);
       const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
+      // Another approver asked already: this is one more confirmation of the same request
+      const asked = request && (flagless || inherit) ? approvalNeeded(app, publicKey)?.proposalId ?? null : null;
+      if (asked !== null) {
+        const { applied } = await app.endorse(asked);
+        return applied ? state() : { proposed: { proposalId: asked, applied }, state: await state() };
+      }
       if (request) await app.approveJoin(publicKey, inherit ? 'inherit' : flagless ? approvalRole(app, request) : roleOf(role));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
       else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
@@ -678,15 +711,15 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     'admission.paranoid': async (/** @type {boolean | null | undefined} */ on) => {
       if (on === undefined || on === null) return { paranoid: app.admissionMode === 'approval' };
       if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
-      if (on) {
-        if (app.admissionMode !== 'approval') await app.setAdmissionMode('approval');
-        // Hardened admission trusts no host: the owner's own account waits for approval too
-        if (app.approvalScope !== 'every') await app.setApprovalScope('every');
-        for (const m of app.keyrings()) await app.removeMember(m.principalHex);
-      } else {
-        if (app.admissionMode !== 'attested') await app.setAdmissionMode('attested');
-        if (app.approvalScope !== 'unnamed') await app.setApprovalScope('unnamed');
-      }
+      // One fact, so approvers under a quorum confirm it as one change. Hardened admission trusts no
+      // host: the owner's own account waits for approval too
+      const mode = on ? 'approval' : 'attested', scope = on ? 'every' : 'unnamed';
+      const changed = await governed(app, () => submitAssertions(app, [
+        ...(app.admissionMode !== mode ? [{ relation: /** @type {const} */ ('admission_mode'), mode: /** @type {'approval' | 'attested'} */ (mode) }] : []),
+        ...(app.approvalScope !== scope ? [{ relation: /** @type {const} */ ('approval_scope'), scope: /** @type {'every' | 'unnamed'} */ (scope) }] : []),
+      ]));
+      if (changed.applied === false && !changed.proposed.applied) return { proposed: changed.proposed, state: await state() };
+      if (on) for (const m of app.keyrings()) await governed(app, () => app.removeMember(m.principalHex));
       return { paranoid: on, state: await state() };
     },
     /**
@@ -767,6 +800,16 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       }
       await app.withdraw(ids);
       return { withdrawn: ids.length, state: await state() };
+    },
+    /** What a keyring (a recovery code) let in, which leaves with it, and the invitations and roles given through it, which stay (`admission.takeBack`). @param {string} publicKey */
+    'admission.throughKeyring': async publicKey => {
+      if (typeof publicKey !== 'string' || !/^[0-9a-f]{64,}$/u.test(publicKey)) throw refused('KEYRING_INPUT_INVALID', 'Name a keyring by its key.');
+      return throughKeyring(app, publicKey);
+    },
+    /** Take back invitations and roles, as `admission.throughKeyring` lists them. @param {{ readonly invites?: readonly import('./log-made-by.mjs').MadeInvite[], readonly grants?: readonly import('./log-made-by.mjs').MadeGrant[] }} what */
+    'admission.takeBack': async ({ invites = [], grants = [] }) => {
+      const gone = await takeBackInvites(app, invites), roles = grants.length ? await takeBackGrants(app, grants) : null;
+      return { ...(gone < invites.length || roles?.applied === false ? { proposed: true } : {}), state: await state() };
     },
     /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
     'admission.ownerGrant': async (/** @type {RoleInput | null | undefined} */ input) => {
@@ -860,11 +903,16 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     const direct = byName[name];
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
-      return outcome.applied === true ? outcome.value : { proposed: outcome.proposed, state: await state() };
+      if (outcome.applied === true) return outcome.value;
+      if (name === 'admission.approve' && !outcome.proposed.applied && await confirmOthers(app, /** @type {string} */ (args[0]), app.publicKeyHex, ({ relation, proposalId }) =>
+        (relation === 'endorse' ? app.endorse(proposalId) : app.withdrawProposal(proposalId)))) return state();
+      // One approver was enough: it is done
+      return outcome.proposed.applied ? state() : { proposed: outcome.proposed, state: await state() };
     };
   }
   /** @type {OwnerAccess} */
   const access = {
+    'admission.throughKeyring': 'read', 'admission.takeBack': 'write',
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',

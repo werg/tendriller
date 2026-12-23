@@ -14,7 +14,6 @@
  */
 
 import { followOutput } from '@chronolog/wasm-os/run-output';
-import { withProcessWrites } from './process-writes.mjs';
 import { refusalReason } from './sandbox-tools.mjs';
 
 /** @import { DriveCommand, SandboxSession, SandboxUpdate } from './sandbox-tools-types.mjs' */
@@ -247,7 +246,7 @@ export async function replayProcFromFrame(session, {
     await session.branch({ domain: targetDomain }));
   // A replayed program reads back what it wrote, as the first one did
   const run = async (/** @type {string} */ operationId, /** @type {SandboxUpdate} */ update) =>
-    branch.submit({ operationId, ...(await withProcessWrites({ updates: [update] }, branch)).submission });
+    branch.submit({ operationId, updates: [update] });
   try {
     /** @type {SandboxUpdate[]} */
     const updates = [];

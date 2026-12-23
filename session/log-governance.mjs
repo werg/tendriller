@@ -11,6 +11,7 @@
 // view, Home acting on a page) works the same either way.
 import { isQuorumRequired } from './log-primitives.mjs';
 import { registersOf } from './log-grants.mjs';
+import { approves } from './log-approval.mjs';
 import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -124,6 +125,10 @@ export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {
   return { quorum: { gated: GATED, threshold: n, approvers: byRole }, members: null };
 }
 
+/** Why a quorum more people would have to confirm than there are was refused, in words; any other error as it is. @param {unknown} error @param {number} needed */
+const tooFewApprovers = (error, needed) => (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_QUORUM_LOCKOUT' ? error
+  : refused('AUTHORITY_QUORUM_LOCKOUT', `${needed} people would have to confirm each change, and fewer approve here now. A person counts once, with all their devices and recovery codes. Make somebody else an administrator first; once a device of theirs is in, set this again.`));
+
 /**
  * Put the page under `input`'s quorum (`quorumConfig`), or lift it (`null`): `grp:approvers` is
  * brought in step with the named accounts in the same fact. Under a quorum the change is proposed
@@ -148,9 +153,10 @@ export async function setPageQuorum(app, input) {
     }
   }
   assertions.push({ relation: 'quorum', quorum: /** @type {GatedQuorum | null} */ (quorum) });
-  if (app.quorum) return app.propose(assertions);
+  const needed = quorum?.threshold ?? 0;
+  if (app.quorum) return app.propose(assertions).catch(error => { throw tooFewApprovers(error, needed); });
   const res = await app.session.submitAuthority(assertions);
-  if (res.ok !== true) throw refused(res.code ?? 'QUORUM_REFUSED', `The quorum was refused: ${res.code}`);
+  if (res.ok !== true) throw tooFewApprovers(refused(res.code ?? 'QUORUM_REFUSED', `The quorum was refused: ${res.code}`), needed);
   return null;
 }
 
@@ -159,12 +165,6 @@ export async function setPageQuorum(app, input) {
  * @param {LogApplicationSession} app
  */
 export function governanceExtensions(app) {
-  // This device approves under the quorum as the account the log binds its key to, or as its key
-  const approves = () => {
-    const account = registersOf(app)?.accounts.get(app.publicKeyHex);
-    const approvers = app.quorumApprovers();
-    return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.publicKeyHex}`);
-  };
   // The quorum as `governance.setQuorum` takes it
   const settings = () => {
     const quorum = app.quorum;
@@ -182,7 +182,7 @@ export function governanceExtensions(app) {
     coversAdministrators: GATED.every(cap => app.quorum?.gated.includes(cap)),
     approvers: app.quorum ? [...app.quorumApprovers()] : [],
     /** This device's account (or this device) approves under the quorum. */
-    approver: Boolean(app.quorum) && approves(),
+    approver: approves(app),
     canManage: app.can('admin'),
     proposals: app.proposals().map(p => ({
       proposalId: p.proposalId, endorsements: p.endorsements, threshold: app.quorum?.threshold ?? 1,

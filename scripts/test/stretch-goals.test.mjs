@@ -126,7 +126,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     { createOs },
     { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, proposeUiBranch, publishSandboxBuild, verifyReleaseBuild },
     { openPrivateRelease, privateReleaseExtensions, readPrivateReleases },
-    { createSourceRepo },
+    { createSourceRepo, readSourceTreeText },
     { putSourceObjects },
   ] = await Promise.all([
     import('@chronolog/peer-session'),
@@ -166,6 +166,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
   }), { extensions: {
       async call(/** @type {string} */ name, /** @type {readonly unknown[]} */ args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         if (name === 'source.put') return putSourceObjects(app, .../** @type {[Parameters<typeof putSourceObjects>[1], Parameters<typeof putSourceObjects>[2]]} */ (args));
         if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
         if (Object.hasOwn(releases, name)) return /** @type {(...args: unknown[]) => unknown} */ (releases[name])(...args);

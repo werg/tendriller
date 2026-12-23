@@ -1,7 +1,7 @@
 import { branded } from '@tendriller/kit/helpers/brand';
 import {answerHomeLink} from '@tendriller/core/home-link';
 import {adoptDesign, el} from '@tendriller/kit/ui/design';
-import {observeAdmission} from '@tendriller/kit/connection';
+import {observeAdmission, waitingApprovalWords} from '@tendriller/kit/connection';
 import {accountGet} from './account-api.mjs';
 import {openHome} from './home-session.mjs';
 
@@ -29,7 +29,7 @@ function admission(session) {
  */
 async function holdHome(session, configuration, status) {
   let state = await admission(session);
-  if (state.phase === 'waiting-approval') throw Error('Approve this device from another Home device first, then try again.');
+  if (state.phase === 'waiting-approval') { const { title, detail } = waitingApprovalWords(state.approval); throw Error(`${title}. ${detail}`); }
   if (state.phase === 'admitted' && !state.waitingForKeys) return;
   status.textContent = 'Opening your Home on this device…';
   const {openHomeRecoveryDialog} = await import('@tendriller/kit/helpers/home-recovery');

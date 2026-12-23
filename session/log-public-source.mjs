@@ -44,7 +44,7 @@ export async function openPublicSource(pageUrl, { fetch: doFetch = globalThis.fe
   const { app } = reader;
   /** @type {Record<string, (...args: never[]) => unknown>} */
   const methods = { ...sourceExtensions(app).methods, ...branchExtensions(app).methods };
-  const readable = new Set(['source.meta', 'branches.list', 'branches.history']);
+  const readable = new Set(['source.meta', 'source.tree', 'branches.list', 'branches.history']);
   /** @type {PublicSourceSession} */
   const session = {
     content: {

@@ -282,7 +282,7 @@ export function selfAdmissionContext(app) {
     : (typeof app?.identity?.publicKey === 'string' && app.identity.publicKey ? app.identity.publicKey : null);
   const registers = app?.session?.authority?.latest?.()?.registers ?? null;
   // The account the log binds this device's key to, if any
-  const selfAccountId = (selfPublicKey ? (registers?.accounts?.get?.(selfPublicKey) ?? registers?.settledJoins?.get?.(selfPublicKey)) : null) ?? null;
+  const selfAccountId = (selfPublicKey ? registers?.accounts?.get?.(selfPublicKey) : null) ?? null;
   /** @typedef {{ readonly inviteId: string, readonly exp: number }} OwnInvite */
   /** @type {OwnInvite[]} */
   const directActive = [], /** @type {OwnInvite[]} */ directRevoked = [], /** @type {OwnInvite[]} */ accountActive = [], /** @type {OwnInvite[]} */ accountRevoked = [];
@@ -293,7 +293,7 @@ export function selfAdmissionContext(app) {
       const exp = Number(inv?.expiresAtMs ?? 0);
       if (selfPublicKey && redeemers.includes(selfPublicKey)) {
         (inv?.revoked ? directRevoked : directActive).push({ inviteId, exp });
-      } else if (selfAccountId && redeemers.some(pk => (registers.accounts?.get?.(pk) ?? registers.settledJoins?.get?.(pk)) === selfAccountId)) {
+      } else if (selfAccountId && redeemers.some(pk => registers.accounts?.get?.(pk) === selfAccountId)) {
         (inv?.revoked ? accountRevoked : accountActive).push({ inviteId, exp });
       }
     }

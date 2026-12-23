@@ -25,7 +25,7 @@ export function createSubmissionState(onChange = () => {}) {
     const available = state.attached && state.keyReady && state.storageReady && permitted;
     const keyMessage = state.admissionPhase === 'checking' ? 'Checking this device’s access. You can keep typing.'
       : state.admissionPhase === 'removed' ? 'This browser was removed from the page, so it can’t make changes. Its copy and keys are deleted here once the removal is confirmed.'
-      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for an administrator to approve it. Your draft is kept; see Devices & access.'
+      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for approval. Your draft is kept; see Devices & access.'
       : state.readOnly ? 'You can read this page but not change it. Ask an administrator for edit access.'
       : 'This device is waiting to be admitted to the page. Your draft is kept; see Devices & access to let it in.';
     return Object.freeze({ ...state, available, canSubmit: available && !state.working,

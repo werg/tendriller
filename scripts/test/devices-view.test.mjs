@@ -15,14 +15,15 @@ class FakeNode {
   style = { setProperty() {} }; className = ''; textContent = ''; value = ''; id = '';
   classList = { add() {}, remove() {}, toggle: () => false, contains: () => false };
   options = [];
-  append(...items) { this.children.push(...items); }
+  parent = /** @type {FakeNode | null} */ (null);
+  append(...items) { for (const item of items) if (item instanceof FakeNode) item.parent = this; this.children.push(...items); }
   prepend(...items) { this.children.unshift(...items); }
   replaceChildren(...items) { this.children = items; }
   /** What was put behind this node (the question a button asks). @type {FakeNode | null} */
   asked = null;
   after(/** @type {FakeNode} */ box) { this.asked = box; }
   focus() {}
-  replaceWith() {}
+  replaceWith(/** @type {FakeNode} */ next) { const { parent } = this; if (parent) { parent.children = parent.children.map(child => child === this ? next : child); next.parent = parent; } }
   clicks = /** @type {(() => void)[]} */ ([]);
   setAttribute() {}
   addEventListener(/** @type {string} */ type, /** @type {() => void} */ run) { if (type === 'click') this.clicks.push(run); }
@@ -45,8 +46,14 @@ const node = () => new FakeNode();
 const member = (/** @type {object} */ fields) => ({ publicKey: 'a'.repeat(64), self: false, subject: 'device', label: 'Ada', accountId: 'acct-ada',
   administrator: false, writer: true, via: 'account', scopes: [], ...fields });
 
-/** Mounts the view over a fixed admission state. @param {import('node:test').TestContext} t @param {object} state */
-async function mounted(t, state) {
+/**
+ * Mounts the view over a fixed admission state.
+ * @param {import('node:test').TestContext} t
+ * @param {object} state
+ * @param {(name: string, args: unknown[]) => void} [called]
+ * @param {Partial<Parameters<typeof mountDevices>[0]>} [options]
+ */
+async function mounted(t, state, called = () => {}, options = {}) {
   const head = node();
   const globals = {
     Node: FakeNode, location: { href: 'https://page.test/', hash: '', hostname: 'page.test' },
@@ -56,7 +63,7 @@ async function mounted(t, state) {
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
   t.after(() => { for (const name of Object.keys(globals)) Reflect.deleteProperty(globalThis, name); });
   const root = node();
-  const view = mountDevices({ root: /** @type {any} any: a deliberately partial DOM */ (root), session: fake({ extensions: { call: async () => state } }) });
+  const view = mountDevices({ root: /** @type {any} any: a deliberately partial DOM */ (root), session: fake({ extensions: { call: async (/** @type {string} */ name, /** @type {readonly unknown[]} */ args = []) => { called(name, [...args]); return state; } } }), ...options });
   await new Promise(resolve => setImmediate(resolve));
   t.after(() => view.close());
   return root;
@@ -130,4 +137,111 @@ test('an administrator is told who left an organization and what they can still 
   assert.match(await shown([departure({ reason: 'ran-out', holds: 1, can: 'reader', named: true })]), /Ada has not confirmed being in acme since .*role of their own here \(able to read\)/s);
   assert.match(await shown([departure({ holds: 2, can: 'writer' })]), /invited here themselves.*able to edit/s);
   assert.doesNotMatch(await shown([]), /Remove access/);
+});
+
+test('a person whose recovery code was taken back is told so and offered a new one', async t => {
+  const asked = /** @type {unknown[]} */ ([]), store = new Map();
+  const options = { onHomeRecovery: (/** @type {unknown} */ how) => { asked.push(how); }, storage: { getItem: (/** @type {string} */ k) => store.get(k) ?? null, setItem: (/** @type {string} */ k, /** @type {string} */ v) => { store.set(k, v); } } };
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false,
+    members: [], invites: [], pending: [], notices: [], keyrings: [], access: 'private' };
+  const code = { publicKey: 'c'.repeat(64), scope: 'recovery', admits: false, made: { accountId: 'acct-me', mine: true, publicKey: 'b'.repeat(64), device: 'Mac', deviceGone: false, atMs: Date.UTC(2026, 11, 3) } };
+  assert.doesNotMatch((await mounted(t, state, undefined, options)).text(), /no longer works/, 'who never had one is told nothing');
+  assert.doesNotMatch((await mounted(t, { ...state, keyrings: [code] }, undefined, options)).text(), /no longer works/);
+  const root = await mounted(t, state, undefined, options);
+  assert.match(root.text(), /recovery code no longer works.*on Mac.*Make a new recovery code/s);
+  root.click('new-recovery-code');
+  assert.deepEqual(asked, [{ newCode: true }]);
+  root.click('dismiss');
+  assert.doesNotMatch((await mounted(t, state, undefined, options)).text(), /no longer works/, 'dismissed once, it stays away');
+});
+
+const need = { proposalId: 'p1', missing: 2, threshold: 2, own: 'device', code: false, confirmed: false };
+
+test('where several approve, a waiting device says who confirms it next', async t => {
+  const says = async (/** @type {object | null} */ approval) => (await mounted(t, { phase: 'waiting-approval', access: 'private', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false,
+    members: [], invites: [], pending: [], notices: [], keyrings: [], fingerprint: 'a1b2 c3d4', approval })).text();
+  assert.match(await says(need), /Confirm this on your other device.*One more approver.*a1b2 c3d4/s);
+  assert.doesNotMatch(await says({ ...need, missing: 1, threshold: 1 }), /more approver/);
+  assert.match(await says({ ...need, code: true }), /use your recovery code/);
+  assert.match(await says({ ...need, own: null, code: true }), /Confirm this with your recovery code/);
+  assert.match(await says({ ...need, own: 'confirmed', missing: 1 }), /You confirmed this device.*One more approver/s);
+  assert.match(await says(null), /An administrator approves this one/);
+});
+
+test('an approver confirms their own new device by its fingerprint, once', async t => {
+  /** @type {unknown[][]} */
+  const calls = [];
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false, members: [], invites: [], notices: [], keyrings: [], access: 'private' };
+  const request = { publicKey: 'c'.repeat(64), accountId: 'acct-me', own: true, displayName: null, accountRole: 'administrator', fingerprint: 'cccc cccc', approval: need };
+  const root = await mounted(t, { ...state, pending: [request] }, (name, args) => { calls.push([name, ...args]); });
+  assert.match(root.text(), /Your new device wants in.*cccc cccc.*0 of 2 approvers confirmed.*Confirm this device/s);
+  assert.ok(root.click('approve'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.filter(([name]) => name === 'admission.approve'), [['admission.approve', request.publicKey]]);
+  const after = await mounted(t, { ...state, pending: [{ ...request, approval: { ...need, missing: 1, own: 'confirmed', confirmed: true } }] });
+  assert.match(after.text(), /You confirmed\. One more approver/);
+  assert.equal(after.click('approve'), null);
+});
+
+test('a recovery code made on a device that is gone is named, with a new one offered to its person and taking it back to an owner', async t => {
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, members: [], invites: [], pending: [], notices: [], access: 'private' };
+  const code = (/** @type {object} */ made) => ({ publicKey: 'd'.repeat(64), scope: 'recovery', admits: true, made: { accountId: 'acct-me', mine: true, publicKey: 'e'.repeat(64), device: null, deviceGone: true, atMs: Date.UTC(2026, 11, 1), ...made } });
+  /** @type {unknown[]} */
+  const asked = [];
+  const mine = await mounted(t, { ...state, keyrings: [code({})] }, undefined, { onHomeRecovery: how => { asked.push(how); } });
+  assert.match(mine.text(), /Your recovery code was made on .*2026.* on a device that was removed/s);
+  mine.click('new-recovery-code');
+  assert.deepEqual(asked, [{ newCode: true }]);
+  assert.doesNotMatch((await mounted(t, { ...state, keyrings: [code({ device: 'Laptop', deviceGone: false })] })).text(), /Make a new recovery code/);
+  /** @type {unknown[][]} */
+  const calls = [];
+  const theirs = await mounted(t, { ...state, keyrings: [code({ accountId: 'acct-ada', mine: false })] }, (name, args) => { calls.push([name, ...args]); });
+  theirs.click('take-code-back');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.slice(-2), [['admission.throughKeyring', 'd'.repeat(64)], ['admission.remove', 'd'.repeat(64)]]);
+  const administrator = async (/** @type {boolean} */ admits) => (await mounted(t, { ...state, canModerate: false, keyrings: [{ ...code({ accountId: 'acct-ada', mine: false }), admits }] })).text();
+  assert.doesNotMatch(await administrator(true), /Take this code back/, 'one that lets devices in is its person\'s and an owner\'s to take back');
+  assert.match(await administrator(false), /Take this code back/);
+});
+
+test('a recovery code taken back: what it gave to others is listed, to take back one by one or all together', async t => {
+  /** @type {unknown[][]} */
+  const calls = [];
+  const grants = [{ accountId: 'acct-eve', role: 'admin', atMs: 1 }, { accountId: 'acct-sam', role: 'writer', atMs: 2 }];
+  // The view's calls all answer this state, so it carries what the code gave too
+  const root = await mounted(t, { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, members: [], invites: [], pending: [], notices: [], access: 'private', grants,
+    keyrings: [{ publicKey: 'd'.repeat(64), scope: 'recovery', admits: true, made: { accountId: 'acct-ada', mine: false, publicKey: 'e'.repeat(64), device: null, deviceGone: true, atMs: 1 } }] }, (name, args) => { calls.push([name, ...args]); });
+  root.click('take-code-back');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.match(root.text(), /still stands.*acct-eve was made admin.*acct-sam was made writer/s);
+  root.click('take-back');
+  assert.deepEqual(calls.at(-1), ['admission.takeBack', { grants: [grants[0]] }]);
+  root.click('take-back-all');
+  assert.deepEqual(calls.at(-1), ['admission.takeBack', { invites: [], grants }]);
+});
+
+test('a device this one cannot remove says where to remove it, in place of the button', async t => {
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, invites: [], pending: [], notices: [], keyrings: [], access: 'private',
+    members: [member({ publicKey: 'b'.repeat(64), self: true, accountId: 'acct-me', administrator: true }), member({ label: 'Phone', accountId: 'acct-me' })] };
+  const refuse = (/** @type {string} */ name) => { if (name === 'admission.remove') throw Object.assign(new Error('refused'), { code: 'AUTHORITY_DEVICE_RETURNED' }); };
+  const after = async (/** @type {object} */ extra, /** @type {object} */ configuration) => {
+    const root = await mounted(t, { ...state, ...extra }, refuse, { configuration });
+    const question = root.click('remove')?.asked;
+    assert.ok(question?.click('confirm-remove'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(root.click('remove'), null, 'the button is gone');
+    return root.text();
+  };
+  assert.match(await after({ homeSharing: true }, { homeUrl: 'https://home.test/' }), /Your Home let this device in after this one\. Remove it there\..*Open your Home/s);
+  const own = await after({}, {});
+  assert.match(own, /came in with your recovery code.*Remove it from that device/s);
+  assert.doesNotMatch(own, /Open your Home|refused/);
+});
+
+test('Home on a page for a moment, to remove a device, is named as that and offers no button', async t => {
+  const root = await mounted(t, { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, invites: [], pending: [], notices: [], keyrings: [], access: 'private',
+    members: [member({ publicKey: 'b'.repeat(64), self: true, accountId: 'acct-me' }), member({ label: 'Home, removing a device', visiting: true })] });
+  assert.match(root.text(), /Home, removing a device.*leaves by itself/s);
+  assert.equal(root.click('remove'), null);
+  assert.equal(root.click('remove-account'), null);
 });

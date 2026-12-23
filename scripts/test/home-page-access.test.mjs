@@ -35,7 +35,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
       const keys = [...membersOf(genesis, regs)];
       const members = keys.filter(pk => pageRoleOf(genesis, regs, pk) !== null)
-        .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null,
+        .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null,
           keyring: regs.keyringScopes.get(publicKey)?.replace(/^invite:.*/u, 'invite') ?? null,
           ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
       return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && keys.includes(homeSeal.seal.keyring)), members });
@@ -196,6 +196,42 @@ test('a page\'s administrator device keeps the host\'s central-access keyring in
   assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: host.central.publicKeyHex, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
   await laptop.app.close();
 });
+
+for (const several of [false, true]) {
+  test(`an administrator's device follows the host's central access${several ? ' where two approve' : ''}: a new keyring takes the old one's place, and off takes it away`, { timeout: 120_000 }, async t => {
+    const builtins = createBuiltinRuntime(), host = pageHost();
+    const open = async (/** @type {string} */ account) => {
+      const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(account) });
+      t.after(() => opened.app.close());
+      return opened;
+    };
+    host.putCentral();
+    const first = host.central.publicKeyHex, owner = await open('acct:owner');
+    /** @type {import('@chronolog/peer-session/log-service').AuthorityAssertion[]} */
+    const administers = [{ relation: 'grant', subject: accountSubject('acct:helper'), role: 'admin', target: 'page' }];
+    assert.equal((await owner.app.session.submitAuthority(administers)).ok, true);
+    if (several) {
+      await addOwnerAccount(owner.app, 'acct:partner');
+      const partner = await open('acct:partner');
+      await owner.app.sync();
+      const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
+      await pageOwnerExtensions(owner.app).methods['governance.setQuorum']({ threshold: 2, roles: [], accounts: ['acct:owner', 'acct:partner'] });
+      await partner.app.close();
+    }
+    const helper = await open('acct:helper');
+    assert.equal(helper.app.members().find(m => m.principalHex === helper.app.publicKeyHex)?.role, 'admin');
+    const central = () => helper.app.members().filter(m => m.keyringScope === 'central').map(m => m.principalHex);
+    assert.deepEqual(central(), [first]);
+    host.putCentral();
+    const second = host.central.publicKeyHex;
+    assert.deepEqual(await syncCentralAccess(helper.app, { keyring: second, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
+    assert.deepEqual(central(), [second]);
+    host.offCentral();
+    assert.deepEqual(await syncCentralAccess(helper.app, null), { admitted: false, removed: [second] });
+    await owner.app.sync();
+    assert.deepEqual(owner.app.members().filter(m => m.keyringScope === 'central'), [], 'the owner sees it gone');
+  });
+}
 
 test('governance by roles, or by an M-of-N quorum: a gated change becomes a proposal another approver endorses', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
