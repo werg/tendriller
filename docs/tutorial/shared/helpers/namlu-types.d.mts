@@ -22,18 +22,6 @@ export type NamluStatus = 'online' | 'offline' | 'disconnected';
 export type NamluRows<T> = T[] & { readonly rowCount: number };
 
 export interface NamluStatement { readonly sql: string; readonly params: readonly unknown[] }
-export interface NamluStop<T> {
-  (): void;
-  readonly rows: NamluRows<T> | undefined;
-  readonly error: NamluError | undefined;
-}
-export interface NamluLive<T = Record<string, any>> {
-  /** Calls back with the rows now and whenever they change. Returns the function that stops it. */
-  subscribe(onRows: (rows: NamluRows<T>) => void, onError?: (error: NamluError) => void): NamluStop<T>;
-  readonly rows: NamluRows<T> | undefined;
-  readonly error: NamluError | undefined;
-}
-
 export interface NamluExtra<T = unknown> { readonly key: string; readonly value: T; readonly owner: string; readonly mine: boolean }
 export interface NamluExtras {
   set(collection: string, key: string, value: unknown): Promise<void>;
@@ -44,17 +32,50 @@ export interface NamluExtras {
   share(collection: string, key: string, person: string, options?: { edit?: boolean }): Promise<string>;
 }
 
+/** What a change notice says: the tables in which rows changed that the session has shown, or none named when it may be any. */
+export interface NamluChange { readonly kind: 'materialized'; readonly changedTables?: readonly string[] }
+/** The words a page's own log has, so that `syncState` and `zeroRecordState` work for a Space as well. */
+export interface NamluSpaceStatus {
+  readonly phase: 'ready' | 'closed';
+  /** Connected, and Namlu can be reached. */
+  readonly online: boolean;
+  readonly extensions: {
+    /**
+     * `awaiting-admission`: this page is not connected, or was not allowed this Space. `unknown`: offline.
+     * `current`: what was read contains every change so far, and the next one will be told.
+     */
+    readonly history: 'awaiting-admission' | 'unknown' | 'catching-up' | 'current';
+  };
+}
+/** Reading for a live view. */
+export interface NamluView {
+  /** The same as long as the rows are. Complete once everything asked has been answered. */
+  readonly revision: { readonly digest: string };
+  /** One statement, read only. Those asked in one go are read in one transaction. */
+  sql<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<NamluRows<T>>;
+  release(): void;
+}
+
+/** A Space as a session: `createLiveView(space, view => view.sql`…`)` shows rows and keeps them current. */
 export interface NamluSpace {
   readonly id: string;
-  /** One statement in its own transaction; interpolated values are parameters. */
+  /** One statement in its own transaction; interpolated values are parameters. Done once it resolves. */
   sql<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<NamluRows<T>>;
   stmt(strings: TemplateStringsArray, ...values: unknown[]): NamluStatement;
   /** All statements in one transaction; one array of rows each. */
-  transaction(statements: NamluStatement[]): Promise<NamluRows<Record<string, any>>[]>;
-  live<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): NamluLive<T>;
-  readonly status: NamluStatus;
-  onStatus(listener: (status: NamluStatus) => void): () => void;
+  transaction(statements: readonly NamluStatement[]): Promise<NamluRows<Record<string, any>>[]>;
   readonly extras: NamluExtras;
+  /** The sharing rules that wait for the person here. */
+  rules(): Promise<NamluRules>;
+  /** Whether this page is connected and was allowed this Space. */
+  isMember(): boolean;
+  /** Call from a click: Namlu's window, for all Spaces this page has opened at once. */
+  join(): Promise<void>;
+  readView(): Promise<NamluView>;
+  onChange(listener: (change: NamluChange) => void): () => void;
+  onStatus(listener: (status: NamluSpaceStatus) => void): () => void;
+  readonly status: NamluSpaceStatus;
+  close(): void;
 }
 
 /**

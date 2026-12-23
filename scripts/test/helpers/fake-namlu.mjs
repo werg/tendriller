@@ -21,7 +21,11 @@ export function fakeNamlu() {
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
     log: [], extras: [], grants: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
     connection: 'connection-1', money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
-    allowance: 0, worker: [], holds: new Map(), ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
+    allowance: 0, worker: [], holds: new Map(), ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [], authorizeUrls: [],
+    /** Where Namlu says it is, and how it counts changes. */
+    gateway: GATEWAY, run: 'run1', changes: 0, position() { return `${server.run}.${server.changes}`; },
+    /** Awaited before a request is answered, and once its answer is read (`held`), by the end of its path. */
+    before: {}, held: {},
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
     /** The handle an admitted agent may publish under; undefined: it may not. */
@@ -34,7 +38,7 @@ export function fakeNamlu() {
       return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', connection: server.connection, spaces: server.spaces };
     },
     expireAccess() { server.access.clear(); },
-    notify(space, tables) { for (const stream of server.streams) if (stream.space === space) stream.send('changes', { tables }); },
+    notify(space, tables) { server.changes += 1; for (const stream of server.streams) if (stream.space === space) stream.send('changes', { tables, at: server.position() }); },
     dropStreams() { for (const stream of [...server.streams]) stream.end(); },
     count(path) { return server.log.filter(entry => entry.path.endsWith(path)).length; },
 
@@ -44,12 +48,13 @@ export function fakeNamlu() {
       const bearer = /^Bearer (.+)$/.exec(init.headers?.authorization ?? '')?.[1];
       const body = init.body === undefined ? undefined : init.headers['content-type'] === 'application/json' ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body));
       server.log.push({ method, path: url.pathname, origin: url.origin, body, bearer, search: url.search });
+      await server.before[url.pathname.split('/').pop()]?.(url);
       if (server.delay) await new Promise(resolve => setTimeout(resolve, server.delay));
       if (url.pathname === '/.well-known/namlu.json') {
-        return json(200, { issuer: SERVICE, gateway: GATEWAY, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve`, money: server.money });
+        return json(200, { issuer: SERVICE, gateway: server.gateway, authorize: `${SERVICE}/oauth/authorize`, token: `${SERVICE}/oauth/token`, approve: `${SERVICE}/approve`, money: server.money });
       }
       if (server.pageFiles.has(url.href)) return json(200, server.pageFiles.get(url.href));
-      if (url.origin !== SERVICE && url.origin !== GATEWAY) return json(404, { error: 'not_found' });
+      if (url.origin !== SERVICE && url.origin !== server.gateway) return server.elsewhere?.() ?? json(404, { error: 'not_found' });
       if (url.pathname === '/oauth/token') return server.token(body);
       if (url.pathname === '/catalog/components') return json(200, { components: [...server.components.values()].filter(item => item.title.includes(url.searchParams.get('q') ?? '')), next: 'more' });
       if (url.pathname.startsWith('/agents')) return server.agents(url, method, body);
@@ -70,10 +75,12 @@ export function fakeNamlu() {
             proxy: { host: 'db.namlu.test', port: 6432, database: id, sslmode: 'verify-full', connectionUri: `postgres://db.namlu.test:6432/${id}?sslmode=verify-full` } });
         }
         if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
-        return json(200, {
+        const answer = json(200, {
           results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? (statement.sql.includes('namlu.extras') ? server.extraRows(statement) : server.rows[id]) })),
-          ...(body.readOnly ? { tables: server.tables } : {}),
+          ...(body.readOnly ? { tables: server.tables, at: server.position() } : {}),
         });
+        await server.held.query?.();
+        return answer;
       }
       if (url.pathname === '/page' && method === 'DELETE') { server.refreshTokens.clear(); server.access.clear(); return new Response(null, { status: 204 }); }
       if (url.pathname === '/page/rules') return json(200, { pending: server.rules, approveUrl: `${SERVICE}/approve/r_${url.searchParams.get('space')}` });
@@ -213,7 +220,7 @@ export function fakeNamlu() {
           };
           server.streams.add(entry);
           signal?.addEventListener('abort', () => { if (server.streams.delete(entry)) controller.error(new Error('aborted')); });
-          entry.send('ready', {});
+          entry.send('ready', { at: server.position() });
         },
         cancel() { server.streams.delete(entry); },
       });
@@ -234,6 +241,7 @@ export function fakeNamlu() {
       }
       const q = url.searchParams;
       server.authorizeRequests.push(Object.fromEntries(q));
+      server.authorizeUrls.push(href);
       const callback = new URL(q.get('redirect_uri'));
       callback.searchParams.set('state', q.get('state'));
       if (server.decide === 'deny') callback.searchParams.set('error', 'access_denied');

@@ -94,6 +94,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-room-agents', '@tendriller/kit/helpers/room-agents', 'kit', 'helpers/room-agents'],
   ['kit-agent-connect', '@tendriller/kit/helpers/agent-connect', 'kit', 'helpers/agent-connect'],
   ['kit-namlu', '@tendriller/kit/helpers/namlu', 'kit', 'helpers/namlu'],
+  ['kit-namlu-space', '@tendriller/kit/helpers/namlu-space', 'kit', 'helpers/namlu-space'],
   ['kit-namlu-money', '@tendriller/kit/helpers/namlu-money', 'kit', 'helpers/namlu-money'],
   ['kit-namlu-money-worker', '@tendriller/kit/helpers/namlu-money-worker', 'kit', 'helpers/namlu-money-worker'],
   ['kit-agent-pipe', '@tendriller/kit/helpers/agent-pipe', 'kit', 'helpers/agent-pipe'],

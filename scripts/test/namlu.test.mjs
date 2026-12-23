@@ -2,8 +2,10 @@
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createLiveView } from '@chronolog/peer-session';
+import { syncState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 import { createNamlu, NamluError } from '../../docs/tutorial/shared/helpers/namlu.mjs';
-import { GATEWAY, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
+import { GATEWAY, HOME, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
 
 /**
  * A server, a browser and one tab's client; `t` closes every client it opens.
@@ -22,12 +24,24 @@ function setup(t, { tab: tabOptions, browser: browserOptions } = {}) {
 }
 const stored = browser => JSON.parse(browser.storage.getItem(`namlu:v1:${SERVICE}`));
 const expire = browser => browser.storage.setItem(`namlu:v1:${SERVICE}`, JSON.stringify({ ...stored(browser), expires_at: 0 }));
+/** Follows a Space as a page does: the number of rows each time something is to be drawn, and the errors. */
+function follow(t, space, derive = view => view.sql`select * from trips.bookings`) {
+  const seen = [], errors = [];
+  const live = createLiveView(space, derive, { onError: (/** @type {any} */ error) => errors.push(error.code) });
+  live.subscribe(({ value }) => seen.push(value.length));
+  t.after(() => live.close());
+  return { live, seen, errors };
+}
+/** A promise and the way to settle it. */
+const gate = () => { let open; const wait = new Promise(resolve => { open = resolve; }); return { wait: () => wait, open }; };
+const settled = () => new Promise(resolve => setTimeout(resolve, 100));
 const code = value => error => error instanceof NamluError && error.code === value;
 
 test('connect uses PKCE and state, asks for the app, and lists the Spaces', async t => {
   const { server, browser, namlu, tab } = setup(t);
   assert.equal(namlu.status, 'disconnected');
-  assert.equal(namlu.space('Trips').status, 'disconnected');
+  assert.equal(namlu.space('Trips').isMember(), false);
+  assert.equal(syncState(namlu.space('Trips').status).kind, 'joining');
   await assert.rejects(namlu.space('Trips').sql`select 1`, code('disconnected'));
   const connecting = namlu.connect({ app: 'trips', spaces: [TRIPS] });
   assert.equal(tab.popups.length, 1, 'the window opens synchronously, inside the click');
@@ -143,11 +157,11 @@ test('invalid_grant means disconnected; other refresh failures keep the connecti
   await namlu.connect();
   const trips = namlu.space('Trips');
   const seen = [];
-  trips.onStatus(status => seen.push(status));
+  trips.onStatus(status => seen.push(status.extensions.history));
   server.ended = true;
   server.expireAccess();
   await assert.rejects(trips.sql`select 1`, code('disconnected'));
-  await until(() => seen.includes('disconnected'), 'the status');
+  await until(() => seen.includes('awaiting-admission'), 'the status');
   assert.equal(stored(browser), null);
 });
 
@@ -156,66 +170,233 @@ test('offline calls reject at once, nothing is queued, and status follows', asyn
   await namlu.connect();
   const trips = namlu.space('Trips');
   const seen = [];
-  trips.onStatus(status => seen.push(status));
+  trips.onStatus(status => seen.push([status.online, syncState(status).kind]));
   tab.setOnline(false);
   const sent = server.log.length;
   await assert.rejects(trips.sql`select 1`, code('offline'));
   await assert.rejects(namlu.connect(), code('offline'));
   await assert.rejects(namlu.money('Trips').pay({ to: 'a'.repeat(64), amount: 1 }), code('offline'));
   assert.equal(server.log.length, sent);
-  assert.equal(trips.status, 'offline');
+  assert.equal(trips.status.online, false);
+  assert.equal(namlu.status, 'offline');
   tab.setOnline(true);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(server.count('/query'), 0);
-  assert.deepEqual(seen, ['offline', 'online']);
+  assert.deepEqual(seen, [[false, 'offline'], [true, 'current']]);
 });
 
-test('live queries share one stream, match tables, reconnect and pause while hidden', async t => {
+test('live views share one stream, ask again only for what changed, reconnect and pause while hidden', async t => {
   const { server, namlu, tab } = setup(t);
   await namlu.connect();
-  const trips = namlu.space('Trips');
-  const first = [], second = [];
-  const live = trips.live`select * from trips.bookings`;
-  const stop = live.subscribe(rows => first.push(rows.length));
-  const stopOther = namlu.space(TRIPS).live`select count(*) from trips.bookings`.subscribe(rows => second.push(rows.length));
-  await until(() => first.length === 1 && second.length === 1, 'first results');
+  server.answer = ({ sql }) => (sql.includes('trips.notes') ? [{ note: 1 }] : undefined);
+  const trips = namlu.space('Trips'), first = follow(t, trips), second = follow(t, namlu.space(TRIPS));
+  await until(() => first.seen.length === 1 && second.seen.length === 1, 'first results');
   assert.equal(server.streams.size, 1);
-  assert.equal(live.rows.length, 1);
-  assert.equal(stop.rows, live.rows);
   assert.equal(server.log.filter(entry => entry.path.endsWith('/query')).every(entry => entry.body.readOnly === true), true);
+  await until(() => syncState(trips.status).kind === 'current');
 
   const queries = server.count('/query');
   server.notify(TRIPS, ['trips.other']);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await settled();
   assert.equal(server.count('/query'), queries, 'unrelated tables run nothing');
   server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
   server.notify(TRIPS, ['trips.bookings']);
   server.notify(TRIPS, ['trips.bookings']);
-  await until(() => first.at(-1) === 2 && second.at(-1) === 2, 'the change');
-  assert.equal(server.count('/query'), queries + 2, 'notices are debounced');
+  await until(() => first.seen.at(-1) === 2 && second.seen.at(-1) === 2, 'the change');
+  await settled();
+  assert.equal(server.count('/query'), queries + 2, 'an answer that contains the second change too is not asked for again');
+  // Asked again, and the same as before: nothing to draw
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === queries + 4);
+  await settled();
+  assert.deepEqual(first.seen, [1, 2]);
+
+  // Another view of the same session, on another table
+  server.tables = ['trips.notes'];
+  const notes = follow(t, trips, view => view.sql`select * from trips.notes`);
+  await until(() => notes.seen.length === 1);
+  await settled();
+  server.tables = ['trips.bookings'];
+  const before = server.count('/query');
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => first.seen.at(-1) === 0 && second.seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), before + 2, 'the notes are answered from what is held');
+  notes.live.close();
 
   server.rows[TRIPS] = [{ id: 1 }, { id: 2 }, { id: 3 }];
   server.dropStreams();
-  await until(() => first.at(-1) === 3, 'a re-run after reconnecting');
+  await until(() => first.seen.at(-1) === 3, 'a re-run after reconnecting');
 
   tab.setHidden(true);
   await until(() => server.streams.size === 0, 'the stream to close');
   server.rows[TRIPS] = [];
   tab.setHidden(false);
-  await until(() => first.at(-1) === 0, 'a re-run on return');
+  await until(() => first.seen.at(-1) === 0, 'a re-run on return');
+  await until(() => server.streams.size === 1);
 
-  stop();
+  first.live.close();
   assert.equal(server.streams.size, 1);
-  stopOther();
-  await until(() => server.streams.size === 0, 'the last subscriber to close the stream');
+  second.live.close();
+  await until(() => server.streams.size === 0, 'the last one to close the stream');
+  assert.deepEqual([first.errors, second.errors], [[], []]);
+});
+
+test('what a view asks in one go is one transaction; the revision covers all of it', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  let round = 0;
+  server.answer = ({ params }) => [{ n: params[0], round }];
+  const view = await namlu.space('Trips').readView(), { revision } = view;
+  const [a, b] = await Promise.all([view.sql`select ${1}`, view.sql`select ${2}`]);
+  assert.deepEqual([a[0].n, b[0].n, a.rowCount], [1, 2, 1]);
+  assert.equal(server.count('/query'), 1);
+  assert.equal(server.log.at(-1).body.statements.length, 2);
+  const two = revision.digest;
+  await view.sql`select ${3}`;
+  assert.equal(server.count('/query'), 2);
+  assert.notEqual(revision.digest, two);
+  assert.equal(view.revision, revision);
+  // The same rows again, and others
+  const digest = async () => { const next = await namlu.space('Trips').readView(); await Promise.all([next.sql`select ${1}`, next.sql`select ${2}`]); return next.revision.digest; };
+  assert.equal(await digest(), two);
+  round = 1;
+  assert.notEqual(await digest(), two);
+});
+
+test('rows go out beside the stream, and once is enough when nothing changed meanwhile', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const stream = gate(), trips = namlu.space('Trips'), said = [];
+  trips.onStatus(status => said.push(status.extensions.history));
+  server.before.changes = stream.wait;
+  const { seen } = follow(t, trips);
+  await until(() => seen.length === 1, 'rows before the stream is there');
+  assert.equal(server.streams.size, 0);
+  assert.equal(trips.status.extensions.history, 'catching-up');
+  stream.open();
+  await until(() => trips.status.extensions.history === 'current');
+  await settled();
+  assert.equal(server.count('/query'), 1);
+  assert.deepEqual(said, ['catching-up', 'current']);
+});
+
+test('a change between the answer and the stream is not lost', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const stream = gate(), trips = namlu.space('Trips');
+  server.before.changes = stream.wait;
+  const { seen, live } = follow(t, trips), drawn = [];
+  trips.onStatus(status => { if (status.extensions.history === 'current') drawn.push(live.snapshot?.value.length); });
+  await until(() => seen.length === 1);
+  // Nobody listens yet, so nobody is told
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  stream.open();
+  await until(() => seen.at(-1) === 2, 'the row written in between');
+  await settled();
+  assert.equal(server.count('/query'), 2);
+  assert.deepEqual(drawn, [2], 'current only once it shows that row');
+});
+
+test('a change while an answer is on its way is asked for again only if the answer lacks it', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const { seen } = follow(t, namlu.space('Trips'));
+  await until(() => seen.length === 1 && server.streams.size === 1);
+  await settled();
+  // Read, then changed, then delivered
+  let answer = gate();
+  server.held.query = answer.wait;
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 2);
+  await settled();
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  await settled();
+  server.held.query = undefined;
+  answer.open();
+  await until(() => seen.at(-1) === 2, 'the row the first answer lacks');
+  assert.equal(server.count('/query'), 3);
+  // Changed, then read: the notice comes while the answer is on its way, and the answer has it
+  const asked = gate();
+  answer = gate();
+  server.before.query = asked.wait;
+  server.held.query = answer.wait;
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 4);
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  asked.open();
+  await settled();
+  answer.open();
+  await until(() => seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), 4);
+});
+
+test('an own write is in the next read, whatever has been told of', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const trips = namlu.space('Trips'), { seen, live } = follow(t, trips);
+  await until(() => seen.length === 1 && server.streams.size === 1);
+  // Just told of a change, so what is held could be handed out
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 2);
+  await settled();
+  await trips.sql`insert into trips.bookings values (2)`;
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  assert.equal((await live.refresh()).value.length, 2);
+});
+
+test('two gateways count for themselves: each asks once more, and not for ever', async t => {
+  let run = 0;
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  server.position = () => `run${run += 1}.0`;
+  const { seen } = follow(t, namlu.space('Trips'));
+  await until(() => server.count('/query') === 2);
+  await settled();
+  assert.equal(server.count('/query'), 2);
+  assert.equal(seen.length, 1);
+});
+
+test('the addresses of an earlier visit serve at once and are renewed beside it', async t => {
+  const { server, namlu, open } = setup(t);
+  await namlu.connect();
+  const later = open().namlu, slow = gate();
+  server.before['namlu.json'] = slow.wait;
+  assert.equal((await later.space('Trips').sql`select 1`).length, 1);
+  assert.equal(server.count('/namlu.json'), 2);
+  slow.open();
+  await settled();
+  await later.space('Trips').sql`select 2`;
+  assert.equal(server.count('/namlu.json'), 2);
+});
+
+test('a page whose kept address is wrong goes on at the new one; a write that got no answer is not sent twice', async t => {
+  for (const [elsewhere, answers] of [[() => new Response('<h1>Not here</h1>', { status: 404 }), true], [() => { throw new TypeError('no such host'); }, false]]) {
+    const { server, namlu, open } = setup(t);
+    await namlu.connect();
+    server.gateway = 'https://moved.namlu.test';
+    server.elsewhere = elsewhere;
+    const trips = open().namlu.space('Trips');
+    const writing = trips.sql`insert into trips.bookings values (1)`;
+    const { seen } = follow(t, trips);
+    if (answers) await writing;
+    else await assert.rejects(writing, code('offline'));
+    await until(() => seen.length === 1 && server.streams.size === 1, 'the rows and the stream from the new address');
+    assert.equal(server.log.filter(entry => entry.origin === server.gateway && !entry.body?.readOnly && entry.path.endsWith('/query')).length, answers ? 1 : 0);
+    await trips.sql`insert into trips.bookings values (2)`;
+  }
 });
 
 test('null tables mean any table; an expired stream token is refreshed', async t => {
   const { server, namlu } = setup(t);
   await namlu.connect();
   server.tables = null;
-  const seen = [];
-  t.after(namlu.space('Trips').live`select f()`.subscribe(rows => seen.push(rows.length)));
+  const { seen } = follow(t, namlu.space('Trips'), view => view.sql`select f()`);
   await until(() => seen.length === 1);
   server.rows[TRIPS] = [];
   server.notify(TRIPS, ['anything.at_all']);
@@ -226,19 +407,35 @@ test('null tables mean any table; an expired stream token is refreshed', async t
   await until(() => seen.at(-1) === 2, 'the stream to come back with a new token');
 });
 
-test('a live query made before connecting starts once connected, and keeps its error until then', async t => {
-  const { namlu } = setup(t);
-  const live = namlu.space('Trips').live`select 1`;
-  const rows = [], errors = [];
-  t.after(live.subscribe(value => rows.push(value), error => errors.push(error.code)));
-  assert.equal(live.error.code, 'disconnected');
-  await namlu.connect();
-  await until(() => rows.length === 1);
-  assert.equal(live.error, undefined);
+test('a view made before connecting shows its rows once connected, and says when the connection ends', async t => {
+  const { server, namlu } = setup(t);
+  const trips = namlu.space('Trips'), { seen, errors } = follow(t, trips);
+  await until(() => errors.length === 1);
   assert.deepEqual(errors, ['disconnected']);
+  await trips.join();
+  await until(() => seen.length === 1);
+  assert.equal(trips.isMember(), true);
   await namlu.disconnect();
-  assert.equal(live.error.code, 'disconnected');
+  await until(() => errors.length === 2);
+  assert.deepEqual(errors, ['disconnected', 'disconnected']);
+  assert.equal(server.streams.size, 0);
   assert.equal(namlu.connected, false);
+});
+
+test('join asks for all Spaces the page has opened; a closed session ends its views and leaves the others', async t => {
+  const { server, namlu } = setup(t);
+  const trips = namlu.space(TRIPS), home = namlu.space(HOME);
+  await trips.join();
+  assert.deepEqual(new URL(server.authorizeUrls[0]).searchParams.getAll('space'), [TRIPS, HOME]);
+  const one = follow(t, trips), other = follow(t, home);
+  await until(() => one.seen.length === 1 && other.seen.length === 1 && server.streams.size === 2);
+  trips.close();
+  assert.equal(one.live.status.phase, 'closed');
+  await until(() => server.streams.size === 1);
+  assert.notEqual(namlu.space(TRIPS), trips);
+  server.rows[HOME] = [{ id: 1 }];
+  server.notify(HOME, ['trips.bookings']);
+  await until(() => other.seen.at(-1) === 1);
 });
 
 test('phones and blocked windows use a full-page redirect that completes on return', async t => {

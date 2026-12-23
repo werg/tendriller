@@ -8,7 +8,8 @@
  *   button.onclick = () => namlu.connect({ app: 'trips' });
  *   const trips = namlu.space('Trips');
  *   await trips.sql`insert into trips.bookings (id, trip_id) values (${id}, ${trip})`;
- *   trips.live`select * from trips.bookings`.subscribe(rows => render(rows));
+ *   const live = createLiveView(trips, view => view.sql`select * from trips.bookings`);
+ *   live.subscribe(({ value }) => render(value));
  *
  *   const ku = namlu.money('Trips');                       // needs `session` in the options
  *   await ku.pay({ to: '@ben', amount: 40, id: orderId });
@@ -17,20 +18,14 @@
  */
 
 import { forgetMoney, pageMoney } from './namlu-money.mjs';
+import { NamluError, createSpaces, parseJson } from './namlu-space.mjs';
+
+export { NamluError, statement } from './namlu-space.mjs';
 
 /** @typedef {import('./namlu-types.d.mts').NamluOptions} NamluOptions */
 /** @typedef {import('./namlu-types.d.mts').NamluSpaceRef} NamluSpaceRef */
 /** @typedef {import('./namlu-types.d.mts').NamluStatus} NamluStatus */
-/** @template [T=Record<string, any>]
- *  @typedef {import('./namlu-types.d.mts').NamluRows<T>} NamluRows */
 /** @typedef {import('./namlu-types.d.mts').NamluStatement} NamluStatement */
-/** @template [T=Record<string, any>]
- *  @typedef {import('./namlu-types.d.mts').NamluStop<T>} NamluStop */
-/** @template [T=Record<string, any>]
- *  @typedef {import('./namlu-types.d.mts').NamluLive<T>} NamluLive */
-/** @template [T=unknown]
- *  @typedef {import('./namlu-types.d.mts').NamluExtra<T>} NamluExtra */
-/** @typedef {import('./namlu-types.d.mts').NamluExtras} NamluExtras */
 /** @typedef {import('./namlu-types.d.mts').NamluSpace} NamluSpace */
 /** @typedef {import('./namlu-types.d.mts').NamluMoney} NamluMoney */
 /** @typedef {import('../vendor/namlu-money/page.js').Hold} Hold */
@@ -50,9 +45,9 @@ const CHANNEL = 'namlu';
 const RESULT_KEY = 'namlu', RETURN_KEY = 'namlu:return', PENDING_KEY = 'namlu:pending';
 const EXPIRY_MARGIN_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 30_000;
-/** The gateway pings every 20 seconds; a stream this quiet is dead. */
-const STREAM_SILENCE_MS = 50_000;
-const DEBOUNCE_MS = 80;
+/** How long Namlu's addresses are taken as they are. */
+const DISCOVERY_MS = 300_000;
+const ADDRESSES = /** @type {const} */ (['issuer', 'gateway', 'authorize', 'token', 'approve']);
 const CLOSED_POLL_MS = 400;
 /**
  * `closed` is not a refusal by itself: a sign-in provider can sever the window from its opener, and a
@@ -61,60 +56,9 @@ const CLOSED_POLL_MS = 400;
 const CLOSED_GRACE_MS = 5_000;
 const APPROVAL_POLL_MS = 3_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const STATEMENT = Symbol('namlu.statement');
-
-export class NamluError extends Error {
-  /**
-   * @param {string} code @param {string} [message]
-   * @param {{ status?: number, sqlstate?: string }} [details]
-   */
-  constructor(code, message, details = {}) {
-    super(message || code);
-    this.name = 'NamluError';
-    this.code = code;
-    this.status = details.status;
-    this.sqlstate = details.sqlstate;
-  }
-}
-
 const encodeBase64url = (/** @type {Uint8Array} */ bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
 const randomToken = () => encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
 const never = () => new Promise(() => {});
-
-/** @param {string | null | undefined} text */
-function parseJson(text) {
-  try { return text ? JSON.parse(text) : null; } catch { return null; }
-}
-
-/** @param {unknown} value */
-function parameter(value) {
-  if (value === undefined) return null;
-  if (typeof value === 'bigint') return String(value);
-  if (value && typeof value === 'object' && STATEMENT in value) throw new TypeError('A statement cannot be used as a value; pass it to transaction()');
-  return value;
-}
-
-/**
- * A tagged template as one statement with `$1` parameters. Values are never part of the SQL text.
- * @param {TemplateStringsArray} strings @param {...unknown} values
- * @returns {NamluStatement}
- */
-export function statement(strings, ...values) {
-  if (!Array.isArray(strings) || !('raw' in strings)) throw new TypeError('Use it as a tagged template: sql`select ${value}`');
-  let text = strings[0];
-  for (let i = 0; i < values.length; i += 1) text += `$${i + 1}${strings[i + 1]}`;
-  return Object.freeze({ sql: text, params: values.map(parameter), [STATEMENT]: true });
-}
-
-/**
- * @template [T=Record<string, any>]
- * @param {{ rows?: T[], rowCount?: number } | undefined} result
- */
-function rowsOf(result) {
-  const rows = result?.rows ?? [];
-  Object.defineProperty(rows, 'rowCount', { value: result?.rowCount ?? rows.length });
-  return /** @type {NamluRows<T>} */ (rows);
-}
 
 /** The browser facilities the client uses; tests replace them. */
 /** @returns {NamluPlatform} */
@@ -146,17 +90,6 @@ function browserPlatform() {
  */
 /** @typedef {{ issuer: string, gateway: string, authorize: string, token: string, approve: string,
  *   money?: import('../vendor/namlu-money/page.js').MoneyLedger[] }} Discovery */
-/** @typedef {{ results: { rows?: Record<string, any>[], rowCount?: number }[], tables?: string[] | null }} QueryAnswer */
-/** @typedef {{ onRows: (rows: NamluRows<any>) => void, onError?: (error: NamluError) => void }} Subscriber */
-/**
- * @typedef {{ space: string, statement: NamluStatement, subscribers: Set<Subscriber>, rows: NamluRows<any> | undefined,
- *   error: NamluError | undefined, json: string | undefined, tables: string[] | null | undefined, hub: Hub | null,
- *   timer: ReturnType<typeof setTimeout> | null | undefined, running: boolean, again: boolean }} LiveQuery
- */
-/**
- * @typedef {{ id: string, queries: Set<LiveQuery>, start(): void, stop(): void, restart(): void, nudge(): void,
- *   add(liveQuery: LiveQuery): void, remove(liveQuery: LiveQuery): void }} Hub
- */
 /** @typedef {{ verifier: string, state: string, app: string | undefined, allow?: NamluAllow }} Attempt */
 
 /**
@@ -173,14 +106,10 @@ export function createNamlu(options) {
 
   /** @type {Set<() => void>} */
   const statusListeners = new Set();
-  /** @type {Map<string, Hub>} */
-  const hubs = new Map();          // space id -> change stream and its live queries
-  /** @type {Set<LiveQuery>} */
-  const waiting = new Set();       // live queries whose Space is not connected
-  /** @type {Map<string, NamluSpace>} */
-  const handles = new Map();
   /** @type {{ value: Discovery, at: number } | null} */
   let discovered = null;
+  /** @type {Promise<Discovery> | null} */
+  let renewing = null;
   /** @type {Promise<string> | null} */
   let refreshing = null;
   /** @type {{ cancel(error: NamluError): void } | null} */
@@ -218,37 +147,29 @@ export function createNamlu(options) {
     throw new NamluError('unknown_space', `No connected Space is named ${key}. Connect again and allow it.`);
   }
 
-  /** @param {string} [key] @returns {NamluStatus} */
-  function status(key) {
-    if (!read()) return 'disconnected';
-    if (key !== undefined) { try { resolveSpace(key); } catch { return 'disconnected'; } }
-    return !p.online() || networkDown ? 'offline' : 'online';
-  }
+  const reachable = () => p.online() && !networkDown;
+  /** @returns {NamluStatus} */
+  const status = () => (!read() ? 'disconnected' : reachable() ? 'online' : 'offline');
 
   function emitStatus() {
     const signature = `${status()}|${spaces().map(space => space.id + space.name).join()}|${networkDown}`;
     if (signature === lastStatus) return;
     lastStatus = signature;
     for (const listener of [...statusListeners]) listener();
+    opened.statusChanged();
   }
 
-  /** @param {string | undefined} key @param {(status: NamluStatus) => void} listener */
-  function onStatus(key, listener) {
-    let previous = status(key);
-    const check = () => { const next = status(key); if (next !== previous) { previous = next; listener(next); } };
+  /** @param {(status: NamluStatus) => void} listener */
+  function onStatus(listener) {
+    let previous = status();
+    const check = () => { const next = status(); if (next !== previous) { previous = next; listener(next); } };
     statusListeners.add(check);
     return () => statusListeners.delete(check);
   }
 
   /** The stored connection changed: here, or in another tab. */
   function changed() {
-    for (const [id, hub] of hubs) {
-      if (spaces().some(space => space.id === id)) { hub.restart(); continue; }
-      hub.stop();
-      hubs.delete(id);
-      for (const query of hub.queries) { query.hub = null; activate(query); }
-    }
-    for (const query of [...waiting]) activate(query);
+    opened.connectionChanged();
     emitStatus();
   }
 
@@ -277,30 +198,62 @@ export function createNamlu(options) {
     return new NamluError(code, body?.message || `Namlu request failed: ${code}`, { status: status_, sqlstate: body?.code });
   }
 
+  /** The addresses an earlier visit kept. */
+  /** @returns {Discovery | null} */
+  const kept = () => {
+    const value = parseJson(p.storage.getItem(discoveryKey));
+    return value && ADDRESSES.every(name => typeof value[name] === 'string') ? value : null;
+  };
+
   /** @returns {Promise<Discovery>} */
-  async function discovery() {
-    if (discovered && Date.now() - discovered.at < 300_000) return discovered.value;
-    let value;
-    try {
+  function renew() {
+    return renewing ??= (async () => {
       const response = await send(`${service}/.well-known/namlu.json`, {});
       if (!response.ok) throw failure(response.status, response.body);
-      value = response.body;
-      for (const name of ['issuer', 'gateway', 'authorize', 'token', 'approve']) {
-        if (typeof value?.[name] !== 'string') throw new NamluError('bad_discovery', `${service} did not describe itself as a Namlu service.`);
-      }
+      const value = response.body;
+      if (!ADDRESSES.every(name => typeof value?.[name] === 'string')) throw new NamluError('bad_discovery', `${service} did not describe itself as a Namlu service.`);
       p.storage.setItem(discoveryKey, JSON.stringify(value));
-    } catch (error) {
-      value = parseJson(p.storage.getItem(discoveryKey));
-      if (!value) throw error;
+      discovered = { value, at: Date.now() };
+      return value;
+    })().finally(() => { renewing = null; });
+  }
+
+  /** Where Namlu is. What an earlier visit kept serves at once and is renewed beside it; `sure` waits for that. */
+  /** @returns {Promise<Discovery>} */
+  async function discovery(sure = false) {
+    if (discovered && Date.now() - discovered.at < DISCOVERY_MS) return discovered.value;
+    const copy = discovered?.value ?? kept(), renewed = renew();
+    if (copy && !sure) { renewed.catch(() => {}); return copy; }
+    try { return await renewed; }
+    catch (error) { if (!copy) throw error; return copy; }
+  }
+
+  /**
+   * Runs `use` with the addresses. When kept ones led nowhere and Namlu names others now, it runs
+   * again with those: always after an answer that is not Namlu's, and after none only if `use` can
+   * be repeated, since a write may have arrived all the same.
+   * @template T
+   * @param {(addresses: Discovery) => Promise<T>} use @param {boolean} repeatable
+   */
+  async function addressed(use, repeatable) {
+    const known = await discovery();
+    try { return await use(known); }
+    catch (error) {
+      const { code = '' } = /** @type {{ code?: string }} */ (error);
+      if (!/^http_/u.test(code) && !(repeatable && ['offline', 'timeout'].includes(code))) throw error;
+      const now = await discovery(true);
+      if (ADDRESSES.every(name => now[name] === known[name])) throw error;
+      return use(now);
     }
-    discovered = { value, at: Date.now() };
-    return value;
   }
 
   /** @param {Record<string, string>} fields */
-  async function tokenRequest(fields) {
-    const { token } = await discovery();
-    return send(token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: String(new URLSearchParams({ client_id: origin, ...fields })) });
+  function tokenRequest(fields) {
+    return addressed(async ({ token }) => {
+      const response = await send(token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: String(new URLSearchParams({ client_id: origin, ...fields })) });
+      if (!response.ok && typeof response.body?.error !== 'string') throw failure(response.status, response.body);
+      return response;
+    }, true);
   }
 
   /**
@@ -379,231 +332,36 @@ export function createNamlu(options) {
     return { status: response.status, body: response.body };
   }
 
-  /** @param {string} spaceId @param {readonly NamluStatement[]} statements @param {boolean} [readOnly] @returns {Promise<QueryAnswer>} */
-  async function query(spaceId, statements, readOnly) {
-    const { gateway } = await discovery();
-    const body = { statements: statements.map(({ sql, params }) => ({ sql, params })), ...(readOnly ? { readOnly: true } : {}) };
-    return (await api(`${gateway}/spaces/${spaceId}/query`, { method: 'POST', json: body })).body;
-  }
-
-  // --- live queries --------------------------------------------------------
-  const hidden = () => p.document?.visibilityState === 'hidden';
-
-  /** @param {LiveQuery} liveQuery */
-  function notify(liveQuery) {
-    for (const { onRows, onError } of [...liveQuery.subscribers]) {
-      try {
-        if (liveQuery.error) onError?.(liveQuery.error);
-        else onRows(/** @type {NamluRows<any>} */ (liveQuery.rows));
-      } catch (error) { setTimeout(() => { throw error; }); }
-    }
-  }
-
-  /** @param {LiveQuery} liveQuery @param {NamluError} error */
-  function setError(liveQuery, error) {
-    if (liveQuery.error?.code === error.code && liveQuery.error.message === error.message) return;
-    liveQuery.error = error;
-    notify(liveQuery);
-  }
-
-  /** @param {Hub} hub @param {LiveQuery} liveQuery */
-  async function runQuery(hub, liveQuery) {
-    liveQuery.timer = null;
-    if (liveQuery.running) { liveQuery.again = true; return; }
-    liveQuery.running = true;
-    do {
-      liveQuery.again = false;
-      try {
-        const answer = await query(hub.id, [liveQuery.statement], true);
-        liveQuery.tables = answer.tables ?? null;
-        const rows = rowsOf(answer.results?.[0]);
-        const json = JSON.stringify(rows);
-        if (json !== liveQuery.json || liveQuery.error) {
-          liveQuery.json = json;
-          liveQuery.rows = rows;
-          liveQuery.error = undefined;
-          notify(liveQuery);
-        }
-      } catch (error) { setError(liveQuery, /** @type {NamluError} */ (error)); }
-    } while (liveQuery.again && liveQuery.hub === hub);
-    liveQuery.running = false;
-  }
-
-  /** @param {Hub} hub @param {LiveQuery} liveQuery */
-  function schedule(hub, liveQuery) {
-    if (liveQuery.running) liveQuery.again = true;
-    else liveQuery.timer ??= setTimeout(() => runQuery(hub, liveQuery), DEBOUNCE_MS);
-  }
-
-  /** One change stream per Space, shared by its live queries. */
-  /** @param {string} id */
-  function createHub(id) {
-    let generation = 0, ready = false, running = false;
-    /** @type {AbortController | null} */
-    let controller = null;
-    /** @type {(() => void) | null} */
-    let wake = null;
-    /** @type {Set<LiveQuery>} */
-    const queries = new Set();
-
-    const onEvent = (/** @type {string} */ event, /** @type {string} */ data) => {
-      if (event === 'ready') {
-        ready = true;
-        for (const liveQuery of queries) schedule(hub, liveQuery);
-      } else if (event === 'changes') {
-        const tables = parseJson(data)?.tables;
-        for (const liveQuery of queries) {
-          if (!liveQuery.tables || !Array.isArray(tables) || tables.some(table => liveQuery.tables?.includes(table))) schedule(hub, liveQuery);
-        }
-      }
-    };
-
-    /** @param {number} current */
-    async function listen(current) {
+  // --- Spaces --------------------------------------------------------------
+  /** Everything a Space session needs of this connection (namlu-space.mjs). */
+  const opened = createSpaces({
+    resolve: resolveSpace,
+    async query(id, statements, readOnly) {
+      const json = { statements: statements.map(({ sql, params }) => ({ sql, params })), ...(readOnly ? { readOnly: true } : {}) };
+      return (await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly)).body;
+    },
+    async stream(id, signal, sure) {
       if (!p.online()) throw new NamluError('offline', 'This device is offline.');
-      const { gateway } = await discovery();
+      const { gateway } = await discovery(sure);
       let token = await accessToken();
-      const stream = controller = new AbortController();
-      const open = () => p.fetch(`${gateway}/spaces/${id}/changes`, { headers: { authorization: `Bearer ${token}` }, credentials: 'omit', signal: stream.signal });
-      let silence = setTimeout(() => stream.abort(), STREAM_SILENCE_MS);
-      try {
-        let response = await open();
-        if (response.status === 401) {
-          await response.body?.cancel();
-          token = await accessToken(token);
-          response = await open();
-        }
-        if (!response.ok) throw failure(response.status, parseJson(await response.text()));
-        if (networkDown) { networkDown = false; emitStatus(); }
-        const reader = /** @type {ReadableStream<Uint8Array>} */ (response.body).getReader();
-        const decoder = new TextDecoder();
-        let buffered = '';
-        while (current === generation) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          clearTimeout(silence);
-          silence = setTimeout(() => stream.abort(), STREAM_SILENCE_MS);
-          buffered += decoder.decode(value, { stream: true });
-          const blocks = buffered.split(/\r?\n\r?\n/u);
-          buffered = blocks.pop() ?? '';
-          for (const block of blocks) {
-            let event = 'message', data = '';
-            for (const line of block.split(/\r?\n/u)) {
-              if (line.startsWith('event:')) event = line.slice(6).trim();
-              else if (line.startsWith('data:')) data += line.slice(5).trim();
-            }
-            if (current === generation) onEvent(event, data);
-          }
-        }
-      } finally { clearTimeout(silence); }
-    }
-
-    /** @param {number} current */
-    async function loop(current) {
-      let failures = 0;
-      while (current === generation) {
-        const started = Date.now();
-        try {
-          await listen(current);
-        } catch (thrown) {
-          if (current !== generation) return;
-          const error = thrown instanceof NamluError ? thrown : new NamluError(p.online() ? 'stream_lost' : 'offline', 'The change stream was interrupted.');
-          // A stream that was never ready leaves its queries stale: say so.
-          if (!ready) for (const liveQuery of queries) setError(liveQuery, error);
-          if (['disconnected', 'not_a_member', 'not_connected', 'unknown_space'].includes(error.code)) { running = false; return; }
-        }
-        if (current !== generation) return;
-        // A healthy stream that ended (its token expired) comes straight back; failures back off.
-        failures = ready && Date.now() - started > 5_000 ? 0 : failures + 1;
-        ready = false;
-        const delay = (failures ? Math.min(30_000, 500 * 2 ** failures) : 400) * (0.5 + Math.random() / 2);
-        await new Promise(/** @param {(value?: unknown) => void} resolve */ resolve => { const timer = setTimeout(resolve, delay); wake = () => { clearTimeout(timer); resolve(); }; });
-        wake = null;
+      const ask = () => p.fetch(`${gateway}/spaces/${id}/changes`, { headers: { authorization: `Bearer ${token}` }, credentials: 'omit', signal });
+      let response = await ask();
+      if (response.status === 401) {
+        await response.body?.cancel();
+        token = await accessToken(token);
+        response = await ask();
       }
-    }
-
-    /** @type {Hub} */
-    const hub = {
-      id, queries,
-      start() {
-        if (running || !queries.size || hidden()) return;
-        running = true;
-        loop(++generation);
-      },
-      stop() {
-        generation += 1;
-        running = false;
-        ready = false;
-        controller?.abort();
-        wake?.();
-        for (const liveQuery of queries) { clearTimeout(liveQuery.timer ?? undefined); liveQuery.timer = null; }
-      },
-      restart() { hub.stop(); hub.start(); },
-      /** Try again now, if it is waiting out a failure. */
-      nudge() { if (!running) hub.start(); else wake?.(); },
-      add(liveQuery) {
-        queries.add(liveQuery);
-        liveQuery.hub = hub;
-        if (ready) schedule(hub, liveQuery);
-        hub.start();
-      },
-      remove(liveQuery) {
-        clearTimeout(liveQuery.timer ?? undefined);
-        liveQuery.timer = null;
-        queries.delete(liveQuery);
-        liveQuery.hub = null;
-        if (!queries.size) { hub.stop(); hubs.delete(id); }
-      },
-    };
-    return hub;
-  }
-
-  /** @param {LiveQuery} liveQuery */
-  function activate(liveQuery) {
-    let id;
-    try { id = resolveSpace(liveQuery.space); }
-    catch (error) { waiting.add(liveQuery); setError(liveQuery, /** @type {NamluError} */ (error)); return; }
-    waiting.delete(liveQuery);
-    let hub = hubs.get(id);
-    if (!hub) hubs.set(id, hub = createHub(id));
-    hub.add(liveQuery);
-  }
-
-  /**
-   * @template [T=Record<string, any>]
-   * @param {string} space @param {NamluStatement} built
-   * @returns {NamluLive<T>}
-   */
-  function liveStatement(space, built) {
-    /** @type {LiveQuery} */
-    const liveQuery = { space, statement: built, subscribers: new Set(), rows: undefined, error: undefined, json: undefined, tables: undefined, hub: null, timer: null, running: false, again: false };
-    /**
-     * @template {object} O
-     * @param {O} target
-     */
-    const state = target => /** @type {O & { readonly rows: NamluRows<T> | undefined, readonly error: NamluError | undefined }} */ (Object.defineProperties(target, {
-      rows: { get: () => liveQuery.rows, enumerable: true },
-      error: { get: () => liveQuery.error, enumerable: true },
-    }));
-    return state({
-      /** @param {(rows: NamluRows<T>) => void} onRows @param {(error: NamluError) => void} [onError] @returns {NamluStop<T>} */
-      subscribe(onRows, onError) {
-        const subscriber = { onRows, onError };
-        const first = !liveQuery.subscribers.size;
-        liveQuery.subscribers.add(subscriber);
-        if (liveQuery.rows !== undefined && !liveQuery.error) queueMicrotask(() => liveQuery.subscribers.has(subscriber) && onRows(/** @type {NamluRows<T>} */ (liveQuery.rows)));
-        if (first) activate(liveQuery);
-        const stop = () => {
-          if (!liveQuery.subscribers.delete(subscriber) || liveQuery.subscribers.size) return;
-          waiting.delete(liveQuery);
-          liveQuery.hub?.remove(liveQuery);
-          // Anything may change while nobody listens.
-          liveQuery.json = undefined;
-        };
-        return state(stop);
-      },
-    });
-  }
+      if (!response.ok) throw failure(response.status, parseJson(await response.text()));
+      if (networkDown) { networkDown = false; emitStatus(); }
+      return response;
+    },
+    online: reachable,
+    hidden: () => p.document?.visibilityState === 'hidden',
+    app: () => options.app ?? read()?.app ?? '',
+    /** One window for all Spaces this page has named. */
+    join: () => connect({ spaces: opened.names.filter(name => UUID_RE.test(name)) }),
+    rules: key => rules(key),
+  });
 
   // --- windows -------------------------------------------------------------
   /** @returns {NamluWindow | null} */
@@ -700,7 +458,7 @@ export function createNamlu(options) {
     const popup = wantsRedirect() ? null : openBlank();   // synchronous, while the click still counts
     return (async () => {
       try {
-        const { authorize } = await discovery();
+        const { authorize } = await discovery(true);
         // `next.` keeps the window open after the callback
         const { allow } = request, attempt = { verifier: randomToken(), state: `${popup && allow ? 'next.' : ''}${randomToken()}`, app: request.app ?? options.app };
         const challenge = encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(attempt.verifier))));
@@ -886,79 +644,11 @@ export function createNamlu(options) {
     };
   }
 
-  // --- Spaces --------------------------------------------------------------
-  /** @param {string} key */
-  function space(key) {
-    const made = handles.get(key);
-    if (made) return made;
-    const run = async (/** @type {readonly NamluStatement[]} */ statements, /** @type {boolean} */ readOnly) => query(resolveSpace(key), statements, readOnly);
-    /**
-     * @template [T=Record<string, any>]
-     * @param {TemplateStringsArray} strings @param {...unknown} values
-     * @returns {Promise<NamluRows<T>>}
-     */
-    const sql = async (strings, ...values) => rowsOf(/** @type {{ rows?: T[], rowCount?: number } | undefined} */ ((await run([statement(strings, ...values)], false)).results?.[0]));
-    const appName = () => options.app ?? read()?.app ?? '';
-    /** @type {NamluExtras} */
-    const extras = {
-      async set(collection, name, value) {
-        await run([statement`insert into namlu.extras (app, collection, key, value)
-          values (${appName()}, ${collection}, ${name}, ${JSON.stringify(value ?? null)}::text::jsonb)
-          on conflict (nml_owner, app, collection, key) do update set value = excluded.value`], false);
-      },
-      /** Your own value; with `owner`, the one that person shared with you. */
-      async get(collection, name, { owner } = {}) {
-        const rows = await run([owner
-          ? statement`select value from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = ${owner}`
-          : statement`select value from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], true);
-        return rows.results[0].rows?.[0]?.value;
-      },
-      /** Yours and those shared with you. */
-      async list(collection) {
-        const answer = await run([statement`select key, value, nml_owner as owner, nml_owner = namlu.owner_self() as mine
-          from namlu.extras where app = ${appName()} and collection = ${collection} order by key, nml_owner`], true);
-        return /** @type {any[]} */ (answer.results[0].rows);
-      },
-      async remove(collection, name) {
-        await run([statement`delete from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], false);
-      },
-      /** Lets `person` (their id in this Space) read your entry, or with `edit` also change it. */
-      async share(collection, name, person, { edit = false } = {}) {
-        const answer = await run([statement`select namlu.grant_to(${person}::uuid, ${edit ? 'editor' : 'viewer'},
-          jsonb_build_object('table', 'namlu.extras', 'pk', extra_id::text), ${JSON.stringify(edit ? { select: true, update: true } : { select: true })}::text::jsonb) as grant_id
-          from namlu.extras where app = ${appName()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`], false);
-        const grant = answer.results[0].rows?.[0]?.grant_id;
-        if (!grant) throw new NamluError('not_found', 'You have no such entry to share.');
-        return grant;
-      },
-    };
-    /** @type {NamluSpace} */
-    const handle = Object.freeze({
-      get id() { return resolveSpace(key); },
-      sql,
-      stmt: statement,
-      /** @param {NamluStatement[]} statements */
-      async transaction(statements) { return (await run(statements, false)).results.map(rowsOf); },
-      /**
-       * @template [T=Record<string, any>]
-       * @param {TemplateStringsArray} strings @param {...unknown} values
-       * @returns {NamluLive<T>}
-       */
-      live: (strings, ...values) => liveStatement(key, statement(strings, ...values)),
-      get status() { return status(key); },
-      onStatus: (/** @type {(status: NamluStatus) => void} */ listener) => onStatus(key, listener),
-      extras: Object.freeze(extras),
-    });
-    handles.set(key, handle);
-    return handle;
-  }
-
   // --- the page's life -----------------------------------------------------
-  const nudge = () => { for (const hub of hubs.values()) hub.nudge(); };
   /** @type {[EventTarget | undefined, string, (event: Event) => void][]} */
   const listeners = [
-    [p.window, 'online', () => { networkDown = false; emitStatus(); nudge(); }],
-    [p.window, 'offline', () => { for (const hub of hubs.values()) { hub.stop(); hub.start(); } emitStatus(); }],
+    [p.window, 'online', () => { networkDown = false; emitStatus(); opened.nudge(); }],
+    [p.window, 'offline', () => { opened.restart(); emitStatus(); }],
     [p.window, 'storage', changedElsewhere => {
       const event = /** @type {StorageEvent} */ (changedElsewhere);
       if (event.key !== storeKey && event.key !== null) return;
@@ -967,8 +657,7 @@ export function createNamlu(options) {
       if (event.key === storeKey && JSON.stringify(before) === JSON.stringify(after)) return;
       changed();
     }],
-    // A hidden tab holds no stream; on return it reconnects, and `ready` re-runs every query.
-    [p.document, 'visibilitychange', () => { for (const hub of hubs.values()) { if (hidden()) hub.stop(); else hub.start(); } }],
+    [p.document, 'visibilitychange', () => opened.visibilityChanged()],
   ];
   for (const [target, type, listener] of listeners) target?.addEventListener?.(type, listener);
   emitStatus();
@@ -1007,16 +696,15 @@ export function createNamlu(options) {
     get connected() { return Boolean(read()); },
     get spaces() { return spaces(); },
     get status() { return status(); },
-    onStatus: (/** @type {(status: NamluStatus) => void} */ listener) => onStatus(undefined, listener),
-    space,
+    onStatus,
+    /** By name or id: a session a live view can follow. */
+    space: opened.space,
     /** `space` by name or id; `unit` by name, else the service's first. */
     money,
     rules,
     /** Stops streams and listeners; the connection is kept. */
     close() {
-      for (const hub of hubs.values()) hub.stop();
-      hubs.clear();
-      waiting.clear();
+      opened.close();
       statusListeners.clear();
       popupAttempt?.cancel(new NamluError('closed'));
       for (const [target, type, listener] of listeners) target?.removeEventListener?.(type, listener);

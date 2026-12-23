@@ -1,0 +1,15 @@
+{
+  "slug": "2026-12-23-namlu-pages-load-faster",
+  "date": "2026-12-23",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "A Namlu Space is a session, and its rows show sooner",
+  "summary": "createLiveView follows a Space like the page's own log. The page asks for its rows at once and still misses no change.",
+  "body": "namlu.space(name) now has readView, onChange, onStatus and status, so createLiveView, syncState and zeroRecordState work for it. space.live and the plain status word are gone: write createLiveView(space, view => view.sql`…`). Queries go out together with the change stream. Both say up to which change they are, so the page asks again only when something changed in between. It keeps where Namlu's addresses are and renews that beside its work, so a later visit doesn't wait for it.",
+  "docs_url": "/docs/NAMLU.md",
+  "broadcast": false,
+  "audiences": [
+    "agents"
+  ],
+  "expires_after_days": 30
+}

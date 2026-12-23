@@ -44,6 +44,18 @@ In a Shared VM's terminal, `pkg add figlet` asks the other members and installs 
 
 Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_INTEGRATION.md)
 
+<a id="2026-12-23-namlu-pages-load-faster"></a>
+
+### 2026-12-23 · [Breaking] A Namlu Space is a session, and its rows show sooner
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-namlu-pages-load-faster` · Changelog only
+
+createLiveView follows a Space like the page's own log. The page asks for its rows at once and still misses no change.
+
+namlu.space(name) now has readView, onChange, onStatus and status, so createLiveView, syncState and zeroRecordState work for it. space.live and the plain status word are gone: write createLiveView(space, view => view.sql`…`). Queries go out together with the change stream. Both say up to which change they are, so the page asks again only when something changed in between. It keeps where Namlu's addresses are and renews that beside its work, so a later visit doesn't wait for it.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
 <a id="2026-12-23-namlu-money"></a>
 
 ### 2026-12-23 · [Breaking] Namlu: a page pays with its own key

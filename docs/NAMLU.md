@@ -8,7 +8,9 @@ own store: **Space data is online only**, and nothing is queued.
 ## In a page
 
 ```js
+import { createLiveView } from '@chronolog/peer-session';
 import { createNamlu } from '@tendriller/kit/helpers/namlu';
+import { syncState } from '@tendriller/kit/helpers/persisted-view';
 
 const namlu = createNamlu({ url: 'https://namlu.example', app: 'trips' });
 connectButton.onclick = () => namlu.connect();   // from a click: it opens Namlu's window
@@ -20,10 +22,23 @@ await trips.transaction([
   trips.stmt`insert into trips.bookings (trip_id, what) values (${tripId}, ${what})`,
   trips.stmt`update trips.trips set updated_at = now() where id = ${tripId}`,
 ]);
-const stop = trips.live`select * from trips.bookings where trip_id = ${tripId}`
-  .subscribe(rows => render(rows), error => show(error.code));
-trips.onStatus(status => banner.hidden = status === 'online');   // 'online' | 'offline' | 'disconnected'
+
+const live = createLiveView(trips, view => view.sql`select * from trips.bookings where trip_id = ${tripId}`,
+  { onError: error => show(error.code) });
+live.subscribe(({ value }) => render(value));    // the rows now and whenever they change
+trips.onStatus(status => { banner.textContent = syncState(status).text; });
 ```
+
+**A Space is a session** like the page's own log, so `createLiveView`, `syncState` and `zeroRecordState`
+work the same for both.
+
+- **A live view** asks for its rows and for changes at the same time, and asks again only when a table
+  it read has changed. Nothing is drawn again while the rows stay the same.
+- **`view.sql`** only reads. Statements asked in one go (`Promise.all`) are read in one transaction.
+- **`await trips.sql`…``** is done once it resolves: the Space has committed it, or it throws.
+- **Status:** `awaiting-admission` means the page isn't connected or wasn't allowed this Space.
+  `trips.join()` from a click asks for it. `unknown` means offline.
+- `trips.close()` ends its live views. The connection stays.
 
 Interpolated values are always parameters, never SQL text. The person picks which Spaces the page
 may use; what they can read or write there is decided by the Space, not by the page. Errors are
@@ -34,7 +49,7 @@ may use; what they can read or write there is decided by the Space, not by the p
 - **Extra values** that need no table: `trips.extras.set('notes', key, value)`, `.get`, `.list`,
   `.remove` and `.share(collection, key, person)`, where `person` is their id in that Space (the alias id
   a row's `nml_owner` holds).
-- **Sharing rules** an app declares wait for the person: `const rules = await namlu.rules('Trips')`,
+- **Sharing rules** an app declares wait for the person: `const rules = await trips.rules()`,
   then `rules.open()` from a click when `rules.pending` is not empty.
 - `await namlu.disconnect()` forgets the connection.
 

@@ -73,7 +73,13 @@ const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>
       const trips = namlu.space('Trips');
       const rows = await trips.sql\`select * from trips.bookings where id > \${0}\`;
       out.textContent = 'sql ' + rows.length;
-      trips.live\`select * from trips.bookings\`.subscribe(rows => { out.textContent = 'live ' + rows.length; });
+      let shown = '';
+      const show = async () => {
+        const view = await trips.readView(), rows = await view.sql\`select * from trips.bookings\`;
+        if (view.revision.digest !== shown) { shown = view.revision.digest; out.textContent = 'live ' + rows.length; }
+      };
+      trips.onChange(show);
+      await show();
     } catch (error) { out.textContent = 'error ' + error.code + ' ' + error.message; }
   };
   document.querySelectorAll('button')[1].onclick = async () => {
