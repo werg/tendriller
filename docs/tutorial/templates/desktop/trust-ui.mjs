@@ -411,8 +411,8 @@ const OS_TOPIC = 'os/desktop';
 /**
  * A run's badge `b` with how the cell's output compares with the run's recorded reply: `matches`,
  * `earlier` (the run's reply, of an earlier version of the cell's source), `differs` (not what the
- * run printed: changed afterwards, or another run's), `unchecked` (a plot is not on this drive
- * yet) or `pending` (the run has no reply yet); null leaves `b` as it is.
+ * run printed: changed afterwards, or another run's), `unchecked` (some of it is not on this
+ * device yet) or `pending` (the run has no reply yet); null leaves `b` as it is.
  */
 export function runOutput(/** @type {TrustBadge} */ b, /** @type {'matches' | 'earlier' | 'differs' | 'unchecked' | 'pending' | null | undefined} */ output, /** @type {string | null} */ who = null) {
   if (!output) return b;
@@ -429,7 +429,7 @@ export function runOutput(/** @type {TrustBadge} */ b, /** @type {'matches' | 'e
   }
   const suffix = { earlier: 'output of an earlier version', unchecked: 'output not compared', pending: 'run not finished' }[output];
   const why = { earlier: 'The output is what the signed run printed, for an earlier version of this cell\'s source.',
-    unchecked: 'A plot in this output is not on the drive here yet, so it was not compared with the run.',
+    unchecked: 'Some of this output is not on this device yet, so it was not compared with the run.',
     pending: 'The run has not printed its reply yet.' }[output];
   return suffix ? Object.freeze({ ...b, text: `${signed} · ${suffix}`, detail: `${b.detail} ${why}` }) : b;
 }
