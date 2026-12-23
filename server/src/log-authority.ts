@@ -81,6 +81,10 @@ export function strongestRole(roles: readonly string[]): string | null {
 
 /** The page owner's accounts (`grp:owners`, session/log-grants.mjs): its grant on the page is the owner grant. */
 export const OWNERS_GROUP = 'grp:owners';
+/** The page's agents. */
+export const AGENTS_GROUP = 'grp:agents';
+/** An account as the log's grants and groups name it. */
+export const accountSubject = (accountId: string): string => `acct:${accountId}`;
 
 /** The owner grant: the role `grp:owners` holds on the page, else `owner` (the creator account's genesis grant). */
 export function ownerGrantOf(regs: Grants): string {
@@ -89,7 +93,7 @@ export function ownerGrantOf(regs: Grants): string {
 
 /** The role an account holds on the page: its own grants, and the owner grant when it is one of `grp:owners`. */
 export function accountPageRole(regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'groupMembers'>, accountId: string): string | null {
-  const subject = `acct:${accountId}`;
+  const subject = accountSubject(accountId);
   const roles = pageGrantsTo(regs, subject);
   for (const m of regs.groupMembers.values()) {
     if (m.group === OWNERS_GROUP && m.member === subject && current(m.untilMs, regs.timeMs)) roles.push(...pageGrantsTo(regs, OWNERS_GROUP));
