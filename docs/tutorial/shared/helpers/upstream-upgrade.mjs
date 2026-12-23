@@ -468,11 +468,12 @@ export function mountUpstreamUpdateBanner(container, {
       if (!slot.childElementCount) slot.append(el('p', { role: 'status' }, 'Checking for updates…'));
       return;
     }
-    if (!state || state.phase !== 'update-available' || !state.verified?.payload) {
+    const inspection = state?.verified?.payload;
+    const unfollowed = state?.phase === 'current' && inspection?.blockedReason === 'artifact_pin_required';
+    if (!inspection || (state?.phase !== 'update-available' && !unfollowed)) {
       renderBanner();
       return;
     }
-    const inspection = state.verified.payload;
     const digest = state.verified.digest;
     if (dismissedDigest && dismissedDigest === digest) {
       renderBanner();
@@ -541,6 +542,10 @@ export function mountUpstreamUpdateBanner(container, {
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
           'Update this page while keeping your data and access settings. You can restore the previous version if needed.'),
+        inspection.adoptsReleaseChannel && inspection.upstream?.releaseChannel
+          ? el('p', { style: 'margin:0;font-size:.9rem', dataset: { adoptsReleaseChannel: '1' } },
+            `With this update, your Home starts to follow the release log ${inspection.upstream.releaseChannel.logId.slice(0, 12)}…, which ${new URL(inspection.upstream.url).host} names. Later updates come only from that log.`)
+          : null,
         changelogEl,
         el('div.home-bounce-actions', upgradeBtn, dismissBtn, statusText),
       );
@@ -598,7 +603,8 @@ export function mountUpstreamUpdateBanner(container, {
       return;
     }
 
-    if (inspection.blockedReason === 'artifact_pin_required') {
+    // No release log to follow: nothing is offered, and a developer may still name a release
+    if (unfollowed) {
       const pinInput = el('input.ds-input', {
         type: 'text',
         placeholder: 'Paste 64-char manifest SHA-256…',
@@ -648,15 +654,8 @@ export function mountUpstreamUpdateBanner(container, {
         },
       }, icon('shield'), el('span', 'Verify & upgrade'));
       renderBanner(
-        el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge('Verify release', 'warn'),
-          el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
-        ),
-        el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
-          'This update is waiting for verified publisher information. Keep using the current version and check again later. A maintainer can finish verification if needed.'),
-        changelogEl,
-        el('div.home-bounce-actions', checkAgain(), dismissBtn),
-        el('details', el('summary', 'Manual verification (developers)'),
+        el('details', el('summary', 'Update by hand (developers)'),
+          el('p', 'This page follows no release log, so it is offered no updates.'),
           el('p', 'Only use a manifest digest obtained through an independently trusted release channel.'),
           pinInput, verifyBtn, pinStatus),
       );

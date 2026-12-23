@@ -47,7 +47,7 @@ import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentP
 import { internalHeaders, routeAgentApi } from "./agents";
 import { connectPage } from "./agent-access";
 import { agentLogApexResponse, isAgentLogPath } from "./agent-log-route";
-import { serviceDescriptor } from "./descriptor";
+import { releaseChannelSource, serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
 import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
 import { capabilityCatalog } from "./capability-catalog";
@@ -985,6 +985,10 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
   try {
     if (path === "/api/service" && req.method === "GET")
       return json(serviceDescriptor(env), 200, { Link: onboardingLinks(publicBase(env)) });
+    if (path === "/api/release-channel" && req.method === "GET") {
+      // A Home made before this service had a release log asks for it (session/upstream.mjs)
+      return withCors(json({ releaseChannel: releaseChannelSource(env) }, 200, { 'Cache-Control': 'public, max-age=60' }));
+    }
     if (path === "/api/readiness") {
       if (req.method !== 'GET' && req.method !== 'HEAD') return errorResponse(405, 'method_not_allowed', 'Readiness is read-only');
       const readiness = await serviceReadiness(env);

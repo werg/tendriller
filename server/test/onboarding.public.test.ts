@@ -409,6 +409,17 @@ describe('public application onboarding', () => {
     expect(() => assertValid('serviceDescriptor', value)).not.toThrow();
     expect(Object.keys(value as object).sort()).toEqual(['attestationKey', 'contract', 'core_release', 'limits']);
   });
+
+  it('names its release log to Homes on their own origins, or none', async () => {
+    const ask = async (settings: Partial<Env>) => {
+      const response = await route(new Request(BASE + '/api/release-channel', { headers: { Origin: 'https://home.example' } }), { ...env, ...settings } as Env);
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      return response.json();
+    };
+    expect(await ask({})).toEqual({ releaseChannel: null });
+    expect(await ask({ OFFICIAL_RELEASE_CHANNEL_LOG_ID: 'a'.repeat(64), OFFICIAL_RELEASE_CHANNEL_LOG_URL: 'https://releases.example/_tendril/log',
+      OFFICIAL_RELEASE_CHANNEL_VIEW: 'channel/staging' })).toMatchObject({ releaseChannel: { logId: 'a'.repeat(64), logUrl: 'https://releases.example/_tendril/log', viewName: 'channel/staging' } });
+  });
 });
 
 describe('onboarding after page creation', () => {

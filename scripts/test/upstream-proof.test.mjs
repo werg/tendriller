@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeUpstreamSpec, inspectUpstream, applyFastForwardUpgrade } from '../../session/upstream.mjs';
+import { normalizeUpstreamSpec, inspectUpstream, applyFastForwardUpgrade, createUpstreamWatcher } from '../../session/upstream.mjs';
 import { fake } from './helpers/fake.mjs';
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 
@@ -105,6 +105,50 @@ test('template inspection uses the pinned release log before accepting a new Hom
   assert.equal(onSigned.status, 'up-to-date');
   assert.equal(onSigned.remote.treeRoot, treeRoot);
   assert.equal(onSigned.remote.revision, 2);
+
+  // A Home that names no release log takes its service's with the first update its owner accepts
+  changed = false; hostServes = null;
+  const { releaseChannel, ...unnamed } = upstream;
+  const home = { params: { upstream: unnamed } };
+  let asked = 0, answer = async () => json({ releaseChannel: null });
+  const origin = async (input, init) => {
+    if (String(input) !== 'https://service.example/api/release-channel') return fetcher(input, init);
+    asked++; return answer();
+  };
+  const offered = async () => {
+    let state = null;
+    const watcher = createUpstreamWatcher(null, { configuration: home, paranoid: true, fetcher: origin, onState: next => { state = next; } });
+    await watcher.checkNow(); watcher.stop();
+    return state.phase;
+  };
+  for (const none of [answer, async () => { throw new TypeError('fetch failed'); }, async () => new Response('gone', { status: 404 }),
+    async () => new Response('<p>Not JSON</p>'), async () => json(null), async () => json({ releaseChannel: { logId: 'short', logUrl: 'nowhere' } })]) {
+    answer = none;
+    assert.equal(await offered(), 'current', 'without a release log nothing is offered, and nothing fails');
+  }
+  answer = async () => json({ releaseChannel });
+  assert.equal(await offered(), 'update-available', 'the next check asks again');
+  const written = [];
+  const publishPublicRelease = async ({ prepared }) => {
+    const { hash } = prepared.files.find(file => file.path === 'configuration.json');
+    written.push(JSON.parse(atob(prepared.assets.find(asset => asset.hash === hash).bytes)));
+    return { revision: 4 };
+  };
+  const first = await inspectUpstream(null, { configuration: home, fetcher: origin });
+  assert.equal(first.status, 'fast-forward');
+  assert.equal(first.adoptsReleaseChannel, true);
+  assert.equal(first.upstream.releaseChannel.logId, genesis.logId);
+  assert.deepEqual([written.length, home.params.upstream.releaseChannel], [0, undefined], 'a declined offer writes nothing');
+  await assert.rejects(applyFastForwardUpgrade(fake({}), first, { fetcher: origin, configuration: home,
+    publishPublicRelease: async () => { throw Object.assign(new Error('refused by the page log'), { code: 'publish_refused' }); } }), { code: 'publish_refused' });
+  await applyFastForwardUpgrade(fake({}), first, { fetcher: origin, configuration: home, publishPublicRelease });
+  assert.equal(written.length, 1, 'the update and the release log are one release');
+  assert.equal(written[0].params.upstream.releaseChannel.logId, genesis.logId);
+  // From then on it never asks again, whatever the service names
+  answer = async () => json({ releaseChannel: { ...releaseChannel, logId: 'f'.repeat(64) } }); asked = 0;
+  const later = await inspectUpstream(null, { configuration: written[0], fetcher: origin });
+  assert.equal(later.upstream.releaseChannel.logId, genesis.logId);
+  assert.deepEqual([asked, later.adoptsReleaseChannel], [0, undefined]);
 });
 
 test('the SDK package commits to its actual module bytes and rejects mismatched pins', async () => {
