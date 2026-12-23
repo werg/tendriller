@@ -37,6 +37,20 @@ export function table(rows, columns) {
   return [line(columns), widths.map(width => '-'.repeat(width)).join('  '), ...cells.map(line)].join('\n');
 }
 
+/**
+ * The most requests of a waterfall that ran one after the other, each begun once the one before had
+ * ended: how many round trips a slow connection adds, whatever each took here. Requests the
+ * browser's own cache answered cost none.
+ */
+export function requestSteps(rows) {
+  let steps = 0, end = -Infinity;
+  for (const row of rows.filter(row => Number.isFinite(row.duration) && row.cached !== true).sort((a, b) => a.start + a.duration - b.start - b.duration)) {
+    if (row.start < end) continue;
+    steps++; end = row.start + row.duration;
+  }
+  return steps;
+}
+
 /** Parse a Server-Timing header into {name: dur}. */
 export function parseServerTiming(header) {
   const out = {};
