@@ -345,6 +345,7 @@ test('Stateful resident virtual localhost:<port> server preserves state across s
       }
       return null;
     },
+    async simulate() { return { outcomes: [], states: {} }; },
     async submit(op) {
       const arg = op.updates[0].input.arguments;
       const parsed = JSON.parse(arg.data.trim());

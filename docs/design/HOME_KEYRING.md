@@ -213,7 +213,9 @@ paranoid ones (`server/src/central-access.ts`).
 - Turning it off (the owner: Home's card, a page's row in **Access to connected pages**, or
   `DELETE _tendril/log/central-access`) removes the keyring (rotating the keys) and the host forgets
   the secret; removing the keyring on the log does the same. Turning it on makes a new secret.
-- The copy says the trade-off: with it on the host could read the page.
+- The copy says the trade-off: with it on the host could read the page; on Home, also read the linked
+  pages and act on them as their owner (Home's `access` group holds their `keyring:home` secrets).
+- Choosing **Only I hold the key** does not turn it off: that choice covers Home's recovery key alone.
 
 ## Trusted contacts
 
@@ -275,7 +277,8 @@ becomes a proposal (`governed`).
 The host could name a key of its own as the inbox key. In the default mode it already vouches for
 the account's devices (host-attested admission), so this adds no trust; nor does Home's keyring
 being an owner, since the host can already attest an owner device. Central access is the one
-addition: the host holds key material and could read the page, which is why it can be turned off.
+addition: the host holds key material and could read the page (with Home's, act as an owner of every
+linked page), which is why it can be turned off.
 Paranoid pages and Homes have no keyrings, no inbox and no central access.
 
 ## Removal

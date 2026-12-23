@@ -26,7 +26,8 @@ export function removalReason(/** @type {Pick<RemovalPage, 'reason' | 'message'>
     case 'unclear': return 'It is not clear which of your devices there it is.';
     case 'unreachable': return 'The page did not answer.';
     case 'unlinked': return 'Your Home can no longer manage this page. Open it on another device of yours and remove the device there.';
-    case 'made-here': return 'The page was made on that device, so it cannot be removed from here.';
+    case 'made-here': return 'This page takes its first device out only from another device it approved for you. Open it on that one and remove the device there.';
+    case 'new-here': return 'This device is new in your Home. Open Home once on another device of yours, or come back here with your recovery code, then try again.';
     case 'home-first': return 'It has to leave Home first.';
     default: return `The page refused to remove it${message ? `: ${message}` : ''}.`;
   }

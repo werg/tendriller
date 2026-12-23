@@ -23,7 +23,7 @@ import { HOME_KEYRING_ROLE, homeInboxId, homeKeyringIdentity, openHomeSeal } fro
 import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
-import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, updateHomeSigners, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { HOME_DELEGATION_VIEW, PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
 /** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
@@ -311,7 +311,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       if (!app.isMember() && !await approveWithCode(keyring)) return { recovered: false, approval: approvalNeeded(app) };
       const keys = await app.unlockWith(keyring);
       // Where no device is left that may sign Home's list, the code hands that on to this one
-      if (await updateHomeSigners(app, { signer: keyring }).then(() => true, () => false)) await delegation.flush();
+      if (app.session.host && await app.updateViewSigners(HOME_DELEGATION_VIEW, { signer: keyring }).then(() => true, () => false)) await delegation.flush();
       await cameBack.set('1').catch(() => {});
       return { recovered: true, keys };
     });
