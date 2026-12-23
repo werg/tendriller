@@ -248,7 +248,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                 extensions: {
                   async call(name) {
                     if (name !== 'admission.state') throw Error('unsupported ' + name);
-                    return { phase: 'admitted', publicKey: meLaptop, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: meLaptop, self: true, reader: true, writer: true, administrator: true, label: 'Laptop' }], pending: [], invites: [], notices: [] };
+                    return { phase: 'admitted', publicKey: meLaptop, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: meLaptop, self: true, reader: true, writer: true, administrator: true, label: 'Laptop' }], keyrings: [], pending: [], invites: [], notices: [] };
                   },
                   subscribe() { return () => {}; },
                 },

@@ -111,7 +111,7 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   assert.notEqual(supHtml, origHtml, 'Supervisor source must have its own application title');
   await writeFile(join(workDir, 'index.html'), supHtml);
   const origPage = await readFile(join(workDir, 'page.mjs'), 'utf8');
-  const supPage = `import { mountBranchSwitcher, sessionBranch } from '@tendriller/kit';\n` + origPage +
+  const supPage = `import { mountBranchSwitcher, sessionBranch } from '@tendriller/kit/helpers/branch-view';\n` + origPage +
     `\nconst __main = document.querySelector('.ds-main');\n` +
     `if (!__main) throw new Error('Notes application shell is missing');\n` +
     `const __sw = document.createElement('div'); __sw.id = 'branch-switcher'; __main.prepend(__sw);\n` +

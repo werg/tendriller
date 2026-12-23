@@ -11,6 +11,9 @@ import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
 import { putContentBatch, sourceContentOptions } from '../contract/content-batch.mjs';
+import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
+import { readSourceTreeText } from '../contract/source.mjs';
+import { readDriveListText } from '../contract/vfs-write-tree.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
@@ -97,7 +100,31 @@ export async function putSourceObjects(app, topic, items) {
 }
 
 /**
- * The `source.*` owner extensions.
+ * Store a drive write's file list (`text`) on a public page as the content list over it and the
+ * files it names, and answer the list's root hash. For a session without a CAS of its own
+ * (contract/vfs-write-tree.mjs).
+ * @param {LogApplicationSession} app @param {Uint8Array} text @param {readonly string[]} names
+ */
+async function putDriveList(app, text, names) {
+  const { hash } = /** @type {{ hash: string }} */ (await app.content.store.put(text, { visibility: 'public' }));
+  const { root, nodes } = contentListNodes(casRef(hash), names);
+  for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
+  // What the host does not take now goes with the write that declares the list
+  await app.session.publishContent([root]).catch(() => undefined);
+  return root;
+}
+
+/**
+ * The text of a drive write's file list, what this device lacks of it fetched first.
+ * @param {LogApplicationSession} app @param {string} tree
+ */
+async function readDriveList(app, tree) {
+  if (!(await app.content.has(tree.replace(/^cas:sha256-/u, '')))) await app.session.fetchContent([tree.replace(/^cas:sha256-/u, '')]);
+  return readDriveListText(app.cas, tree);
+}
+
+/**
+ * The `source.*` owner extensions, and `list.*` for the drive's file lists.
  * @param {LogApplicationSession} app
  */
 export function sourceExtensions(app) {
@@ -106,6 +133,9 @@ export function sourceExtensions(app) {
       'source.meta': (/** @type {string | undefined} */ topic) => sourceState(app, topic),
       'source.init': (/** @type {string | undefined} */ topic) => initSource(app, topic),
       'source.put': (/** @type {string | undefined} */ topic, /** @type {readonly ContentBatchItem[]} */ items) => putSourceObjects(app, topic, items),
+      'source.tree': (/** @type {string | undefined} */ _topic, /** @type {string} */ ref) => readSourceTreeText(app, ref),
+      'list.put': (/** @type {Uint8Array} */ text, /** @type {readonly string[]} */ names) => putDriveList(app, text, names),
+      'list.read': (/** @type {string} */ tree) => readDriveList(app, tree),
       async 'source.seal'(/** @type {string} */ topic, /** @type {string} */ server) {
         const state = sourceState(app, topic);
         if (!state.bound) throw refused('source_uninitialized', 'Bind the repository first.');
@@ -122,6 +152,6 @@ export function sourceExtensions(app) {
         return sourceState(app, topic).sealed;
       },
     },
-    access: /** @type {OwnerAccess} */ ({ 'source.meta': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write' }),
+    access: /** @type {OwnerAccess} */ ({ 'source.meta': 'read', 'source.tree': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write', 'list.put': 'write', 'list.read': 'read' }),
   };
 }

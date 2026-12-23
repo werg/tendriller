@@ -6,7 +6,7 @@ import { errorResponse } from "../http";
 import { PAGE_KEY_RE, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { pageOriginForHost, pageOriginForLabel } from "../urls";
 import { isAllowedPageHost } from "../hostnames";
-import { serviceSession } from "./auth";
+import { serviceSession, type AccountSession } from "./auth";
 import { MEMBERSHIP_DAYS } from "../groups/org-groups";
 import { LOGIN_PROVIDERS } from "./providers";
 import { authFormAction, configuredAuthProviders, pageSessionCookieHeader, readLastProvider, renderAuthControls } from "./local-auth";
@@ -135,11 +135,11 @@ async function resolveVerifiedPageHost(env: Env, rawHost: string | null | undefi
   return isAllowedPageHost(env, rawHost, id);
 }
 
-async function issuePageCode(env: Env, id: string, key: string, accountId: string, role: "owner" | "guest" = "owner", customHost?: string | null, bare = false): Promise<Response> {
+async function issuePageCode(env: Env, id: string, key: string, { accountId, browserId }: Pick<AccountSession, "accountId" | "browserId">, role: "owner" | "guest" = "owner", customHost?: string | null, bare = false): Promise<Response> {
   const code = randomToken();
   const keyHash = bare ? "bare" : await sha256Hex(key);
-  await env.ACCOUNTS!.prepare("INSERT INTO page_codes (hash, tendril_id, account_id, role, key_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(await sha256Hex(code), id, accountId, role, keyHash, Date.now() + 60_000).run();
+  await env.ACCOUNTS!.prepare("INSERT INTO page_codes (hash, tendril_id, account_id, role, key_hash, expires_at, browser_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(await sha256Hex(code), id, accountId, role, keyHash, Date.now() + 60_000, browserId).run();
   const baseUrl = resolvedPageBase(env, id, key, customHost, bare);
   return redirect(`${baseUrl}_tendril/auth/session?code=${encodeURIComponent(code)}`);
 }
@@ -251,14 +251,14 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       if (teamClaim.ok) {
         const claimData = await teamClaim.json().catch(() => ({})) as { page_role?: string };
         const role = claimData.page_role === "owner" ? "owner" : "guest";
-        return issuePageCode(env, id, "", session.accountId, role, verifiedHost, true);
+        return issuePageCode(env, id, "", session, role, verifiedHost, true);
       }
       await teamClaim.body?.cancel();
-      if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
+      if (info.open_readers) return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
     } else if (owner.owner_account === session.accountId) {
-      return issuePageCode(env, id, "", session.accountId, "owner", verifiedHost, true);
+      return issuePageCode(env, id, "", session, "owner", verifiedHost, true);
     } else if (info.open_readers) {
-      return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
+      return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
     }
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
     return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your Home.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
@@ -310,13 +310,13 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     if (teamClaim.ok) {
       const claimData = await teamClaim.json().catch(() => ({})) as { page_role?: string };
       const role = claimData.page_role === "owner" ? "owner" : "guest";
-      return issuePageCode(env, id, key, session.accountId, role, customHost);
+      return issuePageCode(env, id, key, session, role, customHost);
     }
     if (await refusedCode(teamClaim) === "account_removed") return removedPage();
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
     return html(`<section class="card"><span class="eyebrow">Access</span><h1>Team membership required</h1><p class="lead">${signedInAs} You are not an active member of this team.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to My Home</a></div></section>`, 403);
   }
-  if (info.role === "owner" && owner.owner_account === session.accountId) return issuePageCode(env, id, key, session.accountId, "owner", customHost);
+  if (info.role === "owner" && owner.owner_account === session.accountId) return issuePageCode(env, id, key, session, "owner", customHost);
   if (info.role === "owner" && owner.owner_account) {
     const orgClaim = await stub(env, id).fetch(claimRequest(id, key, "org", {
       method: "POST",
@@ -325,7 +325,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     }));
     if (orgClaim.ok) {
       await orgClaim.body?.cancel();
-      return issuePageCode(env, id, key, session.accountId, "guest", customHost);
+      return issuePageCode(env, id, key, session, "guest", customHost);
     }
     const refused = await orgClaim.json().catch(() => null) as { error?: { code?: string; reason?: string; group?: string; group_name?: string } } | null;
     if (refused?.error?.code === "org_membership_ended") return endedMembershipPage(refused.error, returnTo);
@@ -342,7 +342,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       body: JSON.stringify({ account_id: session.accountId, identities }),
     }));
     if (!claim.ok) return claimFailure(req, env, claim, session.accountId, returnTo);
-    return issuePageCode(env, id, key, session.accountId, "owner", customHost);
+    return issuePageCode(env, id, key, session, "owner", customHost);
   }
   const identities = await verifiedIdentities(env, session.accountId);
   const claim = await stub(env, id).fetch(claimRequest(id, key, "guest", {
@@ -361,7 +361,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     }
     return claim;
   }
-  return issuePageCode(env, id, key, session.accountId, "guest", customHost);
+  return issuePageCode(env, id, key, session, "guest", customHost);
 }
 
 const refusedCode = async (response: Response) => (await response.json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code;
@@ -392,13 +392,13 @@ export async function redeemPageSession(env: Env, id: string, key: string, code:
   if (!env.ACCOUNTS) return errorResponse(503, "unavailable", "Accounts database is not configured");
   const keyHash = bare ? "bare" : await sha256Hex(key);
   const row = await env.ACCOUNTS.prepare(`DELETE FROM page_codes WHERE hash = ? AND tendril_id = ? AND key_hash = ? AND expires_at > ?
-    RETURNING account_id, role`).bind(await sha256Hex(code), id, keyHash, Date.now())
-    .first<{ account_id: string; role: string }>();
+    RETURNING account_id, role, browser_id`).bind(await sha256Hex(code), id, keyHash, Date.now())
+    .first<{ account_id: string; role: string; browser_id: string | null }>();
   if (!row) return errorResponse(403, "invalid_code", "Page sign-in expired or already used");
   const token = randomToken();
   const res = await stub(env, id).fetch(claimRequest(id, key, "session", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account_id: row.account_id, role: row.role, hash: await sha256Hex(token) }),
+    body: JSON.stringify({ account_id: row.account_id, role: row.role, hash: await sha256Hex(token), browser: row.browser_id }),
   }, bare));
   if (!res.ok) return res;
   return { target: resolvedPageBase(env, id, key, customHost, bare), cookie: pageSessionCookieHeader(token, env) };
@@ -437,8 +437,8 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
     if (!res.ok) return res;
     const { key, role } = await res.json() as { key: string; role: "owner" | "guest" };
     const code = randomToken();
-    await env.ACCOUNTS.prepare("INSERT INTO page_codes (hash, tendril_id, account_id, role, key_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(await sha256Hex(code), id, session.accountId, role, await sha256Hex(key), Date.now() + 60_000).run();
+    await env.ACCOUNTS.prepare("INSERT INTO page_codes (hash, tendril_id, account_id, role, key_hash, expires_at, browser_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(await sha256Hex(code), id, session.accountId, role, await sha256Hex(key), Date.now() + 60_000, session.browserId).run();
     return new Response(JSON.stringify({ url: `${resolvedPageBase(env, id, key)}_tendril/auth/session?code=${encodeURIComponent(code)}` }),
       { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   }

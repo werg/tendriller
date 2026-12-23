@@ -353,16 +353,16 @@ test('a build root whose calls fail is retried alone and logged by root and atte
   assert.ok(logged.some(line => /^Builds the base OS image pins: 4 filled, 1 failed, \d+ nodes /u.test(line)), 'the summary counts the failed build');
 });
 
-test('a fill call the host answers busy or restarting is sent again after the host\'s Retry-After; a refusal fails at once', async () => {
+test('a fill call a busy host, a restarting one or one of the release before answers is sent again; a refusal fails at once', async () => {
   const { fillSharedImage } = await import('../fill-shared-images.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const root = 'ef'.repeat(32);
   const answers = [new Response('busy', { status: 429, headers: { 'Retry-After': '1' } }), new Response('restarting', { status: 503, headers: { 'Retry-After': '1' } }),
-    Response.json({ state: 'complete', missing: [] })];
+    Response.json({ error: { code: 'shared_root_not_admitted' } }, { status: 403, headers: { 'Retry-After': '1' } }), Response.json({ state: 'complete', missing: [] })];
   const logged = [];
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch: async () => answers.shift(), log: line => (logged.push(line)) }), 0);
-  assert.equal(answers.length, 0, 'asked three times');
-  assert.deepEqual(logged.map(line => line.replace(/^\w+: /, '')), ['HTTP 429; retrying (1/8)', 'HTTP 503; retrying (2/8)']);
+  assert.equal(answers.length, 0, 'asked four times');
+  assert.deepEqual(logged.map(line => line.replace(/^\w+: /, '')), ['HTTP 429; retrying (1/8)', 'HTTP 503; retrying (2/8)', 'HTTP 403; retrying (3/8)']);
   await assert.rejects(fillSharedImage('https://host.test', cas, root, { fetch: async () => Response.json({ error: { code: 'shared_root_unknown' } }, { status: 404 }) }),
     /SHARED_IMAGE_REFUSED:e+f+.*:shared_root_unknown/);
 });

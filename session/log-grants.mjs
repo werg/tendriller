@@ -264,6 +264,26 @@ function ownerAccountAssertions(regs, accountId, role = 'owner') {
   ];
 }
 
+/** The group naming the key Home joined the page with for the length of removing a device (session/log-home-removal.mjs): no device of anybody's. */
+export const HOME_VISIT_GROUP = 'grp:home-visit';
+/** Whether a member is Home, there for a moment. @param {LogApplicationSession} app @param {string} publicKey */
+export const isHomeVisit = (app, publicKey) => {
+  const subject = deviceSubjectOf(publicKey);
+  return [...(registersOf(app)?.groupMembers.values() ?? [])].some(m => m.group === HOME_VISIT_GROUP && m.member === subject);
+};
+
+/**
+ * Whether this device may do what is the creator device's alone: it is that device, or a device of the
+ * creator's account that governs, once the creator device was removed.
+ * @param {LogApplicationSession} app
+ */
+export function actsAsCreator(app) {
+  const { creatorPublicKeyHex, creatorAccountId } = app.genesis, regs = registersOf(app);
+  if (app.publicKeyHex === creatorPublicKeyHex) return true;
+  return creatorAccountId !== undefined && regs?.revoked.has(creatorPublicKeyHex) === true
+    && regs.accounts.get(app.publicKeyHex) === creatorAccountId && app.can('govern');
+}
+
 /**
  * Set the owner grant: the role the owner's accounts (`grp:owners`) hold on the page, so every
  * device they sign in with. The creator's own owner grant moves only from the creator's device:
@@ -273,7 +293,7 @@ function ownerAccountAssertions(regs, accountId, role = 'owner') {
 export async function setOwnerGrant(app, role) {
   const creatorAccount = app.genesis.creatorAccountId;
   if (creatorAccount !== undefined && role !== 'owner' && grantsTo(registersOf(app), accountSubject(creatorAccount)).includes('owner')) {
-    if (app.publicKeyHex !== app.genesis.creatorPublicKeyHex) {
+    if (!actsAsCreator(app)) {
       throw Object.assign(Error("Change the owner grant from the device that created this page: its account's owner grant is that device's."), { code: 'ADMISSION_GRANT_CREATOR' });
     }
     // One fact: the creator device keeps owning, its account joins the owner accounts at `role`
@@ -297,19 +317,21 @@ export async function setOwnerGrant(app, role) {
  * alone gives less (nothing at all on a page that follows a Home): the log gives it to the device
  * that accepted, and the person's other devices join as the account. A device of anybody who may
  * give that role does this once, so an invited administrator's own device does it as it accepts;
- * a device that lost the role since, or left, names nobody.
+ * a device that lost the role since, or left, names nobody. `signInGives`: what signing in gives
+ * people here, null where that ends next.
  * @param {LogApplicationSession} app
+ * @param {{ readonly signInGives?: string | null }} [options]
  * @returns {Promise<string[]>} The accounts it named.
  */
-export async function nameInvitedAccounts(app) {
+export async function nameInvitedAccounts(app, { signInGives = signedInRoleOf(registersOf(app)) } = {}) {
   const regs = registersOf(app);
   if (!regs?.invites.size || !app.can('admit') || app.admissionMode === 'approval') return [];
   const rank = (/** @type {string} */ role) => ROLE_ORDER.indexOf(role), given = app.can('bind') ? ['admin', 'writer', 'reader'] : ['writer', 'reader'];
-  const signedIn = signedInRoleOf(regs), members = new Map(app.members().map(m => [m.principalHex, m.accountId]));
+  const members = new Map(app.members().map(m => [m.principalHex, m.accountId]));
   /** @type {Map<string, string>} */
   const roles = new Map();
   for (const { role, redeemers } of regs.invites.values()) {
-    if (!given.includes(role) || (signedIn !== null && rank(signedIn) <= rank(role))) continue;
+    if (!given.includes(role) || (signInGives !== null && rank(signInGives) <= rank(role))) continue;
     for (const device of redeemers) {
       const accountId = members.get(device), before = accountId ? roles.get(accountId) : undefined;
       if (!accountId || accountRoleOf(regs, accountId) !== null || !grantsTo(regs, deviceSubjectOf(device)).includes(role)) continue;

@@ -293,8 +293,9 @@ setInterval(() => {
       onLine: line => { try { agentLines.push({ at: Date.now(), value: JSON.parse(line) }); } catch {} } });
     await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
     const hubMs = Date.now() - started;
-    // Every page this program serves must be open: a page still replaying blocks the others.
-    for (const slug of Object.keys(world.pages)) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
+    // Every page this program serves must be open: a page still replaying blocks the others. One the
+    // owner has not opened yet has nobody who could admit the agent.
+    for (const slug of Object.keys(ownerTabs)) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
       // Keep the agent program's own status reports with the failure.
       throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
     });

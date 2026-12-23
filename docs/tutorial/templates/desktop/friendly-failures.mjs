@@ -45,7 +45,6 @@ const EXTRA_CODES = Object.freeze({
   fetch_response_too_large: { title: 'The downloaded response exceeded the 8 MiB single-request limit.', next: 'Try a smaller package or fetch a narrower URL.', kind: 'limit-size' },
   fetch_destination_blocked: { title: 'This network destination is blocked by the host relay.', next: 'Private network addresses and restricted endpoints cannot be fetched from the workspace.', kind: 'denied' },
   HTTP_NO_RESPONSE: { title: 'The network request did not complete.', next: 'Check the URL or your connection and try again.', kind: 'network' },
-  COPROCESSOR_EXHAUSTED: { title: 'This program paused after reaching its automatic step batch limit.', next: 'Click Continue to keep running, or Stop to cancel it.', kind: 'limit-compute' },
 });
 
 // Messages the Desktop itself throws (os-bridge, page.mjs), with the OS's words where one applies.

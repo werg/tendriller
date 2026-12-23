@@ -38,6 +38,7 @@ import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkEgress } from './desktop-egress-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
+import { checkPrograms, SILENT_STEPS_KEY } from './desktop-programs-scenario.mjs';
 import { checkChaos } from './desktop-chaos-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
@@ -84,7 +85,8 @@ const a11yTest = process.env.DESKTOP_A11Y === '1';
 const mobileTest = process.env.DESKTOP_MOBILE === '1';
 // pip asks its starter's browser before using the network; Revoke; a refusal fetches nothing (desktop-egress-scenario.mjs)
 const egressTest = process.env.DESKTOP_EGRESS === '1';
-// Files a program writes over several steps, whoever steps it (desktop-files-scenario.mjs)
+// Long pastes and silent programs (desktop-programs-scenario.mjs), then files a program writes
+// over several steps, whoever steps it (desktop-files-scenario.mjs)
 const filesTest = process.env.DESKTOP_FILES === '1';
 // Two people, a seed and a host that restarts: what was confirmed stays (desktop-chaos-scenario.mjs)
 const chaosTest = process.env.DESKTOP_CHAOS === '1';
@@ -244,7 +246,7 @@ async function world(directory) {
         window.fixtureKey = session.publicKeyHex;
         // A command recorded without this device trying it first
         window.fixtureRecord=async cmd=>{const op=await session.submit({domain:resolveDesktopDomain(session),operationId:'fixture.'+crypto.randomUUID(),attest:false,
-          updates:[{topic:'os/desktop',command:'run',input:{command:{cmd,cwd:'/mnt/shared'}}},{topic:'vfs',command:'applyFrom',input:{command:'applyFrom',arguments:{topic:'os/desktop'}}}]});
+          updates:[{topic:'os/desktop',command:'run',input:{command:{cmd,cwd:'/mnt/shared'}}}]});
           return op.materialized().then(done=>done.outcome,error=>error.code)};
         window.fixtureProgress = async () => ({canWrite:canWrite(),...await session.extensions.call('fixture.progress',[])});
         window.fixtureOperations = [];
@@ -310,6 +312,11 @@ async function world(directory) {
           } finally { view.release?.(); }
         };
       `);
+      if (filesTest) {
+        const watch = 'createSilenceWatch({';
+        assert.ok(fixture.includes(watch));
+        fixture = fixture.replace(watch, `${watch}\n    limit: Number(localStorage.getItem('${SILENT_STEPS_KEY}')) || undefined,`);
+      }
       if (controlsFile) {
         const catalog = join(app,'templates/desktop/gui-catalog.mjs');
         await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
@@ -394,7 +401,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [egressTest, 'Desktop network access: pip asks the browser of who started it, Revoke, and a refusal fetches nothing'],
-  [filesTest, 'Desktop files: what a program writes from a terminal is saved, watched, left or private'],
+  [filesTest, 'Desktop programs: a long paste arrives, a silent program asks, and the files one writes are saved, watched, left or private'],
   [chaosTest, 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
@@ -1151,8 +1158,11 @@ async function exercisePeers(owner,visitor) {
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
   if(mobileTest)return await checkMobile(owner,visitor,{launch});
   if(egressTest)return await checkEgress(owner,visitor,{launch});
+  if(filesTest){
+    await checkPrograms(owner,{launch,launchPrivately});
+    return await checkFiles(owner,visitor,{launch,launchPrivately});
+  }
   if(chaosTest)return await checkChaos({ada:owner,bob:visitor},{host:w.host,launch});
-  if(filesTest)return await checkFiles(owner,visitor,{launch,launchPrivately});
   if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(timeTravelTest)return await checkTimeTravel(owner,visitor,{launch});

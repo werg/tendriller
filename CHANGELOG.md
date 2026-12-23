@@ -9,6 +9,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Home removes a device from all your pages.** *Remove from Home and all pages* signs a browser out
+  of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
+  Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
+  itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+  A Home recovery code can do everything an owner's device can on Home, managing devices included, so
+  that it works when your only device is gone. The same goes for the copy Tendriller keeps if you chose
+  *Automatic*.
+
 - **Fix: `npm install` works in a page's sandbox.** Every install failed with `chronolog:invalid_request`.
   Version ranges such as `^2.1` or `typescript@^5` now find their version too. For packages with very
   long version lists `npm` asks `api.npmjs.org`, an address the owner approves like the registry's own.
@@ -18,6 +26,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   it again usually leaves the public shell as it was, so the host had nothing to announce and open tabs
   stayed on the old version until someone reloaded them. They now switch when the new version reaches
   their log, once it is on the device and no draft, hold or call is in the way.
+- **Source folders and drive file lists are content lists (Chronolog 0.3.7).** A push is taken only
+  once the host holds every folder and file it names, and a file the host lacks is an error that names
+  it. Source and drive file lists stored by an earlier version are not read.
+  The daily clean-up no longer deletes page content: Chronolog 0.3.7 keeps it.
 
 - **A page's name stays yours for a year after you give it up.** This covers names and verified custom
   domains you clear or change, and those of a page or account you delete. You can take them back at any
@@ -38,6 +50,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   had such a key.
 - **Fix: what withdrawing deletes.** `tendril page withdraw` said that the content of withdrawn entries
   is deleted. The entries are, but files they named stay stored until the page is deleted.
+- **A program's files are saved with the step that wrote them, by the page itself.** Whatever starts or
+  continues a program names only the program; its files arrive in the same operation, with the rights of
+  whoever signed it, and a drive that refuses one refuses the step. `@tendriller/core/process-writes` is
+  gone, and nobody signs the drive's `applyFrom` any more, for shell runs neither. An MCP connection
+  limited to some commands runs a program that writes files only with a file-writing command among them
+  (`files_not_approved` names the missing one).
+
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
@@ -77,6 +96,18 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
 
+- **A text of any length can be pasted into a program.** A program takes about 48 KB of waiting input
+  at once, and a longer paste was refused whole. It now goes in pieces, each as soon as there is room,
+  with what is typed meanwhile behind it. Ctrl-C drops the rest. In the Desktop and `tendril shell`.
+
+- **A program that computes without end pauses and asks.** After 2,000 steps in a row in which it
+  printed nothing, read nothing, waited for nothing and saved no file, its window says so, with the
+  time, steps and instructions it took so far, and offers *Keep running* and *Stop*; `tendril shell` takes Enter or Ctrl-C. An endless loop gets there after
+  20 minutes to 3 hours; the longest silent work we measured takes about 60 steps.
+
+- **Fix: what a program prints last stays in the shell.** A program that ran for more than one step
+  took its output with it when it ended, so an answer printed at the end was never seen.
+
 - **Fix: files that a program in the terminal writes after running for a while are saved.** So are
   those it writes in its first moments, after input, or while it is being ended, in private and shared
   windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
@@ -85,6 +116,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
   don't save its files yet; they now say so.
   `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
+
+- **Chronolog 0.3.7: programs that ask the page often are faster, and large files with holes work.** A
+  command that looks through many topics takes about a tenth of the time. A file made larger without
+  being written takes no room, on every device. What a device wrote offline is still there after it
+  has been away for a long time. A write somebody took back stays out.
 
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the
