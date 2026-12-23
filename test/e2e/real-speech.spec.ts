@@ -1,12 +1,12 @@
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test, expect } from "@playwright/test";
 import { wordErrorRate } from "./speech-fixture.mjs";
 
-test("pinned Cactus WASM and Whistle model recognize silence and a known spoken sentence", async ({ page }, info) => {
+test("pinned Cactus WASM and Whistle model recognize silence and a known spoken sentence", async ({ page }) => {
   test.skip(process.env.E2E_REAL_SPEECH !== "1", "Use npm run test:e2e:speech-real; CI also runs the cached model workflow");
   test.setTimeout(180_000);
   const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.mjs"], { encoding: "utf8", timeout: 150_000 }).trim();
@@ -59,24 +59,23 @@ test("pinned Cactus WASM and Whistle model recognize silence and a known spoken 
         worker.onmessage = event => { if (event.data.id === id && (event.data.ready || event.data.text !== undefined || event.data.matched !== undefined || event.data.error)) { clearTimeout(timer); resolve(event.data); } };
         worker.onerror = event => { clearTimeout(timer); reject(new Error(event.message)); };
       });
-      const started = performance.now();
       try {
         const init = terminal(1);
         worker.postMessage({ id: 1, action: "init", engine: config.engine, modelUrl: config.modelUrl, modelSha256: config.modelSha256, modelSize: config.modelSize });
-        const ready = await init, initialized_ms = performance.now() - started;
-        if (ready.error) return { ready, initialized_ms };
+        const ready = await init;
+        if (ready.error) return { ready };
         const silence = terminal(2), zeroes = new Float32Array(16000);
         worker.postMessage({ id: 2, action: "transcribe", samples: zeroes.buffer, language: "en" }, [zeroes.buffer]);
         const silenceResult = await silence;
         const audio = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(await (await fetch("/known-speech.wav")).arrayBuffer());
         const samples = new Float32Array(audio.getChannelData(0));
-        const transcribe = terminal(3), speakingStarted = performance.now();
+        const transcribe = terminal(3);
         worker.postMessage({ id: 3, action: "transcribe", samples: samples.buffer, language: "en" }, [samples.buffer]);
-        const spokenResult = await transcribe, transcribed_ms = performance.now() - speakingStarted;
+        const spokenResult = await transcribe;
         const detect = async (id: number, phrase: string, pcm: Float32Array) => {
-          const pending = terminal(id), started = performance.now();
+          const pending = terminal(id);
           worker.postMessage({ id, action: "detect", samples: pcm.buffer, language: "en", phrase }, [pcm.buffer]);
-          return { response: await pending, milliseconds: performance.now() - started };
+          return { response: await pending };
         };
         const positive = await detect(4, "Please check", new Float32Array(audio.getChannelData(0)));
         const negative = await detect(5, "Hey Tendril", new Float32Array(audio.getChannelData(0)));
@@ -86,14 +85,10 @@ test("pinned Cactus WASM and Whistle model recognize silence and a known spoken 
           const audio = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(await (await fetch('/' + entry.file)).arrayBuffer());
           defaultWake.push({ ...entry, ...await detect(7 + index, config.wakePhrase, new Float32Array(audio.getChannelData(0))) });
         }
-        return { ready, silence: silenceResult, spoken: spokenResult, initialized_ms, transcribed_ms, audio_seconds: audio.duration, positive, negative, silentWake, defaultWake };
+        return { ready, silence: silenceResult, spoken: spokenResult, positive, negative, silentWake, defaultWake };
       } finally { worker.terminate(); }
     }, config);
     const errorRate = wordErrorRate(fixture.transcript, messages.spoken?.text || "");
-    const evidencePath = info.outputPath("speech-results.json");
-    await mkdir(dirname(evidencePath), { recursive: true });
-    await writeFile(evidencePath, JSON.stringify({ ...messages, expected: fixture.transcript, word_error_rate: errorRate, fixture_sha256: fixture.sha256, runtime_id: runtime.id, worker_sha256: hash(worker), script_sha256: hash(js), wasm_sha256: hash(wasm), model_sha256: hash(model), evidence: "Synthetic recorded WAV replay in real Chromium; no physical microphone/device accuracy qualification." }, null, 2) + "\n");
-    await info.attach("speech-results", { path: evidencePath, contentType: "application/json" });
     expect(messages.ready).toMatchObject({ ready: true });
     expect(messages.silence).toMatchObject({ text: "" });
     expect(messages.spoken?.error).toBeUndefined();
