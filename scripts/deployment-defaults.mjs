@@ -22,6 +22,8 @@ export function builtRuntimeId(base = root) {
 
 // An explicit negative pattern never falls back to the Worker on a static 404.
 // Exclude only the complete bundled release; historical releases retain R2 fallback.
+// Its kernel entry (tendril.js) and engines (wasm/) are left to the Worker, which sends the build's
+// brotli copy of each (server/src/runtime-assets.ts): a static asset can't, the edge compresses it again.
 // Authored files, optional resources and the scoped service worker keep admission.
 // Without a runtime ID (checked-in configs, local development) every runtime path
 // reaches the Worker, which serves the bundled graph from ASSETS and older ones from R2.
@@ -29,7 +31,7 @@ export function builtRuntimeId(base = root) {
 export function assetRouting(id) {
   if (id === undefined) return ['/*', ...brand];
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Static routing needs the complete bundled runtime identity');
-  return ['/*', `!/_tendril/runtime/${id}/*`, ...brand];
+  return ['/*', ...['sdk/*', 'brand/*', 'tts/*', '*.mjs', '*.json', 'sw.js', 'voice-*.js'].map(files => `!/_tendril/runtime/${id}/${files}`), ...brand];
 }
 
 // Keep custom/error logs at full sampling without a routine record for every

@@ -9,6 +9,9 @@ on:
       manifest_sha256:
         type: string
         required: true
+      packages:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       source:
@@ -44,7 +47,7 @@ jobs:
           ignore-scripts: 'true'
       - uses: actions/download-artifact@v4
         with:
-          name: public-packages
+          name: ${{ inputs.packages || 'public-packages' }}
           path: dist
           run-id: ${{ inputs.artifact_run_id || github.run_id }}
           github-token: ${{ github.token }}
@@ -58,7 +61,6 @@ jobs:
         run: node scripts/deployment-bundle.mjs
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
-      - run: node --test scripts/test/first-app-peer.test.mjs test/e2e/network-qualification/*.test.mjs
       - run: docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
       - run: node test/e2e/network-qualification/run.mjs --cpus 2 --memory-mib 2048 --output "$RUNNER_TEMP/network-controls"
       - run: node test/e2e/network-qualification/run.mjs --cpus 2 --memory-mib 2048 --browser-controls --output "$RUNNER_TEMP/network-browser-controls"

@@ -41,9 +41,8 @@ test('a script or test bundle keeps the compiler out by itself, and a Node bundl
   assert.equal(node.text.includes('WASM_COMPILER_UNAVAILABLE'), false, 'a Node bundle may compile');
 });
 
-// Product builds add the plugin themselves and are checked by assertNoCompiler; the build cache is
-// theirs. Everything else bundles through scripts/lib/esbuild.mjs, so no test bundle drifts.
-const DIRECT_ESBUILD = new Set(['scripts/lib/esbuild.mjs', 'scripts/lib/build-cache.mjs', 'scripts/test/no-compiler.test.mjs']);
+// Product builds add the plugin themselves and are checked by assertNoCompiler. Everything else bundles through scripts/lib/esbuild.mjs, so no test bundle drifts.
+const DIRECT_ESBUILD = new Set(['scripts/lib/esbuild.mjs', 'scripts/test/no-compiler.test.mjs']);
 const sources = dir => readdirSync(root + dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
   ? (entry.name === 'node_modules' || entry.name.startsWith('.') ? [] : sources(dir + '/' + entry.name))
   : /\.(mjs|cjs|js|ts|mts)$/u.test(entry.name) ? [dir + '/' + entry.name] : []);
