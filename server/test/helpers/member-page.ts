@@ -3,7 +3,7 @@ import { expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import {
   ContentAddressedStore, LogApplicationSession, LogSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
-  generateEpochKey, groupEpoch, type LogPrincipalIdentity,
+  generateEpochKey, groupEpoch, notaryPolicy, type LogPrincipalIdentity, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import { pageRoleOf } from '@chronolog/peer-session';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -45,16 +45,17 @@ const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
 const NOTES = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
 
 /** A private page with a `notes` topic: the host lets in whom the page invites, and `rules` say what a group gives. */
-export async function page(rules: Record<string, string> = { 'github-org:acme': 'writer' }, signedIn: string | null = 'writer') {
+export async function page(rules: Record<string, string> = { 'github-org:acme': 'writer' }, signedIn: string | null = 'writer', windows?: { intervalMs: number; slackMs: number }) {
   const h = await create();
   await applyPlanToAccount(env, h.account!, 'team');
   const host = connectLogService(logBase(h), { fetch: (i, init) => req(String(i), init) });
-  const info = await (await req(`${logBase(h)}/page`)).json() as { issuerPublicKeyHex: string };
+  const info = await (await req(`${logBase(h)}/page`)).json() as { issuerPublicKeyHex: string; anchorKeyHex: string };
   const group = hex(crypto.getRandomValues(new Uint8Array(32))), key = generateEpochKey(), owner = createLogIdentity();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: h.account!, trustedIssuers: [info.issuerPublicKeyHex],
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     grants: signedIn ? [{ subject: '@signed-in', role: signedIn, target: 'page' }] : [], initialGroups: [groupEpoch(group, key)],
+    ...(windows ? { finality: notaryPolicy(info.anchorKeyHex, windows) } : {}),
   });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
@@ -89,8 +90,10 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
     if (attestation.error) throw Error(attestation.error.code);
     return { identity, cookie, attestation: { accountId: who.accountId, attestation: attestation as never } };
   };
+  /** The page's log service for whoever asks: no page session. */
+  const service = connectLogService(logBase(h), { fetch: (i, init) => req(String(i), { ...init, anonymous: true }) });
   /** The device alone, as a program that keeps its key and no page session. */
-  const device = (identity: LogPrincipalIdentity) => session(identity, connectLogService(logBase(h), { fetch: (i, init) => req(String(i), { ...init, anonymous: true }) }));
+  const device = (identity: LogPrincipalIdentity, through: LogServiceApi = service) => session(identity, through);
   const join = async (who: Awaited<ReturnType<typeof member>>, identity?: LogPrincipalIdentity, link?: string) => {
     const attested = await attest(who, identity, link), own = await device(attested.identity);
     await own.sync();
@@ -107,7 +110,7 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
     expect(res.status).toBe(200);
     return (await res.json() as { departures: Record<string, unknown>[] }).departures;
   };
-  return { h, app, genesis, attest, device, join, role, visit, departures };
+  return { h, app, owner, genesis, group, key, service, session, attest, device, join, role, visit, departures };
 }
 
 let written = 0;
