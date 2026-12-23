@@ -25,6 +25,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
 | `--throttle` | 4x CPU slowdown (CDP, measured page) + 150 ms RTT injected at the host |
 | `--cpu N`, `--latency MS` | override either throttle component |
+| `--bandwidth KBPS` | a slow line at the HTTP/2 front, shared by all traffic; `--latency` is then applied on it |
 | `--root DIR` | measure another checkout's build (see "Stable baselines") |
 | `--port N` | loopback HTTPS port (default 8795) |
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
@@ -331,6 +332,10 @@ half the 99% interval):
 | `warm` | 50 | `usable`, `canAuthor` ±4 to ±6%; `dataRendered` (about 150 ms) ±10% | mostly not: about 10% |
 | `large`, `large-phone` | 20 | ±4 to ±8% | marginal: about 8% |
 | `large-warm`, `large-phone-warm` | 20 | ±11 to ±15% | not seen: about 15% |
+
+The `slow-line` job adds `--latency 150 --bandwidth 1600` (150 ms of round trip, 1.6 Mbit/s each
+way, one line for everything the browser does; `h2-front.mjs`). There the number of requests and
+bytes decides the times. It models no TCP slow start, connection setup or loss.
 
 A noisier runner doubles these; the table of each run states the noise it had. Requests and bytes
 repeat to within 1%, except the request bytes of some reloads (±2 to ±10%). The jobs take about 16
