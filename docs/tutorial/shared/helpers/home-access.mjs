@@ -105,6 +105,8 @@ export const CENTRAL_ACCESS_COPY = Object.freeze({
   paranoid: 'This requires approval for every device (paranoid mode): the host keeps no key, and central access stays off.',
   confirmOff: 'Turn central access off? The keys are replaced and the host forgets its copy. New devices will need another device of yours, a passkey, your Home or a recovery code.',
   confirmOn: branded('Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.'),
+  // Home keeps the keyrings that own its linked pages, so its key opens those too
+  home: branded('Because Home manages the private pages linked to it, Tendriller could also read those pages and act on them as their owner.'),
 });
 
 /**
@@ -136,9 +138,9 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
     }
     const on = state.state === 'on';
     badge.textContent = on ? (state.centralOnLog ? 'On' : 'Turning on…') : 'Off';
-    status.textContent = failure ?? `${on ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
+    status.textContent = failure ?? `${on ? `${CENTRAL_ACCESS_COPY.on} ${CENTRAL_ACCESS_COPY.home}` : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
     const toggle = button(h, on ? 'Turn central access off' : 'Turn central access on', async () => {
-      if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, on ? 'Turn off' : 'Turn on'))) return;
+      if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : `${CENTRAL_ACCESS_COPY.confirmOn} ${CENTRAL_ACCESS_COPY.home}`, on ? 'Turn off' : 'Turn on'))) return;
       toggle.disabled = true;
       // On only once the host holds the keys (homeCentral.set resolves then); until then it says so
       badge.textContent = on ? 'Turning off…' : 'Turning on…';
