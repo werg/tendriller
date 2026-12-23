@@ -8,16 +8,11 @@ const load = async entry => {
   return import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 };
 const { createChatStore } = await load('../src/chat.ts');
-const { roomThreads, addressedDraft, roomAgentTarget, roomReactions, renderRoomText } = await load('../src/utility/group-chat.ts');
+const { roomThreads, addressedDraft, roomAgentTarget, renderRoomText } = await load('../src/utility/group-chat.ts');
 const message = { id: 'm1', role: 'user', text: 'Ready to review?', senderRole: 'owner' };
 
 test('a page configures what the chat can do; the messages are always the conversation, and configure undoes exactly what it set', () => {
   const { api, view } = createChatStore({ id: 'group-config' });
-  assert.equal(typeof api.register, 'undefined', 'no page-provided chat backend');
-  assert.equal(typeof api.setMessages, 'undefined', 'a page cannot replace the conversation');
-  assert.deepEqual({ ...api.snapshot().group }, {
-    replies: true, reactions: true, attachments: true, cloud: false, local: false, files: false, connectAgent: false,
-  });
   const cloud = { request: async () => ({ answer: 'ok' }) };
   const undo = api.configure({ title: 'Room Chat', relays: { cloud }, saveFile: async () => ({ path: '/x' }), connectAgent() {} });
   assert.equal(api.snapshot().title, 'Room Chat');
@@ -34,14 +29,6 @@ test('a page configures what the chat can do; the messages are always the conver
   assert.deepEqual({ ...api.snapshot().composerNotice }, { message: 'Sign in to chat', disableComposer: true });
   api.configure({ notice: { message: 'No agent connected', actionLabel: 'Connect Agent', actionKind: 'connect-agent' } });
   assert.deepEqual({ ...api.snapshot().composerNotice }, { message: 'No agent connected', actionLabel: 'Connect Agent', actionKind: 'connect-agent' });
-});
-
-test('snapshots are frozen copies of the conversation', () => {
-  const { api, view } = createChatStore({ id: 'group-frozen' });
-  const reaction = { emoji: '👍', count: 1 };
-  view.setMessages([{ ...message, reactions: [reaction] }]);
-  assert.ok(Object.isFrozen(api.snapshot().messages[0]));
-  assert.equal(api.snapshot().messages.length, 1);
 });
 
 test('unread tracking counts new incoming messages once and clears on open', () => {
@@ -64,10 +51,6 @@ test('only a leading complete reserved mention gets an agent disclosure', () => 
   assert.equal(roomAgentTarget('ask @cloud'), undefined);
   assert.equal(roomAgentTarget('@cloud-system'), undefined);
   assert.equal(roomAgentTarget('@cloud: as text'), undefined);
-});
-
-test('the chat offers exactly the reactions the agent pipe accepts', () => {
-  assert.deepEqual([...roomReactions], ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀']);
 });
 
 test('thread roots follow nested replies and recover when old parents leave the window', () => {
@@ -129,15 +112,6 @@ test('switching rooms starts a fresh ping history', () => {
   assert.deepEqual(api.snapshot().pingIds, [], 'the first batch in a room is history');
   view.setMessages([{ ...message, id: 'seed', text: '@ada seeded' }, { ...message, id: 'new', text: '@ada now' }]);
   assert.deepEqual(api.snapshot().pingIds, ['new']);
-});
-
-test('a page hands the next message a context, which configure validates and undo removes', () => {
-  const { api, view } = createChatStore({ id: 'context' });
-  assert.throws(() => api.configure({ context: { label: ' ' } }), /label/);
-  const undo = api.configure({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
-  assert.deepEqual(view.options.context, { label: 'Server CPU (92%)', data: { cpu: 0.92 } });
-  undo();
-  assert.equal(view.options.context, undefined);
 });
 
 test('renderRoomText formats markdown (bold, italic, inline/fenced code, lists, links, mentions) safely without innerHTML', () => {

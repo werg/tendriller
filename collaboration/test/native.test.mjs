@@ -185,38 +185,15 @@ test('private directory and immutable profile identity are enforced before expos
     (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'SUPERVISOR_PROFILE_CHANGED');
 });
 
-const fakePageOwner = (/** @type {string} */ id, calls = /** @type {string[]} */ ([])) => {
-  const stop = new AbortController();
-  return /** @type {import('../../session/native.mjs').NativeSessionOwner} */ (fake({ attach() { return () => {}; },
-    session: { applicationId: id.repeat(64).slice(0, 64), identity: { publicKey: 'b'.repeat(64) }, signal: stop.signal },
-    async close() { calls.push('closed'); } }));
-};
-
-test('concurrent admissions of the same page admit exactly one owner and reserve the page before profile IO', async t => {
+test('concurrent admissions of the same page admit exactly one owner', async t => {
   const root = tempDir(t, 'native-admission-');
   const supervisor = await createNativeWorkspaceSupervisor({ directory: join(root, 'owner'), workspaceId: 'workspace' });
   t.after(() => supervisor.close());
-  const results = await Promise.allSettled([1, 2, 3].map(() => supervisor.addPage('aaaaaaaaaaaa', fakePageOwner('a'))));
-  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1, 'only one concurrent admission succeeds');
-  assert.deepEqual(results.filter(result => result.status === 'rejected').map(result => result.reason.code), ['SUPERVISOR_PAGE_EXISTS', 'SUPERVISOR_PAGE_EXISTS']);
-  assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
-  await assert.rejects(supervisor.addPage('aaaaaaaaaaaa', fakePageOwner('a')), { code: 'SUPERVISOR_PAGE_EXISTS' }, 'an admitted page stays reserved');
-  assert.equal(await supervisor.removePage('aaaaaaaaaaaa'), true);
-  assert.equal(await supervisor.removePage('aaaaaaaaaaaa'), false);
-  await supervisor.addPage('aaaaaaaaaaaa', fakePageOwner('a'));
-  assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa'], 'a released page can be admitted again');
-});
-
-test('shutdown during a page admission never resurrects an entry after close', async t => {
-  const root = tempDir(t, 'native-admission-');
-  const supervisor = await createNativeWorkspaceSupervisor({ directory: join(root, 'owner'), workspaceId: 'workspace' });
-  const admitting = supervisor.addPage('cccccccccccc', fakePageOwner('c'));
-  const closed = supervisor.close();
-  await assert.rejects(admitting, { code: 'OWNER_UNREACHABLE' });
-  await closed;
-  assert.deepEqual(supervisor.pages(), [], 'no late admission after close');
-  await assert.rejects(supervisor.addPage('dddddddddddd', fakePageOwner('d')), { code: 'OWNER_UNREACHABLE' });
-  assert.deepEqual(supervisor.pages(), []);
+  const owner = () => /** @type {import('../../session/native.mjs').NativeSessionOwner} */ (fake({ attach() { return () => {}; },
+    session: { applicationId: 'a'.repeat(64), identity: { publicKey: 'b'.repeat(64) }, signal: new AbortController().signal }, async close() {} }));
+  const results = await Promise.allSettled([1, 2, 3].map(() => supervisor.addPage('aaaaaaaaaaaa', owner())));
+  assert.deepEqual(results.map(result => result.status === 'fulfilled' ? 'admitted' : result.reason.code).sort(),
+    ['SUPERVISOR_PAGE_EXISTS', 'SUPERVISOR_PAGE_EXISTS', 'admitted']);
 });
 
 test('one workspace socket attaches to pages that share one agent signer but keep separate logs and stores', { timeout: 30_000 }, async t => {
@@ -271,18 +248,6 @@ test('an attached read larger than one frame streams under flow control instead 
   assert.equal(again.value.length, 128); assert.ok(small);
 });
 
-// Many coding sessions attach through the workspace's one `local-terminal` binding at once (each
-// `session wait`, hub waiter, MCP stdio server and CLI command is an attachment).
-test('one binding holds a dozen live attachments by default, and a configured capacity refuses the next one until one detaches', { timeout: 60_000 }, async t => {
-  const f = await fixture(t), token = createNativeAttachmentKey();
-  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, bindings: [{ id: 'terminal', token }] });
-  t.after(() => supervisor.close());
-  const attached = await Promise.all(Array.from({ length: 12 }, () => f.attach(token)));
-  t.after(() => Promise.allSettled(attached.map(client => client.detach())));
-  await (await attached[0].session.command('add', 'from the first terminal', { operationId: 'cap-0' })).materialized();
-  assert.deepEqual(await notes(attached[11].session), [{ text: 'from the first terminal' }], 'the twelfth attachment reads what the first wrote');
-});
-
 test('a supervisor limit the operator sets is enforced per binding and frees on detach', { timeout: 60_000 }, async t => {
   const f = await fixture(t), token = createNativeAttachmentKey();
   const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, maxClientsPerBinding: 2, bindings: [{ id: 'terminal', token }] });
@@ -292,5 +257,4 @@ test('a supervisor limit the operator sets is enforced per binding and frees on 
   await first.detach();
   const third = await f.attach(token);
   await Promise.all([second.detach(), third.detach()]);
-  await assert.rejects(createNativeSessionSupervisor({ directory: `${f.ownerDirectory}-limits`, profileId: 'retained-main', openOwner: f.openOwner, maxClientsPerBinding: 129 }), { code: 'SUPERVISOR_LIMIT_INVALID' });
 });

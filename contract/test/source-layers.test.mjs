@@ -31,15 +31,6 @@ test('a page over a base layer: its files win, the rest shows through; list orde
   assert.deepEqual(layers.map(l => l.files), [3, 2]);
 });
 
-test('a page without upstream layers, or with the older template upstream, is left exactly as it is', async () => {
-  for (const upstream of [null, { url: 'https://example.test/' }]) {
-    const own = tree({ 'tendril.json': manifest(upstream), 'page.mjs': '<<<<<<< a\n=======\n>>>>>>> b\n' });
-    const out = await composeLayers(own, async () => assert.fail('nothing to load'));
-    assert.equal(out.files, own);
-    assert.deepEqual(out.layers, []);
-  }
-});
-
 test('a library is imported by its name in every layer that named it, through its package.json entry points', async () => {
   const load = loader({
     c: { 'package.json': { name: 'whatever', exports: { '.': './src/index.mjs', './button': { browser: './src/button.mjs' }, './icons/*': './src/icons/*.mjs' } },

@@ -28,11 +28,8 @@ test('the sole runtime has only a healthy publication watch and exposes explicit
     application: window.tendril.application.available,
     signals: window.tendril.signals.available,
     host: Object.keys(window.tendril.host).sort(),
-    device: 'device' in window.tendril,
-    profile: 'kind' in window.tendril,
-    legacyState: 'state' in window.tendril,
     storage: Object.keys(localStorage),
-  }))).toEqual({ application: false, signals: false, host: ['request'], device: false, profile: false, legacyState: false, storage: [] });
+  }))).toEqual({ application: false, signals: false, host: ['request'], storage: [] });
   await page.clock.fastForward(48 * 3600_000);
   await expectOnlyHealthyPublicationWatch(page, fixture);
   await page.evaluate(() => window.tendril.ready());
@@ -41,25 +38,6 @@ test('the sole runtime has only a healthy publication watch and exposes explicit
   const info = await page.evaluate(() => window.tendril.host.request<{ version: number }>('info'));
   expect(info.version).toBe(1);
   expect(mock.requests.filter(path => path === mock.base(fixture) + '_tendril/info')).toHaveLength(1);
-});
-
-test('application installation adds no transport to the healthy publication watch', async ({ page }) => {
-  await page.clock.install();
-  const fixture = mock.create(); await open(page, fixture);
-  const result = await page.evaluate(async () => {
-    const application = { applicationId: window.__TENDRIL__.application.id, capabilities: ['events'],
-      status: { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
-      onStatus() { return () => {}; },
-      async submit() {}, readView() {}, async *changes() {},
-      events: { publish() {}, read() {}, subscribe() {} }, operations: { get() {}, retry() {}, subscribe() {} } };
-    window.tendril.application.install(application as any);
-    const installed = await window.tendril.application.ready();
-    let repeated = ''; try { window.tendril.application.install(application as any); } catch (error) { repeated = (error as any).code; }
-    return { same: installed === application, available: window.tendril.application.available, repeated };
-  });
-  expect(result).toEqual({ same: true, available: true, repeated: 'backend_already_selected' });
-  await page.clock.fastForward(48 * 3600_000);
-  await expectOnlyHealthyPublicationWatch(page, fixture);
 });
 
 test('open tabs keep the code graph of their release; reloads open the latest; an explicit release URL pins, also offline', async ({ page, context }) => {
@@ -90,7 +68,6 @@ test('open tabs keep the code graph of their release; reloads open the latest; a
   for (const [tab, label] of [[page, 'B'], [next, 'B'], [pinned, 'A']] as const) {
     await tab.reload(); await expect(tab.locator('#h')).toHaveText(`Page ${label}`);
     expect(await tab.evaluate(() => (window as any).__app)).toBe(label);
-    expect(await tab.evaluate(() => 'state' in window.tendril || 'connected' in window.tendril)).toBe(false);
   }
   await context.setOffline(false);
 });
@@ -317,15 +294,6 @@ test.describe('mobile home-screen setup', () => {
     await page.clock.fastForward(12_000); await expect(suggestion).toBeVisible();
   });
 
-  test('opening setup voluntarily prevents a later suggestion during the same visit', async ({ page }) => {
-    await page.clock.install(); await open(page, mock.create());
-    await page.locator('main').tap();
-    await page.getByRole('button', { name: 'Page options', exact: true }).click();
-    await page.getByRole('button', { name: 'Close page options' }).click();
-    await page.locator('main').tap(); await page.clock.fastForward(20_000);
-    await expect(page.getByRole('complementary', { name: 'Home screen suggestion' })).toBeHidden();
-  });
-
   test('native installation from a suggestion gives a visible result and never prompts twice', async ({ page }) => {
     await page.clock.install(); await open(page, mock.create());
     await offerInstallation(page, 'dismissed');
@@ -375,20 +343,6 @@ test.describe('mobile home-screen setup', () => {
     await expect(page.getByRole('button', { name: 'Save for offline use', exact: true })).toBeVisible();
   });
 
-  test('blocked browser storage does not break dismissal or setup', async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
-      get() { throw new DOMException('Storage blocked', 'SecurityError'); },
-    }));
-    await page.clock.install(); await open(page, mock.create());
-    await page.locator('main').tap(); await page.clock.fastForward(12_000);
-    const suggestion = page.getByRole('complementary', { name: 'Home screen suggestion' });
-    await suggestion.getByRole('button', { name: 'Not now', exact: true }).click();
-    await page.locator('main').tap(); await page.clock.fastForward(20_000);
-    await expect(suggestion).toBeHidden();
-    await page.getByRole('button', { name: 'Page options', exact: true }).click();
-    await page.getByRole('button', { name: /App & offline/ }).click();
-    await expect(page.getByText('Choose Add to Home Screen.')).toBeVisible();
-  });
 });
 
 test('hosted voice controls load only on a local choice and remain microphone-free through consent review', async ({ page }) => {

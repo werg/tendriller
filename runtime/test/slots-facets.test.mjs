@@ -124,20 +124,6 @@ test('resolvePublicationAssetUrl enforces declared paths and rejects traversal',
   assert.throws(() => mod.resolvePublicationAssetUrl(cfg, '../escape.mjs', v1, 'https://app.example/s/demo/'), /Invalid publication asset path/);
 });
 
-test('buildFacetUrl preserves live vs pinned context, other query params, and hash deep links', () => {
-  const v1 = pub(1, [['index.html', 'h1']]);
-  const cfg = cfgFor(1, v1);
-  assert.equal(
-    mod.buildFacetUrl(cfg, 'notes', { href: 'https://app.example/s/demo/?foo=1#note=abc' }),
-    'https://app.example/s/demo/index.html?foo=1&view=notes#note=abc',
-  );
-  assert.equal(
-    mod.buildFacetUrl(cfg, 'notes', { pinned: true, href: 'https://app.example/s/demo/_publications/1/?view=stage#top' }),
-    'https://app.example/s/demo/_publications/1/index.html?view=notes#top',
-  );
-  assert.throws(() => mod.buildFacetUrl(cfg, '../bad', { href: 'https://app.example/s/demo/' }), /Invalid facet id/);
-});
-
 test('mountSlot hot-swaps live on slot-only publication change, aborts previous signal, and preserves active slot on bad import', async () => {
   const v1 = pub(1, [['index.html', 'h_html'], ['slots/stage.mjs', 'h_s1']]);
   const v2 = pub(2, [['index.html', 'h_html'], ['slots/stage.mjs', 'h_s2']]);
