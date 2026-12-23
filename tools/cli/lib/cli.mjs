@@ -278,6 +278,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   command <name> <json> --operation ID [--author-time MS] [--wait materialized|finalized]
   command-batch <json-array> [--wait materialized|finalized]
   operation <id> | retry <id> [--wait materialized|finalized]
+  refusals [list | dismiss <id> | send-again <id>]   Writes of this agent the page refused, and why
   events [--cursor CURSOR] [--topics JSON] [--limit N]
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
@@ -313,7 +314,7 @@ agent run; detaching never stops it, and attach failure never opens a second sig
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
 every write; a timed out waiter keeps its original operation and author time.`;
 
-const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
+const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry', 'refusals',
   'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
@@ -323,7 +324,7 @@ const flagsByCommand = {
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
   shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
-  'command-batch': ['wait'], operation: [],
+  'command-batch': ['wait'], operation: [], refusals: ['wait'],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
   logs: ['topics', 'latest'],
   signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'resolution', 'operation', 'author-time', 'wait'],
@@ -2549,7 +2550,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const [min, max] = jobLogs ? [1,1] : arity[cmd];
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   // Refused before anything is submitted
-  if (['command','command-batch','retry'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+  if (['command','command-batch','retry','refusals'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
     throw invalid('Use --wait materialized or finalized.');
   if (cmd === 'watch' && !flags.events && /** @type {const} */ (['cursor', 'topics', 'limit']).some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');

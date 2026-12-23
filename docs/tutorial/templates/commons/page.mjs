@@ -673,7 +673,7 @@ async function boot() {
       // The wall is its own domain (a machine run never holds it up), so the `wall-post` hook is the
       // poster's next write, once per post however often it is retried
       const hook = await hookParts('wall-post', [myName ?? '', text]).catch(() => []);
-      if (hook.length > 0) void session.submit({ operationId: `hook-${operationId}`, updates: hook }).then(op => op.materialized()).then(() => live.refresh()).catch(() => {});
+      if (hook.length > 0) void session.submit({ operationId: `background.hook-${operationId}`, updates: hook }).then(op => op.materialized()).then(() => live.refresh()).catch(() => {});
     } catch (error) { say(`Not posted: ${explain(error)}.`); }
     finally { $('post-button').disabled = false; }
   });

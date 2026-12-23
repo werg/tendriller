@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  MOMENT_LIMIT, backgroundWrite, createMachineTimeline, guardSession, momentAt, momentText, retainedAt, viewingPastError,
-} from '../../docs/tutorial/templates/desktop/machine-timeline.mjs';
+import './helpers/public-sdk.mjs';
 import { fake } from './helpers/fake.mjs';
+import { backgroundWrite } from '../../contract/refused-writes.mjs';
+
+const {
+  MOMENT_LIMIT, createMachineTimeline, guardSession, momentAt, momentText, retainedAt, viewingPastError,
+} = await import('../../docs/tutorial/templates/desktop/machine-timeline.mjs');
 
 const moment = (n, extra = {}) => ({ id: String(n).padStart(64, '0'), atMs: 1000 * n, label: 'Change ' + n, final: true, ...extra });
 const pages = list => async (/** @type {{ cursor?: string }} */ { cursor } = {}) => {
