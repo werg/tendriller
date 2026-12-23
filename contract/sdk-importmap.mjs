@@ -168,6 +168,8 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['wasm-os-proc-templates', '@chronolog/wasm-os/proc-templates', 'wasm-os', 'proc-templates'],
   ['wasm-os-provenance', '@chronolog/wasm-os/provenance', 'wasm-os', 'provenance'],
   ['wasm-os-root-run', '@chronolog/wasm-os/root-run', 'wasm-os', 'root-run'],
+  ['wasm-os-run-output', '@chronolog/wasm-os/run-output', 'wasm-os', 'run-output'],
+  ['wasm-os-step-refusals', '@chronolog/wasm-os/step-refusals', 'wasm-os', 'step-refusals'],
   ['wasm-os-timeline', '@chronolog/wasm-os/timeline', 'wasm-os', 'timeline'],
   ['wasm-os-zk-verifier', '@chronolog/wasm-os/zk-verifier', 'wasm-os', 'zk-verifier'],
 ]);
