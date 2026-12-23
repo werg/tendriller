@@ -41,7 +41,7 @@ const ENCRYPTED_FOR = 'Its data is encrypted for the people you let in.';
  * @param {{ readonly centralAccess?: boolean, readonly homeSharing?: boolean }} state
  */
 const hostKeyNote = state => branded(state.centralAccess !== false
-  ? 'By default Tendriller keeps a key to it, so that your new devices open it at once, and could therefore read it. You can turn that off under Central access in Home.'
+  ? 'By default Tendriller keeps a key to it, so that your new devices open it at once, and could therefore read it. You can turn that off in Home, under Access to connected pages.'
   : state.homeSharing !== false
     ? 'Tendriller keeps no key of its own to it. If it keeps one to your Home, it could still read this page through Home.'
     : 'Tendriller keeps no key to it.');
