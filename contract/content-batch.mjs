@@ -4,8 +4,13 @@
 // host in a request of its own, and the host takes those one after another: a page's 113 source
 // files took 115 requests and 25 s. `putContentBatch` stores every item the same way and sends them
 // in one `publishContent`, which carries their nodes in a few content requests (2 MiB each).
+//
+// An item that names other content (a directory of a source tree, the file list of a drive write)
+// is stored behind a content list, which links it and all it names: the write that names the list is
+// taken only once the host holds all of it.
+import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
 
-/** @typedef {{ readonly bytes: Uint8Array, readonly mediaType: string }} ContentBatchItem */
+/** @typedef {{ readonly bytes: Uint8Array, readonly mediaType: string, readonly names?: readonly unknown[] }} ContentBatchItem `names`: the content references the bytes name */
 /** @typedef {{ readonly visibility: 'public' } | { readonly visibility: 'private', readonly group?: string, readonly deduplicate: true }} ContentBatchOptions */
 /** @typedef {Awaited<ReturnType<import('@chronolog/peer-session/log-service').LogContent['put']>>} ContentRef */
 /**
@@ -16,6 +21,7 @@
  *     put(bytes: Uint8Array, options: object): Promise<unknown>,
  *   },
  *   readonly session: { publishContent(roots: readonly string[]): Promise<unknown> },
+ *   readonly cas: { put(bytes: Uint8Array, links: readonly string[], partition: 'public'): Promise<unknown> },
  * }} ContentBatchApplication
  */
 
@@ -41,16 +47,25 @@ export function sourceContentOptions(privateLog, label) {
  * Store `items` (`[{ bytes, mediaType }]`) as `app.content.put(bytes, { ...options, mediaType })`
  * stores each (public, or private under `options.group`) and put them on the host together. What
  * the host does not take now (offline, refused) is handed to `content.put` in the background, which
- * keeps it on the device and sends it with the session's next sync. Returns the references, in order.
+ * keeps it on the device and sends it with the session's next sync. Returns the references, in order;
+ * for an item with `names`, the reference of its content list (`cas:sha256-…`), whose nodes are in clear.
  * @param {ContentBatchApplication} app @param {readonly ContentBatchItem[]} items @param {ContentBatchOptions} options
  */
 export async function putContentBatch(app, items, options) {
   if (!Array.isArray(items) || items.some(item => !(item?.bytes instanceof Uint8Array) || typeof item.mediaType !== 'string')) {
     throw Object.assign(new Error('Send [{ bytes, mediaType }].'), { code: 'content_batch_invalid' });
   }
-  const refs = [];
-  for (const { bytes, mediaType } of items) refs.push(await app.content.store.put(bytes, { ...options, mediaType }));
-  const roots = [...new Set(refs.map(rootOf))];
+  const refs = [], /** @type {string[]} */ stored = [];
+  for (const { bytes, mediaType, names } of items) {
+    const ref = await app.content.store.put(bytes, { ...options, mediaType });
+    stored.push(rootOf(ref));
+    if (!names) { refs.push(ref); continue; }
+    const { root, nodes } = contentListNodes(ref, names);
+    for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
+    refs.push(casRef(root));
+  }
+  // A list links its text, so its root alone goes out
+  const roots = [...new Set(refs.map((ref, i) => (typeof ref === 'string' ? ref.slice('cas:sha256-'.length) : stored[i])))];
   try {
     for (let at = 0; at < roots.length; at += PUBLISH_ROOTS) await app.session.publishContent(roots.slice(at, at + PUBLISH_ROOTS));
   } catch {

@@ -57,10 +57,17 @@ published if the subsequent transaction fails.
 Desktop captures the process incarnation, step, checkpoint and state roots
 alongside the process and VFS topic versions. It simulates a single frozen
 batch with the operation ID and timestamp it will submit.
-When the process stages drive writes, Desktop adds `vfs.applyFrom` to that
-same batch and simulates the final batch before submission. Starts, steps and
-signals get theirs from one function, `withProcessWrites`
-(`@tendriller/core/process-writes`): a batch without it loses the files.
+The process tree has the drive take the files a program writes in the same
+operation, with the rights of whoever signed it: a batch names only the process.
+A drive that refuses a file refuses the batch, and the program stays where it was.
+
+A text longer than a process takes at once goes in pieces, each a batch of its own
+(`@chronolog/wasm-os/typed-input`). A piece that finds no room waits until the
+process has changed.
+
+A device that steps a program counts its steps in a row of which nothing shows
+(`silent-steps.mjs`). After 2,000 it stops and the window asks, with what
+the program took so far. *Keep running* goes on from the last step. The count is the device's own: another device that shows the window, or a reload, begins anew.
 
 Live previews expire and can be superseded. A preview dependent on a refused
 predecessor is discarded. Independent canvas operations can be probed as a

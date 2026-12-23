@@ -1,7 +1,6 @@
 // Browser process journal & window-manager glue over `@chronolog/wasm-os/proc-interactions`.
 // Process basis, save/input guards, checked interactions, submission preparation, permission
 // derivation, and foreground job updates live upstream in Chronolog OS.
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { invalidated, operation, operationStatus } from './operation.mjs';
 import {
   checkedInteraction,
@@ -378,8 +377,7 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
  */
 export async function submitProcessWindow(session, proc, window, operationId) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
-  const { submission } = await withProcessWrites({ domain: 'os', operationId, updates: [proc, open] }, session);
-  const ref = await session.submit({ ...submission, attest: true });
+  const ref = await session.submit({ domain: 'os', operationId, updates: [proc, open], attest: true });
   // A session's handle answers by `materialized`; a branch's answer is itself the outcome
   const result = /** @type {SettledWrite} */ (await /** @type {{ materialized: () => Promise<unknown> }} */ (ref).materialized());
   if (result.outcome !== 'accepted' || result.conflictRecorded) {

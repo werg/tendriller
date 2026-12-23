@@ -1230,12 +1230,11 @@ test('command journals survive unrelated runs, reject forged output and fence st
   assert.equal((await owner.session.bindTopic({domain:'app',topic:'os/desktop',module:'cas:sha256-'+hash})).ok,true);
   await owner.sync();
   const run=(cmd,cwd='/mnt/shared')=>({topic:'os/desktop',command:'run',input:{command:{cmd,cwd}}});
-  const apply=update('vfs','applyFrom',{topic:'os/desktop'});
   const record=update('os/journals','record',{stream:'a',stdout:'forged'});
-  assert.equal((await result(owner,run('cd ..'),apply,record)).outcome,'accepted');
+  assert.equal((await result(owner,run('cd ..'),record)).outcome,'accepted');
   assert.equal((await result(owner,record)).outcome,'rejected');
-  assert.equal((await result(owner,run('rm stale'),apply,record)).rejectionCode,'journal:directory_changed');
-  await result(owner,run('unrelated'),apply);
+  assert.equal((await result(owner,run('rm stale'),record)).rejectionCode,'journal:directory_changed');
+  await result(owner,run('unrelated'));
   const cold=await open();
   const rows=await cold.query('os/journals',{stream:'a'});
   assert.deepEqual(rows.map(row=>[row.result.stdout,row.result.cwd]),[['cd ..','/mnt']]);

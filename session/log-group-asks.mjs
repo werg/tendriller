@@ -88,11 +88,12 @@ export function declaredAgentSelector(decl, accountId) {
  */
 async function committedGroups(app) {
   if (!sourceState(app).bound) return null;
-  const { createSourceRepo } = await import('../contract/source.mjs');
+  const { createSourceRepo, readSourceTreeText } = await import('../contract/source.mjs');
   const repo = createSourceRepo(/** @type {import('../contract/source.mjs').SourceSession} */ (/** @type {unknown} */ ({
     content: app.content,
     query: (/** @type {string} */ topic, /** @type {unknown} */ input) => app.query(topic, input),
-    extensions: { call: async (/** @type {string} */ name, /** @type {string[]} */ [topic] = []) => {
+    extensions: { call: async (/** @type {string} */ name, /** @type {string[]} */ [topic, ref] = []) => {
+      if (name === 'source.tree') return readSourceTreeText(app, ref);
       if (name !== 'source.meta') throw refused('GROUP_ASK_SOURCE_READ_ONLY', 'Checking a request only reads the page\'s source.');
       return sourceState(app, topic);
     } },

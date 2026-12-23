@@ -19,6 +19,7 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = /** @
       nextAuthorTime: () => now,
       domainOfTopic: topic => ['procs', 'vfs'].includes(topic) ? 'os' : undefined,
     },
+    async readView() { return { topics: ['procs', 'vfs'], topicLastOpId: () => 'last-vfs-write', async release() {} }; },
     async query(topic, input) {
       if (!readable) throw new Error('fixture_unreadable');
       if (input.query === 'get') {
@@ -106,8 +107,8 @@ test('a queued inbox requests a wake without injecting a synthetic timer and com
   await watcher.wake();
   assert.equal(writes.length, 1);
   assert.equal('deadlineMs' in writes[0].updates[0].input.arguments, false);
-  assert.deepEqual(writes[0].updates[1], { topic: 'vfs', command: 'applyFrom',
-    input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
+  assert.equal(writes[0].updates.length, 1, 'the tree has the drive take them');
+  assert.equal(writes[0].assumes, undefined);
   watcher.close();
 });
 
@@ -118,6 +119,15 @@ test('a different process owner cannot use the agent’s VFS rights', async () =
   await watcher.ready;
   assert.deepEqual(writes, []);
   assert.deepEqual(reports, [{ state: 'proc_timer_drive_denied' }]);
+  watcher.close();
+});
+
+test('another owner’s step that writes nothing lands only where it ran as previewed', async () => {
+  const { watcher, writes, state } = setup({ now: 100 });
+  state.procs.bot.ownerKey = 'different';
+  await watcher.ready;
+  await watcher.wake();
+  assert.deepEqual(writes.map(write => write.assumes), [[{ topic: 'vfs', lastOpId: 'last-vfs-write' }]]);
   watcher.close();
 });
 

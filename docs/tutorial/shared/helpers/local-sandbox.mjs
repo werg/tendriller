@@ -367,7 +367,6 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
     async run(cmd, { mode = 'commit', env = {}, cwd = '/mnt/shared' } = {}) {
       const updates = [
         { topic: osTopic, command: 'run', input: { command: { cmd, cwd, ...(Object.keys(env).length ? { env } : {}) } } },
-        { topic: vfsTopic, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: osTopic } } },
       ];
       const res = mode === 'ephemeral'
         ? await branch.simulate({ updates })

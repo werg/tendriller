@@ -335,7 +335,7 @@ test('governed publication checks bytes, independent audits and the latest sanct
   assert.equal(signed.length, 1);
 });
 
-test('the creating agent restores its retained log after handing ownership to a person', async t => {
+test('after handing the page to a person the creating agent keeps its copy and waits; a device of theirs restores the log', async t => {
   const agent = 'agent:maker';
   const host = pageHost({ owner: agent });
   const options = { base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(agent),
@@ -345,19 +345,30 @@ test('the creating agent restores its retained log after handing ownership to a 
   t.after(() => first.app.close());
   await first.background;
   await syncOwnerRole(first.app, 'acct:owner');
+  const theirs = { ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') };
+  const owner = await openLogPage(theirs);
+  t.after(() => owner.app.close());
   await giveAwayAgentCreation(first.app, 'acct:owner');
   assert.equal(first.app.isAdministrator(), false);
   assert.equal(first.app.can('administrator'), true);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'after handover' } })).finalized();
   const id = host.logId;
+  await handKeys(first);
+  await owner.app.sync();
+  assert.deepEqual(notesOf(owner.app), ['after handover']);
   await first.app.close();
+  await owner.app.close();
   host.loseLog({ forget: true });
-  const back = await openLogPage(options);
+  const waiting = await openLogPage(options);
+  t.after(() => waiting.app.close());
+  assert.equal(waiting.awaitingRestore, true);
+  assert.equal(waiting.restoreError, undefined, 'it did not try what the host refuses');
+  assert.deepEqual(notesOf(waiting.app), ['after handover']);
+  const back = await openLogPage(theirs);
   t.after(() => back.app.close());
-  assert.equal(back.restored?.restored, true, 'the original creator restored the whole log');
+  assert.equal(back.restored?.restored, true, 'their device restored the whole log');
   assert.equal(host.logId, id);
   assert.deepEqual(notesOf(back.app), ['after handover']);
-  assert.equal(back.app.isAdministrator(), false, 'restoring did not give ownership back');
 });
 
 test('deferHandover keeps creator governance across background housekeeping until finishHandover runs', async t => {

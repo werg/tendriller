@@ -6,14 +6,15 @@ type Routes = {
   queries: Readonly<Record<string, { topic: string; query: string }>>;
 };
 
-// The approved command is the whole write here: nothing beside it puts a program's files on the drive.
-const NOT_SAVED = 'Files the program writes while it handles this are not saved; use a terminal for a program that writes files.';
+const SAVED = 'Files the program writes while it handles this are saved with it; a connection limited to some commands needs one that writes files for that.';
+/** The commands that make a process run. */
+const RUNS = ['spawn', 'step', 'deliver', 'interact', 'signal', 'resize', 'completeVirtualHttp'];
 
 export const hostedComputerTools = [
   { name: 'page_proc_list', kind: 'query', operation: 'tree', topicKind: 'procs', description: 'List the process tree through an approved page query.' },
-  { name: 'page_proc_spawn', kind: 'command', operation: 'spawn', topicKind: 'procs', description: `Start a process with the page’s declared spawn input. ${NOT_SAVED}` },
-  { name: 'page_proc_deliver', kind: 'command', operation: 'deliver', topicKind: 'procs', description: `Deliver a message or stdin to a process. ${NOT_SAVED}` },
-  { name: 'page_proc_signal', kind: 'command', operation: 'signal', topicKind: 'procs', description: `Send a signal to a process. ${NOT_SAVED}` },
+  { name: 'page_proc_spawn', kind: 'command', operation: 'spawn', topicKind: 'procs', description: `Start a process with the page’s declared spawn input. ${SAVED}` },
+  { name: 'page_proc_deliver', kind: 'command', operation: 'deliver', topicKind: 'procs', description: `Deliver a message or stdin to a process. ${SAVED}` },
+  { name: 'page_proc_signal', kind: 'command', operation: 'signal', topicKind: 'procs', description: `Send a signal to a process. ${SAVED}` },
   { name: 'page_proc_fork', kind: 'command', operation: 'fork', topicKind: 'procs', description: 'Fork a process at its current checkpoint.' },
   { name: 'page_vfs_read', kind: 'query', operation: 'readRange', topicKind: 'vfs', description: 'Read a file from the page VFS through an approved page query.' },
   { name: 'page_vfs_tree', kind: 'query', operation: 'readdir', topicKind: 'vfs', description: 'List directory entries in the page VFS through an approved page query.' },
@@ -28,13 +29,23 @@ const TOPIC_SPEC: Record<ComputerTool['topicKind'], { defaultTopic: string; patt
   vfs: { defaultTopic: 'vfs', pattern: /^vfs(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
 };
 
-/** What a preview says when the program it ran writes files. `state` is the previewed process tree's. */
-export function unsavedFiles(state: unknown): string | null {
+/** The files a previewed process tree's programs write, or null. */
+export function writtenFiles(state: unknown): string[] | null {
   const { procs, driveOutput } = (state ?? {}) as { procs?: unknown; driveOutput?: { commands?: { arguments?: { path?: unknown } }[] } | null };
   const commands = procs ? driveOutput?.commands ?? [] : [];
   if (!commands.length) return null;
-  const paths = [...new Set(commands.map(item => item?.arguments?.path).filter(path => typeof path === 'string'))];
-  return `The program writes files here${paths.length ? ` (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''})` : ''}, and this tool does not save them. Use a terminal for it.`;
+  return [...new Set(commands.map(item => item?.arguments?.path).filter(path => typeof path === 'string'))].slice(0, 32);
+}
+
+/** The approval a connection lacks to run a program that writes files, in words, or null. A connection
+ * limited to some commands needs one of the page's that write files among them: approving a program's
+ * command does not approve every file the program may write. */
+export function missingFileApproval(definition: Routes | null, access: Pick<Access, 'commands'>, route: { command: string } | undefined): string | null {
+  if (!route || !RUNS.includes(route.command) || !access.commands) return null;
+  const writers = Object.entries(definition?.commands ?? {}).filter(([, own]) => own.command === 'writeFile' && TOPIC_SPEC.vfs.pattern.test(own.topic)).map(([name]) => name).sort();
+  if (writers.some(name => access.commands!.includes(name))) return null;
+  return writers.length ? `Missing approval: the command ${writers.map(name => `"${name}"`).join(' or ')}, which writes files. The page's owner can approve it for this connection.`
+    : 'Missing approval: this page declares no command that writes files, so only a connection approved for all its commands may run such a program.';
 }
 
 /** Let describe_application identify each shortcut and its approved route, including

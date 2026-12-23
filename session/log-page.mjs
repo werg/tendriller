@@ -30,7 +30,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, actsAsCreator, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
 /** @typedef {import('./log-page-types.mjs').PageLogInfo} PageLogInfo */
 /** @typedef {import('./log-page-types.mjs').PageTopicBinding} PageTopicBinding */
@@ -669,7 +669,7 @@ export function lendSandbox(sandbox) {
  *
  * - Host loss: when the host no longer holds the page's log (its host copy was deleted, so `log/page`
  *   names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`), the page never starts another log.
- *   A device that kept the log opens it from its store; an administrator's device (or the agent)
+ *   A device that kept the log opens it from its store; a device of the owner
  *   holding the whole verified history gives the host its log back (`app.restoreHost()`, then
  *   `restored` in the result). Any other device that kept it opens offline with `awaitingRestore`
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
@@ -966,10 +966,8 @@ export async function openLogPage({
     // before yielding to a storage read, so boot never asks for our own keys.
     for (const { group, key } of createdKeys) app.session.setGroupKey(group, 1, key);
     if (restoring) {
-      // Chronolog completeRestore also accepts the original creator device.
-      // After handover it can still administer the page without owning it.
-      const managingCreator = actsAsCreator(app) && app.can('administrator');
-      if (app.status.canRestoreHost && (app.isAdministrator() || managingCreator)) {
+      // Only a device that governs the page may: an agent that gave it to its owner waits for one of theirs
+      if (app.status.canRestoreHost && app.isAdministrator()) {
         try {
           restored = await app.restoreHost();
           page = { ...page, logId: genesis.logId };
