@@ -4,7 +4,8 @@
 // entries that is hundreds of chunks, and a page fetches over a hundred before it is usable.
 // Here, chunks that the same *roots* (what pages open: the page Worker and each template's page
 // module) load are joined. A root therefore never downloads or runs a module it did not before.
-// Any other entry may download a little more than it needs, up to the budget below.
+// Any other public entry may download a little more than it needs, up to the budget below. A lazy
+// import needs no budget: it is made where the roots' files are already loaded.
 //
 // What stays: every public entry file, one instance of each module, static and lazy edges, and the
 // order modules run in along every import edge (chunks are concatenated by esbuild itself).
@@ -131,10 +132,8 @@ export function planGroups(modules, { roots, entries, minimum, share }) {
   };
   const imports = (/** @type {string} */ file) => modules.get(file)?.imports ?? [];
   const reached = roots.map(files => closure(files, imports));
-  // Everything something loads by name: public entries and lazy targets.
-  const opened = new Set(entries);
-  for (const module of modules.values()) for (const target of module.lazy) opened.add(target);
-  const needs = [...opened].map(file => {
+  // What can be opened with nothing loaded yet: the public entries.
+  const needs = [...entries].map(file => {
     const files = closure([file], imports);
     const bytes = [...files].reduce((sum, one) => sum + (modules.get(one)?.size ?? 0), 0);
     return { file, limit: bytes + Math.max(minimum, bytes * share) };

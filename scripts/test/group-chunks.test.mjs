@@ -114,3 +114,26 @@ test('a public module is not made to download more than the budget for joining',
   }
   assert.ok((await readdir(join(joined.out, 'chunks'))).length > 0);
 });
+
+test('what only a lazy import needs does not keep files apart, and it stays lazy', async t => {
+  const root = tempDir(t, 'group-chunks-lazy-');
+  const sources = {
+    'x.js': `${log('x')} export const x = 'x';`,
+    'y.js': `${log('y')} export const y = 'y';`,
+    'z.js': `import { x } from './x.js'; ${log('z')} export const z = x + 'z';`,
+    'worker.js': `export * from './x.js'; export * from './y.js'; export const load = () => import('./z.js');`,
+    'page.js': `export * from './x.js'; export * from './y.js';`,
+  };
+  for (const [name, text] of Object.entries(sources)) await writeFile(join(root, name), text);
+  const out = join(root, 'out');
+  const result = await build({ absWorkingDir: root, entryPoints: ['worker.js', 'page.js'], outdir: out, bundle: true, format: 'esm',
+    splitting: true, chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true });
+  await writeFile(join(out, 'package.json'), '{"type":"module"}');
+  const entries = ['worker.mjs', 'page.mjs'];
+  const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative('out', path)).filter(path => !entries.includes(path));
+  assert.equal((await fetched(out, 'page.mjs')).size, 3, 'split apart: the page fetches x and y each');
+  await groupChunks({ directory: out, entries, chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 0, share: 0 });
+  assert.equal((await fetched(out, 'page.mjs')).size, 2, 'joined: the page fetches one file for both');
+  const seen = await realm(out, 'worker.mjs', `const later = await m.load(); return later.z;`);
+  assert.deepEqual([seen.before.toSorted(), seen.value, seen.after.filter(name => name === 'z').length], [['x', 'y'], 'xz', 1]);
+});
