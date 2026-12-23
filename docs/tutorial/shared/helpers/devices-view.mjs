@@ -51,7 +51,8 @@ const WAITING = {
 };
 /** @type {Readonly<Record<string, string>>} */
 const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', not_on_home_list: 'Not on your Home’s list — approve to let them in as a writer' };
-const codeId = (/** @type {AdmissionState['keyrings'][number]} */ code) => `recovery-code:${code.publicKey}`;
+const codeId = (/** @type {{ readonly publicKey: string }} */ code) => `recovery-code:${code.publicKey}`;
+const endedCodeId = (/** @type {{ readonly publicKey: string }} */ code) => `recovery-code-ended:${code.publicKey}`;
 /** "on 3 December 2026 on Mac": when and where a recovery code was made. */
 const madeText = (/** @type {AdmissionState['keyrings'][number]['made'] | undefined} */ made) => (!made ? 'on this page'
   : `on ${new Date(made.atMs).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} ${made.device ? `on ${made.device}` : 'on a device that was removed'}`);
@@ -423,6 +424,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     return out + open + links;
   };
   const note = (/** @type {string[]} */ ...ids) => { for (const id of ids) seen.add(id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} };
+  /** @typedef {{ readonly publicKey: string, readonly made: AdmissionState['keyrings'][number]['made'] }} KnownCode */
+  const rememberCode = (/** @type {KnownCode} */ code) => { try { storage?.setItem('admission:recovery-code', JSON.stringify(code)); } catch {} };
+  /** @returns {KnownCode | null} */
+  const rememberedCode = () => { try { return JSON.parse(storage?.getItem('admission:recovery-code') ?? 'null'); } catch { return null; } };
   const dismiss = (/** @type {string} */ id) => button('Dismiss', () => { note(id); render(state); }, { className: 'ds-btn ghost sm', dataset: { action: 'dismiss' } });
   /** @returns {void} */
   function render(/** @type {AdmissionState | null | undefined} */ value) {
@@ -456,9 +461,19 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       return element('li', { dataset: { kind: 'departure' } }, icon('devices'), element('span', { textContent: departureText(item) }), remove, dismiss(departureId(item)));
     });
     // A code outlives the device it was made on: offer its person a new one, and an owner to take it back
-    renderList(codes, value.keyrings.filter(k => k.scope === 'recovery' && k.made?.deviceGone && !seen.has(codeId(k)) && (k.made.mine || value.canModerate)), codeId, item => {
+    const newCode = () => button('Make a new recovery code', () => { void Promise.resolve(onHomeRecovery?.({ newCode: true })).catch(error => toast(accessFeedback(error))); }, { className: 'ds-btn sm', dataset: { action: 'new-recovery-code' } });
+    // The log forgets a keyring that was taken back, so this device keeps in mind which code of its person it saw working
+    const working = value.keyrings.filter(k => k.scope === 'recovery' && !k.settingUp && k.made?.mine).sort((a, b) => (a.made?.atMs ?? 0) - (b.made?.atMs ?? 0)).at(-1);
+    if (working) rememberCode({ publicKey: working.publicKey, made: working.made });
+    const known = working || !onHomeRecovery || value.phase !== 'admitted' ? null : rememberedCode();
+    const ended = known && !seen.has(endedCodeId(known)) ? [{ ...known, ended: true }] : [];
+    const outlived = value.keyrings.filter(k => k.scope === 'recovery' && k.made?.deviceGone && !seen.has(codeId(k)) && (k.made.mine || value.canModerate || value.administrator && !k.admits)).map(k => ({ ...k, ended: false }));
+    renderList(codes, [...ended, ...outlived], item => (item.ended ? endedCodeId(item) : codeId(item)), item => {
+      // Taken back, by its person or by somebody who manages access: it opens nothing any more
+      if (item.ended) return element('li', { dataset: { kind: 'recovery-code-ended' } }, icon('key'),
+        element('span', { textContent: `Your recovery code no longer works: it was taken back. It was made ${madeText(item.made)}. Without a new one, you get back in only from a device you still have.` }), newCode(), dismiss(endedCodeId(item)));
       const mine = item.made?.mine === true, renew = mine && onHomeRecovery;
-      const act = renew ? button('Make a new recovery code', () => { void Promise.resolve(onHomeRecovery({ newCode: true })).catch(error => toast(accessFeedback(error))); }, { className: 'ds-btn sm', dataset: { action: 'new-recovery-code' } })
+      const act = renew ? newCode()
         : button('Take this code back', () => void call('admission.remove', item.publicKey).then(result => toast(result?.proposed ? 'Proposed: other approvers can endorse it.' : 'That recovery code no longer works.')).catch(() => {}), { className: 'ds-btn sm', dataset: { action: 'take-code-back' } });
       const whose = mine ? 'Your recovery code' : `The recovery code of ${value.members.find(m => m.accountId === item.made?.accountId)?.label ?? item.made?.accountId ?? 'somebody'}`;
       return element('li', { dataset: { kind: 'recovery-code' } }, icon('key'),
@@ -476,10 +491,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const lastOfPerson = member.subject === 'device' && !!member.accountId && !value.members.some(other => other !== member && other.accountId === member.accountId);
       const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
       // Who made the code, when and on which device; its person takes it back, or an owner
-      const made = recoveryKit ? value.keyrings.find(k => k.publicKey === member.publicKey)?.made ?? null : null;
+      const kit = recoveryKit ? value.keyrings.find(k => k.publicKey === member.publicKey) : undefined, made = kit?.made ?? null, admits = kit?.admits === true;
       const onlyCode = value.keyrings.filter(k => k.scope === 'recovery').length === 1 && (made?.accountId == null || made.mine);
       const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
-      const remove = value.administrator && !member.self && !(made?.accountId && !made.mine && !value.canModerate) ? button(recoveryKit ? onlyCode ? 'Turn off Home recovery' : 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
+      const remove = value.administrator && !member.self && !(admits && made?.accountId && !made.mine && !value.canModerate) ? button(recoveryKit ? onlyCode ? 'Turn off Home recovery' : 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
         const message = recoveryKit && !onlyCode ? `Take back the recovery code made ${madeText(made)}? It lets no device in after that.`
           : recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
@@ -490,6 +505,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message, action: 'remove' })) return;
         try {
           if (recoveryKit && onlyCode) {
+            note(endedCodeId(member)); // Turned off here: nothing to tell its person
             await call('homeRecovery.disable');
             toast('Home recovery is off.');
             return;

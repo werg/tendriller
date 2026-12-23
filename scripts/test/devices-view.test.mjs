@@ -139,6 +139,22 @@ test('an administrator is told who left an organization and what they can still 
   assert.doesNotMatch(await shown([]), /Remove access/);
 });
 
+test('a person whose recovery code was taken back is told so and offered a new one', async t => {
+  const asked = /** @type {unknown[]} */ ([]), store = new Map();
+  const options = { onHomeRecovery: (/** @type {unknown} */ how) => { asked.push(how); }, storage: { getItem: (/** @type {string} */ k) => store.get(k) ?? null, setItem: (/** @type {string} */ k, /** @type {string} */ v) => { store.set(k, v); } } };
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: false, canAdmit: false,
+    members: [], invites: [], pending: [], notices: [], keyrings: [], access: 'private' };
+  const code = { publicKey: 'c'.repeat(64), scope: 'recovery', admits: false, made: { accountId: 'acct-me', mine: true, publicKey: 'b'.repeat(64), device: 'Mac', deviceGone: false, atMs: Date.UTC(2026, 11, 3) } };
+  assert.doesNotMatch((await mounted(t, state, undefined, options)).text(), /no longer works/, 'who never had one is told nothing');
+  assert.doesNotMatch((await mounted(t, { ...state, keyrings: [code] }, undefined, options)).text(), /no longer works/);
+  const root = await mounted(t, state, undefined, options);
+  assert.match(root.text(), /recovery code no longer works.*on Mac.*Make a new recovery code/s);
+  root.click('new-recovery-code');
+  assert.deepEqual(asked, [{ newCode: true }]);
+  root.click('dismiss');
+  assert.doesNotMatch((await mounted(t, state, undefined, options)).text(), /no longer works/, 'dismissed once, it stays away');
+});
+
 const need = { proposalId: 'p1', missing: 2, threshold: 2, own: 'device', code: false, confirmed: false };
 
 test('where several approve, a waiting device says who confirms it next', async t => {
@@ -169,7 +185,7 @@ test('an approver confirms their own new device by its fingerprint, once', async
 
 test('a recovery code made on a device that is gone is named, with a new one offered to its person and taking it back to an owner', async t => {
   const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, members: [], invites: [], pending: [], notices: [], access: 'private' };
-  const code = (/** @type {object} */ made) => ({ publicKey: 'd'.repeat(64), scope: 'recovery', made: { accountId: 'acct-me', mine: true, publicKey: 'e'.repeat(64), device: null, deviceGone: true, atMs: Date.UTC(2026, 11, 1), ...made } });
+  const code = (/** @type {object} */ made) => ({ publicKey: 'd'.repeat(64), scope: 'recovery', admits: true, made: { accountId: 'acct-me', mine: true, publicKey: 'e'.repeat(64), device: null, deviceGone: true, atMs: Date.UTC(2026, 11, 1), ...made } });
   /** @type {unknown[]} */
   const asked = [];
   const mine = await mounted(t, { ...state, keyrings: [code({})] }, undefined, { onHomeRecovery: how => { asked.push(how); } });
@@ -182,7 +198,9 @@ test('a recovery code made on a device that is gone is named, with a new one off
   const theirs = await mounted(t, { ...state, keyrings: [code({ accountId: 'acct-ada', mine: false })] }, (name, args) => { calls.push([name, ...args]); });
   theirs.click('take-code-back');
   assert.deepEqual(calls.at(-1), ['admission.remove', 'd'.repeat(64)]);
-  assert.doesNotMatch((await mounted(t, { ...state, canModerate: false, keyrings: [code({ accountId: 'acct-ada', mine: false })] })).text(), /Take this code back/);
+  const administrator = async (/** @type {boolean} */ admits) => (await mounted(t, { ...state, canModerate: false, keyrings: [{ ...code({ accountId: 'acct-ada', mine: false }), admits }] })).text();
+  assert.doesNotMatch(await administrator(true), /Take this code back/, 'one that lets devices in is its person\'s and an owner\'s to take back');
+  assert.match(await administrator(false), /Take this code back/);
 });
 
 test('a device this one cannot remove says where to remove it, in place of the button', async t => {
