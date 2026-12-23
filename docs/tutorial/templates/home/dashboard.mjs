@@ -1,7 +1,6 @@
 import { brandName, branded } from '@tendriller/kit/helpers/brand';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {openHome} from './home-session.mjs';
-import {mountHomeContents} from './home-contents-view.mjs';
 import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-api.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
@@ -362,7 +361,6 @@ function buildShellMenu(origin) {
     { label: 'Devices & access', hint: 'Invite people, add your phone, passkeys', icon: 'devices', run: () => systemSheet.open('devices') },
     { label: 'Access to connected pages', hint: 'Who can open each page, requests, central access', icon: 'shield', run: () => systemSheet.open('access') },
     { label: 'Approvals for access changes', hint: 'Roles, or require several approvers', icon: 'shield', run: () => systemSheet.open('governance') },
-    { label: 'Contents of this Home', hint: 'Save your links and notes as a file, or add them from one', icon: 'copy', run: () => systemSheet.open('contents') },
     { label: 'Page forks & lineage', hint: 'Fork or inspect fork history', icon: 'branch', run: () => systemSheet.open('forks') },
   ];
   if (origin) {
@@ -394,9 +392,7 @@ const shell = mountAppShell(document.body, {
 // pre-JS #boot placeholder immediately so the two never stack on screen.
 document.getElementById('boot')?.remove();
 
-const systemTitles = /** @type {Record<string, string>} */ ({ devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', contents: 'Contents of this Home', diagnostics: 'Diagnostics' });
-/** One view for the page's life: adding a long file goes on while the sheet is closed. */
-let contentsView = /** @type {HTMLElement | null} */ (null);
+const systemTitles = /** @type {Record<string, string>} */ ({ devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' });
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
@@ -420,18 +416,6 @@ const systemSheet = mountSheet({
     if (id === 'governance') {
       const handle = mountGovernance(session, { root: body, organization: configuration?.homeSetup?.kind === 'organization' });
       return () => handle.close();
-    }
-    if (id === 'contents') {
-      const opened = session;
-      contentsView ??= mountHomeContents({ session: opened, onChanged: () => renderDirectory(), around: () => ({
-        organization: scopeParam !== 'account',
-        pages: enrolledChildren.map(row => ({ origin: row.origin, title: mergedPages.find(p => p.origin === row.origin)?.title ?? row.pageId })),
-        agents: (accountOverview?.agents ?? []).map(agent => ({ name: agent.handle, pages: Object.entries(accountOverview?.grants ?? {})
-          .filter(([, ids]) => ids.includes(agent.id)).map(([id]) => mergedPages.find(p => p.accountPage?.id === id)?.title ?? id) })),
-      }) });
-      const view = contentsView;
-      body.append(view);
-      return () => { if (view.parentNode === body) body.removeChild(view); };
     }
     if (id === 'forks') {
       const handle = mountPageForks({ root: body, session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
@@ -2449,12 +2433,9 @@ function renderAccountTab() {
     ),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
       signOutLink,
+      origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener', title: 'Downloads host metadata and encrypted blobs. Export decrypted app data from an admitted device or CLI.' }, 'Export host archive') : null,
       el('a.ds-btn.ghost.sm', { href: recoveryHref('locked'), target: '_blank', rel: 'noopener' }, 'Home recovery'),
     ),
-    el('div.home-data-row', el('span', el('strong', { style: 'display:block' }, 'Contents of this Home'), el('small.ds-muted', 'Your links, folders and notes as a private file, readable by you. Save it, or add one here.')),
-      el('button.ds-btn.secondary.sm', { type: 'button', dataset: { action: 'home-contents' }, onclick: () => systemSheet.open('contents') }, 'Save or add')),
-    origin ? el('div.home-data-row', el('span', el('strong', { style: 'display:block' }, 'What the host stores'), el('small.ds-muted', 'Your account record and the encrypted data of your pages, as the service holds them. Your links and notes are not readable in it.')),
-      el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener' }, 'Download host archive')) : null,
     deletion,
   );
 

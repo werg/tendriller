@@ -145,14 +145,6 @@ function read(db, args) {
   const folders = rowsToObjects(db.query('SELECT DISTINCT folder FROM home_links ORDER BY folder ASC')).map(r => r.folder);
   return { links, folders };
 }
-
-// Every link, page by page in id order (the directory shows the newest 500), with how many there are
-// and how many Home holds
-function readLinks(db, args) {
-  const size = Number.isSafeInteger(args?.limit) ? Math.min(Math.max(args.limit, 1), 500) : 500;
-  const links = rowsToObjects(db.query('SELECT id, slug, title, url, folder, notes, pinned, updated_at FROM home_links WHERE id > ? ORDER BY id LIMIT ?', [String(args?.after ?? ''), size]));
-  return { links, total: Number(rowsToObjects(db.query('SELECT COUNT(*) AS n FROM home_links'))[0].n), limit: MAX_LINKS };
-}
 const applicationProgram = {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
@@ -168,7 +160,6 @@ const applicationProgram = {
     }
   },
   query(state, request, ctx) {
-    if (request?.query === 'links') return state?.dbRoot ? withDb(state.dbRoot, db => readLinks(db, request.arguments)) : { links: [], total: 0, limit: MAX_LINKS };
     if (request != null && request.query !== 'directory') return ctx.reject('UNKNOWN_QUERY');
     if (!state?.dbRoot) return { links: [], folders: [] };
     return withDb(state.dbRoot, db => read(db, request?.arguments));
@@ -269,11 +260,6 @@ export const definition = defineApplication({
       description: 'Read the home page.',
       input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { q: { type: 'string', maxLength: 200 }, folder: { type: 'string', maxLength: 64 } }, additionalProperties: false }] },
       topic: 'home', query: 'directory',
-    }),
-    links: defineQuery({
-      description: 'Read every link of the home page, up to 500 at a time in id order (`after`: the last id read), with how many there are.',
-      input: { type: 'object', properties: { after: { type: 'string', maxLength: 64 }, limit: { type: 'integer', minimum: 1, maximum: 500 } }, additionalProperties: false },
-      topic: 'home', query: 'links',
     }),
   },
 });
