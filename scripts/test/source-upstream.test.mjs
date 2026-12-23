@@ -17,14 +17,17 @@ test('upstream() reads the remote a committed tendril.json names', async () => {
       const hash = committed.treeHash.replace(/^cas:sha256-/u, '');
       const raw = Buffer.from(`tree ${committed.treeSha}\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\ninit\n`).toString('base64');
       return { commits: [{ sha: committed.commitSha, raw, parents: [], treeSha: committed.treeSha,
-        treeRef: { visibility: 'public', hash, bytes: store.get(hash).byteLength }, treeHash: committed.treeHash, files: 1, bytes: 0 }] };
+        treeRef: committed.treeHash, treeHash: hash, files: 1, bytes: 0 }] };
     },
     extensions: {
       call: async (name, args) => {
+        // The owner's content lists: here a directory's reference keeps its text
+        if (name === 'source.tree') return store.get(args[1]);
         if (name !== 'source.put') return { log: true, privateLog: false, bound: true };
-        return args[1].map(({ bytes, mediaType }) => {
+        return args[1].map(({ bytes, mediaType, names }) => {
           const hash = computeBlobDagHash(bytes);
           store.set(hash, bytes);
+          if (names) { store.set(`cas:sha256-${hash}`, bytes); return `cas:sha256-${hash}`; }
           return { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: bytes.byteLength, mediaType };
         });
       },

@@ -18,6 +18,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   it again usually leaves the public shell as it was, so the host had nothing to announce and open tabs
   stayed on the old version until someone reloaded them. They now switch when the new version reaches
   their log, once it is on the device and no draft, hold or call is in the way.
+- **Source folders and drive file lists are content lists (Chronolog 0.3.7).** A push is taken only
+  once the host holds every folder and file it names, and a file the host lacks is an error that names
+  it. Source and drive file lists stored by an earlier version are not read.
+  The daily clean-up no longer deletes page content: Chronolog 0.3.7 keeps it.
 
 - **A page's name stays yours for a year after you give it up.** This covers names and verified custom
   domains you clear or change, and those of a page or account you delete. You can take them back at any
