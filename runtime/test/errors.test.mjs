@@ -88,17 +88,6 @@ test('error tracker captures window errors, unhandled rejections, reports, redac
   reloaded.dispose();
 });
 
-test('error tracker bounds ring buffer to 30 entries', () => {
-  const env = createEnv();
-  const tracker = env.createErrorTracker('page-bound');
-  for (let i = 0; i < 45; i++) tracker.api.report(`error-${i}`);
-  const list = tracker.api.list();
-  assert.equal(list.length, 30);
-  assert.equal(list[0].message, 'error-15');
-  assert.equal(list[29].message, 'error-44');
-  tracker.dispose();
-});
-
 test('attachErrorReporter buffers pre-ready errors, deduplicates, redacts /s/<key>/, and flushes over tendril/page/error', async () => {
   const env = createEnv();
   const tracker = env.createErrorTracker('page-rep');

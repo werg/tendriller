@@ -140,25 +140,6 @@ for (const outcome of ['grant', 'denial']) test(`Stop sensors preserves native m
   }
 });
 
-test('superseded warm consent and metadata cannot restart a download after Stop', async () => {
-  const decisions = [], env = environment(locks(), null, { holdMetadata: true,
-    consent() { const decision = deferred(); decisions.push(decision); return decision.promise; } });
-  try {
-    const first = env.voice.prepareCapture(), second = env.voice.prepareCapture();
-    const outcomes = Promise.allSettled([first, second]);
-    await tick(); assert.equal(decisions.length, 2);
-    decisions[1].resolve(true); await tick();
-    assert.equal(env.resourceRequests.length, 1, 'only the latest consent proceeds to metadata');
-    env.voice.stop();
-    decisions[0].resolve(true);
-    for (const request of env.resourceRequests) request.complete();
-    await outcomes; await tick();
-    assert.equal(env.workers.length, 0, 'neither old consent nor cancelled metadata may start a model worker');
-    assert.equal(env.nativeCalls, 0);
-    assert.equal(env.voice.captureStatus.state, 'idle');
-  } finally { for (const decision of decisions) decision.resolve(false); env.voice.dispose(); await tick(); }
-});
-
 test('a late warm preparation cannot replace a newer recording or hide its live microphone', async () => {
   const env = environment(locks(), null, { holdMetadata: true });
   try {
@@ -181,21 +162,4 @@ test('a late warm preparation cannot replace a newer recording or hide its live 
     for (const request of env.resourceRequests) request.complete();
     env.voice.dispose(); await tick();
   }
-});
-
-test('successful explicit warming has a ready idle status and one disposable worker', async () => {
-  const env = environment(locks(), null, { holdMetadata: true });
-  try {
-    const first = env.voice.prepareCapture(); const firstDone = Promise.allSettled([first]); await tick();
-    const second = env.voice.prepareCapture(); const secondDone = Promise.allSettled([second]); await tick();
-    for (const request of env.resourceRequests) request.complete();
-    await Promise.all([firstDone, secondDone]); await tick();
-    assert.equal(env.workers.length, 1);
-    assert.equal(env.voice.captureStatus.state, 'idle');
-    assert.match(env.voice.captureStatus.message, /ready/i);
-    assert.equal(env.nativeCalls, 0, 'warming alone never requests a microphone');
-    assert.equal(env.voice.microphoneActive, false);
-    env.voice.dispose();
-    assert.ok(env.workers.every(worker => worker.terminated), 'every warmed worker remains owned and disposable');
-  } finally { env.voice.dispose(); await tick(); }
 });

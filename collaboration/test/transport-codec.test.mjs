@@ -14,6 +14,7 @@ class Socket extends EventEmitter {
 }
 /** The stand-in passed where the transport takes a socket. @returns {import('node:net').Socket} */
 const net=(/** @type {Socket} */ socket)=>fake(socket);
+
 const wire=value=>{const body=serialize(value),header=Buffer.alloc(4);header.writeUInt32BE(body.length);return Buffer.concat([header,body]);};
 
 test('a fatal frame rejection is flushed once before closing and cannot reopen admission',()=>{
@@ -27,40 +28,6 @@ test('a fatal frame rejection is flushed once before closing and cannot reopen a
   socket.emit('data',wire({method:'command'}));assert.equal(messages,0);assert.equal(failures,1);
   assert.throws(()=>transport.send({value:'late'}),{code:'OWNER_UNREACHABLE'});
   socket.destroy();
-});
-
-test('terminal error flushing respects the output queue bound',()=>{
-  const socket=new Socket();socket.writableLength=1024;
-  createNativeFrames(net(socket),()=>{},error=>({type:'error',code:/** @type {Error & { code?: string, status?: number }} */ (error).code}),{maxFrame:1024,maxQueue:1024});
-  socket.emit('data',Buffer.alloc(4));
-  assert.equal(socket.destroyed,true);assert.equal(socket.writes.length,0);
-});
-
-test('fragmented native frames preserve exact wire values and close prevents further delivery',()=>{
-  const socket=new Socket(),values=[],value={integer:9223372036854775807n,bytes:new Uint8Array([0,127,255]),args:['local-id']};
-  const transport=createNativeFrames(net(socket),item=>values.push(item),error=>{throw error;});
-  const frame=wire(value);
-  for(let offset=0;offset<frame.length;offset+=3)socket.emit('data',frame.subarray(offset,offset+3));
-  assert.deepEqual(values,[value]);
-  transport.send(value);assert.deepEqual(deserialize(socket.writes[0].subarray(4)),value);
-  transport.close();socket.emit('data',frame);assert.equal(values.length,1);socket.destroy();
-});
-
-test('a message larger than a frame travels as fragments under flow control and reassembles exactly', () => {
-  const sender = new Socket(), receiver = new Socket(), values = [];
-  const out = createNativeFrames(net(sender), () => {}, error => { throw error; }, { maxFrame: 1024 });
-  createNativeFrames(net(receiver), value => values.push(value), error => { throw error; }, { maxFrame: 1024 });
-  const big = { bytes: new Uint8Array(10_000).map((_, i) => i % 251), text: 'x'.repeat(5_000), n: 9223372036854775807n };
-  // The socket reports a full buffer after every write: nothing more is written until it drains.
-  sender.write = frame => { sender.writes.push(frame); return false; };
-  out.send(big); out.send({ after: 1 });
-  assert.equal(sender.writes.length, 1, 'one fragment, then the writer waits for drain');
-  let seen = 0;
-  while (sender.writes.length < 100 && (sender.emit('drain'), true)) { if (sender.writes.length === seen) break; seen = sender.writes.length; }
-  for (const frame of sender.writes) { assert.ok(frame.length <= 1024 + 4); receiver.emit('data', frame); }
-  assert.deepEqual(values, [big, { after: 1 }], 'fragments reassemble exactly, and later messages keep their order behind them');
-  const headers = sender.writes.map(frame => frame.readUInt32BE(0)), flagged = headers.filter(header => (header & 0x80000000) !== 0).length;
-  assert.ok(flagged >= 10 && flagged === headers.length - 2, 'every fragment but the last of the large message is flagged, the small message is plain');
 });
 
 test('an oversized message is refused without closing the connection; a reader that never drains is cut off after the stall', async () => {

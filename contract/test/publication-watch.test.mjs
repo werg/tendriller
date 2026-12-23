@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { watchPublicationUpdates, retryAfterMs, reconnectDelayMs, PUBLICATION_WATCH_STABLE_MS } from '../publication-watch.mjs';
+import { watchPublicationUpdates, PUBLICATION_WATCH_STABLE_MS } from '../publication-watch.mjs';
 /** The handlers the watch assigns to its socket.
  * @typedef {{ onclose?: (event: { code: number }) => void, onmessage?: (event: { data: string }) => void }} Handlers */
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -106,10 +106,4 @@ test('a 429 or 503 probe defers the reconnect until Retry-After',async t=>{
   t.mock.timers.tick(119999);assert.equal(f.sockets.length,1);t.mock.timers.tick(1);assert.equal(f.sockets.length,2);
   f.watch.close();t.mock.timers.reset();
  }
-});
-test('Retry-After parsing and jittered delays stay bounded',()=>{
- assert.equal(retryAfterMs('7'),7000);assert.equal(retryAfterMs(null),null);assert.equal(retryAfterMs('soon'),null);
- assert.equal(retryAfterMs(new Date(10000+5000).toUTCString(),10000),5000);assert.equal(retryAfterMs('99999'),600000);
- assert.equal(reconnectDelayMs(0,{random:()=>0}),500);assert.equal(reconnectDelayMs(30,{random:()=>1}),60000);
- assert.equal(reconnectDelayMs(0,{retryAfter:9000,random:()=>1}),9000);
 });

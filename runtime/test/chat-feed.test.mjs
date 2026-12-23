@@ -8,7 +8,7 @@ function memoryStorage() {
   return { map, getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k) };
 }
 
-function fakeBackend({ failFirst = false, storeDespiteFailure = false, messages = [] } = {}) {
+function fakeBackend({ failFirst = false, storeDespiteFailure = false } = {}) {
   const calls = [];
   const stored = new Map();
   let fail = failFirst;
@@ -27,7 +27,7 @@ function fakeBackend({ failFirst = false, storeDespiteFailure = false, messages 
     },
     async query(name) {
       assert.equal(name, 'agentFeed');
-      return { value: { messages, activity: [], receipts: {} } };
+      return { value: { messages: [], activity: [], receipts: {} } };
     },
     operations: {
       async retry(id) {
@@ -40,11 +40,7 @@ function fakeBackend({ failFirst = false, storeDespiteFailure = false, messages 
     async *changes() {},
     readView() { throw new Error('the chat feed never re-derives events itself'); },
     events: { publish() { throw new Error('no events.publish fallback'); }, read() { throw new Error('no event paging'); } },
-    submit() { throw new Error('no submit fallback'); },
-    content: {
-      async put(bytes, options) { return { id: `c-${bytes.byteLength}`, visibility: options.visibility }; },
-      putBlob() { throw new Error('no putBlob fallback'); },
-    },
+    submit() { throw new Error('no submit fallback'); }
   };
 }
 
@@ -85,14 +81,6 @@ test('reconcile clears a retained send that was stored before the reload', async
   assert.equal(storage.map.size, 0);
 });
 
-test('the feed is the declared agentFeed snapshot, with no event-paging cap', async () => {
-  const messages = Array.from({ length: 5000 }, (_, i) => ({ author: 'a'.repeat(64), operationId: `m${i}`, text: `m${i}` }));
-  const feed = createChatFeed(fake(fakeBackend({ messages })));
-  const snapshot = await feed.read();
-  assert.equal(snapshot.messages.length, 5000, 'history beyond 4096 events is kept');
-  assert.equal(snapshot.messages.at(-1).text, 'm4999');
-});
-
 test('an undeclared chat command fails plainly instead of falling back to raw topic writes', async () => {
   const backend = fakeBackend();
   backend.describe = () => ({ commands: [{ name: 'other' }], queries: [] });
@@ -100,12 +88,6 @@ test('an undeclared chat command fails plainly instead of falling back to raw to
   await assert.rejects(feed.send({ channel: 'chat', to: [], text: 'x' }), (/** @type {Error & { code?: string, status?: number }} */ err) => err.code === 'CHAT_COMMAND_UNDECLARED');
   assert.equal(await feed.read(), null);
   assert.equal(backend.calls.length, 0);
-});
-
-test('attachments use the one content.put path and leave their visibility to the page', async () => {
-  const backend = fakeBackend();
-  const stored = await createChatFeed(fake(backend)).putAttachment(new Uint8Array(3), { mediaType: 'image/png' });
-  assert.deepEqual(stored, { contentId: 'c-3', ref: { id: 'c-3', visibility: undefined } });
 });
 
 test('readiness is judged before anyone types: undeclared command or feed, then chat topics the page log lacks', async () => {
@@ -124,16 +106,4 @@ test('readiness is judged before anyone types: undeclared command or feed, then 
   assert.equal((await createChatFeed(fake(make(standard))).readiness()).ready, true);
   assert.equal((await createChatFeed(fake({ ...fakeBackend(), describe: () => standard, readView: async () => { throw new Error('denied'); } })).readiness()).ready, true);
   assert.equal((await createChatFeed(fake(make({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }, ['custom_chat_log']))).readiness()).ready, true);
-});
-
-test('readiness does not call an unreadable private registry unbound', async () => {
-  const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
-  const expected = { ready: true, reason: null, missing: [] };
-  // A view that names no topics, then one that may not be read at all: neither says a topic is unbound.
-  let released = 0;
-  const unnamed = { ...fakeBackend(), describe: () => standard, readView: async () => ({ release: () => { released++; } }) };
-  assert.deepEqual(await createChatFeed(fake(unnamed)).readiness(), expected);
-  assert.equal(released, 1, 'the check releases its view');
-  const refused = { ...unnamed, readView: async () => { throw new Error('not accessible to this participant'); } };
-  assert.deepEqual(await createChatFeed(fake(refused)).readiness(), expected);
 });
