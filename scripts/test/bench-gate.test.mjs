@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { check } from '../bench/gate.mjs';
+import { budgetsFrom, check } from '../bench/gate.mjs';
 import { requestSteps } from '../bench/stats.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -28,6 +28,16 @@ test('one unusual run does not decide a count that follows from when messages ar
   assert.deepEqual(failed({ 'cbor.encode': { n: 5, median: 101, max: 101 } }), ['cbor.encode']);
   assert.deepEqual(failed({ 'cbor.encode': { n: 1, median: 400, max: 400 } }), []);
   assert.deepEqual(failed({ 'fold.rebuild:app': { n: 5, median: 1, max: 3 } }), ['fold.rebuild:app']);
+});
+
+test('the phone-sized large page reports its CBOR calls without a budget; other counts and scenarios keep theirs', () => {
+  const counters = { 'cbor.encode': { n: 5, median: 900, max: 900 }, 'cbor.decode': { n: 5, median: 900, max: 900 }, 'fold.rebuild:app': { n: 5, median: 9, max: 9 } };
+  const failed = (/** @type {string} */ name) => check({ scenarios: { [name]: { summary: {}, counters } } },
+    { newCounterAllowance: 50, scenarios: { [name]: { times: {}, counters: { 'fold.rebuild:app': 2 } } } }).filter(row => row.enforced && !row.ok).map(row => row.metric);
+  assert.deepEqual(failed('large-phone'), ['fold.rebuild:app']);
+  assert.deepEqual(failed('large'), ['cbor.encode', 'cbor.decode', 'fold.rebuild:app']);
+  const rewritten = budgetsFrom({ options: { large: {} }, scenarios: { 'large-phone': { summary: {}, counters } } }, { scenarios: ['large-phone'] });
+  assert.deepEqual(Object.keys(rewritten.scenarios['large-phone']?.counters ?? {}), ['fold.rebuild:app']);
 });
 
 test('desktop interactions only accept local URLs and explicit scenarios', async () => {
