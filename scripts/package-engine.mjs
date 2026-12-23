@@ -4,13 +4,12 @@ import { readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync, mkdirSy
 import { resolve, join } from 'node:path';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../contract/index.mjs';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { build } from './lib/esbuild.mjs';
 import { deploymentConfig } from './provision.mjs';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { createHash } from 'node:crypto';
 import { DURABLE_OBJECT_CLASSES, requiredStorageSchema } from './storage-schema.mjs';
-import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.mjs';
+import { assertNoCompiler } from './lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), engine = join(dist, 'engine');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -69,10 +68,9 @@ if (!Array.isArray(testRateLimits) || !['PAGE_RATE', 'ACCOUNT_RATE'].every(name 
   throw Error('The public host test configuration is missing required traffic bindings');
 writeFileSync(join(engine, 'testing-ratelimits.json'), JSON.stringify({ ratelimits: testRateLimits }, null, 2) + '\n');
 const fixtureWasmAssets = new Set(JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8')));
-const fixtureWasmSources = new Map();
 await build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
   platform: 'neutral', mainFields: ['browser', 'module', 'main'], format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
-  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: (name, source) => { fixtureWasmAssets.add(name); fixtureWasmSources.set(name, source); } }), noContinuationCompiler],
+  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: name => { fixtureWasmAssets.add(name); } })],
   external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' });
 assertNoCompiler([join(engine, 'testing.mjs')], root);
 writeFileSync(join(engine, 'wasm-assets.json'), JSON.stringify([...fixtureWasmAssets].sort(), null, 2) + '\n');
