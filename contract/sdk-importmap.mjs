@@ -154,6 +154,8 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-ui-patterns', '@tendriller/kit/ui/patterns', 'kit', 'ui/patterns'],
   ['kit-ui-schema-explorer', '@tendriller/kit/ui/schema-explorer', 'kit', 'ui/schema-explorer'],
   ['chronolog-browser', '@chronolog/peer-session/browser', 'peer-session', 'browser.mjs', ['@chronolog/peer-session']],
+  // `createLiveView` and nothing else, for a page without a log of its own: `/browser` takes fifteen times as much
+  ['chronolog-live-view', '@chronolog/peer-session/live-view', 'peer-session', 'live-view.mjs'],
   ['chronolog-kernel', '@chronolog/peer-session/kernel', 'peer-session', 'kernel.mjs'],
   ['wasm-os-browser', '@chronolog/wasm-os/browser', 'wasm-os', 'browser'],
   ['wasm-os-build-claims', '@chronolog/wasm-os/build-claims', 'wasm-os', 'build-claims'],
