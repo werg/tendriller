@@ -1112,4 +1112,16 @@ test('what is typed while a command runs waits for it: later commands run in ord
   assert.deepEqual([await ran(),await page.evaluate(()=>window.stopped)],[['one','two','three','four','seven'],1]);
   assert.equal(await page.evaluate(()=>window.w.takeTyped()),'print(1)\r');
   await done(); assert.equal((await ran()).length,5);
+
+  // Several pasted lines stay several, are one command and wait for Enter, also those pasted while another runs
+  const paste=text=>page.evaluate(text=>{const data=new DataTransfer();data.setData('text/plain',text);
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));},text);
+  const rows=()=>page.evaluate(async()=>{const term=window.w.terminal;await new Promise(r=>term.write('',r));const b=term.buffer.active;
+    return Array.from({length:b.baseY+b.cursorY+1},(_,i)=>b.getLine(i).translateToString(true)).slice(-3);});
+  await paste('cd app\r\nnpm install\n'); await page.keyboard.press('Home'); await page.keyboard.type('x=1; '); await page.keyboard.press('End');
+  assert.equal((await ran()).length,5);
+  assert.deepEqual((await rows()).slice(-2),['$ x=1; cd app','npm install']);
+  await page.keyboard.press('Enter'); await paste('one\ntwo');
+  await done(); await page.keyboard.press('Enter');
+  assert.deepEqual((await ran()).slice(5),['x=1; cd app\nnpm install','one\ntwo']);
 });
