@@ -103,6 +103,9 @@ test('a note written offline that comes too late is told once, and Dismiss takes
   // A page prepares itself for offline use some seconds after it opened; here at once, as its menu does
   await here.tab.evaluate(() => window.tendril.publication.saveOffline());
   await here.context.setOffline(true);
+  // Opened again before writing: the page's running worker can still send for a moment after `setOffline`
+  await here.tab.reload();
+  await here.tab.locator('#notes li', { hasText: 'Written online' }).waitFor({ timeout: 60_000 });
   await write(here.tab, 'Written on the train');
   await here.tab.locator('#notes li', { hasText: 'Written on the train' }).waitFor({ timeout: 30_000 });
   await here.tab.reload();
