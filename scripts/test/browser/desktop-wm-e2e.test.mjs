@@ -38,6 +38,7 @@ import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkEgress } from './desktop-egress-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
+import { checkChaos } from './desktop-chaos-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
@@ -85,6 +86,8 @@ const mobileTest = process.env.DESKTOP_MOBILE === '1';
 const egressTest = process.env.DESKTOP_EGRESS === '1';
 // Files a program writes over several steps, whoever steps it (desktop-files-scenario.mjs)
 const filesTest = process.env.DESKTOP_FILES === '1';
+// Two people, a seed and a host that restarts: what was confirmed stays (desktop-chaos-scenario.mjs)
+const chaosTest = process.env.DESKTOP_CHAOS === '1';
 if (mobileTest && DESKTOP_BROWSER !== 'chromium') throw Error('DESKTOP_MOBILE runs in Chromium (touch input through CDP).');
 // Options every browser context gets (desktop-browsers.mjs: DESKTOP_BROWSER=firefox|webkit)
 let contextOptions = {};
@@ -94,7 +97,7 @@ const anonTest = process.env.DESKTOP_ANON === '1';
 const moderationTest = process.env.DESKTOP_MODERATION === '1';
 // A public page stopped at a command: who sees it, who may take it back (desktop-stopped-scenario.mjs)
 const stoppedTest = process.env.DESKTOP_STOPPED === '1';
-const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || filesTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || filesTest || chaosTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -391,6 +394,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [egressTest, 'Desktop network access: pip asks the browser of who started it, Revoke, and a refusal fetches nothing'],
   [filesTest, 'Desktop files: what a program writes from a terminal is saved, watched, left or private'],
+  [chaosTest, 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -1146,6 +1150,7 @@ async function exercisePeers(owner,visitor) {
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
   if(mobileTest)return await checkMobile(owner,visitor,{launch});
   if(egressTest)return await checkEgress(owner,visitor,{launch});
+  if(chaosTest)return await checkChaos({ada:owner,bob:visitor},{host:w.host,launch});
   if(filesTest)return await checkFiles(owner,visitor,{launch,launchPrivately});
   if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
