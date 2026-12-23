@@ -83,7 +83,7 @@ export function mountDeviceRemovals({ root, session, onHomeRecovery = null }) {
       asked.set(e.browser ?? e.publicKey, { keys: [...at.keys, e.publicKey], since: at.since ?? e.notedAtMs, pages: [...at.pages, page] });
     }
     return [...asked].map(([id, { keys, since, pages }]) => el('li', { dataset: { kind: 'unclear', key: id } },
-      el('span', `Is device ${short(keys[0])}${since ? `, here since ${new Date(since).toLocaleDateString()},` : ''} on `, ...pages.flatMap((page, i) => (i ? [', ', link(page)] : [link(page)])), ` ${removal.label || 'the removed one'}?`),
+      el('span', 'On ', ...pages.flatMap((page, i) => (i ? [', ', link(page)] : [link(page)])), `: is device ${short(keys[0])}${since ? `, there since ${new Date(since).toLocaleDateString()},` : ''} also ${removal.label || 'the removed one'}?`),
       press('Yes, remove it', () => act('homeRemoval.sort', removal.device, { gone: keys }), 'removal-gone'),
       press('No, I still use it', () => act('homeRemoval.sort', removal.device, { mine: keys }), 'removal-mine')));
   }
