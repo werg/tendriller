@@ -139,6 +139,14 @@ export async function checkA11y(a) {
   assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), false);
   assert.deepEqual(await focusOf(a), beforePalette, await focusSaid(a, 'Escape returns focus to what had it before the palette'));
 
+  // Settings are not left lying over what the palette opens
+  await a.locator('#sb-settings').click();
+  await expect(a.locator('#settings-pop')).toBeVisible();
+  await a.keyboard.press('Control+KeyK');
+  await expect(a.locator('#palette-input')).toBeFocused();
+  await expect(a.locator('#settings-pop')).toBeHidden();
+  await a.keyboard.press('Escape');
+
   // A second window: Files, next to the Terminal
   await a.keyboard.press('Alt+Shift+KeyA');
   await expect(a.locator('#drawer-search')).toBeFocused();

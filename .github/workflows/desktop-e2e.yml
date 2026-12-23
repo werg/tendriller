@@ -35,7 +35,7 @@ jobs:
       # Every variant is its own evidence: one failing never hides the others
       fail-fast: false
       matrix:
-        variant: [default, notebook, chess, moderation, stopped, anon, coop, a11y, mobile, direct, shell, files, life, excalidraw, nethack, pi, startup, canvas-layout]
+        variant: [default, notebook, chess, moderation, stopped, anon, coop, a11y, mobile, direct, shell, files, chaos, life, excalidraw, nethack, pi, startup, canvas-layout]
     env:
       OUT: test-results/desktop-e2e-${{ matrix.variant }}
     steps:
