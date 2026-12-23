@@ -60,3 +60,27 @@ test('the bench measures its own memory after a full collection, with the bytes 
   assert.equal(kept.length, 8 * 2 ** 20);
   assert.equal((await hostMemory()).hostFrontToHostMiB, undefined);
 });
+
+test('a slow line delays every reply by its round trip and makes them share its rate', async t => {
+  const { key, cert } = await localhostCertificate();
+  const upstream = https.createServer({ key, cert }, (req, res) => { req.resume(); res.end(Buffer.alloc(25_000, 7)); });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const front = await startH2Front({ upstreamPort: upstream.address().port });
+  const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
+  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); });
+  const get = async () => {
+    const stream = client.request({ ':path': '/' }); stream.end();
+    let length = 0;
+    for await (const chunk of stream) length += chunk.length;
+    return length;
+  };
+  front.setLine({ kbps: 1000, latencyMs: 100 }); // 125 bytes a millisecond
+  const started = performance.now();
+  assert.deepEqual(await Promise.all([get(), get()]), [25_000, 25_000]);
+  // 50 000 bytes at 125 a millisecond, after one round trip
+  assert.ok(performance.now() - started >= 495, `${performance.now() - started}`);
+  front.setLine(null);
+  const again = performance.now();
+  assert.equal(await get(), 25_000);
+  assert.ok(performance.now() - again < 200, `${performance.now() - again}`);
+});
