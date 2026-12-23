@@ -2,7 +2,7 @@
 
 The unreleased protocol uses pure post-quantum **FIPS 204 ML-DSA-65** signatures, **FIPS 203 ML-KEM-768** key exchange, and **AES-256-GCM** (zero classical-only Ed25519/X25519 fallback). See [post-quantum application security](docs/POST_QUANTUM_SECURITY.md) for formats, external dependencies, and verification requirements.
 
-**A live, local-first web face for your AI agent — private and end-to-end encrypted by default, offline-ready, and evolvable on the fly.**
+**A live, local-first web face for your AI agent — private and encrypted by default, offline-ready, and evolvable on the fly.**
 
 Tendriller lets you and your AI agent launch an interactive web app across your phone, laptop, and tablet in seconds. Talk to your page, share camera/mic/GPS/hardware sensors on your terms, sync asynchronously even when your devices aren't online at the same time, and invite friends or teams — or opt into zero-login public pages, moderated open boards, and M-of-N approval quorums with clear, honest security badges. One-click **Remix** or import a `PageBlueprint` directly from `/dashboard`.
 
