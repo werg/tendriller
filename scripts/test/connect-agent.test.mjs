@@ -3,11 +3,18 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from '@playwright/test';
+import { directAgentPrompt } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
 
 const hasChromium = (() => { try { return existsSync(chromium.executablePath()); } catch { return false; } })();
 
 
 const origin = 'https://room.example.test';
+
+// The one case CI's test shards, which have no browser, can run
+test('the agent prompt carries the invite it was given, and a chat-only prompt opens the chat-only address', () => {
+  assert.ok(directAgentPrompt({ pageUrl: `${origin}/`, invite: { code: 'join-42' } }).includes(`tendril join ${origin}/ --code join-42`));
+  assert.ok(directAgentPrompt({ pageUrl: `${origin}/`, scope: 'chat' }).includes(`${origin}/_tendril/mcp?scope=chat`));
+});
 
 const harness = (helper, setup) => (route) => {
   if (new URL(route.request().url()).pathname === '/agent-connect.mjs') {
