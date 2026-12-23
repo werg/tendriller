@@ -86,9 +86,9 @@ export function notifyPublicationWatchers(t: Tendril): void {
           }
         }
         if (value.current === selected(t, value.branch)) return;
-        const visitor = value.principal.role === 'guest' ? value.principal.accountId : null;
-        let policy = policies.get(visitor);
-        if (!policy) policies.set(visitor, policy = pagePolicy(t, visitor));
+        const visitor = value.principal.accountId, session = value.principal.sessionHash;
+        let policy = policies.get(session);
+        if (!policy) policies.set(session, policy = pagePolicy(t, visitor, session));
         if (await policy !== 'active' || !currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
         if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
         const current = selected(t, value.branch), latest = attachment(socket);
@@ -109,9 +109,9 @@ export function notifyAgentsWatchers(t: Tendril): void {
       if (value.principal.role === 'display') return;
       try {
         if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
-        const visitor = value.principal.role === 'guest' ? value.principal.accountId : null;
-        let policy = policies.get(visitor);
-        if (!policy) policies.set(visitor, policy = pagePolicy(t, visitor));
+        const visitor = value.principal.accountId, session = value.principal.sessionHash;
+        let policy = policies.get(session);
+        if (!policy) policies.set(session, policy = pagePolicy(t, visitor, session));
         if (await policy !== 'active' || !currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
         if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
         sendAgents(t, socket, value);

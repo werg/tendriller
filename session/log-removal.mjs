@@ -89,11 +89,15 @@ export async function removeAccount(app, accountId, self = undefined) {
 /**
  * Remove one device. The last one of somebody else's account removes the person (`removeAccount`).
  * @param {LogApplicationSession} app @param {string} publicKey @param {string | null} [self]
+ * @param {readonly string[]} [views] The lists this log publishes, whose signing the device loses first.
  */
-export async function removeDevice(app, publicKey, self = undefined) {
+export async function removeDevice(app, publicKey, self = undefined, views = []) {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;
   if (accountId && keepsOut(app, accountId, self) && !app.members().some(m => m.accountId === accountId && m.principalHex !== publicKey)) return removeAccount(app, accountId, self);
-  await app.removeMember(publicKey);
+  try { await app.removeMember(publicKey, { views }); } catch (error) {
+    if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_DEVICE_RETURNED') throw error;
+    throw Object.assign(refused('AUTHORITY_DEVICE_RETURNED', 'That device came in with a recovery code after this one did, so this one cannot remove it. Use that device, or another person who manages access here.'), { cause: error });
+  }
 }
 
 /** The accounts kept out of the page. @param {LogApplicationSession} app @returns {string[]} */

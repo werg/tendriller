@@ -36,7 +36,7 @@ const mockOwner = `
         async call(name) {
           if (name !== 'admission.state') return {};
           return { phase: 'admitted', publicKey: key, canWrite: true, administrator: true,
-            canAdmit: true, members: [], pending: [], invites: [], notices: [] };
+            canAdmit: true, members: [], keyrings: [], pending: [], invites: [], notices: [] };
         },
       },
       groups: {

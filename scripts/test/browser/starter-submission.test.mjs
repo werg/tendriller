@@ -79,7 +79,7 @@ async function bundles() {
               // The owner's admission controller state for an admitted creator device (devices view input).
               return { phase: 'admitted', publicKey: author, wrapKey: 'd'.repeat(2368), subject: 'device', mode: 'attested', accounts: ['acct_owner'], ownerGrant: { reader: true, writer: true, administrator: true }, epoch: 0, revision: 0,
                 administrator: true, canAdmit: true, members: [{ publicKey: author, self: true, reader: true, writer: true, administrator: true, wrapKey: 'd'.repeat(2368), via: 'creator', subject: 'creator', label: 'Browser device' }],
-                pending: [], invites: [], notices: [], attestationExpiresAt: null, error: null }; },
+                keyrings: [], pending: [], invites: [], notices: [], attestationExpiresAt: null, error: null }; },
               subscribe(fn) { admissionListeners.add(fn); return () => admissionListeners.delete(fn); } },
             endpoint: { context }, signals: {}, signal: new AbortController().signal,
             get status() { return { ...status }; },
