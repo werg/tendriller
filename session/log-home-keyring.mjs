@@ -236,6 +236,29 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
 }
 
 /**
+ * As the page's Home keyring: put a new one in its place, sealed to Home's present inbox key, when a
+ * device that may know the old secret was removed. Admitted before it is sealed, so the old one leads
+ * to the page until the new one does. Answers the new secret (the caller zeroes it), or null when
+ * another device's replacement got there first: the host's seal names that one. The caller retires the
+ * old keyring as the new one.
+ * @param {LogApplicationSession} app
+ * @param {{ homeInbox: string, replaces: string | null, seal: (replacement: HomeSeal & { readonly replaces: string | null }) => Promise<HomeSealAnswer> }} options
+ */
+export async function renewHomeKeyring(app, { homeInbox, replaces, seal }) {
+  const secret = crypto.getRandomValues(new Uint8Array(32)), keyring = await homeKeyringIdentity(secret, app.logId);
+  let kept = false;
+  try {
+    const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
+    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, keyringScope: HOME_KEYRING_SCOPE, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    kept = (await seal({ keyring: keyring.publicKeyHex, inbox: await homeInboxId(homeInbox), box, replaces })).stored;
+    return kept ? secret : null;
+  } finally {
+    if (!kept) secret.fill(0);
+    wipe(keyring);
+  }
+}
+
+/**
  * Home's side: open a page's Home seal with Home's inbox key pair and check it names the keyring
  * the secret derives on that log. Returns the secret (32 bytes; the caller zeroes it).
  * @param {{ logId: string, seal: HomeSeal | null | undefined, inbox: import('@chronolog/peer-session').WrapKeyPair }} options

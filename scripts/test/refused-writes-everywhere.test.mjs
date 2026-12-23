@@ -8,7 +8,7 @@ import {
   ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, QuickJsSandbox, admitPrincipal, connectLogApplication,
   createLog, createLogIdentity, notaryPolicy, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
-import { backgroundWrite } from '../../contract/refused-writes.mjs';
+import { backgroundWrite, refusalReport } from '../../contract/refused-writes.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { notedWrites } from '../../session/log-refusals.mjs';
 import { diagnosePageSession } from '../../session/diagnostics.mjs';
@@ -115,6 +115,32 @@ test('Send again makes the change now, as a new write, and the refusal goes', { 
   await until(async () => /** @type {string[]} */ (await session.query('notes')).includes('Call Ada'), 'the note');
   assert.deepEqual(await session.refusedWrites.list(), []);
   assert.deepEqual(refusedNotices(), []);
+});
+
+test('a change an owner took back is told as that, and Send again makes it as a new change', { timeout: 60_000 }, async t => {
+  const { tab } = await world(t);
+  const { app, session } = await tab();
+  await app.sync();
+  noticeRefusedWrites(session);
+  // Taken back before the page's host had it, so the host never takes it
+  app.setOnline(false);
+  const written = await app.submit(add('Paint the door', { operationId: 'note.back' }));
+  assert.equal((await written.materialized()).outcome, 'accepted');
+  await app.withdraw([written.id]);
+  app.setOnline(true);
+  await until(() => refusedNotices().length === 1, 'the notice');
+  assert.deepEqual(await session.query('notes'), []);
+  const [notice] = refusedNotices();
+  assert.equal(notice.title, 'Taken back: “Paint the door”');
+  assert.match(notice.advice ?? '', /owner of this page.*gone.*new change/u);
+  const [told] = (await session.refusedWrites.list()).map(refusalReport);
+  assert.deepEqual([told?.code, told?.canSendAgain, `${told?.why} ${told?.next}`], ['withdrawn', true, notice.advice], 'agents and the CLI read the same');
+
+  await notice.actions?.find(action => action.label === 'Send again')?.run();
+  await until(async () => /** @type {string[]} */ (await session.query('notes')).includes('Paint the door'), 'the note');
+  await app.sync();
+  assert.deepEqual(await session.query('notes'), ['Paint the door']);
+  assert.deepEqual([await session.refusedWrites.list(), refusedNotices()], [[], []]);
 });
 
 test('a refusal is told by one: page code that reads the verdict, a page that tells refusals itself, or the notice', { timeout: 60_000 }, async t => {

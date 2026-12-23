@@ -29,6 +29,7 @@ import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, nameInvitedAccounts, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
 /** @typedef {import('@chronolog/peer-session/log-service').LogServiceApi} LogServiceApi */
 /** @typedef {import('@chronolog/peer-session/log-service').DelegationGrant} DelegationGrant */
@@ -116,6 +117,7 @@ export function cutGrants(cut) {
 }
 
 const grantKey = (/** @type {DelegationGrant} */ g) => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
+const hexOf = (/** @type {ArrayBuffer} */ bytes) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 const sameGrant = (/** @type {DelegationGrant} */ a, /** @type {DelegationGrant} */ b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
 const messageOf = (/** @type {unknown} */ error) => String(/** @type {Caught} */ (error)?.message ?? error);
 const notFound = (/** @type {unknown} */ error) => /EXPORT_VIEW_NOT_FOUND/u.test(messageOf(error));
@@ -184,6 +186,13 @@ export function homeDelegationCutTime(host, homeLogId) {
 
 // --- Home's side ---
 
+/**
+ * The devices that sign Home's list are the owners' (Chronolog's `viewSigners`). Pages take the list from
+ * nobody else, so what an administrator changes on Home reaches the pages once an owner's device has Home open.
+ * @param {LogApplicationSession} app @param {string} [device]
+ */
+export const signsHomeList = (app, device = app.publicKeyHex) => app.can('bind', device) && app.members().some(m => m.principalHex === device && m.role === 'owner');
+
 /** @typedef {{ readonly cutTimeMs: number, readonly grants: Map<string, DelegationGrant> }} KnownCut */
 /**
  * Home's view as this device last published or read it, per session: `{ cutTimeMs, grants: Map<key, grant> }`.
@@ -218,16 +227,16 @@ async function latestCut(app, host) {
 }
 
 /**
- * Publish Home's view when it differs from the last cut (needs `bind` on Home: an owner's or
- * administrator's device): only what changed (`{ set, removed }`), so Home and every page that
- * follows it do work in proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
+ * Publish Home's view when it differs from the last cut (an owner's device does, `signsHomeList`):
+ * only what changed (`{ set, removed }`), so Home and every page that follows it do work in
+ * proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
  * `cutTimeMs` is null before the first cut.
  * @param {LogApplicationSession} app @param {readonly DelegationGrant[]} grants
  * @returns {Promise<DelegationPublication>}
  */
 export async function publishHomeDelegation(app, grants) {
   const host = app.session.host;
-  if (!host || !app.can('bind')) return { published: false, cutTimeMs: null };
+  if (!host || !signsHomeList(app)) return { published: false, cutTimeMs: null };
   const current = await latestCut(app, host);
   const wanted = new Map(grants.map(g => [grantKey(g), g]));
   const set = grants.filter(g => { const had = current?.grants.get(grantKey(g)); return !had || !sameGrant(had, g); });
@@ -243,40 +252,60 @@ export async function publishHomeDelegation(app, grants) {
   return { published: true, cutTimeMs: view.cutTimeMs };
 }
 
+/** @typedef {{ readonly get: () => Promise<string | null>, readonly set: (value: string) => Promise<unknown> }} DeviceNote A short text this device keeps. */
+/** @typedef {import('./log-home-types.mjs').HomeListFailure} HomeListFailure */
+/** How long after Home is ready its list is looked at: what a person waits for goes first. */
+const HOME_LIST_IDLE_MS = 2_000;
+
 /**
- * Keep Home's view in step with its roster while Home runs: after each change of Home's log, the
- * grants `grantsOf()` computes are published if they changed (a short delay folds a burst of
- * changes into one cut). Returns `{ flush, stop }`; `flush()` publishes now.
+ * Keep Home's view in step with its roster while Home runs, from a device that may sign it: after each
+ * change of Home's log, the grants `grantsOf()` computes are published if they changed (a short delay
+ * folds a burst of changes into one cut), and its signers follow the owners' devices. The first look
+ * waits until Home is `ready` and idle, and asks the host nothing when `kept` says this device last
+ * left the list as it is now. Returns `{ flush, failure, onFailure, stop }`; `flush()` publishes now,
+ * `failure()` is why the last try did not work (null once one did; `onFailure` hears of each change):
+ * pages then keep the list they have.
  * @param {LogApplicationSession} app
  * @param {() => DelegationGrant[]} grantsOf
- * @param {{ delayMs?: number, onError?: (error: unknown) => void }} [options]
+ * @param {{ delayMs?: number, idleMs?: number, ready?: Promise<unknown>, kept?: DeviceNote | null }} [options]
  */
-export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = () => {} } = {}) {
-  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, stopped = false;
+export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOME_LIST_IDLE_MS, ready = Promise.resolve(), kept = null } = {}) {
+  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, /** @type {string | null} */ signers = null, /** @type {HomeListFailure | null} */ failed = null, stopped = false, looked = false;
   let /** @type {Promise<DelegationPublication | null>} */ running = Promise.resolve(null);
+  /** @type {Set<(failure: HomeListFailure | null) => void>} */
+  const listeners = new Set();
+  const tell = (/** @type {HomeListFailure | null} */ next) => {
+    if (next?.code === failed?.code && next?.message === failed?.message) return;
+    failed = next;
+    for (const listener of listeners) listener(next);
+  };
   const flush = () => {
     running = running.then(async () => {
-      if (stopped || !app.can('bind')) return null;
-      const grants = grantsOf();
-      const key = JSON.stringify(grants);
-      if (key === last) return null;
-      const outcome = await publishHomeDelegation(app, grants);
-      last = key;
+      if (stopped || !signsHomeList(app)) return null;
+      const grants = grantsOf(), list = JSON.stringify(grants);
+      const owners = JSON.stringify(app.members().flatMap(m => (signsHomeList(app, m.principalHex) ? [m.principalHex] : [])).sort());
+      const digest = kept ? hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${owners} ${list}`))) : null;
+      if (last === null && kept && await kept.get().catch(() => null) === digest) { last = list; signers = owners; }
+      if (list === last && owners === signers) { tell(null); return null; }
+      if (owners !== signers) { await app.updateViewSigners(HOME_DELEGATION_VIEW); signers = owners; }
+      const outcome = list === last ? null : await publishHomeDelegation(app, grants);
+      last = list; tell(null);
+      if (kept && digest) await kept.set(digest).catch(() => {});
       return outcome;
-    }).catch(error => { onError(error); return null; });
+    }).catch(error => { tell({ code: /** @type {Caught} */ (error)?.code ?? null, message: messageOf(error) }); return null; });
     return running;
   };
-  const schedule = () => {
+  const schedule = (/** @type {number} */ ms) => {
     if (stopped || timer) return;
-    timer = setTimeout(() => { timer = undefined; void flush(); }, delayMs);
-    timer.unref?.();
+    timer = setTimeout(() => { timer = undefined; void flush(); }, ms);
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (timer)).unref?.();
   };
-  const stopChange = app.onChange(schedule);
-  const stopStatus = app.onStatus(schedule);
-  schedule();
+  const changed = () => { if (looked) schedule(delayMs); };
+  const stopChange = app.onChange(changed), stopStatus = app.onStatus(changed);
+  void ready.catch(() => {}).then(() => { looked = true; schedule(idleMs); });
   const stop = () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
   app.signal?.addEventListener('abort', stop, { once: true });
-  return { flush, stop };
+  return { flush, failure: () => failed, onFailure(/** @type {(failure: HomeListFailure | null) => void} */ listener) { listeners.add(listener); return () => { listeners.delete(listener); }; }, stop };
 }
 
 // --- The page's side ---

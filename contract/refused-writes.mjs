@@ -9,6 +9,8 @@
  * @property {string} title Why, one sentence.
  * @property {string} next What to do.
  * @property {boolean} again Whether the same write, made now, can go through.
+ * @property {string} [heading] What stands before the write's text, if not "Not saved".
+ * @property {string} [group] What several of its kind are called, if not "changes were not saved".
  */
 
 const AGAIN = 'Send it again to make it now.';
@@ -21,6 +23,8 @@ const WORDS = Object.freeze({
   INGRESS_RATE_LIMITED: { title: 'There were too many changes at once.', next: 'Wait a minute, then send it again.', again: true },
   ASSUMPTION_FAILED: { title: 'Somebody changed the same thing first.', next: 'Look at how it is now, then make your change again if it is still needed.', again: false },
   PRINCIPAL_SUSPENDED: { title: 'You no longer have access to this page.', next: 'Ask an administrator of this page to let you back in.', again: false },
+  withdrawn: { title: 'An owner of this page took this change back.', next: 'It is gone from the page and does not come back by itself. Send it again to make it as a new change.', again: true,
+    heading: 'Taken back', group: 'changes were taken back' },
   LOG_GONE: { title: 'This page no longer exists.', next: 'Copy what you want to keep.', again: false },
   fuel_exhausted: { title: 'It took more work than one change may.', next: 'Make it in smaller steps.', again: false },
 });

@@ -1,3 +1,4 @@
+import { waitingApprovalWords } from './approval-words.mjs';
 import { branded } from './brand.mjs';
 import { el, toast, copyButton } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
@@ -8,8 +9,8 @@ import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 /** An admitted Home device. @typedef {{ session: PageSession, configuration: RecoveryConfiguration, logId: string }} HomeDevice */
 /**
  * @typedef {object} HomeRecoveryOptions
- * @property {'setup' | 'settings' | 'open' | 'inbox'} mode `setup` (or `settings` while recovery is off) walks
- *   through choosing a method; `open` and `inbox` recover Home on this device.
+ * @property {'setup' | 'renew' | 'settings' | 'open' | 'inbox'} mode `setup` (or `settings` while recovery is off) walks
+ *   through choosing a method; `renew` the same for a new one in place of the earlier; `open` and `inbox` recover Home on this device.
  * @property {boolean} [enabled] Recovery is already on.
  * @property {RecoveryConfiguration} configuration
  * @property {PageSession} [session] Absent in `setup` while the device is still opening: then `getDevice`.
@@ -28,7 +29,7 @@ import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
  * @param {HomeRecoveryOptions} options
  * @returns {Promise<boolean>} Whether a method was set up.
  */
-async function setupHomeRecovery({enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice, container = null, initialMethod = null, destination = null}) {
+async function setupHomeRecovery({mode, enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice, container = null, initialMethod = null, destination = null}) {
   async function readyDevice() {
     if (session) return;
     const device = await getDevice?.();
@@ -51,7 +52,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   let broker;
   /** @type {Method | undefined} */
   let savedMethod;
-  let busy = false, success = false, active = true;
+  let busy = false, success = false, active = true, ready = mode === 'renew' ? 'Your new recovery method is ready. The earlier code no longer works.' : 'Your Home recovery method is ready.';
   /** @type {(ok: boolean) => void} */
   let resolveClosed;
   const closed = /** @type {Promise<boolean>} */ (new Promise(resolve => { resolveClosed = resolve; }));
@@ -122,7 +123,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       if (onComplete) progress(2, 'Confirming your choice…');
       await onComplete?.(savedMethod);
       success = true;
-      if (!inline) toast('Your Home recovery method is ready.');
+      if (!inline) toast(ready);
       dismiss(true);
     } catch (error) {
       if (savedMethod) {
@@ -143,7 +144,9 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   // Every screen is shown by `load` or later, once `methods` has been read
   const known = () => /** @type {RecoveryMethods} */ (methods);
   const enable = (/** @type {Method} */ method, /** @type {{ hosted?: boolean, passkey?: string }} */ options) => save(method, async () => {
-    await call('enable', recoverySeed(), {...options, expectedEnrollment:known().enrollment ?? null});
+    const {proposed} = /** @type {{ proposed?: unknown }} */ (await call('enable', recoverySeed(), {...options, expectedEnrollment:known().enrollment ?? null}) ?? {});
+    // Where several people approve access changes, the code counts once they confirmed it
+    if (proposed) ready = 'Keep this code. It works once the other approvers confirm it, under Approvals for access changes.';
   });
   const back = (/** @type {() => unknown} */ callback, label = 'Back') => action(label, callback, true);
   /** @type {boolean | undefined} */
@@ -266,6 +269,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       }
       canPasskey = await support();
       if (!active) return;
+      if (mode === 'renew') return chooseMethod();
       if (!enabled && !methods.enrollment) {
         if (initialMethod === 'private') return privateMethods();
         if (initialMethod === 'contacts') return trustedContacts();
@@ -305,7 +309,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
  */
 export async function openHomeRecoveryDialog(options) {
   const {mode, enabled, configuration} = options;
-  if (mode === 'setup' || (mode === 'settings' && !enabled)) return setupHomeRecovery(options);
+  if (mode === 'setup' || mode === 'renew' || (mode === 'settings' && !enabled)) return setupHomeRecovery(options);
   const session = /** @type {PageSession} */ (options.session), logId = /** @type {string} */ (options.logId); // only setup runs without them
   const inboxOnly = mode === 'inbox';
   const opening = mode === 'open' || inboxOnly;
@@ -355,13 +359,19 @@ export async function openHomeRecoveryDialog(options) {
   dialog.addEventListener('close', () => { code.value = ''; passkey?.close(); dialog.remove(); }, {once: true});
   document.body.append(dialog);
   dialog.showModal();
-  const recovered = 'Home recovered. This device can manage access and recovery.';
+  const recovered = (/** @type {unknown} */ result) => {
+    const {recovered:open = true, approval = null} = /** @type {{ recovered?: boolean, approval?: import('./approval-words.mjs').ApprovalNeeded | null }} */ (result ?? {});
+    if (open) return 'Home recovered. This device can manage access and recovery.';
+    const {title, detail} = waitingApprovalWords(approval);
+    return `${title}. ${detail}`;
+  };
   const stored = 'Your Home recovery method is ready.';
   try { methods ??= /** @type {RecoveryMethods} */ (await call('methods')); }
   catch { status.textContent = 'Account storage is unavailable. You can still use a saved code.'; }
   if (!dialog.open) return closed;
   accountInfo.textContent = methods?.hosted
     ? branded('Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.')
+    : opening && !methods?.accountStorage ? 'Enter the recovery code you saved. It opens Home on this device.'
     : !methods?.accountStorage ? 'Save a recovery code to open this Home on a new device.'
     : branded('Account recovery lets Tendriller restore full Home management and read the private content linked to recovery. Use a passkey or a saved code to keep the recovery key private.');
   if (opening) {
@@ -375,6 +385,7 @@ export async function openHomeRecoveryDialog(options) {
     }
     if (methods?.hosted) buttons.append(button('Delete account copy', () => call('removeHosted'), 'Account recovery copy deleted.'));
     if (enabled) {
+      buttons.append(el('button.ds-btn.secondary', {type:'button', onclick:() => { dialog.close(); void openHomeRecoveryDialog({...options, mode:'renew', methods}); }}, 'Make a new recovery code'));
       details.open = !methods?.hosted && !methods?.passkey;
       buttons.append(el('details', el('summary', 'Turn off Home recovery'),
         el('p', 'Your recovery methods will stop working. This rotates their Home keys and deletes any account and passkey copies.'),

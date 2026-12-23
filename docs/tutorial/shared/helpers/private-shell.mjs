@@ -6,6 +6,7 @@ import { browserProfileId } from './browser-profile.mjs';
 import { loadPublicConfiguration } from './boot-fetch.mjs';
 import { bootPrivateApp, waitForEncryptedPublication } from './private-app-loader.mjs';
 import { observeAdmission } from '../connection.mjs';
+import { waitingApprovalWords } from './approval-words.mjs';
 
 /**
  * @param {string} heading
@@ -102,7 +103,7 @@ export async function bootPrivateShell({
         cleanupUnlockDevices();
         return;
       }
-      if (st.phase === 'waiting-approval') setShellStatus('Approval required', 'Approve this browser on one of your devices to unlock this page.');
+      if (st.phase === 'waiting-approval') { const { title, detail } = waitingApprovalWords(st.approval); setShellStatus(title, detail); }
       else if (st.phase === 'admitted') {
         setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
       } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');

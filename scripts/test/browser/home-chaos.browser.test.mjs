@@ -80,7 +80,7 @@ async function buildChaosHomeBundle() {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name) {
             if (name === 'admission.state') {
-              return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true };
+              return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], keyrings: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true };
             }
             // Trusted contacts: none yet, and no recovery request on this Home.
             if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };

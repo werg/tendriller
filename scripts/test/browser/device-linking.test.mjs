@@ -34,7 +34,7 @@ const baseState = phase => ({
   phase, publicKey: SELF, wrapKey: 'c'.repeat(2368), subject: 'device', mode: 'attested', access: 'private', administrator: phase === 'admitted',
   canAdmit: phase === 'admitted', canWrite: phase === 'admitted', ownerGrant: { reader: true, writer: true, administrator: true },
   members: phase === 'admitted' ? [{ publicKey: SELF, label: 'This laptop', administrator: true, writer: true, reader: true, self: true, subject: 'device', via: 'creator' }] : [],
-  pending: [], invites: [], notices: [], error: null,
+  keyrings: [], pending: [], invites: [], notices: [], error: null,
 });
 
 async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, configuration = null, confirmAnswer = true, recordAttention = false }) {

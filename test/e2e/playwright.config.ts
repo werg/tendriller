@@ -25,6 +25,7 @@ export default defineConfig({
     "git-dx-and-branches.spec.ts",
     "tts-integration.spec.ts",
     "call-direct.spec.ts",
+    "approval-devices.spec.ts",
   ],
   timeout: 45_000,
   workers: 1,
