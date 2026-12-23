@@ -5,7 +5,7 @@
 // log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { ContentAddressedStore, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { bytesToHex, domainLabel } from '@chronolog/peer-session';
 import { registersOf } from '../../session/log-grants.mjs';
 import { groupPolicyOf } from '../../session/log-groups.mjs';
@@ -550,6 +550,23 @@ test('a copy of a private page carries every release branch and the parent\'s pr
     await again.app.close();
   }
   await parent.app.close();
+});
+
+test('a copy carries the files a topic refers to from a device that lacks them, though one answer of the host holds only 2 MiB', { timeout: 60_000 }, async () => {
+  const builtins = createBuiltinRuntime(), host = pageHost(), files = Array.from({ length: 40 }, () => crypto.getRandomValues(new Uint8Array(65_536)));
+  const open = (extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, imports, ...extra });
+  const store = new MemoryBytesStore(), cas = new ContentAddressedStore({ store });
+  const hashes = await Promise.all(files.map(bytes => cas.put(bytes, [], 'public')));
+  const owner = await open({ store, topics: { ...topics, drive: { module: 'app/notes', initialState: { files: hashes.map(hash => `cas:sha256-${hash}`) } } } });
+  const phone = await open({ imports: undefined });
+  await handKeys(owner);
+  await phone.app.sync();
+  const target = await deviceLogIdentity(new MemoryBytesStore()), requestId = 'page-fork-files';
+  const { sealed } = await forkExtensions(phone.app).methods['page.branch.prepare']({ requestId, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'clean', mode: 'closed' });
+  const { layout } = await openForkSeed(sealed, target, `${requestId}/${target.publicKeyHex}`);
+  for (const [i, hash] of hashes.entries()) assert.deepEqual(layout.modules[hash], files[i]);
+  await phone.app.close();
+  await owner.app.close();
 });
 
 test('a private page rolls back to an earlier private release through the owner extensions, keeping its bytes', { timeout: 120_000 }, async () => {

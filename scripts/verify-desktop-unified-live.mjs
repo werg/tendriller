@@ -260,7 +260,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
     await openSharedVms(pageA);
     await pageA.locator('#shared-rooms-dialog').waitFor({ state: 'visible', timeout: 15_000 });
     const popupPromise = ctxA.waitForEvent('page', { timeout: 30_000 });
-    await pageA.locator('#sr-instant-start').click();
+    await pageA.locator('#sr-launch').click();
     const popupA = await popupPromise;
     popupA.on('pageerror', err => errorsA.push(`popup:${err.message || String(err)}`));
     popupA.on('response', res => { if (res.status() === 404) notFound.push(`popupA:${res.url()}`); });

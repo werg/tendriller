@@ -722,3 +722,44 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.keyboard.press('Enter');
   assert.equal(await page.evaluate(()=>window.calls.length),6);
 });
+
+test('what is typed while a command runs waits for it: later commands run in order, Ctrl+C drops them, and a program gets what was typed for it',async t=>{
+  const {outputFiles}=await build({entryPoints:[fileURLToPath(new URL('xterm-terminal.mjs',helpers))],
+    bundle:true,write:false,globalName:'Widgets',loader:{'.css':'text'}});
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent('<div id="mount" style="width:796px;height:610px"></div>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    window.ran=[]; window.stopped=0;
+    window.w=Widgets.createTerminalWidget(document.querySelector('#mount'),{mode:'shell',prompt:()=>'$',
+      onInterrupt:()=>{window.stopped++;window.done?.();},
+      onSubmit:line=>{window.ran.push(line);return new Promise(resolve=>{window.done=resolve;});}});
+    window.w.focus();
+  });
+  const ran=()=>page.evaluate(()=>window.ran), done=()=>page.evaluate(async()=>{window.done();await new Promise(r=>setTimeout(r,20));});
+  await page.keyboard.type('one\ntwoo'); await page.keyboard.press('Backspace'); await page.keyboard.type('\nthree\nfou');
+  assert.deepEqual(await ran(),['one']);
+  await done(); assert.deepEqual(await ran(),['one','two']);
+  await done(); assert.deepEqual(await ran(),['one','two','three']);
+  await done(); await page.keyboard.type('r\nfive\nsix\n');
+  assert.deepEqual(await ran(),['one','two','three','four']);
+  await page.keyboard.press('Control+c'); await page.waitForTimeout(50);
+  await page.keyboard.type('seven\nprint(1)\n');
+  assert.deepEqual([await ran(),await page.evaluate(()=>window.stopped)],[['one','two','three','four','seven'],1]);
+  assert.equal(await page.evaluate(()=>window.w.takeTyped()),'print(1)\r');
+  await done(); assert.equal((await ran()).length,5);
+
+  // Several pasted lines stay several, are one command and wait for Enter, also those pasted while another runs
+  const paste=text=>page.evaluate(text=>{const data=new DataTransfer();data.setData('text/plain',text);
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));},text);
+  const rows=()=>page.evaluate(async()=>{const term=window.w.terminal;await new Promise(r=>term.write('',r));const b=term.buffer.active;
+    return Array.from({length:b.baseY+b.cursorY+1},(_,i)=>b.getLine(i).translateToString(true)).slice(-3);});
+  await paste('cd app\r\nnpm install\n'); await page.keyboard.press('Home'); await page.keyboard.type('x=1; '); await page.keyboard.press('End');
+  assert.equal((await ran()).length,5);
+  assert.deepEqual((await rows()).slice(-2),['$ x=1; cd app','npm install']);
+  await page.keyboard.press('Enter'); await paste('one\ntwo');
+  await done(); await page.keyboard.press('Enter');
+  assert.deepEqual((await ran()).slice(5),['x=1; cd app\nnpm install','one\ntwo']);
+});

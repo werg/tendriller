@@ -9,7 +9,7 @@ import { desktopLinkPath } from './desktop-links.mjs';
 import { showInvite } from './invite.mjs';
 import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
-  seatColour, stampCells, stampInput, touchVector, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd, seatsItself,
+  seatColour, stampCells, stampInput, touchVector, sampledKeys, needsStep, seatClaimRetryMs, lifePauseEnd, seatsItself, openCanvasSeatsItself,
 } from './sim-lobby.mjs';
 import { encode, fingerprint } from './app-saves.mjs';
 import { writeChunked } from './shared-points.mjs';
@@ -666,7 +666,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // an open canvas only for its opener or on an empty board (anyone else sits by drawing)
   function seatAutomatically() {
     if (openCanvas) {
-      if (current.owner === me.author || current.seats.every(s => !s)) void ensureOpenCanvasSeat();
+      if (openCanvasSeatsItself(current, me.author)) void ensureOpenCanvasSeat();
     } else if (gated) void claimSeatAutomatically({ start: false });
   }
   // Join (the ⋯ panel, the palette): play again after stopping, or once there is room

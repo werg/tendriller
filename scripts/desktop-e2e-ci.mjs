@@ -39,6 +39,7 @@ export const VARIANTS = Object.freeze({
   direct: { file: WM, env: { DESKTOP_DIRECT: '1' }, build: true, scenario: 'Direct desktop previews, durable edits and reconnect' },
   shell: { file: WM, env: { DESKTOP_SHELL: '1' }, build: true, scenario: 'Shared shell across two browsers' },
   files: { file: WM, env: { DESKTOP_FILES: '1' }, build: true, scenario: 'Desktop programs: a long paste arrives, a silent program asks, and the files one writes are saved, watched, left or private' },
+  chaos: { file: WM, env: { DESKTOP_CHAOS: '1' }, build: true, scenario: 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once' },
   life: { file: WM, env: { DESKTOP_LIFE: '1' }, build: true, scenario: 'Life reconnect and writer handoff' },
   excalidraw: { file: WM, env: { DESKTOP_GUI_RECONCILE: '1' }, build: true, scenario: 'Desktop GUI reconciliation and durable conflict recovery' },
   nethack: { file: WM, env: { DESKTOP_DUNGEON: '1' }, build: true, scenario: 'Shared dungeon' },
@@ -158,7 +159,7 @@ export function runEnvironment(variant, out, base = process.env, spec = VARIANTS
   /** @type {NodeJS.ProcessEnv} */
   const env = { GOMAXPROCS: '4', ...base };
   for (const key of Object.keys(env)) {
-    if (key.startsWith('DESKTOP_') && !['DESKTOP_TEST_SESSION', 'DESKTOP_E2E_PORT'].includes(key)) delete env[key];
+    if (key.startsWith('DESKTOP_') && !/^DESKTOP_(TEST_SESSION|E2E_PORT|CHAOS_(SEED|STEPS|ENTRIES))$/u.test(key)) delete env[key];
   }
   delete env.TENDRIL_SANDBOX_ROOT;
   delete env.TENDRIL_SANDBOX_WASM_DIR;

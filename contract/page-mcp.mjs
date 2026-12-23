@@ -176,7 +176,7 @@ export const PUBLIC_SANDBOX_TOOLS = Object.freeze([
       drive: { type: 'string', maxLength: 64 },
       topic: { type: 'string', maxLength: 128 },
       domain: { type: 'string', maxLength: 64 },
-      expectedVersion: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      expectedVersion: { anyOf: [{ type: 'string' }, { type: 'integer' }, { type: 'null' }], description: 'For write: the version a read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
       operationId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['op'],
