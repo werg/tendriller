@@ -236,14 +236,9 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
           },
         },
       }]);
-      const preview = await app.simulate({ domain: 'os', updates });
-      const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
-      if (driveCmds > 0) {
-        updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
-      }
       const op = await app.submit({ domain: 'os', operationId: `http.${pid}.${i}`, attest: true, updates });
       const mat = await op.materialized();
-      if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode} (driveCmds=${driveCmds})`);
+      if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode}`);
       await app.sync();
       const after = await app.query('procs', { query: 'get', arguments: { pid } });
       totalFuel += BigInt(after?.fuelUsed ?? 0);
@@ -255,14 +250,9 @@ async function runWasiNpm(app, toolsDesc, _identity, pkgSpec, { maxQuanta = 200,
         topic: 'procs', command: 'step',
         input: { command: 'step', arguments: { pid } },
       }]);
-      const preview = await app.simulate({ domain: 'os', updates });
-      const driveCmds = preview?.states?.procs?.driveOutput?.commands?.length ?? 0;
-      if (driveCmds > 0) {
-        updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
-      }
       const op = await app.submit({ domain: 'os', operationId: `step.${pid}.${i}`, attest: true, updates });
       const mat = await op.materialized();
-      if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode} (driveCmds=${driveCmds})`);
+      if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode}`);
       await app.sync();
       const after = await app.query('procs', { query: 'get', arguments: { pid } });
       totalFuel += BigInt(after?.fuelUsed ?? 0);

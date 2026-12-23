@@ -15,7 +15,7 @@ export async function nano(options) {
   await send('ctrl-x', [stdin('\x18')], /Save modified buffer\?/);
   await send('cancel', [stdin('\x03')], /Cancelled|Canceled/);
   await send('write', [stdin('\x0f')], /File Name to Write|Write to File/);
-  await send('save', [stdin('\r'), command('vfs', 'applyFrom', { topic: procTopic })], /Wrote 1 line/, async () => {
+  await send('save', [stdin('\r')], /Wrote 1 line/, async () => {
     const saved = await s.query('vfs', { query: 'readRange', arguments: { path: '/shared/' + file, encoding: 'utf8' } });
     assert.equal(saved.text, text + '\n');
   });

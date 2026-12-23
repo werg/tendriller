@@ -1,15 +1,17 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
+import { foregroundProcess } from '@chronolog/wasm-os/typed-input';
 import { resolveDesktopDomain } from './domain-id.mjs';
-import { stepUpdate } from './process-submit.mjs';
+import { stepUpdate, stopUpdate } from './process-submit.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
 import { friendlyError } from './friendly-failures.mjs';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { processManifestOf } from './app-manifest.mjs';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { processWake } from '@tendriller/kit/helpers/process-scheduler';
+import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
+import { silenceNotice } from './silent-program.mjs';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
@@ -25,9 +27,6 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 /** A window that shows one process; `job` marks a terminal's foreground job. @typedef {import('./desktop-store.mjs').DesktopWindow & { pid: string, procTopic: string, job?: unknown }} ProcWindow */
 /** @typedef {Parameters<typeof createProvisionalProcController>[0] & object} ControllerOptions */
 /** @typedef {ReturnType<typeof createProvisionalProcController>} Provisional */
-/** Whether a coprocessor stopped with work left: its step budget ran out on a yielded process. */
-export const coprocessorPaused = (/** @type {{ event?: string } | null | undefined} */ status) => status?.event === 'budget';
-
 /**
  * What the controller reports to `onStatus`: its state and the words for it.
  * @typedef {object} ControllerStatus
@@ -63,7 +62,9 @@ export const coprocessorPaused = (/** @type {{ event?: string } | null | undefin
  * @param {() => unknown} options.canWrite
  * @param {(id: string) => unknown} options.isFocused
  * @param {(win: ProcWindow) => ProcRecord | null | undefined} options.procOf
+ * @param {(win: ProcWindow) => Readonly<Record<string, ProcRecord>> | null | undefined} options.treeOf the processes of the window's tree
  * @param {(win: ProcWindow) => { submitBatch(updates: ProcessSubmission['updates'], options: object): Promise<unknown> }} options.jobFor
+ * @param {import('@tendriller/kit/helpers/silent-steps').SilenceWatch} [options.silence] counts the steps this device runs of which nothing shows
  * @param {(win: ProcWindow) => Promise<unknown>} options.refreshFor
  * @param {(win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber} options.scrubberFor
  * @param {ControllerOptions['previewProvisional']} options.previewProvisional
@@ -83,6 +84,7 @@ export function desktopProcessViews({
   canWrite,
   isFocused,
   procOf,
+  treeOf,
   jobFor,
   refreshFor,
   scrubberFor,
@@ -92,6 +94,7 @@ export function desktopProcessViews({
   processStorage,
   activity = null,
   onStepping = () => {},
+  silence = createSilenceWatch(),
 }) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
@@ -133,8 +136,7 @@ export function desktopProcessViews({
     const mode = win.isLocal ? 'private' : 'shared';
     const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
-    // Its planner (`prepareOperation`) simulated the input and applies the files it writes
-    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true, prepared: true });
+    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
@@ -215,6 +217,7 @@ export function desktopProcessViews({
       signals: group?.signals ?? null,
       canWrite: () => Boolean(win.isLocal || canWrite()),
       getCommittedProc: () => procOf(win),
+      getInputProc: () => foregroundProcess(treeOf(win) ?? {}, win.pid),
       getDraftReads: staged ? getDraftReads : null, draftPaths,
       stagedEditor: isNanoEditor(win.appName),
       previewProvisional,
@@ -556,9 +559,8 @@ export function desktopProcessViews({
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
         if (prior) return check(prior);
         const topic = win.procTopic;
-        const { submission: { updates } } = await withProcessWrites({ ...options, updates: [{ topic, command, input: { command, arguments: args } }] },
-          { simulate: one => simulateSubmission(win.isLocal ? 'private' : 'shared', one) });
-        if (win.isLocal) await jobFor(win).submitBatch(updates, { ...options, prepared: true });
+        const updates = [{ topic, command, input: { command, arguments: args } }];
+        if (win.isLocal) await jobFor(win).submitBatch(updates, options);
         else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
@@ -811,18 +813,26 @@ export function desktopProcessViews({
       const cur = procOf(win);
       if (cur) ensureCoprocessor(cur);
     };
+    const silent = silenceNotice({ win, silence, tree: () => treeOf(win), stop: pid => jobFor(win).submitBatch([stopUpdate(win.procTopic, pid)], {}),
+      onChange: () => {
+        const cur = procOf(win);
+        if (silent.shown) endCoprocessor();
+        else if (cur) ensureCoprocessor(cur);
+      } });
+    body.append(silent.row);
     const ensureCoprocessor = (/** @type {ProcRecord} */ proc) => {
       if (destroyed || win.isLocal || scrubber?.historical || !canWrite()) return;
       if (!processLiveStatus(proc).cooperative) {
         if (!coprocNotice.hidden && proc?.status !== 'yielded') coprocNotice.hidden = true;
         return;
       }
+      if (!silence.mayStep(silenceKey(win, win.pid), proc)) return;
       if (!coprocessor) {
         coprocessor = createProcessCoprocessor({
           pid: win.pid,
           peerId: tabId,
           by: shortWho(),
-          // Its window's program runs as long as it takes, as it does with the window closed
+          // Its window's program runs as long as it takes; `silence` pauses one that shows nothing
           maxQuanta: Number.MAX_SAFE_INTEGER,
           signals: group?.signals ?? null,
           getProc: async () => procOf(win),
@@ -830,10 +840,11 @@ export function desktopProcessViews({
             if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
             // Fenced to the step it resumes: another device's step that came first refuses this one
             const wake = processWake(curProc, Date.now());
-            if (!wake?.args) return { stepped: false, yielded: false, proc: curProc };
+            if (!wake?.args || !silence.mayStep(silenceKey(win, win.pid), curProc)) return { stepped: false, yielded: false, proc: curProc };
             try {
               await jobFor(win).submitBatch([stepUpdate(win.procTopic, wake.args)],
                 { operationId: `wake.${crypto.randomUUID()}`, authorTimeMs: Date.now(), signal });
+              silence.stepped(silenceKey(win, win.pid));
             } catch (error) {
               // Interrupted by other work of this page, not by this window: tried again like a step another device took
               const { name, code } = /** @type {Error & { code?: string }} */ (error);
@@ -843,12 +854,6 @@ export function desktopProcessViews({
             await refreshFor(win);
             const next = procOf(win);
             return { stepped: true, yielded: next?.status === 'yielded', proc: next };
-          },
-          onStatus: st => {
-            if (coprocessorPaused(st)) {
-              const plain = friendlyError('COPROCESSOR_EXHAUSTED');
-              showCoprocNotice(plain ? `${plain.title} ${plain.next}` : 'Paused after step budget. Click Continue or Stop.', { canContinue: true });
-            }
           },
           onError: (err, op) => {
             console.warn('[process coprocessor]', win.pid, op, err);
@@ -886,6 +891,8 @@ export function desktopProcessViews({
       update() {
         const proc = procOf(win);
         if (!proc) return;
+        // A child may read what is typed here: its steps leave this process as it was
+        provisional.changed();
         const reqId = proc.frame?.request?.id ?? '';
         const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
         if (sig === lastProcSig) {
@@ -905,6 +912,7 @@ export function desktopProcessViews({
           cancelRevealTimer = null;
         }
         endCoprocessor();
+        silent.destroy();
         exitChoice?.destroy();
         provisional.destroy();
         llmServer?.destroy();
@@ -961,6 +969,9 @@ export function desktopProcessViews({
       },
     });
 
+    const silent = silenceNotice({ win, silence, tree: () => treeOf(win), stop: pid => jobFor(win).submitBatch([stopUpdate(win.procTopic, pid)], {}) });
+    body.append(silent.row);
+
     let lastCanvasSig = '';
     scrubber = scrubberFor(win, body, proc => {
       const target = scrubbed().historical ? proc : (latestDisplayProc ?? proc);
@@ -994,6 +1005,7 @@ export function desktopProcessViews({
       },
       destroy() {
         cursorAc.abort();
+        silent.destroy();
         provisional.destroy();
         view.destroy?.();
       },

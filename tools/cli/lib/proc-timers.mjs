@@ -4,7 +4,6 @@
 // (docs/TIME_AND_FINALITY.md): the step's fence (incarnation, checkpoint,
 // consumed step) makes a step that another continuation overtook a no-op.
 import { createHash } from 'node:crypto';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 
 /** A process as the tree's queries answer it.
  * @typedef {{ pid: string, lifecycle?: string, status?: string, waitReason?: string, nextDeadlineMs?: number, inboxLen?: number, inbox?: unknown[],
@@ -99,27 +98,35 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
         const authorTimeMs = live.session.nextAuthorTime(/** @type {string} a timer's topic has a domain */ (live.session.domainOfTopic(topic)));
         if (at > authorTimeMs) continue;
         active.throwIfAborted();
-        // A quantum can exit with a file delta. Only the agent's own process
-        // may apply it with this agent's signing authority, in the same fact.
-        const { submission, refused: no, preview } = await withProcessWrites({ updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], authorTimeMs, operationId }, live);
-        const state = /** @type {{ drive?: string, procs?: Record<string, { ownerKey?: string }> } | undefined} the tree's state */ (preview?.states[topic]);
-        if (no !== null) {
+        const submission = { updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], authorTimeMs, operationId };
+        // A step can write files, with the rights of whoever signs it. Only the agent's own process
+        // may use this agent's: another's step lands only where it runs as in this preview
+        const view = await live.readView();
+        const lastOpId = view.topics.includes('vfs') ? view.topicLastOpId('vfs') ?? null : undefined;
+        await view.release();
+        const preview = await live.simulate(submission);
+        const state = /** @type {{ drive?: string, driveOutput?: { commands?: readonly unknown[] } | null, procs?: Record<string, { ownerKey?: string }> } | undefined} the tree's state */ (preview.states[topic]);
+        if (preview.outcomes.some(item => item.outcome !== 'accepted')) {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
           continue;
         }
-        if (submission.updates.length > 1 && (!live.publicKeyHex || state?.procs?.[args.pid]?.ownerKey !== live.publicKeyHex ||
-            state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
+        const own = Boolean(live.publicKeyHex) && state?.procs?.[args.pid]?.ownerKey === live.publicKeyHex;
+        if (state?.driveOutput?.commands?.length && (!own ||
+            typeof state.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
           refused.add(operationId);
           report({ state: 'proc_timer_drive_denied' });
           continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ ...submission, target: 'log', attest: true });
+        const op = await live.submit({ ...submission, target: 'log', attest: true,
+          ...(own || lastOpId === undefined ? {} : { assumes: [{ topic: 'vfs', lastOpId }], operationId: `${operationId}.${String(lastOpId).slice(0, 12)}` }) });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.
         const result = await op.materialized();
         if (result.outcome !== 'accepted') {
+          // The drive moved since the preview: the next alarm tries again
+          if (result.rejectionCode?.startsWith('ASSUMPTION_FAILED')) { report({ state: 'proc_timer_retry' }); continue; }
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
         } else submitted.add(operationId);

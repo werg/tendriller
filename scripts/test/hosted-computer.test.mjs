@@ -6,7 +6,7 @@ import { transformSync } from 'esbuild';
 // Distro Node builds without amaro don't strip .ts natively.
 const source = await readFile(new URL('../../server/src/mcp-computer.ts', import.meta.url), 'utf8');
 const { code } = transformSync(source, { loader: 'ts', format: 'esm', target: 'es2022' });
-const { computerRoute, hostedComputerTools, unsavedFiles, validComputerInput, validProcessInput } = await import(
+const { computerRoute, hostedComputerTools, missingFileApproval, writtenFiles, validComputerInput, validProcessInput } = await import(
   'data:text/javascript;charset=utf-8,' + encodeURIComponent(code));
 
 const definition = {
@@ -61,8 +61,14 @@ test('hosted process and VFS inputs validate strictly', () => {
   assert.ok(!validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt' }));
 });
 
-test('a hosted preview says which files a program writes that the tool does not save', () => {
+test('a hosted preview names the files a program writes, and a connection limited to other commands may not write them', () => {
   const staged = (/** @type {string[]} */ ...paths) => ({ procs: {}, driveOutput: { commands: paths.map(path => ({ command: 'writeFile', arguments: { path } })) } });
-  assert.match(unsavedFiles(staged('/a.txt', '/a.txt', '/b.txt')), /writes files here \(\/a\.txt, \/b\.txt\).*does not save them/u);
-  for (const nothing of [undefined, null, {}, { procs: {}, driveOutput: null }, staged()]) assert.equal(unsavedFiles(nothing), null);
+  assert.deepEqual(writtenFiles(staged('/a.txt', '/a.txt', '/b.txt')), ['/a.txt', '/b.txt']);
+  for (const nothing of [undefined, null, {}, { procs: {}, driveOutput: null }, staged()]) assert.equal(writtenFiles(nothing), null);
+  const { send } = definition.commands;
+  assert.equal(missingFileApproval(definition, { commands: null }, send), null, 'every command is approved');
+  assert.equal(missingFileApproval(definition, { commands: ['send', 'vfsWrite'] }, send), null, 'one that writes files is');
+  assert.match(missingFileApproval(definition, { commands: ['send'] }, send), /^Missing approval: the command "vfsWrite"/u);
+  assert.match(missingFileApproval({ commands: { send }, queries: {} }, { commands: ['send'] }, send), /^Missing approval: this page declares no command that writes files/u);
+  assert.equal(missingFileApproval(definition, { commands: ['vfsRead'] }, { command: 'writeFile' }), null, 'it runs no program');
 });

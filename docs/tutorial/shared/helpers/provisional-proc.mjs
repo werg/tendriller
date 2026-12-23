@@ -6,7 +6,9 @@
  */
 
 import { outputLength } from '@chronolog/wasm-os/run-output';
-import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
+import { interactionUpdates, procBasis, processNotSent, processRefusal, sameProcBasis } from './proc-operation.mjs';
+import { explainFailure } from '@chronolog/wasm-os/friendly-errors';
+import { createTypedInput, isLongInput } from '@chronolog/wasm-os/typed-input';
 export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal, writeRefusal } from './proc-operation.mjs';
 
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
@@ -61,6 +63,7 @@ export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTe
  * @property {boolean} [forceImmediate]
  * @property {boolean} [lastPredicted]
  * @property {boolean} [lineModeRebase]
+ * @property {boolean} [piece] of a long text: it lands on whatever the process is by then
  * @property {string} [lastError]
  * @property {ProvisionalOp[]} ops
  */
@@ -135,6 +138,9 @@ export function isRetryableConflictReason(/** @type {unknown} */ reason) {
   const text = String(reason ?? '');
   return RETRYABLE_CONFLICT_PATTERNS.some(code => text.includes(code));
 }
+
+/** The process takes no more input now: what was typed waits, and goes once the process has moved. */
+const hasNoRoom = (/** @type {unknown} */ reason) => /\bproc:(?:inbox_full|http_pending)\b/u.test(String(reason ?? ''));
 
 /**
  * Compact `incomingOp` into an uncommitted provisional op list.
@@ -337,6 +343,7 @@ function defaultMakeId() {
  * @property {ProvisionalSignals | null} [signals]
  * @property {() => unknown} [canWrite]
  * @property {() => ProcRecord | null | undefined} getCommittedProc
+ * @property {() => import('@chronolog/wasm-os/shapes').ProcView | null | undefined} [getInputProc] the process typed input reaches: `pid`'s, or the child it waits for. Call `changed()` whenever that one may have changed
  * @property {(() => DriveReads | null | undefined) | null} [getDraftReads] makes a shared draft staged
  * @property {(proc: ProcRecord | null | undefined) => string[]} [draftPaths]
  * @property {boolean} [stagedEditor]
@@ -380,6 +387,7 @@ export function createProvisionalProcController({
   signals = null,
   canWrite = () => true,
   getCommittedProc,
+  getInputProc = getCommittedProc,
   getDraftReads = null,
   draftPaths = () => [],
   stagedEditor = false,
@@ -495,6 +503,74 @@ export function createProvisionalProcController({
   // Later input must not be signed ahead of it.
   const inputHeld = () => signedBatches.some(entry => entry.held);
 
+  // A process takes only so much input at once. A long text goes in pieces, each a batch of its own,
+  // and so does what the process had no room for. What is typed meanwhile stays behind it.
+  let pieceBatch = /** @type {ProvisionalBatch | null} */ (null);   // the next piece, not committing yet
+  let piece = /** @type {{ batchId: string, resolve: () => void, reject: (error: unknown) => void } | null} */ (null); // from its sending until it is accepted or refused
+  let inputWaiting = false;
+  const sendPiece = (/** @type {ProvisionalOp} */ op) => new Promise(/** @param {(value?: unknown) => void} resolve */ (resolve, reject) => {
+    const t = now(), batchId = makeId();
+    piece = { batchId, resolve, reject };
+    pieceBatch = { batchId, authorId, authorLabel, rev: 1, baseStep: 0, createdAtMs: t, updatedAtMs: t, authorTimeMs: t,
+      status: 'provisional', piece: true, ops: [{ ...op, id: makeId(), createdAtMs: t }] };
+    if (localDraft) localDraft.forceImmediate = true;
+    void runCommitLoop();
+  });
+  const settlePiece = (/** @type {string} */ batchId, /** @type {unknown} */ error = undefined) => {
+    if (piece?.batchId !== batchId) return;
+    const { resolve, reject } = piece;
+    piece = null;
+    pieceBatch = null;
+    if (error === undefined) resolve();
+    else reject(error);
+  };
+  const typed = createTypedInput({
+    send: data => sendPiece({ opKind: 'stdin', data }),
+    interrupt: () => sendPiece({ opKind: 'signal', signal: 'SIGINT' }),
+    getProc: () => getInputProc() ?? null,
+    onWaiting: waiting => { inputWaiting = waiting !== null; emitStatus(); },
+    onStop: error => {
+      if (/** @type {Partial<AttemptError> | null | undefined} */ (error)?.cancelled) return;
+      const plain = explainFailure(error);
+      refuseInput(`typed.${makeId()}`, plain ? `${plain.title} ${plain.next}` : `Input not sent · ${/** @type {Error | undefined} */ (error)?.message ?? error}`);
+      onError?.(/** @type {Error} */ (error));
+    },
+  });
+  /** The text at the end of the draft, taken out of it: what follows it goes with it. */
+  const takeTypedText = () => {
+    const last = localDraft?.ops.at(-1);
+    if (!localDraft || last?.opKind !== 'stdin') return '';
+    localDraft.ops = localDraft.ops.slice(0, -1);
+    localDraft.rev += 1;
+    if (!localDraft.ops.length) {
+      sendSignalNow({ batchId: localDraft.batchId, rev: localDraft.rev, status: 'dropped', ops: [] });
+      localDraft = null;
+      clearDebounceTimers();
+    }
+    return String(last.data ?? '');
+  };
+  /** Forget typed text that was not sent. What is on its way still arrives. */
+  const dropTyped = () => {
+    typed.drop();
+    const waiting = pieceBatch ?? (suspendedBatch?.piece ? suspendedBatch : null);
+    if (!waiting) return;
+    if (waiting === suspendedBatch) suspendedBatch = suspendedReason = null;
+    settlePiece(waiting.batchId, Object.assign(new Error('Input discarded.'), { cancelled: true }));
+  };
+  /** Whether `ops`, refused for `reason`, now wait for room, before all that was typed since. */
+  const waitForRoom = (/** @type {readonly ProvisionalOp[]} */ ops, /** @type {unknown} */ reason) => {
+    if (staged || !hasNoRoom(reason) || !ops.some(op => op.opKind === 'stdin') ||
+        !ops.every(op => ['stdin', 'resize', 'signal'].includes(op.opKind))) return false;
+    const later = localDraft?.ops ?? [];
+    localDraft = null;
+    clearDebounceTimers();
+    for (const op of [...ops, ...later]) {
+      if (op.opKind === 'stdin') typed.type(String(op.data ?? ''));
+      else controller.enqueue(op);
+    }
+    return true;
+  };
+
   const committedBaseKey = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${outputLength(proc)}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
 
   const emitStatus = () => {
@@ -527,6 +603,9 @@ export function createProvisionalProcController({
     } else if (releasePeerWait) {
       phase = 'queued';
       text = 'Waiting for the previous edit to sync…';
+    } else if (inputWaiting && !isCommitting) {
+      phase = 'queued';
+      text = explainFailure('proc:input_waiting')?.title ?? 'Waiting for the program to read…';
     } else if (isCommitting) {
       phase = 'committing';
       const defaultText = pendingExit ? (pendingExit.flushVfs ? 'Saving and closing…' : 'Closing…') :
@@ -570,7 +649,7 @@ export function createProvisionalProcController({
       remoteAuthors,
       hasConflict,
       canFlushNow: Boolean(!delivery?.unreadable && (delivery?.unknown || !staleDraft && (suspendedBatch || localDraft?.ops.length) && !isCommitting)),
-      hasDraft: Boolean(suspendedBatch || localDraft?.ops.length),
+      hasDraft: Boolean(suspendedBatch || localDraft?.ops.length || typed.busy),
       receiptUnknown: Boolean(delivery?.unknown),
       refused: Boolean(refusedInput),
       pendingReceipts: delivery?.pending ?? 0,
@@ -611,7 +690,8 @@ export function createProvisionalProcController({
         // Cooked line-mode REPLs (e.g. Python, SQLite, bc) commit signed attested steps on Enter;
         // omit ops from committing signals so passive viewers trust the signed result instead of
         // cold-downloading/executing heavy Wasm runtimes speculatively.
-        const omitRemoteOps = isRebaseLineMode() && active.status === 'committing';
+        // A piece of a long text is too much to send ahead of its step.
+        const omitRemoteOps = active.piece || isRebaseLineMode() && active.status === 'committing';
         sendSignalNow({
           batchId: active.batchId,
           rev: active.rev,
@@ -980,7 +1060,7 @@ export function createProvisionalProcController({
     const updates = stepMode === 'editor' ? buildProcUpdates(pid, ops, { topic, stepMode }) : buildProcUpdates(pid, ops, { topic, stepMode });
     if (prepareOperation) {
       const basis = expected;
-      const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
+      const ordered = orderedInput && !batch.piece && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
       const ac = new AbortController();
       commitAbortController = ac;
       commitSigned = false;
@@ -1191,6 +1271,25 @@ export function createProvisionalProcController({
     localDraft.parentBatchId = null;
   }
 
+  /** Commit a piece of a long text. It follows the piece before it, so only its own fate matters. */
+  const commitPiece = async (/** @type {ProvisionalBatch} */ batch) => {
+    try {
+      const { status } = getCommittedProc?.() ?? {};
+      if (status === 'exited' || status === 'killed') throw processRefusal('proc:terminated');
+      await submitAttempt(batch, batch.ops);
+    } catch (error) {
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      // Unsent, it waits for Retry or Discard. Without a receipt, the journal says what became of it
+      if (!interruptAttempt(batch, error, `proc.${batch.batchId}`)) settlePiece(batch.batchId, error);
+      return;
+    }
+    const next = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+    // Only a resize or a signal can have been queued beside it. Both apply to whatever the program shows
+    if (localDraft && next) Object.assign(localDraft, { baseStep: next.step, baseCheckpointRoot: next.checkpointRoot ?? null, baseBasis: procBasis(next), parentBatchId: null });
+    sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: next?.step ?? batch.baseStep, committedBasis: procBasis(next), ops: [] });
+    if (!signedBatches.some(entry => entry.held && entry.batch.batchId === batch.batchId)) settlePiece(batch.batchId);
+  };
+
   const commitBatchWithFallback = async (/** @type {ProvisionalBatch} */ batch) => {
     // A gesture may be based on a frame we just rendered from a peer's
     // preview. Give its signed update time to arrive before choosing a base.
@@ -1245,6 +1344,10 @@ export function createProvisionalProcController({
         return;
       } catch (fastErr) {
         const err = /** @type {Partial<AttemptError> | null | undefined} */ (fastErr);
+        if (err?.outcome === 'rejected' && waitForRoom(ops, err.message)) {
+          sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+          return;
+        }
         if (ops.some(op=>op.opKind==='interaction') && err?.outcome==='rejected') {
           interruptDraft(batch, committed);
           return;
@@ -1376,6 +1479,10 @@ export function createProvisionalProcController({
       }
     }
 
+    if (waitForRoom(ops, refusal ?? batch.lastError)) {
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      return;
+    }
     if(mayRetype || lineModeRebase){
       if(!localDraft)localDraft={...batch,status:'provisional'};
       staleDraft=true;
@@ -1477,7 +1584,17 @@ export function createProvisionalProcController({
   }
 
   function operationSettled(/** @type {import('./proc-operation.mjs').OutboxSettlement} */ receipt) {
-    if (destroyed || settleSigned(receipt)) return;
+    if (destroyed) return;
+    const ours = piece && receipt.id === `proc.${piece.batchId}` && !signedBatches.some(entry => entry.sending && entry.operationId === receipt.id)
+      ? piece.batchId : null;
+    const settled = settleSigned(receipt);
+    if (ours !== null) {
+      // A refused piece waits for room or stops the text, which says so itself
+      settlePiece(ours, receipt.status === 'accepted' ? undefined : processRefusal(receipt.reason ?? `proc:${receipt.status}`));
+      if (!settled) void runCommitLoop({ resumeOnly: true });
+      return;
+    }
+    if (settled) return;
     if (receipt.status !== 'accepted') {
       if (localDraft && orderedInput) {
         const parent = localDraft.parentBatchId ? `proc.${localDraft.parentBatchId}` : null;
@@ -1539,7 +1656,8 @@ export function createProvisionalProcController({
           if (localDraft && !resumeOnly) localDraft.forceImmediate = true;
           break;
         }
-        if (!(suspendedBatch ? retrySuspended : localDraft?.ops.length && (!resumeOnly || localDraft.forceImmediate))) break;
+        const due = suspendedBatch ? retrySuspended : localDraft?.ops.length && (!resumeOnly || localDraft.forceImmediate);
+        if (!due && (suspendedBatch || !pieceBatch)) break;
         clearDebounceTimers();
         if (suspendedBatch) {
           committingBatch = suspendedBatch;
@@ -1549,6 +1667,12 @@ export function createProvisionalProcController({
           retrySuspended = false;
           clearTimeout(noticeTimer);
           transientNotice = null;
+        } else if (!due) {
+          // `due` or a piece, else the loop had ended
+          const next = /** @type {ProvisionalBatch} */ (pieceBatch), committed = getCommittedProc?.();
+          pieceBatch = null;
+          committingBatch = { ...next, status: 'committing', baseStep: committed?.step ?? 0, baseCheckpointRoot: committed?.checkpointRoot ?? null,
+            baseBasis: procBasis(committed), authorTimeMs: (lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1)) };
         } else {
           // A staged draft can be minutes old. Order its fact at submission,
           // so an intervening edit is checked against the original heads.
@@ -1561,7 +1685,7 @@ export function createProvisionalProcController({
         emitStatus();
         broadcastCurrentState({ immediate: true });
         try {
-          await commitBatchWithFallback(committingBatch);
+          await (committingBatch.piece ? commitPiece(committingBatch) : commitBatchWithFallback(committingBatch));
         } finally {
           clearCommitProgress();
           committingBatch = null;
@@ -1572,7 +1696,7 @@ export function createProvisionalProcController({
         schedulePreview();
         pollRecovery();
         // If new input arrived during commit, respect its debounce unless already marked barrier
-        if (suspendedBatch || localDraft && !localDraft.forceImmediate) break;
+        if (suspendedBatch || localDraft && !localDraft.forceImmediate && !pieceBatch) break;
       }
     } finally {
       commitInFlight = false;
@@ -1709,11 +1833,21 @@ export function createProvisionalProcController({
   }
   if (operationJournal) queueMicrotask(pollRecovery);
 
-  return {
+  const controller = {
     /** Enqueue a user input op into the active replaceable provisional batch. */
     enqueue(/** @type {ProvisionalOp} */ rawOp) {
       if (destroyed || staleDraft) return;
       if (mode === 'shared' && !canWrite()) return;
+      // Ctrl-C drops what the program has not been given yet
+      if (typed.busy && (rawOp.opKind === 'signal' ? (rawOp.signal ?? 'SIGINT') === 'SIGINT' : rawOp.opKind === 'stdin' && rawOp.data === '\x03')) dropTyped();
+      if (rawOp.opKind === 'stdin' && typeof rawOp.data === 'string' && !staged) {
+        const last = localDraft?.ops.at(-1);
+        if (typed.busy || isLongInput(`${last?.opKind === 'stdin' ? last.data : ''}${rawOp.data}`)) {
+          typed.type(takeTypedText() + rawOp.data);
+          emitStatus();
+          return;
+        }
+      }
       const t = now();
       const committed = getCommittedProc?.();
       const op = /** @type {ProvisionalOp} */ ({ ...rawOp, id: rawOp.id ?? makeId(), createdAtMs: rawOp.createdAtMs ?? t });
@@ -1802,6 +1936,9 @@ export function createProvisionalProcController({
       }
     },
 
+    /** The process that typed input reaches may have changed: text it had no room for is tried again if so. */
+    changed() { typed.changed(); },
+
     // A drive refresh alone can invalidate a target. Avoid replaying an
     // unchanged preview whenever some other process advances.
     checkDraft(/** @type {ProcRecord | null | undefined} */ proc) {
@@ -1813,6 +1950,7 @@ export function createProvisionalProcController({
     /** Notify the controller that the authoritative committed `proc` state updated. */
     onCommittedProc(/** @type {ProcRecord | null | undefined} */ proc) {
       if (destroyed || !proc) return;
+      typed.changed();
       // What echoes is the local draft, which names its basis
       const echoing = /** @type {ProvisionalBatch & { baseBasis: ProcBasis }} */ (localDraft);
       if (!staleDraft && echoOnly(localDraft) &&
@@ -1842,9 +1980,11 @@ export function createProvisionalProcController({
         }
       }
       // Retry deferred ops once transient blocker (e.g. `httpRequest`) clears!
-      if (deferredOps.length > 0 && !proc.httpRequest && proc.status !== 'exited' && proc.status !== 'killed') {
-        const retry = deferredOps.splice(0, deferredOps.length);
-        for (const [i,op] of retry.entries()) this.enqueue({ ...op, barrier: i===retry.length-1 });
+      if (deferredOps.length > 0 && !staleDraft && !proc.httpRequest && proc.status !== 'exited' && proc.status !== 'killed') {
+        // Before what was queued since
+        const retry = [...deferredOps.splice(0, deferredOps.length), ...localDraft?.ops ?? []];
+        localDraft = null;
+        for (const [i,op] of retry.entries()) controller.enqueue({ ...op, barrier: i===retry.length-1 });
         return;
       }
       lastPreviewSig = '';
@@ -1879,7 +2019,8 @@ export function createProvisionalProcController({
 
     /** Discard only the unsigned draft. An in-flight signed fact cannot be cancelled here. */
     discardDraft() {
-      if (!localDraft && !suspendedBatch) return false;
+      if (!localDraft && !suspendedBatch && !typed.busy) return false;
+      dropTyped();
       for (const draft of [localDraft, suspendedBatch]) {
         if (draft) sendSignalNow({ batchId: draft.batchId, rev: draft.rev + 1, status: 'dropped', ops: [] });
       }
@@ -1921,6 +2062,7 @@ export function createProvisionalProcController({
       const held = localDraft ?? suspendedBatch;
       if (background && !requireSaved && held && !held.forceImmediate &&
           (staged || echoOnly(held) || holdForBarrier && held.ops.some(op => op.opKind === 'stdin'))) return;
+      if (requireSaved && typed.busy) throw Error('The program has not read all of your input yet. Wait for it, or discard the rest.');
       if (requireSaved && staged && localDraft && !localDraft.forceImmediate) {
         throw Error('Select Done or discard the local draft before continuing.');
       }
@@ -1966,6 +2108,8 @@ export function createProvisionalProcController({
         commitDetail: committingBatch ? commitDetail : '',
         canCancelCommit: Boolean(committingBatch && commitAbortController && !commitSigned),
         deferredCount: deferredOps.length,
+        // Text waits for the process to read, or a piece of it is on its way
+        typing: typed.busy,
         pendingReceipts: operationJournal?.status().pending ?? 0,
         // Signed input the session refused against its own order, waiting to be planned again
         heldInputs: signedBatches.filter(entry => entry.held).length,
@@ -1978,6 +2122,7 @@ export function createProvisionalProcController({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      dropTyped();
       commitAbortController?.abort(Object.assign(new Error('Controller destroyed.'), { name: 'AbortError', code: 'PROC_DESTROYED', cancelled: true }));
       clearCommitProgress();
       releasePeerWait?.();
@@ -2007,4 +2152,5 @@ export function createProvisionalProcController({
       for (const resolve of waiters) resolve();
     },
   };
+  return controller;
 }
