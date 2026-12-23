@@ -8,6 +8,7 @@ import { hostLog as createHostLog } from './host.mjs';
 import { prepareWorld } from './workspace.mjs';
 import { launchBrowser, newProfile } from './browser.mjs';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
+import { nixCatalogue } from '../lib/os-images.mjs';
 
 const root = join(import.meta.dirname, '../..'), port = 8797, log = m => console.log(`[${new Date().toISOString().slice(11, 23)}] ${m}`);
 const wasm = new Uint8Array(readFileSync(join(root, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
@@ -17,6 +18,8 @@ const total = [...nodes.values()].reduce((n, body) => n + body.byteLength, 0);
 log(`shell wasm ${wasm.byteLength} bytes, ${nodes.size} CAS nodes, ${total} bytes as stored (compressed)`);
 setGlobalDispatcher(createLocalDispatcher());
 const directory = ownedTempDir('tbp-');
+// The image fill runs on a loopback-only network: its download goes into the machine's cache first
+await (await nixCatalogue())?.store();
 const world = await prepareWorld({ root, directory, port, pages: [{ slug: 'desktop', template: 'desktop', browserFirst: false, access: 'write' }], log });
 const page0 = world.pages.desktop;
 const claim = await fetch(page0.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
