@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { LogApplicationSession, LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, connectLogService, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, membersOf, pageRoleOf } from '@chronolog/peer-session';
 import { HOME_INBOX_ENTRY, deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
-import { homeKeyringIdentity, openHomeSeal } from '../../session/log-home-keyring.mjs';
+import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring } from '../../session/log-home-keyring.mjs';
 import { accountSubject, registersOf } from '../../session/log-grants.mjs';
 import { madeBy } from '../../session/log-made-by.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -24,8 +24,8 @@ const LAPTOP = 'a'.repeat(32), PHONE = 'b'.repeat(32), TABLET = 'd'.repeat(32);
 function account({ central = false } = {}) {
   /** @type {Map<string, any>} */
   const pages = new Map();
-  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, asked: string[], closed: Set<string | null>, before: ((sub: string, page: string | null) => void) | null, afterMark: (() => void) | null }} */
-  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], closed: new Set(), before: null, afterMark: null };
+  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, asked: string[], closed: Set<string | null>, before: ((sub: string, page: string | null) => void | Promise<void>) | null, afterMark: (() => void) | null, beforeInbox: (() => Promise<unknown>) | null }} */
+  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], closed: new Set(), before: null, afterMark: null, beforeInbox: null };
   const add = (/** @type {string} */ id) => {
     const identity = createLogIdentity(), service = new LogService({ identity, store: new MemoryBytesStore() });
     const handler = createLogServiceHandler(fake({ call: (/** @type {string} */ method, /** @type {readonly any[]} */ args) => /** @type {any} */ (service)[method](...args) }), { prefix: '/_tendril/log' });
@@ -77,7 +77,7 @@ function account({ central = false } = {}) {
       if (of === browser) return Response.json({ error: { code: 'this_browser' } }, { status: 409 });
       return Response.json({ browser: of, pages: [...pages.keys()].map(id => ({ id, title: id, url: `https://${id}.test/` })), others: [] });
     }
-    state.before?.(at?.[2] ?? '', at?.[1] ?? null);
+    await state.before?.(at?.[2] ?? '', at?.[1] ?? null);
     if (state.closed.has(browser)) throw TypeError('fetch failed');
     if (!at) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
     const page = pages.get(at[1]);
@@ -113,15 +113,17 @@ async function openHome(/** @type {Account} */ world, /** @type {string} */ brow
   const device = await openOn(world.pages.get(HOME_ID), { account: OWNER, browser }, {}, store);
   await device.app.sync();
   const { methods, subscribe } = homeExtensions(device.app, { identity: device.identity, ready: device.background, notes: { list: deviceNote(store, 'home-list'), cameBack: deviceNote(store, 'came-back') }, backup: fake(async () => ({})), pages: homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(browser)),
-    inbox: async input => { if (input) world.state.inbox = input.wrapKeyHex; return { wrapKeyHex: world.state.inbox }; } });
+    inbox: async input => { if (input) { await world.state.beforeInbox?.(); world.state.inbox = input.wrapKeyHex; } return { wrapKeyHex: world.state.inbox }; } });
   return { ...device, methods: /** @type {any} */ (methods), subscribe, store };
 }
-const until = async (/** @type {() => unknown} */ held, what = 'the condition') => {
+const until = async (/** @type {() => unknown} */ held, /** @type {string | (() => unknown)} */ what = 'the condition') => {
   for (let i = 0; i < 300; i += 1) { if (await held()) return; await new Promise(done => setTimeout(done, 50)); }
-  throw Error(`waited too long for ${what}`);
+  throw Error(`waited too long for ${typeof what === 'string' ? what : JSON.stringify(await what())}`);
 };
 const add = async (/** @type {any} */ app, /** @type {string} */ text) => { const sent = await app.write('notes', 'add', { command: 'add', arguments: { text } }); await sent.materialized(); await app.sync(); };
 const texts = (/** @type {any} */ app) => (app.topic('notes') ?? []).map((/** @type {{ text: string }} */ n) => n.text);
+/** The removals Home keeps, as this device has them. @returns {Record<string, any>} */
+const removalsOf = (/** @type {any} */ device) => device.app.topic('homeAccess')?.removals ?? {};
 /** The state each page has in a removal, by id. */
 const states = (/** @type {any} */ view) => Object.fromEntries(view.pages.map((/** @type {any} */ p) => [p.pageId, p.reason ? `${p.state}: ${p.reason}` : p.state]));
 
@@ -397,7 +399,7 @@ test('a stranger who came in with the code leaves with it, one’s own device th
   for (const device of [mine, theirs]) await device.methods['homeRecovery.open'](seed);
   await until(async () => { await laptop.app.sync(); return (await laptop.methods['homeRemoval.code']()).through.length === 2; }, 'both to be told of');
   await laptop.methods['homeRemoval.start'](phone.app.publicKeyHex, 'Old phone', { dropCode: true, notMine: [theirs.app.publicKeyHex] });
-  await until(async () => (await laptop.methods['homeRemoval.state']()).removals.length === 0, 'both removals to finish');
+  await until(async () => (await laptop.methods['homeRemoval.state']()).removals.length === 0, () => laptop.methods['homeRemoval.state']());
   const there = laptop.app.members().map(m => m.principalHex);
   assert.deepEqual([phone, theirs, mine, laptop].map(d => there.includes(d.app.publicKeyHex)), [false, false, true, true]);
 });
@@ -460,6 +462,98 @@ test('closed at any moment of a removal, Home finishes it when it opens again, a
     assert.equal(again.app.members().some(m => m.principalHex === homes[LAPTOP].app.publicKeyHex), false);
     t.diagnostic(`closed after ${last} requests: ${JSON.stringify(states(cut))}`);
   }
+});
+
+test('two devices remove the lost one at the same moment: each gives Home new secrets, and both see it finished', { timeout: 200_000 }, async t => {
+  const world = account();
+  world.add(HOME_ID);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const onPhone = await openOn(world.add('privateaaaaa'), { account: OWNER, browser: PHONE }, { privateLog: true });
+  const laptop = await openHome(world, LAPTOP), tablet = await openHome(world, TABLET);
+  const onLaptop = await openOn(world.pages.get('privateaaaaa'), { account: OWNER, browser: LAPTOP }, { privateLog: true });
+  await until(async () => { await phone.app.sync(); await tablet.app.sync(); return tablet.app.topic('homeAccess') !== undefined && tablet.app.can('admit') && phone.app.members().some((/** @type {any} */ m) => m.principalHex === laptop.app.publicKeyHex); }, 'the devices to know each other');
+  // The first to have made Home a new inbox key waits for the other's, so that their work overlaps
+  /** @type {(() => void)[]} */
+  const waiting = [];
+  let together = 0;
+  world.state.beforeInbox = () => new Promise(go => { waiting.push(() => go(undefined)); together = Math.max(together, waiting.length); if (waiting.length === 2) for (const next of waiting.splice(0)) next(); else setTimeout(() => { for (const next of waiting.splice(0)) next(); }, 3_000); });
+  const lost = laptop.app.publicKeyHex;
+  const views = await Promise.all([phone, tablet].map(d => d.methods['homeRemoval.start'](lost, 'Laptop')));
+  t.diagnostic(`${together} of them made a new key before hearing of the other's`);
+  await until(async () => { await phone.app.sync(); await tablet.app.sync(); return [phone, tablet].every(d => Object.keys(removalsOf(d)).length === 0); }, async () => (await phone.methods['homeRemoval.state']()).removals);
+  assert.ok(views.some(v => v.done && states(v).privateaaaaa === 'done'));
+  await onPhone.app.sync();
+  assert.ok(!onPhone.app.members().some((/** @type {any} */ m) => m.principalHex === onLaptop.app.publicKeyHex));
+  // Home acts on the page as before, from either device
+  for (const device of [phone, tablet]) assert.ok(await device.methods['homePages.asks']('privateaaaaa'));
+});
+
+test('a page sealed to an inbox key that another device’s replaced at the same moment still opens', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  await openOn(world.add('privateaaaaa'), { account: OWNER, browser: PHONE }, { privateLog: true });
+  const laptop = await openHome(world, LAPTOP);
+  await openOn(world.pages.get('privateaaaaa'), { account: OWNER, browser: LAPTOP }, { privateLog: true });
+  await until(async () => { await phone.app.sync(); return phone.app.members().some((/** @type {any} */ m) => m.principalHex === laptop.app.publicKeyHex); }, 'the laptop on Home');
+  // The page's keyring is known by its seal alone, and the key it is sealed to has been replaced since
+  const inbox = () => /** @type {any} */ (phone.app.topic('homeAccess')).links[HOME_INBOX_ENTRY], entry = inbox();
+  const write = async (/** @type {string} */ command, /** @type {object} */ input) => (await phone.app.write('homeAccess', command, { command, arguments: input })).materialized();
+  await write('unlink', { logId: world.pages.get('privateaaaaa').logId });
+  await write('link', { logId: HOME_INBOX_ENTRY, origin: entry.origin, pageId: entry.pageId, secret: 'ab'.repeat(32) });
+  assert.deepEqual(inbox().earlier, [entry.secret]);
+  const view = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Laptop');
+  assert.deepEqual([view.done, states(view)], [true, { privateaaaaa: 'done' }]);
+});
+
+test('Home opens a page whose own device replaces its Home keyring in the same moment', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const page = await openOn(world.add('privateaaaaa'), { account: OWNER, browser: PHONE }, { privateLog: true });
+  const seal = homeSealRoute(homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(PHONE)), 'privateaaaaa');
+  await until(async () => await seal() !== null, 'the page to be linked');
+  // Home has a new inbox key, so the page's own devices give the page a new Home keyring
+  const secret = 'ef'.repeat(32), { publicKey: homeInbox } = await inboxKeyPair(secret);
+  await (await phone.app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin: 'https://homehomehome.test', pageId: 'home-inbox', secret } })).materialized();
+  let replaced = 0;
+  // Home knows which keyring to act as, and is about to open the page's log
+  world.state.before = async (sub, id) => {
+    if (id !== 'privateaaaaa' || sub === 'access' || sub === 'home-seal') return;
+    world.state.before = null;
+    replaced += 1;
+    const before = (await seal())?.keyring;
+    (await renewHomeKeyring(page.app, { homeInbox, seal }))?.fill(0);
+    assert.notEqual((await seal())?.keyring, before);
+    await page.app.revokeKeyring(/** @type {string} */ (before));
+  };
+  assert.deepEqual(await phone.methods['homePages.asks']('privateaaaaa'), []);
+  assert.equal(replaced, 1);
+});
+
+test('the device being removed has no say in its removal, and a finished one does not come back', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const laptop = await openHome(world, LAPTOP), device = laptop.app.publicKeyHex;
+  await until(async () => { await phone.app.sync(); await laptop.app.sync(); return laptop.app.topic('homeAccess') !== undefined && phone.app.members().some((/** @type {any} */ m) => m.principalHex === device); }, 'the laptop on Home');
+  /** What Home's program answers: null, or why it refused. */
+  const write = async (/** @type {any} */ on, /** @type {string} */ command, /** @type {object} */ input) => (await (await on.app.write('homeAccess', command, { command, arguments: { device, ...input } })).materialized()).rejectionCode;
+  const removals = () => removalsOf(phone);
+  assert.equal(await write(phone, 'removal', { label: 'Laptop' }), null);
+  // While the device still reads Home, a secret made for the time after it would be none
+  assert.equal(await write(phone, 'removal-step', { visit: 'cd'.repeat(32) }), 'device_reads_home');
+  await laptop.app.sync();
+  for (const [command, input] of /** @type {const} */ ([['removal-step', { browser: TABLET }], ['removal-done', {}]])) assert.equal(await write(laptop, command, input), 'invalid_removal');
+  await phone.app.sync();
+  assert.deepEqual([removals()[device]?.browser, removals()[device]?.visit], [null, null]);
+  assert.equal((await phone.methods['homeRemoval.continue'](device)).done, true);
+  assert.equal(await write(phone, 'removal-step', { open: [] }), null);
+  assert.deepEqual(removals(), {});
 });
 
 test('after a removal, the person’s other device and a new one open Home and a private page with everybody else offline', { timeout: 200_000 }, async () => {

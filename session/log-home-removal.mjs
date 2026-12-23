@@ -39,8 +39,8 @@ import { removeDevice } from './log-removal.mjs';
  * @property {string} device The key it has on Home.
  * @property {string} label
  * @property {string | null} browser The host's id of its browser; null when the host noted none.
- * @property {string | null} inbox Home's inbox seed when it began (hex): pages not renewed yet are sealed to it.
- * @property {string | null} visit The seed of the keys Home joins pages with for the moment of the removal (hex): made once the device can no longer read it here.
+ * @property {string | null} visit The seed of the keys Home joins pages with for the moment of the removal (hex): Home's program takes it only once the device is out, and the first one stays.
+ * @property {string | null} inbox Home's inbox seed as `visit` was taken (hex): the last one the device can know.
  * @property {readonly string[]} keep Browsers and device keys the person said are not this device.
  * @property {readonly OpenPage[] | null} open The pages that still had it when every page was gone through; null until then, so the next opening of Home goes on.
  * @property {number} startedAtMs
@@ -86,7 +86,7 @@ function reasonOf(/** @type {unknown} */ error) {
 }
 
 /** What the log answers when another device changed the same keys, or replaced the page's Home keyring, in the same moment. */
-const OVERTAKEN = new Set(['AUTHORITY_MALFORMED', 'AUTHORITY_UNAUTHORIZED', 'HOME_PAGE_UNLINKED']);
+const OVERTAKEN = new Set(['AUTHORITY_MALFORMED', 'AUTHORITY_UNAUTHORIZED', 'HOME_PAGE_UNLINKED', 'HOME_SEAL_UNKNOWN']);
 /** Act; when another device was faster, take in what it did and act again. @template T @param {() => Promise<T>} act @param {() => Promise<unknown>} catchUp @returns {Promise<T>} */
 async function inStep(act, catchUp) {
   for (let tries = 1; ; tries += 1) {
@@ -110,7 +110,7 @@ async function inStep(act, catchUp) {
  * @param {() => string | null} options.inboxSeed Home's inbox seed now.
  * @param {() => Promise<string>} options.inboxKey The public half of Home's present inbox key, published to the account.
  * @param {() => Promise<unknown>} options.renewInbox Makes and publishes a new inbox key.
- * @param {(logId: string, seal: import('./log-home-keyring.mjs').HomeSeal) => Promise<Uint8Array>} options.openSeal A page's keyring secret from its seal, by the present inbox key or one a removal under way keeps.
+ * @param {(logId: string, seal: import('./log-home-keyring.mjs').HomeSeal) => Promise<Uint8Array>} options.openSeal A page's keyring secret from its seal, by the present inbox key or one before it.
  * @param {(logId: string) => { readonly secret: string, readonly origin: string, readonly pageId: string } | undefined} options.linkOf
  * @param {(pageId: string) => void} options.forget Closes what Home holds open of a page.
  * @param {() => Promise<unknown>} options.publishList
@@ -121,11 +121,16 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   /** @type {Map<string, { running: Promise<void> | null, home: RemovalView['home'], pages: Map<string, RemovalPage>, summaries: Map<string, PageAccessSummary>, everyBrowser: boolean, others: readonly ListedPage[], skipped: Set<string>, homeBrowsers: ReadonlySet<string> }>} */
   const work = new Map();
   const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
-  const save = async (/** @type {string} */ command, /** @type {object} */ input) => { await (await app.write('homeAccess', command, { command, arguments: input })).materialized(); };
+  const save = async (/** @type {string} */ command, /** @type {object} */ input) => {
+    const { outcome, rejectionCode } = await (await app.write('homeAccess', command, { command, arguments: input })).materialized();
+    if (outcome !== 'accepted') throw refused('HOME_REMOVAL_REFUSED', `Home did not take this step (${rejectionCode ?? outcome}). Try again.`);
+  };
   const codes = () => ownRecoveryCodes(app).map(k => k.principalHex);
   /** Whether taking this person's recovery code back waits for other approvers. */
   const codeLeaving = () => { const mine = codes(); return app.proposals().some(p => p.assertions.some(a => a.relation === 'revoke_keyring' && mine.includes(a.principalHex))); };
-  const begun = (/** @type {string} */ device, /** @type {string} */ label) => save('removal', { device, label: label.slice(0, 200), browser: null, inbox: inboxSeed(), visit: null, keep: [], open: null });
+  const begun = (/** @type {string} */ device, /** @type {string} */ label) => save('removal', { device, label: label.slice(0, 200) });
+  /** Note how far a removal is; what comes back is what Home has of it then: null once another device finished it. @param {string} device @param {Partial<RemovalRecord>} change @returns {Promise<RemovalRecord | null>} */
+  const note = async (device, change) => { await save('removal-step', { device, ...change }); return records()[device] ?? null; };
   /**
    * The person's recovery codes stop working, before Home has its new secrets. The devices that came in
    * through one and are not theirs (`notMine`) leave Home with it: later no device from before could
@@ -152,9 +157,10 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   };
   /** @returns {RemovalView} */
   const view = (/** @type {RemovalRecord} */ record) => {
-    const at = progress(record.device), list = [...at.pages.values()];
-    return { device: record.device, label: record.label, startedAtMs: record.startedAtMs, running: at.running !== null, home: at.home, pages: list, others: at.others, everyBrowser: at.everyBrowser,
-      done: records()[record.device] === undefined };
+    const at = progress(record.device), done = records()[record.device] === undefined;
+    // Whichever device finished it, each page had removed the device
+    const list = [...at.pages.values()].map(p => (done && p.state !== 'done' ? { pageId: p.pageId, url: p.url, title: p.title, state: /** @type {const} */ ('done') } : p));
+    return { device: record.device, label: record.label, startedAtMs: record.startedAtMs, running: at.running !== null, home: done ? { state: 'done' } : at.home, pages: list, others: at.others, everyBrowser: at.everyBrowser, done };
   };
 
   /** What the person's other Home devices are known by: an entry elsewhere that names another browser is unclear. */
@@ -232,7 +238,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
 
   /**
    * One page: what its log says at the end decides.
-   * @param {RemovalRecord} record @param {string} pageId @param {PageAccessSummary} summary @param {ReadonlySet<string>} known @param {string | null} inboxKey Home's present inbox key
+   * @param {RemovalRecord} record @param {string} pageId @param {PageAccessSummary} summary @param {ReadonlySet<string>} known @param {string | null} inboxKey Home's present inbox key (null: the device can still know it)
    * @returns {Promise<Omit<RemovalPage, 'pageId' | 'url' | 'title'>>}
    */
   async function clean(record, pageId, summary, known, inboxKey) {
@@ -312,12 +318,10 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
     } finally { secret.fill(0); forget(pageId); }
   }
 
-  /** The device, out of Home: what is left to do on the pages, once Home's log has removed it (null: it has not). @returns {Promise<RemovalRecord | null>} */
+  /** The device, out of Home: what is left to do on the pages, once Home's log has removed it (null: it has not, or another device finished it all). @returns {Promise<RemovalRecord | null>} */
   async function leaveHome(/** @type {RemovalRecord} */ record) {
     const at = progress(record.device);
     if (onHome(record.device)) {
-      // It reads Home's secrets until it is out: the ones to renew are those of this moment
-      if (record.inbox !== inboxSeed()) { record = { ...record, inbox: inboxSeed() }; await save('removal', input(record)); }
       // The list's signing first: nothing the device signs after counts. Devices of an administrator sign none
       const views = app.session.host && signsHomeList(app) ? [HOME_DELEGATION_VIEW] : [];
       const outcome = await inStep(() => governed(app, async () => { if (onHome(record.device)) await removeDevice(app, record.device, undefined, views); }), () => app.sync());
@@ -327,11 +331,11 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
     // A code others have to confirm the end of reads Home until then: new secrets would be no secret to it
     if (codeLeaving()) { at.home = { state: 'open', reason: 'quorum' }; return null; }
     // Home's secrets are its own again: the key of its visits, and the inbox key every page's keyring is sealed to
-    if (record.visit === null) { record = { ...record, visit: bytesToHex(crypto.getRandomValues(new Uint8Array(32))) }; await save('removal', input(record)); }
-    if (record.inbox !== null && inboxSeed() === record.inbox) await renewInbox();
+    const out = record.visit === null ? await note(record.device, { visit: bytesToHex(crypto.getRandomValues(new Uint8Array(32))) }) : record;
+    if (out !== null && out.inbox !== null && inboxSeed() === out.inbox) await renewInbox();
     await publishList();
     at.home = { state: 'done' };
-    return record;
+    return out;
   }
 
   async function run(/** @type {string} */ device, /** @type {ReadonlySet<string> | null} */ only = null) {
@@ -345,7 +349,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
     try {
       const { browser, pages: listed, others } = await signOut(device);
       Object.assign(at, { everyBrowser: browser === null, others });
-      if (browser !== record.browser) { record = { ...record, browser }; await save('removal', input(record)); }
+      if (browser !== record.browser) { const noted = await note(device, { browser }); if (noted === null) return; record = noted; }
       const mine = listed.filter(p => PAGE_ID.test(p.id) && (!only || only.has(p.id) || at.skipped.size === 0 || at.skipped.has(p.id))), ids = mine.map(p => p.id);
       for (const { id: pageId, title, url } of mine) at.pages.set(pageId, { pageId, title, url, state: 'waiting' });
       await pool(ids, HOLDS_AT_ONCE, async pageId => {
@@ -353,6 +357,8 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       });
       let homeDone = false;
       try { const left = await leaveHome(record); homeDone = left !== null; record = left ?? record; } catch (error) { at.home = { state: 'open', ...(codeLeaving() ? { reason: /** @type {const} */ ('quorum') } : reasonOf(error)) }; }
+      // Another device was at it too, and finished
+      if (!records()[device]) return;
       const home = [...at.summaries.values()].find(s => s.logId === app.logId);
       if (home) at.homeBrowsers = homeBrowsers(home, record);
       const known = at.homeBrowsers;
@@ -360,15 +366,15 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       for (const [pageId, summary] of at.summaries) if (summary.logId === null || summary.logId === app.logId) {
         at.skipped.add(pageId);
         at.summaries.delete(pageId); at.pages.delete(pageId); }
-      const inboxKey = homeDone && inboxSeed() !== null ? await presentInbox() : null;
       // Where a thief could do most first: private areas, and other people
       const weight = (/** @type {string} */ id) => { const s = at.summaries.get(id), others = new Set((s?.members ?? []).map(m => m.accountId)).size > 1; return (s?.private ? 2 : 0) + (others ? 1 : 0); };
       const todo = ids.filter(id => at.summaries.has(id)).sort((a, b) => weight(b) - weight(a));
       await pool(todo, PAGES_AT_ONCE, async pageId => {
         set(pageId, { state: 'working' });
         try {
-          set(pageId, await inStep(() => clean(/** @type {RemovalRecord} */ (record), pageId, /** @type {PageAccessSummary} */ (at.summaries.get(pageId)), known, inboxKey),
-            async () => { at.summaries.set(pageId, await routes.json(pageId, 'access')); }));
+          // Several of the person's devices may be at it, each with new secrets for Home: act by those Home has at this moment
+          set(pageId, await inStep(async () => clean(/** @type {RemovalRecord} */ (record), pageId, /** @type {PageAccessSummary} */ (at.summaries.get(pageId)), known, homeDone && inboxSeed() !== null ? await presentInbox() : null),
+            async () => { await app.sync(); at.summaries.set(pageId, await routes.json(pageId, 'access')); }));
         } catch (error) { set(pageId, { state: 'open', ...reasonOf(error) }); }
       });
       const every = listed.every(p => !PAGE_ID.test(p.id) || at.skipped.has(p.id) || at.pages.get(p.id)?.state === 'done');
@@ -376,11 +382,9 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       if (only) return;
       const open = [...at.pages.values()].flatMap(p => (p.state === 'open' && p.reason ? [{ id: p.pageId, title: p.title, url: p.url ?? '', reason: p.reason }] : []));
       // Cut off from a page: the next opening of Home tries by itself, as it does when it was closed midway
-      await save('removal', input({ ...record, open: homeDone && !open.some(p => p.reason === 'unreachable') ? open.slice(0, MAX_OPEN) : null }));
+      await note(device, { open: homeDone && !open.some(p => p.reason === 'unreachable') ? open.slice(0, MAX_OPEN) : null });
     } catch (error) { at.home = { state: 'open', ...reasonOf(error) }; }
   }
-  /** What the reducer takes of a record. */
-  const input = (/** @type {RemovalRecord} */ { startedAtMs: _at, ...record }) => record;
   /** Go through what is left, and answer how it stands. @param {string} device @param {string} [pageId] */
   async function settle(device, pageId) {
     const record = records()[device];
@@ -390,7 +394,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   }
 
   /** Start or go on with a removal; one run a device at a time. */
-  function go(/** @type {string} */ device, /** @type {ReadonlySet<string> | null} */ only = null) {
+  async function go(/** @type {string} */ device, /** @type {ReadonlySet<string> | null} */ only = null) {
     const at = progress(device);
     at.running ??= run(device, only).finally(() => { at.running = null; });
     return at.running;
@@ -399,7 +403,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   void ready.catch(() => {}).then(() => {
     const later = setTimeout(() => {
       // One after the other: the first gives Home its new secrets
-      if (app.isMember()) void (async () => { for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex) await go(device).catch(() => {}); })();
+      if (app.isMember()) void (async () => { for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex && !app.signal?.aborted) await go(device).catch(() => {}); })();
     }, RESUME_IDLE_MS);
     /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (later)).unref?.();
     app.signal?.addEventListener('abort', () => clearTimeout(later), { once: true });
@@ -452,12 +456,11 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
        */
       'homeRemoval.sort': async (device, { mine = [], gone = [] }) => {
         accessHolder();
-        const record = records()[device];
-        if (!record) throw refused('HOME_REMOVAL_UNKNOWN', 'That removal is finished.');
+        if (!records()[device]) throw refused('HOME_REMOVAL_UNKNOWN', 'That removal is finished.');
         const entries = [...progress(device).pages.values()].flatMap(p => p.unclear ?? []);
         const withBrowsers = (/** @type {readonly string[]} */ keys) => [...keys, ...entries.flatMap(e => (keys.includes(e.publicKey) && e.browser !== null ? [e.browser] : []))];
         for (const key of withBrowsers(gone)) named(device).add(key);
-        if (mine.length) await save('removal', input({ ...record, keep: [...new Set([...record.keep, ...withBrowsers(mine)])] }));
+        if (mine.length) await note(device, { keep: [...new Set(withBrowsers(mine))] });
         return settle(device);
       },
     },
