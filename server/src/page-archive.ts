@@ -201,16 +201,22 @@ function restoreLocal(t: Tendril, by: string): { reseed: 'none' | 'required' } {
   return { reseed };
 }
 
+/** What the page had when its host copy was deleted and has not got back: its log (a device that governs it gives it back), its published files (its agent sends them). */
+function awaitedToReseed(t: Tendril): ('log' | 'publication')[] {
+  const tombstone = t.db.get<Tombstone | null>(TOMBSTONE, null);
+  return [
+    ...(tombstone?.log_id && pageLogId(t) === null ? ['log' as const] : []),
+    ...((tombstone?.publication?.version ?? 0) > 0 && t.db.get<number>('current', 0) === 0 ? ['publication' as const] : []),
+  ];
+}
+
 /**
  * Mark the re-seed complete once a device has brought the page log back (a restore) and,
  * when the tombstone recorded a publication, its release is served again.
  */
 export function completeReseedIfReady(t: Tendril): void {
   if (!hostDataDeleted(t) || isArchived(t)) return;
-  const tombstone = t.db.get<Tombstone | null>(TOMBSTONE, null);
-  const hasLog = pageLogId(t) !== null || !tombstone?.log_id;
-  const needsPublication = (tombstone?.publication?.version ?? 0) > 0;
-  if (!hasLog || (needsPublication && t.db.get<number>('current', 0) === 0)) return;
+  if (awaitedToReseed(t).length) return;
   t.transaction(() => {
     t.db.del(DELETED);
     addActivity(t, { kind: 'reseeded', summary: 'Host copy re-seeded from a peer', by: 'peer' });
@@ -245,6 +251,7 @@ export async function autoRestore(t: Tendril, by: string): Promise<boolean> {
 export function lifecycleSummary(t: Tendril) {
   return {
     lifecycle: isArchived(t) ? (hostDataDeleted(t) ? 'host_data_deleted' : 'archived') : hostDataDeleted(t) ? 'restoring' : 'active',
+    ...(hostDataDeleted(t) && !isArchived(t) ? { awaiting: awaitedToReseed(t) } : {}),
     archived_at: t.db.get<number | null>(ARCHIVED, null),
     host_data_deleted_at: t.db.get<number | null>(DELETED, null),
     tombstone: t.db.get<Tombstone | null>(TOMBSTONE, null),

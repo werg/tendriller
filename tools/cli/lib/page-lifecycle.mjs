@@ -99,12 +99,17 @@ export async function changePageLifecycle(workspace, action, ref, { signal, wait
   let lifecycle = restored.lifecycle;
   while (lifecycle === 'restoring' && now() < deadline) {
     await pause(1000, signal);
-    const info = /** @type {{ lifecycle?: { lifecycle?: string } } | null} */ (await host.info().catch(() => null));
+    const info = /** @type {{ lifecycle?: { lifecycle?: string, awaiting?: string[] } } | null} */ (await host.info().catch(() => null));
     lifecycle = info?.lifecycle?.lifecycle ?? lifecycle;
+    // The agent sends the files after a log it gives back itself: files without one mean that it may not
+    if (lifecycle === 'restoring' && info?.lifecycle?.awaiting?.join() === 'log') return { slug: page.slug, ...restored, lifecycle, awaiting: 'log', next: ownerRestores(page.bare_url ?? page.page_url) };
   }
   return { slug: page.slug, ...restored, lifecycle,
     ...(lifecycle === 'active' ? { reseed: 'complete' } : { next: 'The running agent program is re-seeding this page; check tendril pages or the agent program log.' }) };
 }
+
+/** What brings back the log of a page this agent does not govern. @param {string | undefined} pageUrl */
+export const ownerRestores = pageUrl => `The page's files are back. Its data comes back once an owner of the page opens it${pageUrl ? ` (${pageUrl})` : ''} in a browser where they had it open before: only an owner's device may give the log back.`;
 
 const PAGE_ID_RE = /^[a-z2-7]{12}$/u;
 

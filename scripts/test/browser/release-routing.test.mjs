@@ -25,6 +25,7 @@ test.after(() => browser.close());
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
 const loaderScripts = async () => ({
   '/loader.mjs': await helper('private-app-loader.mjs'),
+  '/approval-words.mjs': await helper('approval-words.mjs'),
   '/browser-profile.mjs': await helper('browser-profile.mjs'),
   '/page-storage.mjs': await helper('page-storage.mjs'),
   '/release.mjs': await bundle("export * from './session/private-publication.mjs';", 'private-release.mjs'),

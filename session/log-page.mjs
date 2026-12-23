@@ -1148,11 +1148,13 @@ export async function openLogPage({
       // wait to govern; an agent links only the page it created, until it gives it to its owner
       const expectAdmin = info.role === 'owner';
       const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin });
-      if ((await link())?.pending !== true || linkRetry) return;
+      // Also while Home (or the team's roster) has not published its list yet, as in the moment after Home is made
+      const waits = (/** @type {Awaited<ReturnType<typeof link>>} */ out) => [out, out?.delegation, out?.roster].some(part => part?.pending === true);
+      if (!waits(await link()) || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && !closed(); tries++) {
           await new Promise(resolve => setTimeout(resolve, 3_000));
-          if (closed() || (await link().catch(() => null))?.pending !== true) break;
+          if (closed() || !waits(await link().catch(() => null))) break;
         }
         linkRetry = null;
       })();
