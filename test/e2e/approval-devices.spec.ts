@@ -117,6 +117,7 @@ test('a sole owner approves a second device, and comes back with the recovery co
   await useCode(tablet, code);
   await isIn(tablet);
   await expect(tablet.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 45_000 });
+  await expect(tablet.getByRole('heading', { name: 'Recover Home', exact: true })).toHaveCount(0, { timeout: 45_000 }); // The dialog ends by itself
   await shoot(tablet, 'alone-back');
 });
 
@@ -146,8 +147,11 @@ test('where two people confirm, a second device and a return with the recovery c
   const shown = await waits(phone);
   await shoot(phone, 'both-waiting');
   await confirm(laptop, shown);
-  await expect(sheet(laptop).locator('.admission-pending li').filter({ hasText: shown })).toContainText('You confirmed', { timeout: 30_000 });
-  await expect(waitingTitle(phone)).toBeVisible();
+  await expect(phone.getByText('You confirmed this device. One more approver').first()).toBeVisible({ timeout: 30_000 });
+  await openDevices(laptop);
+  const once = sheet(laptop).locator('.admission-pending li').filter({ hasText: shown });
+  await expect(once).toContainText('You confirmed. One more approver', { timeout: 30_000 });
+  await expect(once.getByRole('button', { name: 'Confirm this device' })).toHaveCount(0);
   await confirm(other, shown);
   await isIn(phone);
   await laptop.context().close();
@@ -160,5 +164,6 @@ test('where two people confirm, a second device and a return with the recovery c
   await shoot(tablet, 'both-code-used');
   await confirm(other, back);
   await isIn(tablet);
+  await expect(tablet.getByRole('heading', { name: 'Recover Home', exact: true })).toHaveCount(0, { timeout: 45_000 });
   await shoot(tablet, 'both-back');
 });
