@@ -124,24 +124,27 @@ test('a configured Home bridge exposes device authorization without any passkey 
   }finally{await context.close();}
 });
 
-// A device that turns central access off rotates the page keys as it reopens: for a moment its
-// state shows the new epoch before it holds that epoch's key (waiting for keys). The view asks to be
-// brought forward for Home's unlock, and must say so once the keys are there, or the page keeps
-// the Devices sheet open over everything (dashboard-pages e2e: "More" could never be clicked).
+// A page that changes its keys waits a moment for the new one on each device: that is nothing to tell
+// anybody (`waitingForKeys` alone). Once it lasts (`keysLate`), the view asks to be brought forward for
+// Home's unlock, and must say so once the keys are there, or the page keeps the Devices sheet open
+// over everything (dashboard-pages e2e: "More" could never be clicked).
 test('a device that stops waiting for keys ends the attention its Home unlock asked for', async () => {
   const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 820, height: 1180 }, recordAttention: true,
     state: { homeSharing: true, keyrings: [{ publicKey: 'c'.repeat(64), scope: 'home' }] } });
   try {
     await page.getByText('Home Tendril unlock is on', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.attention), []);
-    await page.evaluate(() => window.setAdmission({ waitingForKeys: true }));
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: true, keysLate: false }));
+    assert.equal(await page.locator('[data-home-unlock="on"]').count(), 1);
+    assert.deepEqual(await page.evaluate(() => window.attention), []);
+    await page.evaluate(() => window.setAdmission({ keysLate: true }));
     await page.locator('[data-home-unlock="unlock"]').waitFor();
     assert.deepEqual(await page.evaluate(() => window.attention), ['start']);
-    await page.evaluate(() => window.setAdmission({ waitingForKeys: false }));
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: false, keysLate: false }));
     await page.getByText('Home Tendril unlock is on', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.attention), ['start', 'end']);
     // Waiting again asks again, once
-    await page.evaluate(() => window.setAdmission({ waitingForKeys: true }));
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: true, keysLate: true }));
     await page.locator('[data-home-unlock="unlock"]').waitFor();
     await page.evaluate(() => window.setAdmission({ phase: 'admitted' }));
     assert.deepEqual(await page.evaluate(() => window.attention), ['start', 'end', 'start']);
