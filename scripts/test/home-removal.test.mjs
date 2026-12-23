@@ -15,7 +15,6 @@ import * as home from '../../docs/tutorial/templates/home/domain.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
 import { imports, topics } from './helpers/log-page-host.mjs';
 import { fake } from './helpers/fake.mjs';
-import { present } from './helpers/present.mjs';
 
 const OWNER = 'acct:owner', HOME_ID = 'homehomehome', builtins = createBuiltinRuntime();
 const LAPTOP = 'a'.repeat(32), PHONE = 'b'.repeat(32), TABLET = 'd'.repeat(32);
@@ -29,7 +28,7 @@ function account({ central = false } = {}) {
   const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], closed: new Set(), before: null, afterMark: null };
   const add = (/** @type {string} */ id) => {
     const identity = createLogIdentity(), service = new LogService({ identity, store: new MemoryBytesStore() });
-    const handler = createLogServiceHandler(fake({ call: (/** @type {string} */ method, /** @type {any[]} */ args) => /** @type {any} */ (service)[method](...args) }), { prefix: '/_tendril/log' });
+    const handler = createLogServiceHandler(fake({ call: (/** @type {string} */ method, /** @type {readonly any[]} */ args) => /** @type {any} */ (service)[method](...args) }), { prefix: '/_tendril/log' });
     const seal = homeSealSlot(), browsers = new Map(), base = `https://${id}.test/`;
     // The key the host keeps for a page with central access (server/src/central-access.ts)
     const courier = createLogIdentity(), offer = central ? { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) } : null;
@@ -40,8 +39,8 @@ function account({ central = false } = {}) {
       if (logId === null) return { logId: null };
       const [regs, genesis] = [await service.authorityRegisters(logId), await service.genesisOf(logId)];
       const keys = [...membersOf(genesis, regs)];
-      const d = regs.delegations?.get('home');
-      return { logId, private: regs.groups.size > 0, admissionMode: regs.admissionMode, homeLinked: Boolean(seal.seal && keys.includes(seal.seal.keyring)), homeSeal: seal.hint(), homeDelegation: d ? { sourceLogId: d.sourceLogId, cutTimeMs: d.cutTimeMs } : null,
+      const list = regs.delegations?.has('home') ? regs.imports.get('home') : undefined;
+      return { logId, private: regs.groups.size > 0, admissionMode: regs.admissionMode, homeLinked: Boolean(seal.seal && keys.includes(seal.seal.keyring)), homeSeal: seal.hint(), homeDelegation: list ? { sourceLogId: list.sourceLogId, cutTimeMs: list.cutTimeMs } : null,
         members: keys.map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null, keyring: regs.keyringScopes.get(publicKey) ?? null,
           ...(browsers.has(publicKey) ? { browser: browsers.get(publicKey), notedAtMs: 1 } : {}) })) };
     };
