@@ -34,7 +34,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
 import { allocateFork } from './owner-pages';
 import {
-  bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
+  bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck, type ListedPage,
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward } from './steward';
@@ -44,6 +44,8 @@ import type { Tendril } from './tendril';
 import { pageOriginForHost, publicBase } from './urls';
 import { isAllowedPageHost } from './hostnames';
 import { HOME_PROXY_MAX_BODY_BYTES } from './log-service';
+import { endBrowserSignIns } from './accounts/browsers';
+import { browserOfSession, deviceBrowsers, holdOwnerDevices } from './device-browsers';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
 const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
@@ -110,6 +112,27 @@ export async function handleHomeAccountRequest(
     requireOwnerBrowser();
     const { method } = await readJson(req, 4096);
     return completeHomeAccess(t, accountId, method);
+  }
+  // End the account's sign-ins on the browser that holds one of Home's devices, before Home removes it
+  // from Home and the pages. A device nobody noted a browser for ends every browser's but this one.
+  if (sub === 'account/devices/sign-out' && m === 'POST') {
+    requireOwnerBrowser();
+    const { device } = await readJson(req, 8192);
+    if (typeof device !== 'string' || !/^[0-9a-f]{3904}$/.test(device)) throw new HttpError(400, 'bad_request', 'device must be a key on this Home');
+    const here = browserOfSession(t, (principal as Extract<Principal, { kind: 'page' }>).sessionHash);
+    const browser = deviceBrowsers(t, accountId).get(device)?.browser ?? null;
+    if (browser !== null && browser === here) throw new HttpError(409, 'this_browser', 'This is the browser you are using. Sign out here instead.');
+    await endBrowserSignIns(t.env, accountId, browser, here);
+    await holdOwnerDevices(t, accountId, browser, [device]);
+    // Every page Home then goes through, archived ones too, and those of other people the account is on
+    const pages: ListedPage[] = [];
+    for (let cursor: string | null = null, more = true; more;) {
+      const listed = await listAccountPages(t.env, accountId, { sort: 'created', limit: PAGE_LIST_MAX, cursor });
+      pages.push(...listed.pages);
+      cursor = listed.next_cursor; more = cursor !== null;
+    }
+    const named = (p: ListedPage) => ({ id: p.id, title: p.name ?? p.slug ?? null, url: `${origin}/auth/page?tendril=${encodeURIComponent(p.id)}&bare=1` });
+    return json({ browser, pages: pages.filter(p => p.host_data_deleted_at === null).map(named), others: (await listSharedPages(t.env, accountId, 500)).map(named) }, 200, HEADERS);
   }
   if (sub === 'account/access/target' && m === 'GET') {
     requireOwnerBrowser();

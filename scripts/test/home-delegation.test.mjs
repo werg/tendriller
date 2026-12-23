@@ -123,7 +123,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
         const regs = await pageHost.service.authorityRegisters(pageHost.logId);
         const genesis = await pageHost.service.genesisOf(pageHost.logId);
         const members = [...membersOf(genesis, regs)].filter(pk => pageRoleOf(genesis, regs, pk) !== null)
-          .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null }));
+          .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null }));
         const d = regs.delegations?.get('home'), imp = regs.imports.get('home');
         // As server/src/log-service.ts pageAccessSummary: a request's role (null: nothing names it) and whether Home lists it
         const requests = [...regs.joinRequests].map(([publicKey, r]) => ({ publicKey, accountId: r.accountId ?? null,

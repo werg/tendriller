@@ -10,7 +10,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel, isQuorumRequired } from './log-primitives.mjs';
 import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
@@ -19,6 +19,7 @@ import { approvalNeeded, approves, keyringOrigin } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
+import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
 import { observationExtensions } from './log-observations.mjs';
@@ -55,6 +56,8 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
  * @property {boolean} confirmed This device's person confirmed.
  */
 /** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly admits: boolean, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device; `admits`: it may let devices in, so only its person or an owner takes it back. */
+/** @typedef {import('./log-made-by.mjs').MadeInvite} MadeInvite */
+/** @typedef {import('./log-made-by.mjs').MadeGrant} MadeGrant */
 /** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
 /** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
 /** @typedef {(body: { readonly inviteId: string, readonly email: string }) => Promise<{ readonly link: string }>} InviteEmail Binds a log invite to an email address on the host. */
@@ -437,7 +440,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       self: m.principalHex === self,
       subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : isHomeVisit(app, m.principalHex) ? 'Home, removing a device' : KEYRING_LABELS[keyringScopeOf(m) ?? ''] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
       // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
       displayName: m.displayName ?? null,
@@ -447,6 +450,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       writer: m.capabilities.includes('write'),
       attested: m.accountId !== undefined,
       via: m.accountId !== undefined ? 'account' : 'grant',
+      // Home, here for the length of removing a device; it leaves by itself
+      ...(isHomeVisit(app, m.principalHex) ? { visiting: true } : {}),
       // The device that created the page's log (its genesis names it)
       ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
       scopes: m.keyringScope !== undefined ? [`keyring:${m.keyringScope}`, ...m.capabilities] : m.capabilities,
@@ -779,6 +784,16 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       await app.withdraw(ids);
       return { withdrawn: ids.length, state: await state() };
     },
+    /** What a keyring (a recovery code) let in, which leaves with it, and the invitations and roles given through it, which stay (`admission.takeBack`). @param {string} publicKey */
+    'admission.throughKeyring': async publicKey => {
+      if (typeof publicKey !== 'string' || !/^[0-9a-f]{64,}$/u.test(publicKey)) throw refused('KEYRING_INPUT_INVALID', 'Name a keyring by its key.');
+      return throughKeyring(app, publicKey);
+    },
+    /** Take back invitations and roles, as `admission.throughKeyring` lists them. @param {{ readonly invites?: readonly import('./log-made-by.mjs').MadeInvite[], readonly grants?: readonly import('./log-made-by.mjs').MadeGrant[] }} what */
+    'admission.takeBack': async ({ invites = [], grants = [] }) => {
+      const gone = await takeBackInvites(app, invites), roles = grants.length ? await takeBackGrants(app, grants) : null;
+      return { ...(gone < invites.length || roles?.applied === false ? { proposed: true } : {}), state: await state() };
+    },
     /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
     'admission.ownerGrant': async (/** @type {RoleInput | null | undefined} */ input) => {
       if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))] };
@@ -878,6 +893,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   }
   /** @type {OwnerAccess} */
   const access = {
+    'admission.throughKeyring': 'read', 'admission.takeBack': 'write',
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',

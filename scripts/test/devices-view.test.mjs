@@ -197,10 +197,27 @@ test('a recovery code made on a device that is gone is named, with a new one off
   const calls = [];
   const theirs = await mounted(t, { ...state, keyrings: [code({ accountId: 'acct-ada', mine: false })] }, (name, args) => { calls.push([name, ...args]); });
   theirs.click('take-code-back');
-  assert.deepEqual(calls.at(-1), ['admission.remove', 'd'.repeat(64)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.slice(-2), [['admission.throughKeyring', 'd'.repeat(64)], ['admission.remove', 'd'.repeat(64)]]);
   const administrator = async (/** @type {boolean} */ admits) => (await mounted(t, { ...state, canModerate: false, keyrings: [{ ...code({ accountId: 'acct-ada', mine: false }), admits }] })).text();
   assert.doesNotMatch(await administrator(true), /Take this code back/, 'one that lets devices in is its person\'s and an owner\'s to take back');
   assert.match(await administrator(false), /Take this code back/);
+});
+
+test('a recovery code taken back: what it gave to others is listed, to take back one by one or all together', async t => {
+  /** @type {unknown[][]} */
+  const calls = [];
+  const grants = [{ accountId: 'acct-eve', role: 'admin', atMs: 1 }, { accountId: 'acct-sam', role: 'writer', atMs: 2 }];
+  // The view's calls all answer this state, so it carries what the code gave too
+  const root = await mounted(t, { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, members: [], invites: [], pending: [], notices: [], access: 'private', grants,
+    keyrings: [{ publicKey: 'd'.repeat(64), scope: 'recovery', admits: true, made: { accountId: 'acct-ada', mine: false, publicKey: 'e'.repeat(64), device: null, deviceGone: true, atMs: 1 } }] }, (name, args) => { calls.push([name, ...args]); });
+  root.click('take-code-back');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.match(root.text(), /still stands.*acct-eve was made admin.*acct-sam was made writer/s);
+  root.click('take-back');
+  assert.deepEqual(calls.at(-1), ['admission.takeBack', { grants: [grants[0]] }]);
+  root.click('take-back-all');
+  assert.deepEqual(calls.at(-1), ['admission.takeBack', { invites: [], grants }]);
 });
 
 test('a device this one cannot remove says where to remove it, in place of the button', async t => {
@@ -219,4 +236,12 @@ test('a device this one cannot remove says where to remove it, in place of the b
   const own = await after({}, {});
   assert.match(own, /came in with your recovery code.*Remove it from that device/s);
   assert.doesNotMatch(own, /Open your Home|refused/);
+});
+
+test('Home on a page for a moment, to remove a device, is named as that and offers no button', async t => {
+  const root = await mounted(t, { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, invites: [], pending: [], notices: [], keyrings: [], access: 'private',
+    members: [member({ publicKey: 'b'.repeat(64), self: true, accountId: 'acct-me' }), member({ label: 'Home, removing a device', visiting: true })] });
+  assert.match(root.text(), /Home, removing a device.*leaves by itself/s);
+  assert.equal(root.click('remove'), null);
+  assert.equal(root.click('remove-account'), null);
 });

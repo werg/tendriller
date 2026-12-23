@@ -21,7 +21,7 @@ import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 /** The account a key acts for, a removed key's too. */
 const accountOf = (/** @type {LogApplicationSession} */ app, /** @type {string} */ publicKey) =>
-  registersOf(app)?.accounts.get(publicKey) ?? registersOf(app)?.settledJoins.get(publicKey) ?? null;
+  registersOf(app)?.accounts.get(publicKey) ?? null;
 const banOf = (/** @type {string} */ accountId) => `account:${accountId}`;
 const memberships = (/** @type {LogApplicationSession} */ app) => [...(registersOf(app)?.groupMembers.values() ?? [])];
 const isRemoved = (/** @type {LogApplicationSession} */ app, /** @type {string} */ accountId) =>
@@ -89,11 +89,12 @@ export async function removeAccount(app, accountId, self = undefined) {
 /**
  * Remove one device. The last one of somebody else's account removes the person (`removeAccount`).
  * @param {LogApplicationSession} app @param {string} publicKey @param {string | null} [self]
+ * @param {readonly string[]} [views] The lists this log publishes, whose signing the device loses first.
  */
-export async function removeDevice(app, publicKey, self = undefined) {
+export async function removeDevice(app, publicKey, self = undefined, views = []) {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;
   if (accountId && keepsOut(app, accountId, self) && !app.members().some(m => m.accountId === accountId && m.principalHex !== publicKey)) return removeAccount(app, accountId, self);
-  try { await app.removeMember(publicKey); } catch (error) {
+  try { await app.removeMember(publicKey, { views }); } catch (error) {
     if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_DEVICE_RETURNED') throw error;
     throw Object.assign(refused('AUTHORITY_DEVICE_RETURNED', 'That device came in with a recovery code after this one did, so this one cannot remove it. Use that device, or another person who manages access here.'), { cause: error });
   }
