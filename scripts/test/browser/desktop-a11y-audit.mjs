@@ -114,6 +114,8 @@ async function shot(page, file) {
 
 async function theme(page, value) {
   await page.locator('#sb-settings').click();
+  // It opens on the tab it was left on
+  await page.locator('#tab-customize').click();
   await page.getByRole('radio', { name: value }).check();
   await page.keyboard.press('Escape');
   await expect(page.locator('html')).toHaveAttribute('data-theme', value.toLowerCase());
