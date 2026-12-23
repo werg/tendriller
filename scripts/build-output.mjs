@@ -10,9 +10,10 @@
 // tar keeps modes and links, which CI's artifact upload does not.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { linkBuiltPackages } from './lib/link-packages.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -42,16 +43,6 @@ export function compareDigests(expected, actual) {
   return problems;
 }
 
-function linkKit() {
-  // Mirrors scripts/build.mjs: tests of docs/tutorial resolve @tendriller/kit from the built kit.
-  const kit = join(root, 'dist/kit');
-  if (!existsSync(join(root, 'node_modules')) || !existsSync(kit)) return;
-  const scope = join(root, 'node_modules/@tendriller');
-  mkdirSync(scope, { recursive: true });
-  rmSync(join(scope, 'kit'), { recursive: true, force: true });
-  symlinkSync(kit, join(scope, 'kit'), 'dir');
-}
-
 function main(/** @type {string[]} */ [command, archive]) {
   if (!archive) throw Error('usage: node scripts/build-output.mjs pack|unpack|compare <archive.tar>');
   archive = resolve(archive);
@@ -63,7 +54,7 @@ function main(/** @type {string[]} */ [command, archive]) {
   } else if (command === 'unpack') {
     for (const path of BUILD_OUTPUTS) rmSync(join(root, path), { recursive: true, force: true });
     execFileSync('tar', ['-xf', archive, '-C', root]);
-    linkKit();
+    linkBuiltPackages(root);
     console.log(`Restored ${Object.keys(outputDigests(root)).length} build output files from ${archive}`);
   } else if (command === 'compare') {
     const scratch = ownedTempDir('tendriller-build-output-');

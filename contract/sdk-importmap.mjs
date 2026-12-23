@@ -28,6 +28,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['core-home-link', '@tendriller/core/home-link', 'core', 'home-link'],
   ['core-page-notices', '@tendriller/core/page-notices', 'core', 'page-notices'],
   ['core-refused-writes', '@tendriller/core/refused-writes', 'core', 'refused-writes'],
+  ['core-process-writes', '@tendriller/core/process-writes', 'core', 'process-writes'],
   ['core-source', '@tendriller/core/source', 'core', 'source'],
   ['core-timeline', '@tendriller/core/timeline', 'core', 'timeline'],
   ['kit', '@tendriller/kit', 'kit', ''],

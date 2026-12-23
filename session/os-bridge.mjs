@@ -20,6 +20,7 @@ import { readRunOutput } from '@chronolog/wasm-os/run-output';
 export { shellQuote };
 import { isStopError, withStops } from '../contract/page-stops.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
+import { preparedProcessWrites } from '../contract/process-writes.mjs';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
@@ -837,17 +838,24 @@ export function createOsBridge(page, {
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
-  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
+  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined, prepared = false } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
-    const done = await track(id, () => session.submit({
-      ...(signal ? { signal } : {}),
-      domain,
-      operationId: id,
-      ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
-      ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
-      attest,
-      updates: /** @type {LogSubmission['updates']} */ (updates),
-    }));
+    const done = await track(id, async () => {
+      const submission = {
+        ...(signal ? { signal } : {}),
+        domain,
+        operationId: id,
+        ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+        ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
+        updates: /** @type {LogSubmission['updates']} */ (updates),
+      };
+      if (prepared || typeof session.simulate !== 'function') return session.submit({ ...submission, attest });
+      // Tried again under its id, a write that was sent answers as it did
+      const sent = operationId === null ? null : await session.operations?.get(operationId);
+      if (sent) return sent;
+      const checked = await preparedProcessWrites(submission, session);
+      return session.submit({ ...checked, attest });
+    });
     if (done.outcome !== 'accepted') {
       const placeholder = (/** @type {string} */ code) => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
       let code = done.rejectionCode;

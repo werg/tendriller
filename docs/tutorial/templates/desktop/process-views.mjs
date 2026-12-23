@@ -1,12 +1,15 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
 import { resolveDesktopDomain } from './domain-id.mjs';
+import { stepUpdate } from './process-submit.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
 import { friendlyError } from './friendly-failures.mjs';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { processManifestOf } from './app-manifest.mjs';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
+import { withProcessWrites } from '@tendriller/core/process-writes';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
+import { processWake } from '@tendriller/kit/helpers/process-scheduler';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
@@ -68,6 +71,7 @@ export const coprocessorPaused = (/** @type {{ event?: string } | null | undefin
  * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ states?: Record<string, { driveOutput?: { commands?: unknown[] } } | undefined> }>} options.simulateSubmission
  * @param {{ viewId: string, storage: Pick<Storage, 'getItem' | 'setItem'> }} options.processStorage the page's, open before any shared window
  * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
+ * @param {(win: ProcWindow, stepping: boolean) => unknown} [options.onStepping] a window begins, or ceases, to step its shared process
  */
 export function desktopProcessViews({
   allowOrdered,
@@ -87,6 +91,7 @@ export function desktopProcessViews({
   simulateSubmission,
   processStorage,
   activity = null,
+  onStepping = () => {},
 }) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
@@ -128,7 +133,8 @@ export function desktopProcessViews({
     const mode = win.isLocal ? 'private' : 'shared';
     const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
-    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
+    // Its planner (`prepareOperation`) simulated the input and applies the files it writes
+    const submit = (/** @type {ProcessSubmission} */ { updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true, prepared: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
@@ -550,14 +556,9 @@ export function desktopProcessViews({
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
         if (prior) return check(prior);
         const topic = win.procTopic;
-        const updates = /** @type {{ topic: string, command: string, input: { command: string, arguments: Record<string, unknown> } }[]} */ ([{ topic, command, input: { command, arguments: args } }]);
-        if (command === 'completeVirtualHttp') {
-          const preview = await simulateSubmission(win.isLocal ? 'private' : 'shared', { ...options, updates });
-          if (preview.states?.[topic]?.driveOutput?.commands?.length) {
-            updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
-          }
-        }
-        if (win.isLocal) await jobFor(win).submitBatch(updates, options);
+        const { submission: { updates } } = await withProcessWrites({ ...options, updates: [{ topic, command, input: { command, arguments: args } }] },
+          { simulate: one => simulateSubmission(win.isLocal ? 'private' : 'shared', one) });
+        if (win.isLocal) await jobFor(win).submitBatch(updates, { ...options, prepared: true });
         else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
@@ -778,6 +779,12 @@ export function desktopProcessViews({
 
     /** @type {ReturnType<typeof createProcessCoprocessor> | null} */
     let coprocessor = null;
+    const endCoprocessor = () => {
+      if (!coprocessor) return;
+      coprocessor.stop();
+      coprocessor = null;
+      onStepping(win, false);
+    };
     const coprocNotice = document.createElement('div');
     coprocNotice.className = 'pane-row process-draft';
     coprocNotice.hidden = true;
@@ -800,8 +807,7 @@ export function desktopProcessViews({
     };
     coprocContinue.onclick = () => {
       coprocNotice.hidden = true;
-      coprocessor?.stop();
-      coprocessor = null;
+      endCoprocessor();
       const cur = procOf(win);
       if (cur) ensureCoprocessor(cur);
     };
@@ -816,34 +822,23 @@ export function desktopProcessViews({
           pid: win.pid,
           peerId: tabId,
           by: shortWho(),
-          maxQuanta: 128,
+          // Its window's program runs as long as it takes, as it does with the window closed
+          maxQuanta: Number.MAX_SAFE_INTEGER,
           signals: group?.signals ?? null,
           getProc: async () => procOf(win),
-          async stepProc(pid, curProc, signal) {
+          async stepProc(_pid, curProc, signal) {
             if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
-            const topic = win.procTopic;
-            /** @type {Array<{ topic: string, command: string, input: unknown }>} */
-            const updates = [{
-              topic,
-              command: 'step',
-              input: {
-                command: 'step',
-                arguments: {
-                  pid,
-                  ...(curProc?.stateRoot && curProc?.incarnation != null
-                    ? { expectedProcess: { stateRoot: curProc.stateRoot, incarnation: curProc.incarnation } }
-                    : {}),
-                },
-              },
-            }];
-            const preview = await simulateSubmission('shared', { updates, signal });
-            if (preview?.states?.[topic]?.driveOutput?.commands?.length) {
-              updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
-            }
-            const op = await session.submit({ domain: resolveDesktopDomain(session), updates, attest: true, signal });
-            const outcome = await op.materialized();
-            if (outcome.outcome !== 'accepted') {
-              throw Object.assign(new Error(outcome.rejectionCode ?? 'proc:stale'), { code: outcome.rejectionCode ?? 'proc:stale' });
+            // Fenced to the step it resumes: another device's step that came first refuses this one
+            const wake = processWake(curProc, Date.now());
+            if (!wake?.args) return { stepped: false, yielded: false, proc: curProc };
+            try {
+              await jobFor(win).submitBatch([stepUpdate(win.procTopic, wake.args)],
+                { operationId: `wake.${crypto.randomUUID()}`, authorTimeMs: Date.now(), signal });
+            } catch (error) {
+              // Interrupted by other work of this page, not by this window: tried again like a step another device took
+              const { name, code } = /** @type {Error & { code?: string }} */ (error);
+              if (!signal.aborted && (name === 'AbortError' || code === 'kernel:interrupted')) throw Object.assign(new Error('proc:stale', { cause: error }), { code: 'proc:stale' });
+              throw error;
             }
             await refreshFor(win);
             const next = procOf(win);
@@ -862,6 +857,7 @@ export function desktopProcessViews({
             showCoprocNotice(msg, { canContinue: procOf(win)?.status === 'yielded' });
           },
         });
+        onStepping(win, true);
         coprocessor.start();
       } else {
         void coprocessor.tick().catch(() => {});
@@ -908,8 +904,7 @@ export function desktopProcessViews({
           clearTimeout(cancelRevealTimer);
           cancelRevealTimer = null;
         }
-        coprocessor?.stop();
-        coprocessor = null;
+        endCoprocessor();
         exitChoice?.destroy();
         provisional.destroy();
         llmServer?.destroy();
