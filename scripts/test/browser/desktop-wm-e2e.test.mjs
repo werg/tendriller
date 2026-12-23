@@ -43,7 +43,7 @@ import { checkChaos } from './desktop-chaos-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
-import {
+import { FIRST_APP_PAGE_SETTLEMENT,
   chooseSeparateAccess,
   createLocalDispatcher,
   FIXTURE_OWNER,
@@ -180,7 +180,9 @@ async function world(directory) {
   const RUN_MS = 300_000;
   const run = async (command, args) => (await execute(command, args, { cwd: app, env, timeout: RUN_MS, maxBuffer: 64 * 1024 * 1024 })).stdout;
   await step('unpack the engine', RUN_MS, () => run('tar', ['-xzf', archive('engine'), '-C', engine]));
-  const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT }));
+  const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT,
+    // The main scenario checks that the host settles a guest's fork, which takes five minutes by default
+    ...(scenarioName === MAIN_SCENARIO ? { pageSettlement: FIRST_APP_PAGE_SETTLEMENT } : {}) }));
   try {
     // The release's OS images, before anything else uses the host (the workspace, like a user's, has no image package)
     await provideHostImages({ step, say }, host);
@@ -378,6 +380,7 @@ globalThis.fetch=async(...args)=>{
   }
 }
 
+const MAIN_SCENARIO = 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion';
 const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [lifeTest, 'Life reconnect and writer handoff'],
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
@@ -405,7 +408,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [chaosTest, 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
-  [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
+  [true, MAIN_SCENARIO],
 ]).find(([enabled]) => enabled)[1];
 
 const directory = ownedTempDir('tdesktop-');
