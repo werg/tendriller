@@ -13,6 +13,7 @@ import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+import { present } from './helpers/present.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/';
@@ -230,19 +231,19 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
   // Administrators are covered too: making somebody one waits, a writer is let in by one administrator
   const { syncAgentRoles } = await import('../../session/log-page.mjs');
   const writer = createLogIdentity().publicKeyHex, administrator = createLogIdentity().publicKeyHex;
-  assert.equal((await mine['admission.approve'](writer, 'writer')).proposed, undefined);
-  const promoted = await mine['admission.approve'](administrator, 'administrator');
-  assert.ok(promoted.proposed?.proposalId);
+  const approve = async (/** @type {string} */ key, /** @type {string} */ role) => /** @type {{ proposed?: { proposalId: string } }} */ (await mine['admission.approve'](key, role)).proposed;
+  assert.equal(await approve(writer, 'writer'), undefined);
+  const promoted = present(await approve(administrator, 'administrator'));
   assert.equal(owner.app.members().some(m => m.principalHex === administrator), false);
   await partner.app.sync();
-  assert.equal((await theirs['governance.endorse'](promoted.proposed.proposalId)).result.applied, true);
+  assert.equal((await theirs['governance.endorse'](promoted.proposalId)).result.applied, true);
   await owner.app.sync();
   assert.equal(owner.app.members().find(m => m.principalHex === administrator)?.role, 'admin');
   await assert.rejects(mine['admission.invite']({ role: 'administrator' }), { code: 'ADMISSION_INVITE_QUORUM' });
   assert.equal((await mine['admission.invite']({ role: 'writer' })).role, 'writer');
 
   // The page's agents get their roles as the host says; one that manages the page waits, asked for once
-  const agents = [{ accountId: 'agent:writes', role: 'courier' }, { accountId: 'agent:manages', role: 'admin' }];
+  const agents = [{ accountId: 'agent:writes', role: /** @type {const} */ ('courier') }, { accountId: 'agent:manages', role: /** @type {const} */ ('admin') }];
   await syncAgentRoles(owner.app, agents);
   await syncAgentRoles(owner.app, agents);
   const roles = [...registersOf(owner.app).grants.values()].filter(g => g.subject.startsWith('acct:agent:')).map(g => `${g.subject} ${g.role}`).sort();
