@@ -1,8 +1,7 @@
 // The production gate for page logs: every deploy opens the pages production wrote.
 //
-// scripts/compat/production.json names the production commit and its Chronolog pin. The fixture
-// maker (scripts/fixtures/make-page-log.mjs, for any pin) writes a page log with the production
-// pin's tarball from that commit (never committed), and this deploy's service and session code must
+// scripts/compat/production.json names the production commit. The fixture maker
+// (scripts/fixtures/make-page-log.mjs) writes a page log with that commit's Chronolog (never committed), and this deploy's service and session code must
 // open it: the log service starts from the stored records verbatim (the best case), the owner
 // reopens with its kept store, and a second device starts fresh. Each must sync, see both members,
 // hold the page key, read the notes and write one. storage-upgrade.test.mjs is the gate for the
@@ -33,24 +32,18 @@ function productionFile(path) {
   }
 }
 
-const deployedRevision = record.deployed.storageRevision;
 const revision = await requiredStorageSchema();
 
-test('the production record names a full commit, its Chronolog pin and a storage revision this one does not precede', () => {
+test('the production record names a full commit, whose storage revision this one does not precede', () => {
   assert.match(record.deployed.tendriller, /^[0-9a-f]{40}$/u);
-  assert.match(record.deployed.chronolog, /^[0-9a-f]{8,40}$/u);
-  assert.ok(Number.isSafeInteger(deployedRevision) && deployedRevision > 0, 'the production record names its storage revision');
-  assert.ok(revision >= deployedRevision, `this checkout's storage revision ${revision} precedes production's ${deployedRevision}`);
-});
-
-test('the recorded storage revision is the production commit\'s', () => {
-  assert.equal(Number(/export const STORAGE_SCHEMA_REVISION = (\d+);/u.exec(productionFile('server/src/db.ts'))?.[1]), deployedRevision);
+  const deployed = Number(/export const STORAGE_SCHEMA_REVISION = (\d+);/u.exec(productionFile('server/src/db.ts'))?.[1]);
+  assert.ok(revision >= deployed, `this checkout's storage revision ${revision} precedes production's ${deployed}`);
 });
 const scratch = ownedTempDir('production-log-compat-');
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
 const out = join(scratch, 'page-log.json');
 // Made by production's pin, which reads it back on both devices before writing it
-execFileSync(process.execPath, [join(root, record.deployed.fixtureMaker), '--out', out,
+execFileSync(process.execPath, [join(root, 'scripts/fixtures/make-page-log.mjs'), '--out', out,
   ...(existsSync(productionDir) ? ['--production-dir', productionDir] : [])], { stdio: ['ignore', 'ignore', 'inherit'] });
 const fixture = JSON.parse(readFileSync(out, 'utf8'));
 const genesis = /** @type {import('@chronolog/peer-session/log-service').DomainLogGenesis} */ (decodeLogWire(JSON.stringify(fixture.genesis)));
@@ -65,7 +58,6 @@ const service = async () => new LogService({ identity: identity('sequencer'), st
 const open = async (host, who, store) => LogApplicationSession.open({ genesis, identity: identity(who), host, store, syncIntervalMs: 0 });
 
 test('the fixture is a production-pin page log: genesis, two members, two notes, one private group', () => {
-  assert.equal(fixture.madeBy.chronolog, record.deployed.chronolog);
   assert.equal(genesis.logId, fixture.genesis.logId);
   assert.equal(identity('owner').publicKeyHex, genesis.creatorPublicKeyHex);
   assert.deepEqual(fixture.members, [identity('owner').publicKeyHex, identity('device').publicKeyHex].sort());

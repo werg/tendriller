@@ -87,7 +87,6 @@ test('this checkout opens a page database production created, and keeps every ro
     writeFileSync(join(work, file), read());
   }
   const production = await load('production', join(work, 'server/src/db.ts')), current = await load('current', join(root, 'server/src/db.ts'));
-  assert.equal(production.STORAGE_SCHEMA_REVISION, deployed.storageRevision, 'the record names the revision production runs');
 
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());

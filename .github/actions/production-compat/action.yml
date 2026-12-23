@@ -1,7 +1,7 @@
 name: Production compatibility checkout
 description: >-
   Check out the files of the commit production runs that the production gates read: its storage and
-  account migrations (scripts/test/storage-upgrade.test.mjs) and its Chronolog tarball
+  account migrations (scripts/test/storage-upgrade.test.mjs) and its list of packages
   (scripts/test/production-log-compat.test.mjs).
 runs:
   using: composite
@@ -18,5 +18,5 @@ runs:
           server/src/db.ts
           server/src/storage-migrations.ts
           server/migrations
-          test/artifacts
+          test/artifacts/external.json
         sparse-checkout-cone-mode: false
