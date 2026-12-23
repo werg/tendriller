@@ -235,10 +235,13 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
   const h = dom(doc);
   const section = h('section.ds-card', { 'aria-label': 'Connected page access', style: 'display:grid;gap:.75rem;overflow-wrap:anywhere' });
   const list = h('div', { style: 'display:grid;gap:.6rem' });
+  const kept = h('p', { role: 'status', dataset: { section: 'host-keys' }, style: 'margin:0' });
   section.append(
     h('h2', { style: 'margin:0' }, 'Access to connected pages'),
     h('p', { style: 'margin:0' }, 'Who can open each of your pages, devices waiting to join, and central access. Changes take effect on the page\'s log right away; content a removed device already downloaded cannot be recalled.'),
+    kept,
     list,
+    h('p.ds-muted', { style: 'margin:0;font-size:.88rem' }, 'A page is missing? Open the page once, then it appears here.'),
   );
   root.append(section);
   const call = (/** @type {string} */ name, /** @type {unknown[]} */ ...args) => session.extensions.call(name, args);
@@ -255,15 +258,20 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     const asks = mountAgentAsks({ root: agents, title: page.title || page.id, agentName, list: () => /** @type {Promise<import('./agent-asks-view.mjs').AgentAsk[]>} */ (call('homePages.asks', page.id)),
       answer: (ask, allow) => /** @type {Promise<import('./agent-asks-view.mjs').AgentAskAnswer>} */ (call('homePages.answerAsk', page.id, ask.group, ask.member, allow)) });
     let loaded = false;
-    async function load() {
-      body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
+    /** `again`: a look at a page that wasn't linked, after so many milliseconds; what is shown stays meanwhile. */
+    async function load(again = 0) {
+      if (!again) body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'Loading…'));
+      // A page links itself when it's opened, in another tab or on another device: seen here without asking
+      const lookAgain = () => setTimeout(() => { if (details.open && details.isConnected) void load(Math.min(2 * (again || 1_500), 30_000)); }, again || 1_500);
       let access;
       // Accounts on Home are managed in Home (Devices & access): Home's list is their source of truth
       const roster = /** @type {HomeRoster | null} */ (await call('homeDevices.roster').catch(() => null));
       const throughHome = new Set((roster?.accounts ?? []).map(a => a.accountId).filter(Boolean));
-      try { access = /** @type {PageAccess} */ (await call('homePages.access', page.id)); } catch (error) { body.replaceChildren(h('p', { style: 'margin:0' }, accessFeedback(error))); return; }
+      try { access = /** @type {PageAccess} */ (await call('homePages.access', page.id)); } catch (error) { if (again) lookAgain(); else body.replaceChildren(h('p', { style: 'margin:0' }, accessFeedback(error))); return; }
       const managed = access.managedByHome;
       const paranoid = access.admissionMode === 'approval';
+      if (!managed && !paranoid) lookAgain();
+      else if (again) void countKept();
       const nodes = [];
       if (!access.logId) { body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'This page has no log yet: open it once.')); return; }
       if (!managed) {
@@ -285,6 +293,7 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
           if (!(await confirmHere(h, centralLine, centralOn ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, centralOn ? 'Turn off' : 'Turn on'))) return;
           toggle.disabled = true;
           try { outcome(feedback, await call('homePages.central', page.id, !centralOn), centralOn ? 'Central access is off.' : 'Central access is on.'); } catch (error) { feedback.textContent = accessFeedback(error); }
+          void countKept();
           await load();
         }, '.secondary');
         toggle.dataset.action = centralOn ? 'page-central-off' : 'page-central-on';
@@ -377,8 +386,20 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
     const rows = /** @type {(ConnectedPage & { id: string })[]} */ ((pages?.() ?? []).filter(p => p?.id));
     list.replaceChildren(...(rows.length ? rows.map(pageRow) : [h('p.ds-muted', { style: 'margin:0' }, 'No pages yet.')]));
   }
+  /** How many private pages the host still keeps a key to, so nobody has to open each to find out. */
+  async function countKept() {
+    let status;
+    try { status = /** @type {Awaited<ReturnType<HomeMethods['hostKeys.status']>>} */ (await call('hostKeys.status')); } catch { kept.replaceChildren(); return; }
+    const names = new Map((pages?.() ?? []).map(p => [p?.id, p?.title || p?.id]));
+    const held = status.pages.map(id => names.get(id) ?? id);
+    const listed = held.length > 5 ? `${held.slice(0, 5).join(', ')} and ${held.length - 5} more` : held.join(', ');
+    kept.textContent = branded(!held.length ? 'Tendriller keeps no key of its own to your private pages.'
+      : `Tendriller still keeps a key to ${held.length === 1 ? 'one of your private pages' : `${held.length} of your private pages`}: ${listed}.`)
+      + (held.length && status.state !== 'kept' ? ' Open each of them once, or turn its Central access off here.' : '');
+  }
   render();
-  return { refresh: render, close() { section.remove(); } };
+  void countKept();
+  return { refresh() { render(); void countKept(); }, close() { section.remove(); } };
 }
 
 /**

@@ -40,7 +40,7 @@ function pageHost(clock, { owner }) {
       const { deviceHex } = await request.json();
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: clock.now }));
     }
-    const res = await handler(request);
+    const res = await handler(await homeSeal.request(request));
     if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
   };
@@ -183,7 +183,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   const anaStatus = await ana.methods['homeGuardians.status']();
   assert.deepEqual(anaStatus.incoming.map(i => i.from), ['owner@example.test']);
   await ana.methods['homeGuardian.accept']({ id: anaStatus.incoming[0].id });
-  assert.equal(ana.app.topic('homeAccess')[HOME_GUARDIAN_ENTRY].pageId, 'home-guardian');
+  assert.equal(/** @type {any} */ (ana.app.topic('homeAccess')).links[HOME_GUARDIAN_ENTRY].pageId, 'home-guardian');
   const anaKey = (await ana.methods['homeGuardian.ensure']()).publicKeyHex;
   assert.equal(anaKey, directory.keys.get('acct:ana').publicKeyHex, 'one key per account, published once');
   await ben.methods['homeGuardian.accept']({ id: (await ben.methods['homeGuardians.status']()).incoming[0].id });

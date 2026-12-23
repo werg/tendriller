@@ -22,8 +22,10 @@ import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.mj
 import { governed } from './log-governance.mjs';
 import { HOME_DELEGATION_VIEW, followHomeDelegation, homeDelegationOf, signsHomeList } from './log-home-delegation.mjs';
 import { confirmMemberKeys } from './log-member-keys.mjs';
-import { homeInboxId, homeKeyringIdentity, homeKeyrings, renewHomeKeyring } from './log-home-keyring.mjs';
-import { madeBy, takeBackInvites } from './log-made-by.mjs';
+import { homeKeyringIdentity, homeSealRoute, renewHomeKeyring, retireHomeKeyrings } from './log-home-keyring.mjs';
+import { cameThroughCodes, madeBy, takeBackCode, takeBackInvites } from './log-made-by.mjs';
+import { homeInboxId } from '../contract/keyring.mjs';
+import { ownRecoveryCodes } from './log-approval.mjs';
 import { removeDevice } from './log-removal.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} App */
@@ -72,7 +74,8 @@ async function opensAs(secret, logId, keyring) {
 /** @returns {{ reason: OpenReason, message?: string }} */
 function reasonOf(/** @type {unknown} */ error) {
   const code = codeOf(error), message = String(/** @type {{ message?: unknown } | null} */ (error)?.message ?? error);
-  if (/only the creator/u.test(message)) return { reason: 'made-here' };
+  // Home's list says so before the device's removal is tried
+  if (/only the creator|EXPORT_SIGNERS_INVALID/u.test(message)) return { reason: 'made-here' };
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
   if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };
@@ -100,6 +103,7 @@ async function inStep(act, catchUp) {
  * @param {object} options
  * @param {Promise<unknown>} options.ready
  * @param {HomePageRoutes | null} options.pages
+ * @param {() => NonNullable<import('@chronolog/peer-session/log-service').OpenLogApplicationOptions['sandbox']>} [options.sandbox] Makes the sandbox of each page's log opened here.
  * @param {SignOut | null} options.signOut
  * @param {() => void} options.accessHolder Refuses unless this device holds Home's private directory.
  * @param {() => Record<string, RemovalRecord>} options.records
@@ -110,13 +114,33 @@ async function inStep(act, catchUp) {
  * @param {(logId: string) => { readonly secret: string, readonly origin: string, readonly pageId: string } | undefined} options.linkOf
  * @param {(pageId: string) => void} options.forget Closes what Home holds open of a page.
  * @param {() => Promise<unknown>} options.publishList
+ * @param {() => Promise<unknown>} options.forgetCode Has the account forget its copy of the recovery code.
  * @param {import('./log-home-delegation.mjs').DeviceNote} options.cameBack `'1'` since this device came back with a recovery code.
  */
-export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, cameBack }) {
+export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, forgetCode, cameBack }) {
   /** @type {Map<string, { running: Promise<void> | null, home: RemovalView['home'], pages: Map<string, RemovalPage>, summaries: Map<string, PageAccessSummary>, everyBrowser: boolean, others: readonly ListedPage[], skipped: Set<string>, homeBrowsers: ReadonlySet<string> }>} */
   const work = new Map();
   const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
   const save = async (/** @type {string} */ command, /** @type {object} */ input) => { await (await app.write('homeAccess', command, { command, arguments: input })).materialized(); };
+  const codes = () => ownRecoveryCodes(app).map(k => k.principalHex);
+  /** Whether taking this person's recovery code back waits for other approvers. */
+  const codeLeaving = () => { const mine = codes(); return app.proposals().some(p => p.assertions.some(a => a.relation === 'revoke_keyring' && mine.includes(a.principalHex))); };
+  const begun = (/** @type {string} */ device, /** @type {string} */ label) => save('removal', { device, label: label.slice(0, 200), browser: null, inbox: inboxSeed(), visit: null, keep: [], open: null });
+  /**
+   * The person's recovery codes stop working, before Home has its new secrets. The devices that came in
+   * through one and are not theirs (`notMine`) leave Home with it: later no device from before could
+   * remove them. Where others confirm it first, the removal waits for them (`codeLeaving`).
+   */
+  async function dropCodes(/** @type {readonly string[]} */ notMine) {
+    if (!app.can('admin')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
+    // The pages take Home's list from a device that stays: only the code could still make this one such a device
+    await app.updateViewSigners(HOME_DELEGATION_VIEW).catch(error => {
+      throw codeOf(error) === 'VIEW_SIGNER_REQUIRED' ? refused('HOME_REMOVAL_CODE_NEEDED', 'This device is new in your Home, and only your recovery code makes it one your pages listen to. Use the code here first, then remove the device.') : error;
+    });
+    let waits = false;
+    for (const code of codes()) { const outcome = await takeBackCode(app, code, notMine); waits ||= outcome.applied === false && !outcome.proposed.applied; }
+    if (!waits) await forgetCode();
+  }
   const onHome = (/** @type {string} */ device) => app.members().some(m => m.principalHex === device);
   /** Keys and browsers the person said are the removed device's. @type {Map<string, Set<string>>} */
   const said = new Map();
@@ -147,7 +171,7 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
     const routes = /** @type {HomePageRoutes} */ (pages);
     const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
     read.genesis ??= await host.genesisOf(logId);
-    const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0 });
+    const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
     return { page, close: async () => { await page.close().catch(() => {}); wipe(identity); } };
   }
   /** The keys Home joins a page with, in the order it uses them up: each serves one visit. */
@@ -243,14 +267,12 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
       return told(await visiting(record, pageId, logId, act));
     }
     const inbox = inboxKey && await homeInboxId(inboxKey);
-    const routes = /** @type {HomePageRoutes} */ (pages);
+    const sealed = homeSealRoute(/** @type {HomePageRoutes} */ (pages), pageId);
+    /** By the seal the host holds now; Home's directory may still have the secret of the keyring before. */
     const secretOf = async () => {
-      const link = linkOf(logId);
-      // The secret Home's directory has is the page's present one: its seal has nothing to add
-      if (link && await opensAs(hexToBytes(link.secret), logId, seal.keyring)) return hexToBytes(link.secret);
-      const stored = (await routes.json(pageId, 'home-seal')).seal;
-      if (stored && stored.inbox === inbox) return openSeal(logId, stored);
-      return stored ? openSeal(logId, stored).catch(error => { if (link) return hexToBytes(link.secret); throw error; }) : hexToBytes(/** @type {NonNullable<typeof link>} */ (link).secret);
+      const link = linkOf(logId), stored = await sealed();
+      if (!stored) throw refused('HOME_PAGE_UNLINKED', 'This page has no link to Home.');
+      return openSeal(logId, stored).catch(error => { if (link) return hexToBytes(link.secret); throw error; });
     };
     const read = { store: new MemoryBytesStore(), genesis: null };
     /** Act as the page's Home keyring. @template T @param {Uint8Array} secret @param {(page: App) => Promise<T>} run */
@@ -265,13 +287,15 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
         return answer;
       } finally { await close(); }
     };
-    let secret = await secretOf();
+    const link = linkOf(logId);
+    // The secret Home's directory has is the page's present one: its seal has nothing to add
+    let secret = link && await opensAs(hexToBytes(link.secret), logId, seal.keyring) ? hexToBytes(link.secret) : await secretOf();
     try {
       /** @type {unknown} */
       let failed = null;
       if (seal.inbox !== inbox && inboxKey) {
         try {
-          const next = await asHome(secret, page => renewHomeKeyring(page, { homeInbox: inboxKey, replaces: seal.keyring, seal: body => routes.json(pageId, 'home-seal', body) }));
+          const next = await asHome(secret, page => renewHomeKeyring(page, { homeInbox: inboxKey, seal: sealed }));
           secret.fill(0);
           // Another administrator's device renewed it first: its seal names the keyring that counts
           secret = next ?? await secretOf();
@@ -281,9 +305,8 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
         const outcome = told(await act(page));
         if (failed) return { ...outcome, state: 'open', ...reasonOf(failed) };
         if (!inboxKey) return { ...outcome, state: 'open', reason: 'home-first' };
-        const link = linkOf(logId);
         if (link && link.secret !== bytesToHex(secret)) await save('link', { logId, origin: link.origin, pageId: link.pageId, secret: bytesToHex(secret) });
-        for (const m of homeKeyrings(page)) if (m.principalHex !== page.publicKeyHex) await page.removeMember(m.principalHex);
+        await retireHomeKeyrings(page);
         return outcome;
       });
     } finally { secret.fill(0); forget(pageId); }
@@ -301,6 +324,8 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
       if (!outcome.applied) { at.home = { state: 'open', reason: 'quorum' }; return null; }
     }
     await takeBackInvites(app, (await madeBy(app, [record.device])).invites);
+    // A code others have to confirm the end of reads Home until then: new secrets would be no secret to it
+    if (codeLeaving()) { at.home = { state: 'open', reason: 'quorum' }; return null; }
     // Home's secrets are its own again: the key of its visits, and the inbox key every page's keyring is sealed to
     if (record.visit === null) { record = { ...record, visit: bytesToHex(crypto.getRandomValues(new Uint8Array(32))) }; await save('removal', input(record)); }
     if (record.inbox !== null && inboxSeed() === record.inbox) await renewInbox();
@@ -327,7 +352,7 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
         try { at.summaries.set(pageId, (await routes.json(pageId, 'hold-devices', { browser, keys: [device, ...[...named(device)].filter(key => key.length > 32)] })).access); } catch (error) { set(pageId, { state: 'open', ...reasonOf(error) }); }
       });
       let homeDone = false;
-      try { const left = await leaveHome(record); homeDone = left !== null; record = left ?? record; } catch (error) { at.home = { state: 'open', ...reasonOf(error) }; }
+      try { const left = await leaveHome(record); homeDone = left !== null; record = left ?? record; } catch (error) { at.home = { state: 'open', ...(codeLeaving() ? { reason: /** @type {const} */ ('quorum') } : reasonOf(error)) }; }
       const home = [...at.summaries.values()].find(s => s.logId === app.logId);
       if (home) at.homeBrowsers = homeBrowsers(home, record);
       const known = at.homeBrowsers;
@@ -373,7 +398,8 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
   // Closed in the middle, Home goes on when it opens again: once, after everything a person waits for
   void ready.catch(() => {}).then(() => {
     const later = setTimeout(() => {
-      if (app.isMember()) for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex) void go(device).catch(() => {});
+      // One after the other: the first gives Home its new secrets
+      if (app.isMember()) void (async () => { for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex) await go(device).catch(() => {}); })();
     }, RESUME_IDLE_MS);
     /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (later)).unref?.();
     app.signal?.addEventListener('abort', () => clearTimeout(later), { once: true });
@@ -389,19 +415,30 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
        * Remove one of the person's own devices from Home and all their pages. Answers when it has gone
        * through them; `homeRemoval.state` tells how far it is meanwhile.
        * @param {string} device @param {string} [label]
+       * @param {{ readonly dropCode?: boolean, readonly notMine?: readonly string[] }} [how] `dropCode`: somebody
+       *   else could have the device or the recovery code, so the code stops working first; `notMine`: devices
+       *   that came in through it (`homeRemoval.code`) and are not the person's, removed as well.
        */
-      'homeRemoval.start': async (device, label = '') => {
+      'homeRemoval.start': async (device, label = '', { dropCode = false, notMine = [] } = {}) => {
         accessHolder();
         if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
         const member = app.members().find(m => m.principalHex === device);
         if (!records()[device]) {
           if (device === app.publicKeyHex) throw refused('HOME_REMOVAL_SELF', 'This is the device you are using. Remove it from another one of yours.');
           if (!member || member.keyringScope !== undefined || member.accountId === undefined || member.accountId !== own()) throw refused('HOME_REMOVAL_OWN', 'Only your own devices are removed from all your pages.');
-          await save('removal', { device, label: label.slice(0, 200), browser: null, inbox: inboxSeed(), visit: null, keep: [], open: null });
+          const strangers = dropCode ? cameThroughCodes(app, codes()).filter(d => d.publicKey === device || notMine.includes(d.publicKey)) : [];
+          if (dropCode) await dropCodes(strangers.map(d => d.publicKey));
+          await begun(device, label);
+          for (const { publicKey, label: name } of strangers) if (!records()[publicKey]) await begun(publicKey, name);
           await cameBack.set('').catch(() => {});
+          const outcome = await settle(device);
+          for (const { publicKey } of strangers) if (publicKey !== device) await go(publicKey);
+          return outcome;
         }
         return settle(device);
       },
+      /** Whether this person has a recovery code, and their devices that came in through it: `homeRemoval.start` with `dropCode` is the moment to remove one that is not theirs. */
+      'homeRemoval.code': async () => ({ code: codes().length > 0, through: cameThroughCodes(app, codes()) }),
       /** Go on with a removal that stopped or left pages open; `pageId`: with that page alone. @param {string} device @param {string} [pageId] */
       'homeRemoval.continue': async (device, pageId) => {
         accessHolder();
@@ -424,6 +461,6 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
         return settle(device);
       },
     },
-    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'homeRemoval.state': 'read', 'homeRemoval.settled': 'write', 'homeRemoval.start': 'write', 'homeRemoval.continue': 'write', 'homeRemoval.sort': 'write' }),
+    access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({ 'homeRemoval.state': 'read', 'homeRemoval.settled': 'write', 'homeRemoval.start': 'write', 'homeRemoval.code': 'read', 'homeRemoval.continue': 'write', 'homeRemoval.sort': 'write' }),
   };
 }

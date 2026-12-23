@@ -15,6 +15,17 @@ const SETTINGS = {
  * page keeps its own error.
  */
 /**
+ * What a page that asks for approval of each device lacks to let its owner back in once every
+ * approved device and agent is gone. The code is made on the owner's own device, never here: it is theirs alone.
+ * @param {Record<string, unknown>} result
+ */
+function noWayBack(result) {
+  const state = /** @type {{ recoveryCode?: unknown, recovery?: unknown } | undefined} */ (result.state);
+  if (!state || state.recoveryCode === 'set' || state.recoveryCode === 'used' || state.recovery) return {};
+  return { warning: 'If every approved device and agent is gone, nobody gets back into this page, not even the service: it has no recovery code and no trusted contacts. The owner makes a recovery code on the page under Devices and access, Security.' };
+}
+
+/**
  * @param {{ setting: keyof typeof SETTINGS, slug: string, value: string,
  *   call: (name: string, ...input: unknown[]) => Promise<Record<string, unknown> | null | undefined> }} change
  * @returns {Promise<Record<string, unknown>>}
@@ -29,5 +40,5 @@ export async function setAdmissionSetting({ setting, slug, value, call }) {
     throw Object.assign(Error(`The page did not take the ${spec.label} change (requested ${JSON.stringify(requested)}, the page still reads ${JSON.stringify(current)}).`), {
       code: spec.code, exit: 1, details: { requested, current } });
   }
-  return { page: slug, ...result, [spec.field]: current, confirmed: true };
+  return { page: slug, ...result, [spec.field]: current, confirmed: true, ...(setting === 'paranoid' && current === true ? noWayBack(result ?? {}) : {}) };
 }

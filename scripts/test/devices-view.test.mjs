@@ -24,9 +24,18 @@ class FakeNode {
   after(/** @type {FakeNode} */ box) { this.asked = box; }
   focus() {}
   replaceWith(/** @type {FakeNode} */ next) { const { parent } = this; if (parent) { parent.children = parent.children.map(child => child === this ? next : child); next.parent = parent; } }
-  clicks = /** @type {(() => void)[]} */ ([]);
+  clicks = /** @type {((event?: unknown) => void)[]} */ ([]);
+  checked = false; hidden = false; readOnly = false;
+  listeners = /** @type {Map<string, (event?: unknown) => void>} */ (new Map());
   setAttribute() {}
-  addEventListener(/** @type {string} */ type, /** @type {() => void} */ run) { if (type === 'click') this.clicks.push(run); }
+  addEventListener(/** @type {string} */ type, /** @type {() => void} */ run) { if (type === 'click') this.clicks.push(run); else this.listeners.set(type, run); }
+  fire(/** @type {string} */ type) { this.listeners.get(type)?.(); }
+  /** @param {(node: FakeNode) => boolean} wanted @returns {FakeNode | null} */
+  find(wanted) {
+    if (wanted(this)) return this;
+    for (const child of this.children) { const hit = child instanceof FakeNode ? child.find(wanted) : null; if (hit) return hit; }
+    return null;
+  }
   querySelector() { return null; }
   querySelectorAll() { return []; }
   closest() { return null; }
@@ -125,6 +134,60 @@ test('an administrator is told who left an organization and what they can still 
   assert.match(await shown([departure({ reason: 'ran-out', holds: 1, can: 'reader', named: true })]), /Ada has not confirmed being in acme since .*role of their own here \(able to read\)/s);
   assert.match(await shown([departure({ holds: 2, can: 'writer' })]), /invited here themselves.*able to edit/s);
   assert.doesNotMatch(await shown([]), /Remove access/);
+});
+
+test('a device of the person’s own account that joined while they were away is named with how it came, to confirm or remove', async t => {
+  const key = 'c'.repeat(64), atMs = Date.UTC(2026, 11, 20, 12);
+  const state = (/** @type {object[]} */ notices) => ({ phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true,
+    members: [], invites: [], pending: [], notices, keyrings: [], access: 'private', ownerGrant: { administrator: true } });
+  const own = (/** @type {object} */ fields) => ({ publicKey: key, label: 'Ada', way: 'account', atMs, ...fields });
+  const news = (/** @type {object} */ fields) => [{ id: `own-device:${key}`, kind: 'own-device', subject: 'device', devices: [own(fields)] }];
+
+  assert.match((await mounted(t, state(news({})))).text(), /New since you were last here: Ada \(cccc.*signed in with your account on .*2026.*Was that you\?.*That was me.*Remove/s);
+  assert.match((await mounted(t, state(news({ way: 'recovery' })))).text(), /came in with your recovery code/);
+  assert.match((await mounted(t, state(news({ way: 'device', by: 'd'.repeat(64), byLabel: 'Laptop' })))).text(), /was let in by Laptop/);
+  assert.match((await mounted(t, state(news({ way: null, atMs: null })))).text(), /joined earlier\. Was that you/);
+  // The first opening on a device lists them plainly, without asking
+  const first = (await mounted(t, state([{ id: 'own-devices', kind: 'own-devices', subject: 'device', devices: [own({})] }]))).text();
+  assert.match(first, /Your devices with access to this page:.*Ada .*signed in with your account.*OK/s);
+  assert.doesNotMatch(first, /Was that you|New since/);
+});
+
+test('switching approval on hands over the recovery code first; without one the page says that nobody comes back', async t => {
+  const calls = /** @type {unknown[][]} */ ([]);
+  const state = (/** @type {object} */ fields) => ({ phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, members: [], invites: [], pending: [], notices: [], keyrings: [],
+    access: 'private', ownerGrant: { administrator: true }, paranoid: false, recoveryCode: null, severalApprove: false, owner: true, recovery: null, ...fields });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const root = await mounted(t, state({}), (name, args) => { calls.push([name, args]); });
+  const box = /** @type {FakeNode} */ (root.find(node => node.className === 'recovery-code')), mode = /** @type {FakeNode} */ (root.find(node => node.id.endsWith('-paranoid')));
+  assert.equal(box.hidden, true);
+
+  // The switch alone changes nothing: the code comes first, and cancelling leaves approval off
+  mode.checked = true; mode.fire('change');
+  assert.match(box.text(), /Keep this recovery code first.*nobody gets back in without the recovery code, not even we\./s);
+  assert.deepEqual(calls.filter(([name]) => name === 'admission.paranoid'), []);
+  root.click('code-cancel');
+  assert.equal(mode.checked, false);
+
+  mode.checked = true; mode.fire('change');
+  const code = String(box.find(node => node.readOnly === true)?.value);
+  assert.match(code, /^(?:[0-9a-f]{8}-){7}[0-9a-f]{8}$/u);
+  root.click('code-kept');
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === 'admission.paranoid'), [['admission.paranoid', [true, { recoveryCode: code.replaceAll('-', '') }]]]);
+
+  const says = async (/** @type {object} */ fields) => /** @type {FakeNode} */ ((await mounted(t, state({ paranoid: true, ...fields }))).find(node => node.className === 'recovery-code')).text();
+  const contacts = { threshold: 2, contacts: 3, delayMs: 1, requests: [] };
+  assert.match(await says({ recoveryCode: 'none' }), /nobody gets back into this page, not even we: it has no recovery code and no trusted contacts\..*Make a recovery code/s);
+  assert.match(await says({ recoveryCode: 'none', recovery: contacts }), /without your trusted contacts, not even we\..*Make a recovery code/s);
+  assert.match(await says({ recoveryCode: 'set', recovery: contacts }), /without the recovery code or your trusted contacts, not even we\./);
+  assert.match(await says({ recoveryCode: 'used' }), /has been used\. Make a new one/);
+  // Where several people approve, the code is its person's confirmation: the others confirm too
+  assert.match(await says({ recoveryCode: 'set', severalApprove: true }), /without the recovery code, not even we\. Several people approve a change here, so the others confirm a new device too\..*Make a new recovery code/s);
+  // An administrator who is no owner cannot make one
+  const administrator = await says({ recoveryCode: 'none', owner: false });
+  assert.match(administrator, /An owner of the page makes its recovery code/);
+  assert.doesNotMatch(administrator, /Make a/);
 });
 
 test('a person whose recovery code was taken back is told so and offered a new one', async t => {
@@ -259,4 +322,24 @@ test('Home on a page for a moment, to remove a device, is named as that and offe
   assert.match(root.text(), /Home, removing a device.*leaves by itself/s);
   assert.equal(root.click('remove'), null);
   assert.equal(root.click('remove-account'), null);
+});
+
+test('the view is there before the recovery code is used: the lost device comes up once the code opened Home', async t => {
+  const me = member({ publicKey: 'b'.repeat(64), self: true, accountId: 'acct-me' }), lost = member({ label: 'Old laptop', accountId: 'acct-me' });
+  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, invites: [], pending: [], notices: [], keyrings: [],
+    access: 'private', ownerGrant: { administrator: true }, members: [me, lost] };
+  /** @type {Set<(message: unknown) => void>} */
+  const listeners = new Set();
+  let cameBack = false;
+  const root = await mounted(t, state, () => {}, { configuration: { homeSetup: { kind: 'personal' } }, session: fake({ extensions: {
+    call: async (/** @type {string} */ name) => (name === 'homeRemoval.state' ? { removals: [], cameBack } : state),
+    subscribe: (/** @type {(message: unknown) => void} */ listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+  } }) });
+  const settled = () => new Promise(resolve => setTimeout(resolve, 100));
+  await settled();
+  assert.doesNotMatch(root.text(), /Remove the lost device/);
+  cameBack = true;
+  for (const tell of listeners) tell({ topic: 'homeCameBack' });
+  await settled();
+  assert.match(root.text(), /Remove the lost device.*Old laptop/s);
 });

@@ -104,7 +104,8 @@ Three more parties can carry keys or roles (design: `docs/design/HOME_KEYRING.md
 | `admission.remove(publicKey)` | Remove a member and rotate every key group it held, or decline a join request |
 | `admission.removeAccount(accountId)` | Remove every device of an account |
 | `admission.removeDeparted(accountId)` | Remove an account listed in `departures`, its roles by name included, after asking the host again: `DEPARTURE_UNCONFIRMED` without its answer, `DEPARTURE_OVER` when the membership is back |
-| `admission.paranoid(true\|false)` | Paranoid mode on or off (no value answers the state). On: every signed-in device waits for approval, the owner account's included, and passkey keyrings are removed. Only an owner's own device turns it off. See [Paranoid mode](SECURITY_SCENARIOS.md#paranoid-mode) |
+| `admission.paranoid(true\|false, { recoveryCode? })` | Paranoid mode on or off (no value answers the state). On: every signed-in device waits for approval, the owner account's included, and every keyring but the recovery code is removed. Only an owner's own device turns it off. See [Paranoid mode](SECURITY_SCENARIOS.md#paranoid-mode) |
+| `admission.recoveryCode.set(code)`, `admission.recoveryCode.open(code)` | The recovery code of a page in paranoid mode: 32 random bytes as hex, made on the owner's device and never sent. `set` (owners only) replaces the earlier code. `open` lets a waiting device of any account in as an owner, with no other device online. A code that was used shows as `recoveryCode: 'used'` in `admission.state` until the next is set |
 | `admission.ownerGrant('admin'\|'writer'\|'reader')` | The role the owner account's signed-in devices get (default `admin`) |
 | `admission.invite({binding,role,expiresInMs})` | Create an invite on the log; returns `{inviteId, fragment, carriesKeys, link?}` for the link `PAGE_URL#invite=<token>`. An email binding is kept by the host (`log/invite-email`), and `link` is the service's invite route |
 | `admission.revokeInvite(inviteId)` | Withdraw an invite (and retire its keyring) |
@@ -113,7 +114,7 @@ Three more parties can carry keys or roles (design: `docs/design/HOME_KEYRING.md
 | `governance.state` / `governance.setQuorum({threshold, roles?, accounts?}\|null)` | The log's quorum, its approvers and pending proposals; require `threshold` approvals, or lift the quorum |
 | `governance.endorse(proposalId)` / `governance.withdraw(proposalId)` | Approve a pending access change, or withdraw your own proposal |
 
-Owner notices are `{topic:'admission',state}`; `state.notices` kinds are `new-device` and `passkey-added`. The same owner serves `app.definition`, `log.bindings`/`log.bind`, `groups.*` and `source.*`; the Worker and the agent program add `forks.*`, `privatePub.*` and `branches.*`.
+Owner notices are `{topic:'admission',state}`; `state.notices` kinds are `new-device` and `passkey-added` (joined while the page is open), `own-device` (a device of the person's own account they have not confirmed on this device yet: `devices` holds one `{publicKey, label, way, atMs, by?, byLabel?}`) and `own-devices` (all of them, once, at a device's first opening). `admission.confirmDevices` with their keys marks them as known, in this device's own store and, on Home, in a signed write that the person's other devices accept if they already trust its author. The same owner serves `app.definition`, `log.bindings`/`log.bind`, `groups.*` and `source.*`; the Worker and the agent program add `forks.*`, `privatePub.*` and `branches.*`.
 
 ## Compose the browser facade
 

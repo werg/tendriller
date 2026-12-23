@@ -4,6 +4,7 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
+import { bytesToHex } from '@chronolog/peer-session';
 import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
@@ -15,7 +16,7 @@ import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite, takeKeyringBack } from './log-invite-keyring.mjs';
-import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, thisDevice } from './log-approval.mjs';
+import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, ownRecoveryCodes, thisDevice } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
@@ -24,7 +25,8 @@ import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
 import { observationExtensions } from './log-observations.mjs';
 import { refusalExtensions } from './log-refusals.mjs';
-import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
+import { approveWithKeyring, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
+import { arrivalsOf, seenDevices } from './log-arrivals.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('./log-primitives.mjs').AuthorityRegisters} AuthorityRegisters */
@@ -44,7 +46,14 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
 /** @typedef {'administrator' | 'writer' | 'reader'} ViewRole The devices view's words for roles. */
 /** @typedef {{ readonly reader: boolean, readonly writer: boolean, readonly administrator: boolean, readonly publisher: boolean }} OwnerGrant */
 /** @typedef {string | { readonly administrator?: boolean, readonly writer?: boolean, readonly reader?: boolean, readonly inherit?: boolean }} RoleInput A role by name, or the CLI's approve flags. */
-/** @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }} AdmissionNotice */
+/** @typedef {Omit<import('./log-arrivals.mjs').Arrival, 'way'> & { readonly way: import('./log-arrivals.mjs').ArrivalWay | null, readonly byLabel?: string } & { readonly publicKey: string, readonly label: string }} OwnDevice A device of the person's own account; `way: null`: it joined before what this device still holds. */
+/**
+ * Who joined. `passkey-added` and `new-device`: while this page is open. `own-device`: a device of
+ * the person's own account they have not seen on this device yet, however long ago it joined.
+ * `own-devices`: all of them, once, at this device's first opening (there is nothing to compare with).
+ * @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }
+ *   | { readonly id: string, readonly kind: 'own-device' | 'own-devices', readonly subject: 'device', readonly devices: readonly OwnDevice[] }} AdmissionNotice
+ */
 /**
  * What still has to happen before a waiting device is in.
  * @typedef {object} ApprovalNeeded
@@ -318,7 +327,7 @@ function ownerGrantRole(input) {
 // (session/log-central-access.mjs). The devices view names an invite's keyrings `invite`.
 const keyringScopeOf = (/** @type {Pick<LogMember, 'keyringScope'> | undefined} */ m) => (m?.keyringScope === undefined ? null : inviteOfKeyring(m.keyringScope) ? 'invite' : m.keyringScope);
 /** @type {Readonly<Record<string, string>>} */
-const KEYRING_LABELS = { recovery: 'Home recovery code', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
+const KEYRING_LABELS = { recovery: 'Recovery code', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
 /** Whether a listed member (its `scopes`) is an invite's keyring. */
 const invitedKeyring = (/** @type {readonly string[]} */ scopes) => scopes.some(s => s.startsWith('keyring:') && inviteOfKeyring(s.slice('keyring:'.length)) !== null);
@@ -373,6 +382,18 @@ function roleOf(value) {
 }
 
 const fingerprintOf = (/** @type {string} */ key) => (key.slice(0, 16).match(/.{4}/gu) ?? []).join(' ');
+
+/**
+ * This person's recovery code: `none`; `set`; `used`: it let a device in, so they make the next one.
+ * @param {LogApplicationSession} app
+ * @returns {'none' | 'set' | 'used'}
+ */
+function recoveryCodeOf(app) {
+  const codes = new Set(ownRecoveryCodes(app).map(m => m.principalHex));
+  if (codes.size === 0) return 'none';
+  for (const fact of app.session.authority?.counted().values() ?? []) if (codes.has(bytesToHex(fact.author))) return 'used';
+  return 'set';
+}
 
 /**
  * The admission state the devices view renders, from the log's members and invites.
@@ -500,8 +521,18 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** For administrators: members whose membership of an organization the page names has ended (`admission.removeDeparted`). */
     departures: /** @type {(Departure & { readonly label: string, readonly can: ViewRole | null, readonly named: boolean })[]} */ ([]),
     keyrings: allKeyrings,
-    /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. A waiting device learns it only where the code is its person's (`codeForWaiting`). */
+    /**
+     * A recovery code (a keyring `keyring:recovery`) opens this page on a device of the owner's
+     * account: Home's, or that of a page asking for approval of each device. A waiting device learns
+     * it only where the code is its person's (`codeForWaiting`).
+     */
     homeRecoveryEnabled: member ? keyrings.some(k => k.scope === 'recovery') : codeForWaiting(app),
+    /** For administrators of a page that asks for approval of each device: their own recovery code (`admission.recoveryCode.set`). */
+    recoveryCode: paranoid && administrator ? recoveryCodeOf(app) : null,
+    /** Several people approve a change of access here (a quorum): a recovery code is its person's confirmation, the others confirm too. */
+    severalApprove: Boolean(registersOf(app)?.quorum),
+    /** This device is an owner's: only an owner makes a recovery code. */
+    owner: app.can('admin'),
     /**
      * Trusted contacts (guardian recovery, session/log-recovery.mjs): how many must help, the wait,
      * and pending requests with their match codes, so any live device of the account can cancel one
@@ -557,9 +588,13 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  *   joinName?: () => Promise<string | undefined>,
  *   groups?: DeclaredGroups,
  *   self?: string | null,
- * }} [options]
+ *   refresh?: (() => Promise<unknown>) | null,
+ *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
+ *   home?: boolean,
+ * }} [options] `store` is this device's own, where it keeps which devices the person has seen (without
+ * one there are no `own-device` notices); `home`: this is the person's Home. `refresh` asks the host again what it offers this page, and acts on it (openLogPage's `refreshRoles`).
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let /** @type {Set<string> | null} */ known = null;
   /** @type {AdmissionNotice[]} */
@@ -576,6 +611,25 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     asked = true;
     departed = (await fetchDepartures()).departures;
     for (const push of pushes) push();
+  };
+  // Devices of the person's own account that joined while this one was away (log-arrivals.mjs)
+  const seen = store ? seenDevices(app, { store, home }) : null;
+  /** @returns {Promise<AdmissionNotice[]>} */
+  const ownDevices = async (/** @type {readonly { readonly publicKey: string, readonly self: boolean, readonly subject: string, readonly accountId: string | null, readonly label: string }[]} */ members) => {
+    const account = members.find(m => m.self)?.accountId ?? null;
+    if (!seen || account === null || account.startsWith('agent:')) return [];
+    const own = members.filter(m => m.subject === 'device' && m.accountId === account && !m.self);
+    const { news, first } = await seen.unseen(own.map(m => m.publicKey));
+    if (!news.length && !first.length) return [];
+    const arrivals = arrivalsOf(app, new Set([...news, ...first]));
+    const describe = (/** @type {string} */ publicKey) => {
+      const { way = null, by, atMs = null } = arrivals.get(publicKey) ?? {}, helper = by && members.find(m => m.publicKey === by)?.label;
+      return { publicKey, label: own.find(m => m.publicKey === publicKey)?.label ?? '', way, atMs, ...(by ? { by } : {}), ...(helper ? { byLabel: helper } : {}) };
+    };
+    return [
+      ...(first.length ? [{ id: 'own-devices', kind: /** @type {const} */ ('own-devices'), subject: /** @type {const} */ ('device'), devices: first.map(describe) }] : []),
+      ...news.map(key => ({ id: `own-device:${key}`, kind: /** @type {const} */ ('own-device'), subject: /** @type {const} */ ('device'), devices: [describe(key)] })),
+    ];
   };
   const orgMembers = () => fetchDepartures !== null && app.can('admit') && [...registersOf(app)?.joinGroups.values() ?? []].some(of => of.length > 0);
   const orgState = (/** @type {AdmissionState} */ value) => {
@@ -600,6 +654,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       for (const m of value.members) {
         // An invite's keyring comes with the invite the owner just made: no news
         if (known.has(m.publicKey) || m.self || invitedKeyring(m.scopes)) continue;
+        // Home's link, the recovery code and the host's key have their own places
+        if (m.scopes?.some(scope => ['keyring:home', 'keyring:recovery', 'keyring:central'].includes(scope))) continue;
         // A passkey keyring is not a device: its notice says passkey unlock was set up
         notices.push(m.subject === KEYRING_SUBJECT
           ? { id: `passkey-added:${m.publicKey}`, kind: 'passkey-added', subject: m.subject, label: m.label, publicKey: m.publicKey }
@@ -608,8 +664,27 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       }
       known = keys;
     }
-    return { ...value, notices: [...notices] };
+    const own = await ownDevices(value.members).catch(() => /** @type {AdmissionNotice[]} */ ([]));
+    const named = new Set(own.flatMap(n => 'devices' in n ? n.devices.map(d => d.publicKey) : []));
+    return { ...value, notices: [...own, ...notices.filter(n => !('publicKey' in n && named.has(n.publicKey)))] };
   };
+  /**
+   * Give the page a recovery code: its keyring as an owner, with every key. Answers the keyring's
+   * public key; `proposed` where several people approve, until the others confirmed it.
+   */
+  async function enrollRecoveryCode(/** @type {string | Uint8Array} */ secret) {
+    if (!app.can('admin')) throw refused('RECOVERY_CODE_OWNER', 'An owner of the page makes its recovery code: whoever has the code is an owner too.');
+    const keyring = await keyringIdentity(app, secret);
+    try {
+      return await settingUpKeyring(app, keyring.publicKeyHex, async () => {
+        const enroll = () => app.enrollKeyring(keyring, { scope: 'recovery', role: 'owner' }), made = await governed(app, enroll);
+        if (made.applied === false && !made.proposed.applied) return { keyring: keyring.publicKeyHex, proposed: made.proposed };
+        // A proposal that was enough by itself admitted the keyring; its keys follow
+        if (made.applied === false) await enroll();
+        return { keyring: keyring.publicKeyHex };
+      });
+    } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
+  }
   const methods = {
     'admission.state': state,
     'admission.refresh': async () => {
@@ -617,6 +692,15 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (orgMembers()) await askDepartures().catch(() => {});
       return state();
     },
+    /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
+    'admission.confirmDevices': async (/** @type {readonly string[]} */ devices) => {
+      const members = new Set((await app.members()).map(m => m.principalHex));
+      await seen?.confirm(devices.filter(key => members.has(key)));
+      for (const push of pushes) push();
+      return state();
+    },
+    /** The host's key to this page was just turned on or off: act on it now, not at the next opening. */
+    'admission.hostKey': async () => { await refresh?.(); return state(); },
     'admission.invite': async (/** @type {{ role?: RoleInput, expiresInMs?: number, binding?: InviteBinding }} */ { role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
       const email = binding.kind === 'email' ? String(binding.email ?? '').trim().toLowerCase() : null;
       if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
@@ -712,9 +796,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      * Paranoid mode: every signed-in device waits for an administrator's approval. Turning it on
      * removes passkey keyrings (rotating the keys); turning it off needs an owner's device.
      */
-    'admission.paranoid': async (/** @type {boolean | null | undefined} */ on) => {
+    'admission.paranoid': async (/** @type {boolean | null | undefined} */ on, /** @type {{ recoveryCode?: string | Uint8Array | null }} */ { recoveryCode = null } = {}) => {
       if (on === undefined || on === null) return { paranoid: app.admissionMode === 'approval' };
       if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
+      // The code first: approval is never on while the person believes they have a code that is not there yet
+      const code = on && recoveryCode !== null ? await enrollRecoveryCode(recoveryCode) : null;
       // One fact, so approvers under a quorum confirm it as one change. Hardened admission trusts no
       // host: the owner's own account waits for approval too
       const mode = on ? 'approval' : 'attested', scope = on ? 'every' : 'unnamed';
@@ -723,7 +809,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         ...(app.approvalScope !== scope ? [{ relation: /** @type {const} */ ('approval_scope'), scope: /** @type {'every' | 'unnamed'} */ (scope) }] : []),
       ]));
       if (changed.applied === false && !changed.proposed.applied) return { proposed: changed.proposed, state: await state() };
-      if (on) for (const m of app.keyrings()) await governed(app, () => takeKeyringBack(app, m.principalHex));
+      // What opens the page without an approval goes: the host's key, Home's, passkeys and invite
+      // links, and an earlier recovery code (Home's may have been stored with the host). The code
+      // just made and the trusted contacts' keyring stay: only the person, or their contacts, hold those.
+      // An administrator who is no owner cannot remove an owner's code either
+      if (on) for (const m of app.keyrings()) if (m.principalHex !== code?.keyring && (app.can('admin') || !m.capabilities.includes('admin'))) await governed(app, () => takeKeyringBack(app, m.principalHex));
       return { paranoid: on, state: await state() };
     },
     /**
@@ -887,6 +977,34 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         return { unlocked: true, keys: gained, state: await state() };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
+    /**
+     * A recovery code for a page that asks for approval of each device: without one, and without
+     * trusted contacts, nobody gets back in once every approved device is gone. The code is the
+     * person's alone (`secret`: 32 bytes made on this device, never sent). Its keyring is an owner:
+     * it approves a new device of the account and opens the keys for it. An earlier code stops working.
+     * Once a code was used (`recoveryCode: 'used'`) the view asks for the next one at once: whoever
+     * saw it typed in could come in with it. Until the next is kept the used one still works, so
+     * that a window closed in between does not leave the page without any.
+     */
+    'admission.recoveryCode.set': async (/** @type {string | Uint8Array} */ secret) => {
+      if (app.admissionMode !== 'approval') throw refused('RECOVERY_CODE_UNAVAILABLE', 'A page has a recovery code of its own only while it asks for approval of each device.');
+      const code = await enrollRecoveryCode(secret);
+      // Where several people approve, the earlier code stays until they confirmed this one
+      if (code.proposed) return { proposed: code.proposed, state: await state() };
+      for (const m of ownRecoveryCodes(app)) if (m.principalHex !== code.keyring) await app.revokeKeyring(m.principalHex);
+      return state();
+    },
+    /** Open the page on this device with its recovery code: the code approves the device and opens the keys, with nobody else online. */
+    'admission.recoveryCode.open': async (/** @type {string | Uint8Array} */ secret) => {
+      const keyring = await keyringIdentity(app, secret);
+      try {
+        // Where several people approve it is its person's confirmation: the page opens once the others confirm
+        if (!app.isMember() && !await approveWithKeyring(app, keyring)) return state();
+        await app.unlockWith(keyring);
+        await onJoined();
+        return state();
+      } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
+    },
     /** Remove passkey keyrings (all, or one scope's, or one by key); each removal rotates the page keys. */
     'admission.keyring.remove': async (/** @type {{ scope?: string | null, publicKey?: string | null }} */ { scope, publicKey = null } = {}) => {
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
@@ -916,9 +1034,10 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   const access = {
     'admission.throughKeyring': 'read', 'admission.takeBack': 'write',
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
-    'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
+    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
+    'admission.recoveryCode.set': 'write', 'admission.recoveryCode.open': 'read',
     'admission.keyring.enroll': 'write', 'admission.keyring.remove': 'write',
   };
   return {
@@ -968,11 +1087,13 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
  *   verifier?: (() => Promise<Uint8Array>) | null,
  *   groups?: DeclaredGroups,
+ *   refresh?: (() => Promise<unknown>) | null,
+ *   home?: boolean,
  *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, refresh = null, home = false, upstreams: reach = undefined } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: declaredGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);

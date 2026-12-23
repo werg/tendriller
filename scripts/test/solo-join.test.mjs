@@ -85,7 +85,7 @@ test('with the owner offline, a signed-in person joins with the host\'s attestat
   } finally { await host.close(); }
 });
 
-test('on a private page no key reaches without a member: a joiner\'s writes are saved, said so, kept across a reload and sent once the owner is back', { timeout: 120_000 }, async () => {
+test('on a private page with central access off no key reaches without a member: a joiner\'s writes are saved, said so, kept across a reload and sent once the owner is back', { timeout: 120_000 }, async () => {
   // The page-log fixture runs no host courier (central access): only a member online seals keys
   const host = pageLogHost();
   const ownerStore = new MemoryBytesStore(), samStore = new MemoryBytesStore();

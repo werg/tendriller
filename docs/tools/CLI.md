@@ -387,8 +387,10 @@ device, visible and revocable by the other administrators). `remove-device` remo
 member and rotates every key group it held, sealing the new epoch only to the remaining
 members (on a waiting device it declines the request); it does not sign out the account.
 `paranoid on` sets the log's admission mode to `approval` with scope `every`: every
-signed-in device, the owner account's included, waits as a join request, and passkey
-keyrings are removed. `paranoid off` lets the host's attestation admit devices again; only
+signed-in device, the owner account's included, waits as a join request, and what opens the page
+without an approval is removed (the host's key, Home's, passkeys and invite links). Once every
+approved device is gone, only the page's recovery code, which the owner makes under **Devices and
+access**, or trusted contacts let anybody back in; with neither, the answer carries a `warning`. `paranoid off` lets the host's attestation admit devices again; only
 an owner's own device (never an agent) turns it off. `invite` creates an invite on the log
 (`--email` binds one address, kept by the host and never written to the log, `--open` one
 member, `--public` up to `--max` members, counted and capped on the log; default 7 days, role

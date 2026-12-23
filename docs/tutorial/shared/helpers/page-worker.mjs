@@ -422,7 +422,9 @@ export function servePageWorker({
           const [store, quickJsWasm] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise]);
           try {
             const builtins = workerBuiltins();
-            const sandbox = new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
+            // Each log has one of its own: a session disposes its sandbox when it closes
+            const makeSandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
+            const sandbox = makeSandbox();
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: /** @type {RequestCache} */ (pageRequestCache(base, url, init?.method)) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
@@ -482,7 +484,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);
@@ -545,7 +547,7 @@ export function servePageWorker({
             if (effHome) {
               const {
                 centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
-                homePageRoutes, homeRecoveryBackup, rosterDelegationSource, deviceNote,
+                homePageRoutes, homeRecoveryBackup, hostKeysRoute, rosterDelegationSource, deviceNote,
               } = await import('@tendriller/core/log-home');
               attachRegistered(home = homeExtensions(opened.app, {
                 identity: opened.identity,
@@ -553,8 +555,10 @@ export function servePageWorker({
                 inbox: homeInboxRoute(base),
                 pages: homePageRoutes(base),
                 central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
+                hostKeys: hostKeysRoute(base),
                 roster: rosterDelegationSource(base),
                 guardians: homeGuardianRoutes(base),
+                sandbox: makeSandbox,
                 ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));
             }

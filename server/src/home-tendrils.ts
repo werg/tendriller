@@ -210,11 +210,11 @@ export async function setHomeInboxKey(env: Env, accountId: string, pageId: strin
   if (!row) throw new HttpError(403, 'personal_home_required', 'Only your canonical Personal Home sets its inbox key.');
 }
 
-/** The inbox key of an account's Personal Home, if Home has published one. */
-export async function homeInboxKey(env: Env, accountId: string): Promise<string | null> {
+/** The inbox key of an account's Personal Home, if Home has published one; `forPage`: none when that page is the Home. */
+export async function homeInboxKey(env: Env, accountId: string, forPage = ''): Promise<string | null> {
   const key = await env.ACCOUNTS.prepare(
-    `SELECT h.inbox_key FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?`,
-  ).bind(accountId).first<string | null>('inbox_key').catch(() => null);
+    `SELECT h.inbox_key FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ? AND h.tendril_id != ?`,
+  ).bind(accountId, forPage).first<string | null>('inbox_key').catch(() => null);
   return typeof key === 'string' && WRAP_KEY_RE.test(key) ? key : null;
 }
 

@@ -12,12 +12,33 @@
 // - while an enrollment runs, and after one failed, the log already names the keyring: the
 //   admission state marks it `settingUp` (`keyringsSettingUp`), so views keep "Setting up…" (or offer
 //   to try again) instead of "on".
-import { sealGroupLockbox } from '@chronolog/peer-session/log-service';
+import { deviceSubjectOf, evaluateLogAuthority, groupAdmits, sealGroupLockbox } from '@chronolog/peer-session/log-service';
+import { PAGE, accountRoleOf, registersOf } from './log-grants.mjs';
+import { confirmWithCode } from './log-approval.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {{ readonly keys: Set<string>, readonly listeners: Set<() => void> }} KeyringSetup */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {Parameters<import('@chronolog/peer-session/log-service').LogServiceApi['openLog']>[0]} OpenLogParams */
+/** @typedef {{ readonly keyring: string, readonly wrapKey: string, readonly assertions: readonly AuthorityAssertion[] }} FirstKeyring A keyring that is on a log from its first entry: its public keys, and what admits it there. */
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 const hexBytes = (/** @type {string} */ hex) => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
+
+/**
+ * For the request that makes a log: the first keys of its groups, sealed to a keyring that is on it
+ * from its first entry, of each group whose policy admits it. The page then never exists without a
+ * way in for the owner's other devices, whatever becomes of the one that made it.
+ * @param {Pick<OpenLogParams, 'genesis' | 'facts'>} params
+ * @param {readonly FirstKeyring[]} keyrings
+ * @param {readonly { readonly group: string, readonly key: Uint8Array }[]} keys
+ */
+export function firstLockboxes({ genesis, facts }, keyrings, keys) {
+  if (!keyrings.length) return Promise.all([]);
+  const { registers } = evaluateLogAuthority(genesis, facts ?? []);
+  return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => keys.filter(k => groupAdmits(genesis, registers, k.group, keyring)).map(k => sealGroupLockbox({
+    logId: genesis.logId, group: k.group, epoch: 1, epochKey: k.key, recipientPublicKeyHex: keyring, recipientWrapPublicKey: hexBytes(wrapKey),
+  }))));
+}
 
 /**
  * Per session: keyrings this device started enrolling and has not confirmed yet, and who listens.
@@ -73,6 +94,31 @@ export async function settingUpKeyring(app, principalHex, work) {
   e.keys.delete(principalHex);
   changed(e);
   return value;
+}
+
+/**
+ * A page that asks for approval of each device: its recovery code lets this device in. The code's
+ * keyring is an owner there and signs the approval itself, so nobody else has to be online and
+ * nothing the host says decides it: the device gets its account's role where the host attested the
+ * account and the page gives it one, else (another account, or no attestation) an owner's role of
+ * its own. Whoever holds the code gets in, which is why it is replaced after use. Answers false
+ * while other approvers have to confirm still (a quorum).
+ * @param {LogApplicationSession} app
+ * @param {import('./log-primitives.mjs').LogPrincipalIdentity} keyring
+ */
+export async function approveWithKeyring(app, keyring) {
+  if (!app.members().find(m => m.principalHex === keyring.publicKeyHex)?.capabilities.includes('admit')) {
+    throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
+  }
+  const device = app.publicKeyHex, request = (app.joinRequests?.() ?? []).find(r => r.principalHex === device);
+  if (request && accountRoleOf(registersOf(app), request.accountId)) {
+    return confirmWithCode(app, keyring);
+  }
+  const res = await app.session.submitAuthorityAs(keyring, request ? [{ relation: 'approve_join', principalHex: device, role: 'owner' }]
+    : [{ relation: 'admit', principalHex: device }, { relation: 'grant', subject: deviceSubjectOf(device), role: 'owner', target: PAGE }]);
+  if (res.ok !== true) throw refused('RECOVERY_CODE_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
+  await app.sync();
+  return true;
 }
 
 /**

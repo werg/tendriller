@@ -13,8 +13,9 @@ Status: implemented on page logs.
 A page is paranoid when its log's `admission_mode` is `approval` (and `approval_scope` is `every`). A signed-in device's host attestation then only asks to join: an administrator approves it, the owner's own account included, and the device shows `phase: 'waiting-approval'`. `attested` is the other mode and appears in no Tendriller API; Tendriller exposes the mode only as *paranoid*.
 
 - **Create:** `tendril page new … --paranoid` (or the account default) writes the mode into the genesis. `tendril page init --paranoid` does the same.
-- **Switch:** `tendril page paranoid <slug> [on|off]` (no value prints the state) and `admission.paranoid(on)` (page owner API). Turning it on sets both relations and removes passkey keyrings, which rotates the page keys. Turning it off sets `attested` and `unnamed` again.
+- **Switch:** `tendril page paranoid <slug> [on|off]` (no value prints the state) and `admission.paranoid(on)` (page owner API). Turning it on sets both relations and removes the keyrings that open the page without an approval (the host's, Home's, passkeys', invite links' and an earlier recovery code's), which rotates the page keys. `admission.paranoid(true, { recoveryCode })` first enrolls the page's own recovery code: 32 random bytes made on the person's device and never sent, for this page alone. Turning it off sets `attested` and `unnamed` again.
 - **Authority rule (Chronolog):** any admitter may require approval. Lifting it needs `govern`, and an agent's device can never lift it (`AUTHORITY_UNAUTHORIZED`), so a compromised agent cannot turn it off. With a governing quorum set, lifting becomes a proposal.
+- **Getting back in:** once every approved device is gone, the recovery code (`admission.recoveryCode.open`) or trusted contacts (`recovery.*`) let a new device in, with nobody else online. The code's keyring is an owner and signs the approval itself, so it does not rest on what the host says about the account; whoever holds the code gets in. The page therefore asks for the next code right after one was used, and the used one stops working when the next is kept. With a governing quorum there is no code: no single key may bring anybody back. **Devices and access** hands over the code before the switch takes effect; going on without one is a choice of its own, and the page then says that nobody can bring its devices back.
 - **Effect:** from the op onward. Members admitted earlier stay; review them with `tendril page devices <slug>`.
 
 ## 2. What it turns off
@@ -22,7 +23,7 @@ A page is paranoid when its log's `admission_mode` is `approval` (and `approval_
 | Optimization | Paranoid behaviour |
 | --- | --- |
 | Attested auto-admission of signed-in devices, agents and invitees | every device waits for an administrator's approval (`session/log-admission.mjs`) |
-| Passkey, Home, invite and central-access keyrings | none: setup is refused and existing keyrings are removed, so every key holder was approved by an administrator (`session/log-central-access.mjs`, `server/src/central-access.ts`, `session/log-home-keyring.mjs`) |
+| Passkey, Home, invite and central-access keyrings | none: setup is refused and existing keyrings are removed, so every key holder was approved by an administrator or by the owner's own recovery code or contacts (`session/log-central-access.mjs`, `server/src/central-access.ts`, `session/log-home-keyring.mjs`) |
 | Home managing the page | Home cannot act on it (`HOME_PAGE_PARANOID`) |
 | Hosted MCP (host-trusted) | `connect` refused with `paranoid_hosted_mcp` (`server/src/mcp-participant.ts`) |
 | Verified checkpoints | none published and none accepted; every reader replays (`docs/VERIFIED_CHECKPOINTS.md`) |

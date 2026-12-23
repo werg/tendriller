@@ -88,7 +88,7 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
 export const thisDevice = app => ({ key: app.publicKeyHex, endorse: id => app.endorse(id), propose: assertion => app.propose([assertion]), withdraw: id => app.withdrawProposal(id) });
 
 /** @param {LogApplicationSession} app @param {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} keyring @returns {Approver} */
-export function withKeyring(app, keyring) {
+function withKeyring(app, keyring) {
   const submit = async (/** @type {AuthorityAssertion} */ assertion) => {
     const answer = await app.session.submitAuthorityAs(keyring, [assertion]);
     if (answer.ok === false) throw Object.assign(Error(`${answer.code}: ${'reason' in answer ? String(answer.reason) : ''}`), { code: answer.code });
@@ -143,6 +143,16 @@ export async function confirmDevice(app, publicKey, approver) {
     if (more.length === 0 && a?.relation === 'approve_join' && a.principalHex === publicKey && proposer === approver.key) await approver.withdraw(proposalId).catch(() => {});
   }
   return true;
+}
+
+/**
+ * Confirm this waiting device with a recovery code: its keyring lets it in alone, or is its person's
+ * confirmation where only the approvers together do. Answers whether the device is in.
+ * @param {LogApplicationSession} app @param {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} keyring
+ */
+export async function confirmWithCode(app, keyring) {
+  if (app.approvalByProposal() === null && (await app.approveJoinWith(keyring)).applied) return true;
+  return confirmDevice(app, app.publicKeyHex, withKeyring(app, keyring));
 }
 
 /**

@@ -18,14 +18,16 @@ import {
   seedStandardModules,
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
+import { createAuthorityFact } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.mjs';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.mjs';
-import { linkPageToHome } from './log-home-keyring.mjs';
+import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.mjs';
+import { firstLockboxes } from './log-member-keys.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
@@ -777,7 +779,8 @@ export async function openLogPage({
   // `accountId`: the account the host signs this device in as on the page, if any
   let /** @type {PageLogInfo} */ page, /** @type {string | null} */ accountId = null, /** @type {DomainLogGenesis | null} */ offlineGenesis = null;
   let /** @type {{ readonly group: string, readonly key: Uint8Array }[]} */ createdKeys = [];
-  let /** @type {DomainLogGenesis | undefined} */ genesis, created = false, joined = false, /** @type {import('./log-forks.mjs').ForkSeed | null} */ seed = null, restoring = false;
+  let /** @type {DomainLogGenesis | undefined} */ genesis, created = false, joined = false, /** @type {import('./log-forks.mjs').ForkSeed | null} */ seed = null, restoring = false,
+    /** Home's seal, when the log this device made carries it. @type {import('./log-home-keyring.mjs').HomeSealRef | null} */ firstSeal = null;
   let /** @type {OpenedLogPage['restored'] | null} */ restored = null, /** @type {OpenedLogPage['restoreError'] | null} */ restoreError = null;
   try {
   try {
@@ -877,17 +880,24 @@ export async function openLogPage({
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
-    // The host's keyring is on the log from its first fact and gets the keys as the log opens: a new
-    // device of the owner then never depends on this one, not even if this one closes right away
-    const central = firstCentralAccess(page.centralAccess, keys);
     const open = openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params));
-    // `createLog` asks the service for its clock and to open the log, nothing else
+    // `createLog` asks the service for its clock and to open the log, nothing else. The log's first
+    // fact is signed here, once its id is known, which Home's keyring derives from: the host's
+    // keyring and Home's are on the log from the start and get the keys as it opens. A new device
+    // of the owner then never depends on this one, not even if this one closes right away
     const opener = /** @type {import('@chronolog/peer-session/log-service').LogServiceApi} */ (/** @type {unknown} */ ({
       info, openLog: async (/** @type {Parameters<typeof host.openLog>[0]} */ params) => {
-        const lockboxes = await central.lockboxes(params);
-        if (!lockboxes.length) return open(params);
-        const opened = await open({ ...params, lockboxes });
+        const { logId, createdAtMs } = params.genesis;
+        const home = keys.length ? await firstHomeKeyring(page.homeInbox, logId) : null;
+        const keyrings = [keys.length ? firstCentralAccess(page.centralAccess) : null, home].filter(k => k !== null);
+        // The keyrings first: whoever hands the page over in this fact names no owner after that
+        const assertions = [...keyrings.flatMap(k => k.assertions), ...initialAuthority, ...keys.map(k => ({ relation: /** @type {const} */ ('group_epoch'), ...groupEpoch(k.group, k.key) }))];
+        const facts = [...params.facts ?? [], ...(assertions.length ? [createAuthorityFact({ logId, author: identity, authorTimeMs: createdAtMs, assertions })] : [])];
+        const lockboxes = await firstLockboxes({ genesis: params.genesis, facts }, keyrings, keys);
+        // The host keeps the seal beside the log it opens
+        const opened = await open({ ...params, facts, ...(lockboxes.length ? { lockboxes } : {}), ...(home ? { homeSeal: home.seal } : {}) });
         await answerFirstPresence(host, lockboxes);
+        if (home) firstSeal = { keyring: home.seal.keyring, inbox: home.seal.inbox };
         return opened;
       } }));
     const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
@@ -912,7 +922,6 @@ export async function openLogPage({
         { relation: 'grant', subject: accountSubject(handover.agent), role: 'admin', target: PAGE },
         { relation: 'revoke_grant', subject: accountSubject(handover.agent), role: 'owner', target: PAGE },
       ]) : []),
-      ...central.assertions,
     ];
     // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
     // separate `wrap_key` authority fact + 3 follow-up `pullAfter` calls on a newly created log.
@@ -933,8 +942,6 @@ export async function openLogPage({
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
-      ...(initialAuthority.length ? { initialAuthority } : {}),
-      ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
     createdKeys = keys;
@@ -1137,28 +1144,44 @@ export async function openLogPage({
     // team's roster log too (`_tendril/log/roster/*`, `rosterSource`)
     const homeSource = givenHomeSource ?? homeDelegationSource(base, pageFetch);
     const rosterSource = givenRosterSource ?? rosterDelegationSource(base, pageFetch);
-    // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
-    let /** @type {Promise<void> | null} */ linkRetry = null;
     const closed = () => app.status.phase === 'closed';
-    const linkHome = async (/** @type {PageLogInfo} */ info) => {
-      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
+    const askPage = () => (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
+    /** Link the page to Home and its team's roster. Answers whether that waits for something. */
+    const linkWaits = async (/** @type {PageLogInfo} */ info) => {
+      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return false;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
       // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
       // wait to govern; an agent links only the page it created, until it gives it to its owner
-      const expectAdmin = info.role === 'owner';
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin });
+      const out = await linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin: info.role === 'owner' });
       // Also while Home (or the team's roster) has not published its list yet, as in the moment after Home is made
-      const waits = (/** @type {Awaited<ReturnType<typeof link>>} */ out) => [out, out?.delegation, out?.roster].some(part => part?.pending === true);
-      if (!waits(await link()) || linkRetry) return;
-      linkRetry = (async () => {
+      return [out, out?.delegation, out?.roster].some(part => part?.pending === true);
+    };
+    // What the host offers now. One it keeps only until Home opens the page ends as soon as Home does;
+    // answers whether that is a moment away: Home's keyring is on the log, its keys still on their way
+    const keepCentral = async (/** @type {PageLogInfo} */ info) => {
+      const linked = info.centralAccess?.untilLinked === true && app.keyrings({ scope: 'home' }).length > 0;
+      const { centralAccess } = linked ? await askPage() : info;
+      await syncCentralAccess(app, centralAccess);
+      return linked && centralAccess?.untilLinked === true;
+    };
+    // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
+    let /** @type {Promise<void> | null} */ linkRetry = null;
+    const linkLater = (/** @type {PageLogInfo} */ info) => {
+      linkRetry ??= (async () => {
+        let central = info.centralAccess?.untilLinked === true;
         for (let tries = 0; tries < 200 && !closed(); tries++) {
           await new Promise(resolve => setTimeout(resolve, 3_000));
-          if (closed() || !waits(await link().catch(() => null))) break;
+          if (closed()) break;
+          const waits = await linkWaits(info).catch(() => false);
+          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(info); });
+          else if (!waits) break;
+          if (!waits && !central) break;
         }
         linkRetry = null;
       })();
     };
+    const linkHome = async (/** @type {PageLogInfo} */ info) => { if (await linkWaits(info)) linkLater(info); };
     // Any member moves the page to Home's latest list and its team's latest roster (the host does
     // too, as the page's central access keyring; on a paranoid page, or with central access off,
     // only members do)
@@ -1193,7 +1216,7 @@ export async function openLogPage({
       await step('home-follow', followHome);
       if (info.owner && !handoverDeferred) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
       // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
-      await step('central-access', () => syncCentralAccess(app, info.centralAccess));
+      await step('central-access', async () => { if (await keepCentral(info)) linkLater(info); });
       await step('invite-keyrings', () => retireInviteKeyrings(app));
     };
     const stateIt = async () => {
@@ -1215,7 +1238,7 @@ export async function openLogPage({
         if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
-        await keepInStep(page);
+        await keepInStep(firstSeal ? { ...page, homeSeal: firstSeal } : page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
     let /** @type {Promise<void> | null} */ handoverDone = null;
@@ -1231,14 +1254,14 @@ export async function openLogPage({
     const refreshRoles = async () => {
       await background;
       if (!app.can('admit')) return;
-      const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
+      const now = await askPage();
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
       await nameInvitedAccounts(app);
       await linkHome(now).catch(() => null);
       await followHome().catch(() => null);
       if (now.owner && !handoverDeferred) await giveAwayAgentCreation(app, now.owner);
-      await syncCentralAccess(app, now.centralAccess).catch(() => null);
+      if (await keepCentral(now).catch(() => false)) linkLater(now);
       await retireInviteKeyrings(app).catch(() => {});
     };
     return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };

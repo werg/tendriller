@@ -4,10 +4,11 @@ import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeL
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
+import { homeInboxId } from '../../contract/keyring.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
 import type { Env } from '../src/env';
-import { agentReq, base64urlKey, create, createAgent, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
+import { agentReq, base64urlKey, create, createAgent, createPage, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
 
 const APEX = 'https://tendriller.site';
 const SERVICE = 'https://tendriller.dev';
@@ -190,6 +191,10 @@ it('an agent makes a page for its owner with an area agents do not read', { time
   const identity = createLogIdentity();
   const h = await create({ agentKeys: { publicKey: base64urlKey(identity.publicKeyHex), wrapKey: Array.from(identity.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('') } });
   const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`, client = createAgentClient({ service: SERVICE, token: h.token }, { fetch: confined(h.token).fetch }), page = client.page(h.id);
+  // The owner has a Home, which has published the key pages link with
+  const inbox = Array.from(createLogIdentity().wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join(''), homes = await createPage({ token: h.token, agent: h.agent });
+  await env.ACCOUNTS!.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at, inbox_key) VALUES ('account', ?, ?, ?, ?, ?)")
+    .bind(h.account!, homes.id, h.account!, Date.now(), inbox).run();
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const program = {
     imports: { 'app/notes': 'export default { reduce: (state, tx) => ({ ok: true, state: [...(state ?? []), tx.payload.arguments.text] }) };' },
@@ -209,6 +214,8 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     const regs = registersOf(agent.app);
     expect([accountRoleOf(regs, h.account!), accountRoleOf(regs, `agent:${h.agent.id}`)]).toEqual(['owner', 'admin']);
     expect(agent.app.keyrings({ scope: 'central' })).toHaveLength(1);
+    const { seal } = await (await req(`${base}_tendril/log/home-seal`)).json() as { seal: { keyring: string; inbox: string } };
+    expect([seal.keyring, seal.inbox]).toEqual([agent.app.keyrings({ scope: 'home' })[0]!.principalHex, await homeInboxId(inbox)]);
     await agent.background;
     // Its owner makes that area's key, and writes there
     owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(), sandbox: sandbox(),

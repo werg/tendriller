@@ -52,6 +52,7 @@
     "0048_agent_access_requests.sql": "76443a0f11180f93199133fbd059ca3ad0b1f7c2b05ee7ed936c6d823d4ea9f2",
     "0049_page_org_members.sql": "4365e118d2e9a208ecb2672d206ebcbbae2bccb79b1f594528156c402d710c93",
     "0050_released_names.sql": "b27d2fca8ecda0d98e7d725032ecc4637629ca48bcebb85828f6076373f9d723",
+    "0051_host_keys.sql": "0318b3662b709b84aebb570fda6dcef1477338a5153189ab0cfad80428751867",
     "0052_account_browsers.sql": "4496deb429094595759f8960aabf955e39e09314a29d08feca83c081e486d63b"
   },
   "dropped": {

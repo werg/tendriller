@@ -103,7 +103,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
     }
     if (url.pathname === '/_tendril/log/openLog' && account !== owner) return Response.json({ error: 'FORBIDDEN' }, { status: 403 });
-    const res = await handler(request);
+    const res = await handler(await homeSeal.request(request));
     if (url.pathname === '/_tendril/log/openLog' && res.ok) {
       const body = await res.clone().text();
       logId = JSON.parse(body).result?.logId ?? logId;
@@ -119,7 +119,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
     openLog: async param => {
       if (param.genesis?.creatorAccountId !== `agent:${agentId}`) throw Error('FORBIDDEN');
-      const result = await service.openLog(param);
+      const result = await service.openLog(homeSeal.opened(param));
       logId = result.logId;
       return result;
     },

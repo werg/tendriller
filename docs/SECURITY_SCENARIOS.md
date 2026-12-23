@@ -80,6 +80,7 @@ One per-page switch turns off every optimization that trades security for speed:
 
 - no automatic admission: the log's `admission_mode` is `approval` and its `approval_scope` is `every`, so no host-signed join attestation admits a device. Signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval, the owner's own account included;
 - passkey keyrings are removed and cannot be set up (a keyring admits devices by itself);
+- the owner saves a recovery code before it is switched on. It is the one keyring that stays: with it a device gets in as an owner with every other device off, once; then the owner makes the next code. Without a code or trusted contacts nobody can open the page once its approved devices are gone, the host included;
 - there is no central access and no Home keyring, so the host never delivers keys;
 - hosted MCP is refused (it is host-trusted; `paranoid_hosted_mcp`);
 - each published file is authorized on every request (no 5-second grant cache);

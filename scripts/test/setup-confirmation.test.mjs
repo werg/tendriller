@@ -181,7 +181,7 @@ test('central access is on only once the host holds its keyring\'s keys; a faile
   const lockboxes = lockboxStore(host.service);
   const courier = createLogIdentity();
   const offer = { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) };
-  const route = async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' });
+  const route = /** @type {import('../../session/log-central-access.mjs').CentralAccessRoute} */ (async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' }));
   const central = () => (admissionExtensions(owner.app).methods)['admission.state']().then(s => s.centralAccess);
   lockboxes.down = 1;
   await assert.rejects(setCentralAccess(owner.app, route, true), /HOST_UNAVAILABLE/u);

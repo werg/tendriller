@@ -16,11 +16,11 @@ const removal = (/** @type {object} */ more) => ({ device: 'd'.repeat(64), label
 const settled = () => new Promise(done => setTimeout(done, 5));
 
 /** The view over a Home that answers with `state`; `answer` handles its other calls. */
-async function mounted(/** @type {import('node:test').TestContext} */ t, /** @type {any} */ state, /** @type {(name: string, args: readonly any[]) => any} */ answer = () => null) {
+async function mounted(/** @type {import('node:test').TestContext} */ t, /** @type {any} */ state, /** @type {(name: string, args: readonly any[]) => any} */ answer = () => null, onHomeRecovery = () => {}) {
   const root = /** @type {any} */ (doc.createElement('div'));
   /** @type {any[]} */
   const calls = [];
-  const view = mountDeviceRemovals(fake({ root, onHomeRecovery: () => {}, session: { extensions: { call: async (/** @type {string} */ name, /** @type {readonly any[]} */ args = []) => {
+  const view = mountDeviceRemovals(fake({ root, onHomeRecovery, session: { extensions: { call: async (/** @type {string} */ name, /** @type {readonly any[]} */ args = []) => {
     if (name === 'homeRemoval.state') return state;
     calls.push([name, ...args]);
     return answer(name, args);
@@ -40,7 +40,7 @@ test('a page that did not answer keeps the device listed with the reason, and Tr
   await press('removal-retry');
   assert.deepEqual(calls, [['homeRemoval.continue', 'd'.repeat(64), 'shop']]);
   assert.match(text(), /Old laptop is removed from Home and 2 pages.*Google or GitHub.*Their page/su);
-  assert.ok(root.querySelector('[data-action="removal-new-code"]'), 'and a new recovery code is offered');
+  assert.equal(root.querySelector('[data-action="removal-new-code"]'), null, 'the code was not asked about: nothing to renew');
 });
 
 test('the same browser’s entries on several pages are one question', async t => {
@@ -62,6 +62,39 @@ test('back with a recovery code, removing the lost device comes first; Later lea
   await press('lost-none');
   assert.deepEqual(calls, [['homeRemoval.settled']]);
   assert.equal(root.hidden, true);
+});
+
+test('before a removal: could somebody else have the device, or the code? Yes stops the code and asks for a new one', async t => {
+  const device = 'd'.repeat(64), stranger = '5'.repeat(64), me = { subject: 'device', self: true, accountId: 'acct:me', label: 'Phone', publicKey: 'a'.repeat(64) };
+  const members = [me, { ...me, self: false, label: 'Old laptop', publicKey: device }, { ...me, self: false, label: 'Unknown', publicKey: stranger }, { subject: 'keyring', self: false, publicKey: 'c'.repeat(64), scopes: ['keyring:recovery'] }];
+  let made = 0, through = [{ publicKey: stranger, label: 'Unknown', atMs: 5 }];
+  const { view, root, press, calls, text } = await mounted(t, { removals: [], cameBack: false }, name => (name === 'homeRemoval.code' ? { code: true, through } : removal({ done: true })), () => { made += 1; });
+  view.update(fake({ phase: 'admitted', administrator: true, recovery: null, keyrings: [{ scope: 'recovery', publicKey: 'c'.repeat(64) }], members }));
+  // Not now: nothing happens
+  const none = view.start(device, 'Old laptop'); await settled();
+  await press('code-cancel');
+  assert.equal(await none, null);
+  // Yes: said before, that the code stops at once
+  const yes = view.start(device, 'Old laptop'); await settled();
+  assert.match(text(), /Could somebody else have this device, or your code\?.*stops working at once.*Tick each one that isn’t yours/su);
+  assert.doesNotMatch(text(), /your only device/u);
+  root.querySelector('input').checked = true;
+  await press('code-drop'); await yes;
+  assert.deepEqual(calls.at(-1), ['homeRemoval.start', device, 'Old laptop', { dropCode: true, notMine: [stranger] }]);
+  assert.equal(made, 1, 'the dialog for the next code');
+  assert.match(text(), /Your old recovery code no longer works/u);
+  // No: the removal as it was. With one device left it says what that means
+  through = [];
+  view.update(fake({ phase: 'admitted', administrator: true, recovery: null, keyrings: [{ scope: 'recovery', publicKey: 'c'.repeat(64) }], members: members.filter(m => m.publicKey !== stranger) }));
+  const no = view.start(device, 'Old laptop'); await settled();
+  assert.match(text(), /This will be your only device.*losing it means losing your pages/su);
+  await press('code-keep'); await no;
+  assert.deepEqual([calls.at(-1), made], [['homeRemoval.start', device, 'Old laptop'], 1]);
+  // It came in with the code itself: the two go together
+  through = [{ publicKey: device, label: 'Old laptop', atMs: 5 }];
+  const both = view.start(device, 'Old laptop'); await settled();
+  assert.equal(root.querySelector('[data-action="code-keep"]'), null);
+  await press('code-cancel'); await both;
 });
 
 test('Home says that its list does not go out, what helps, and which pages lag; the note leaves once it goes out', async t => {

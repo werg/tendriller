@@ -43,7 +43,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
 import { publicBase } from './urls';
-import { keyringIdentity } from '../../contract/keyring.mjs';
+import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../../contract/keyring.mjs';
 import { noteEventWrite } from './mcp-events';
 import { notifyPageLogWrite, openWaits } from './mcp-wait-hold';
 import type { Tendril } from './tendril';
@@ -696,25 +696,30 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
 // its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis, but
-// for the host's own keyring, admitted just as the host offers it (central-access.ts), and for the
-// page's owner, to whom the agent hands the page over.
+// for what `FirstFactOf` names.
 const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
 const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
-const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }, besides: ReadonlySet<string>): boolean => {
+const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }, besides: ReadonlySet<string>, homeKeyring?: string | null): boolean => {
   const relation = String(part.relation);
   if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(JSON.stringify([relation, part.tuple]))) return true;
+  // Only its secret, sealed to Home, tells which wrap key it has
+  if (relation === 'member_wrap_key' && homeKeyring) return Array.isArray(part.tuple) && part.tuple[0] === homeKeyring;
   const at = AGENT_GENESIS_KEY_RELATIONS[relation];
   const target = at === undefined || !Array.isArray(part.tuple) ? undefined : part.tuple[at];
   return typeof target === 'string' && target.startsWith('keys:');
 };
-/** What admits the host's keyring to a log, word for word (session/log-central-access.mjs `firstCentralAccess`). */
-const admissionOf = ({ keyring, wrapKey }: CentralOffer): readonly (readonly [string, readonly unknown[]])[] => [
-  ['admit', [keyring, null, CENTRAL_KEYRING_SCOPE]],
-  ['grant', [deviceSubjectOf(keyring), CENTRAL_KEYRING_ROLE, PAGE]],
-  ['member_wrap_key', [keyring, wrapKey]],
-];
-/** What hands a page an agent makes to its owner, the agent left an administrator (session/log-page.mjs `handover`). */
-const handoverTo = (owner: string, agent: string): readonly (readonly [string, readonly unknown[]])[] => [
+/** What the page itself lets an agent's first facts state besides, word for word. */
+interface FirstFactOf {
+  /** The host's own keyring, as the host offers it (session/log-central-access.mjs `firstCentralAccess`). */
+  readonly central?: CentralOffer | null;
+  /** The keyring sealed to the Home of the page's owner (session/log-home-keyring.mjs `firstHomeKeyring`). */
+  readonly homeKeyring?: string | null;
+  /** The page's owner, to whom the agent hands the page over (session/log-page.mjs `handover`). */
+  readonly owner?: string | null;
+}
+type Stated = readonly [string, readonly unknown[]];
+const admissionOf = (keyring: string, role: string, scope: string): readonly Stated[] => [['admit', [keyring, null, scope]], ['grant', [deviceSubjectOf(keyring), role, PAGE]]];
+const handoverTo = (owner: string, agent: string): readonly Stated[] => [
   ['group_member', [OWNERS_GROUP, accountSubject(owner), 'add']],
   ['grant', [OWNERS_GROUP, 'owner', PAGE]],
   ['group_member', [AGENTS_GROUP, accountSubject(agent), 'add']],
@@ -727,10 +732,10 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 /**
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
- * log an agent opens starts with its own profile, key groups and their policies, and the keyring the
- * host offers the page (`central`); it may hand the page to its `owner` right there.
+ * log an agent opens starts with its own profile, key groups and their policies, and what the page
+ * itself lets it state (`besides`).
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null, owner: string | null = null): string | null {
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner }: FirstFactOf = {}): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
@@ -742,10 +747,14 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   const settlement = refuseSettlement(genesis as Parameters<typeof refuseSettlement>[0], serviceKeyHex, finality);
   if (settlement !== null) return settlement;
   if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
-    const besides = new Set([...(central ? admissionOf(central) : []), ...(owner !== null ? handoverTo(owner, accountId) : [])].map(stated => JSON.stringify(stated)));
+    const besides = new Set([
+      ...(central ? [...admissionOf(central.keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), ['member_wrap_key', [central.keyring, central.wrapKey]]] : []),
+      ...(homeKeyring ? admissionOf(homeKeyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE) : []),
+      ...(owner ? handoverTo(owner, accountId) : []),
+    ].map(stated => JSON.stringify(stated)));
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
-        if (part.kind === 'assertion' && !agentMayState(part, besides)) {
+        if (part.kind === 'assertion' && !agentMayState(part, besides, homeKeyring)) {
           return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
         }
       }
@@ -769,11 +778,21 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
   try {
     const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
     if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
-    let args: unknown;
-    try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
-    if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
+    let sentArgs: unknown;
+    try { sentArgs = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
+    if (!Array.isArray(sentArgs)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
+    let args: readonly unknown[] = sentArgs;
+    // The page's Home seal comes with the request that makes its log (session/log-home-keyring.mjs `firstHomeKeyring`)
+    let homeSeal: HomeSeal | null = null;
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril), tendril.db.get<string | null>('owner_account', null));
+      const { homeSeal: sent, ...params } = (args[0] ?? {}) as Record<string, unknown>;
+      if (sent !== undefined && (homeSeal = homeSealOf(sent)) === null) return wire(400, { error: 'HOME_SEAL_INVALID' });
+      args = [params];
+      const inbox = homeSeal && await ownerHomeInbox(tendril);
+      const refused = refuseOpenLog(params, accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), {
+        central: await centralAccessOffer(tendril), owner: tendril.db.get<string | null>('owner_account', null),
+        homeKeyring: homeSeal && inbox && homeSeal.inbox === await homeInboxId(inbox) ? homeSeal.keyring : null,
+      });
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
@@ -781,6 +800,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     // The page's log is the one it opened, or the one an adoption completed
     if (method === 'openLog') {
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+      tendril.db.set(HOME_SEAL_KEY, homeSeal);
       const { genesis } = args[0] as { readonly genesis: DomainLogGenesis };
       recordLogFinality(tendril, genesis, serviceKeys(tendril).anchorKeyHex);
       if (principal) noteDeviceBrowser(tendril, principal, genesis.creatorPublicKeyHex);
@@ -840,6 +860,12 @@ async function keyringSession(tendril: Tendril, logId: string, of: HostKeyring):
   const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
   keyringSessions.set(tendril, { key, host, session, identity: keyring });
   return session;
+}
+/** The secret is forgotten: so is what this object still holds of it in memory. */
+export function forgetKeyringSession(tendril: Tendril): void {
+  const kept = keyringSessions.get(tendril);
+  if (kept) wipeIdentity(kept.identity);
+  keyringSessions.delete(tendril);
 }
 
 /**
@@ -914,6 +940,25 @@ export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promis
   }
   for (let i = 0; i < lockboxes.length; i += 64) await session.storeLockboxes(lockboxes.slice(i, i + 64));
   return lockboxes;
+}
+
+/**
+ * Whether this member holds every key of the page's groups it may read, so it opens the page with
+ * nobody else online: asked as the keyring whose secret the host keeps (central access).
+ */
+export async function holdsPageKeys(tendril: Tendril, logId: string, of: HostKeyring, publicKey: string): Promise<boolean> {
+  const { service } = logServiceHost(tendril);
+  const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), cachedGenesis(service, logId)]);
+  if (!regs.wrapKeys.has(publicKey)) return false;
+  const wanted = [...regs.groups].filter(([group]) => groupAdmits(genesis, regs, group, publicKey))
+    .flatMap(([group, g]) => Array.from({ length: g.currentEpoch }, (_, i) => ({ group, epoch: i + 1, recipientHex: publicKey })));
+  const session = await keyringSession(tendril, logId, of);
+  await session.bootFromHost();
+  for (let i = 0; i < wanted.length; i += DELIVERY_CHECKS_MAX) {
+    const part = wanted.slice(i, i + DELIVERY_CHECKS_MAX), held = await session.lockboxPresence(part);
+    if (part.some(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`))) return false;
+  }
+  return wanted.length > 0;
 }
 
 /** What a page reaches its Home's log with (home-delegation.ts): the calls an import needs. */
@@ -1459,9 +1504,9 @@ export function logServiceHost(tendril: Tendril): PageLogHost {
   return host;
 }
 
-const HOME_SEAL_KEY = 'home_seal';
+export const HOME_SEAL_KEY = 'home_seal';
 const HOME_KEYRING_KEY = /^[0-9a-f]{3904}$/u;
-interface HomeSeal { keyring: string; inbox: string; box: Record<string, unknown> }
+export interface HomeSeal { keyring: string; inbox: string; box: Record<string, unknown> }
 
 /**
  * What an opening owner (or managing agent) would otherwise ask for on every open: the keyring and
@@ -1483,23 +1528,28 @@ function openerHints(tendril: Tendril): { homeSeal: { keyring: string; inbox: st
 async function storeHomeSeal(tendril: Tendril, req: Request): Promise<Response> {
   await requireWritesOpen(tendril.env);
   const body = await readJson<{ keyring?: unknown; inbox?: unknown; box?: unknown; replaces?: unknown }>(req, 16 * 1024);
-  if (typeof body.keyring !== 'string' || !HOME_KEYRING_KEY.test(body.keyring)
-    || typeof body.inbox !== 'string' || !/^[0-9a-f]{64}$/u.test(body.inbox)
-    || !body.box || typeof body.box !== 'object' || Array.isArray(body.box) || JSON.stringify(body.box).length > 8192
-    || !(body.replaces === null || (typeof body.replaces === 'string' && HOME_KEYRING_KEY.test(body.replaces)))) {
+  const seal = homeSealOf(body);
+  if (seal === null || !(body.replaces === null || (typeof body.replaces === 'string' && HOME_KEYRING_KEY.test(body.replaces)))) {
     throw new HttpError(400, 'bad_request', 'keyring (ML-DSA-65 key), inbox (sha256 of the inbox key), box (a key envelope) and replaces (the keyring it replaces, or null) are required');
   }
   const current = tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
   if ((current?.keyring ?? null) !== body.replaces) return json({ stored: false, seal: current ? { keyring: current.keyring, inbox: current.inbox } : null });
-  const seal: HomeSeal = { keyring: body.keyring, inbox: body.inbox, box: body.box as Record<string, unknown> };
   tendril.db.set(HOME_SEAL_KEY, seal);
   return json({ stored: true, seal: { keyring: seal.keyring, inbox: seal.inbox } });
 }
 
-/** The page owner's Home inbox key, if Home published one. */
-async function ownerHomeInbox(tendril: Tendril): Promise<string | null> {
+/** A Home seal a device sent, or null if it is none. */
+function homeSealOf(value: unknown): HomeSeal | null {
+  const s = value as { keyring?: unknown; inbox?: unknown; box?: unknown } | null | undefined;
+  return typeof s?.keyring === 'string' && HOME_KEYRING_KEY.test(s.keyring) && typeof s.inbox === 'string' && /^[0-9a-f]{64}$/u.test(s.inbox)
+    && s.box && typeof s.box === 'object' && !Array.isArray(s.box) && JSON.stringify(s.box).length <= 8192
+    ? { keyring: s.keyring, inbox: s.inbox, box: s.box as Record<string, unknown> } : null;
+}
+
+/** What this page links to its owner's Home with: Home's inbox key, if Home published one. Home itself has none: only what Home holds could open that link. */
+export async function ownerHomeInbox(tendril: Tendril): Promise<string | null> {
   const owner = tendril.db.get<string | null>('owner_account', null);
-  return owner ? homeInboxKey(tendril.env, owner) : null;
+  return owner ? homeInboxKey(tendril.env, owner, tendril.tid) : null;
 }
 
 export async function requirePageLink(tendril: Tendril, req: Request) {
@@ -1979,7 +2029,6 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
     return json(await pageAccessSummary(tendril, deviceBrowsers(tendril, accountId)), 200, { 'Cache-Control': 'no-store' });
   }
   // The owner's Home renews the page's Home keyring after one of their devices was removed
-  if (sub === 'home-seal' && req.method === 'POST') return storeHomeSeal(tendril, req);
   if (sub === 'hold-devices') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const body = await readJson<{ browser?: unknown; keys?: unknown }>(req, 128 * 1024);
@@ -1988,6 +2037,8 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
     return json({ held, access: await pageAccessSummary(tendril, deviceBrowsers(tendril, accountId)) }, 200, { 'Cache-Control': 'no-store' });
   }
   if (sub === 'home-seal') {
+    // Home renews the key it opens the page with (session/log-home-keyring.mjs)
+    if (req.method === 'PUT') return storeHomeSeal(tendril, req);
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
     return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) }, 200, { 'Cache-Control': 'no-store' });
   }

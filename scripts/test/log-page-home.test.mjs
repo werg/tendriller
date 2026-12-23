@@ -365,7 +365,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
   const { secret } = await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' });
   assert.match(secret, /^[0-9a-f]{64}$/u);
   assert.equal((await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' })).secret, secret, 'linking again keeps the secret');
-  assert.deepEqual(await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('homeAccess')[target.logId].linkedAtMs });
+  assert.deepEqual(await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('homeAccess').links[target.logId].linkedAtMs });
   assert.equal((await homeOwner['homeLink.secret']({ logId: target.logId, origin: target.origin })).secret, secret);
   await assert.rejects(homeOwner['homeLink.secret']({ logId: target.logId, origin: 'https://evil.example.test' }), { code: 'HOME_LINK_UNKNOWN' });
   // A granted agent (an admin) reads Home's directory but never holds its access group
@@ -426,7 +426,7 @@ test('Home stands in for a keyring: an agent-created private page links itself t
   const { inbox } = await homeMethods['homeInbox.ensure']();
   assert.equal(published, inbox);
   assert.equal((await homeMethods['homeInbox.ensure']()).inbox, inbox, 'Home keeps one inbox key');
-  assert.equal(homeDevice.app.topic('homeAccess')[HOME_INBOX_ENTRY].pageId, 'home-inbox');
+  assert.equal(homeDevice.app.topic('homeAccess').links[HOME_INBOX_ENTRY].pageId, 'home-inbox');
 
   // An agent creates a private page for the claimed owner; Home is closed
   const host = pageHost();
@@ -628,4 +628,34 @@ test('Home unlock: the view asking Home closes as the secret opens the keys, and
   assert.deepEqual(calls, []);
   now.close();
   await assert.rejects(now.ready, { code: 'HOME_CANCELLED' });
+});
+
+test('a page made while its owner has a Home is linked to it in the request that makes it', async t => {
+  const host = pageHost();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const { homeKeyringIdentity, openHomeSeal } = await import('../../session/log-home-keyring.mjs');
+  const inbox = await createWrapKeyPair();
+  host.setHomeInbox(inbox.publicKey);
+  const calls = [], owner = host.fetchAs('acct:owner');
+  const opened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), syncIntervalMs: 0, privateLog: true,
+    groups: { shared: { members: ['owner', 'agents'] }, own: { members: ['owner'] } },
+    fetch: async (input, init) => { calls.push(new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1)); return owner(input, init); } });
+  t.after(() => opened.app.close());
+  // What the host holds the moment the page exists, before anything the device does after
+  const made = calls.indexOf('openLog'), seal = host.homeSeal;
+  assert.ok(seal, 'the seal came with the log');
+  assert.ok(!calls.slice(0, made).includes('home-seal'));
+  const secret = await openHomeSeal({ logId: host.logId, seal, inbox });
+  const keyring = await homeKeyringIdentity(secret, host.logId);
+  const regs = await host.service.authorityRegisters(host.logId);
+  assert.equal(pageRoleOf(await host.service.genesisOf(host.logId), regs, keyring.publicKeyHex), 'owner');
+  const wanted = [...regs.groups.keys()].map(group => ({ group, epoch: 1, recipientHex: keyring.publicKeyHex }));
+  const held = await opened.app.session.lockboxPresence(wanted);
+  assert.equal(wanted.length, 3);
+  assert.ok(wanted.every(w => held.has(`${w.group}@1:${w.recipientHex}`)), 'Home, an owner of the page, opens each of its areas');
+  // And nothing is left to do about it
+  assert.deepEqual(await opened.background, { failures: [] });
+  assert.ok(!calls.includes('home-seal'), 'no request of its own');
+  assert.equal(host.homeSeal, seal);
+  assert.equal(opened.app.keyrings({ scope: 'home' }).length, 1);
 });

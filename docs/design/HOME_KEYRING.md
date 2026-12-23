@@ -16,7 +16,10 @@ mode keeps none of what follows.
    directory (a reserved entry, `HOME_INBOX_ENTRY`), derives an ML-KEM-768 key pair and publishes
    the public half to the account (`PUT _tendril/account/home-inbox`, `home_tendrils.inbox_key`).
 3. **Every private page links itself.** The host names the inbox key to a page's owner and agents
-   (`homeInbox` in `log/page`). An administrator that holds the current key of every group it
+   (`homeInbox` in `log/page`). The device that makes the page's log links it in the same request:
+   the keyring is on the log from its first entry with the page's keys, and the seal comes along
+   (`firstHomeKeyring`), so Home opens the page from its first moment. A page made before its owner
+   had a Home is linked later: an administrator that holds the current key of every group it
    belongs to (`session/log-home-keyring.mjs` `linkPageToHome`) makes a 32-byte secret, seals it to
    the inbox key (`tendriller/home-keyring/v1`, bound to the log id and the keyring key), stores
    the seal at the host (`PUT _tendril/log/home-seal`) and admits the keyring the secret derives
@@ -31,7 +34,8 @@ mode keeps none of what follows.
    sealing; one the log removed is replaced at once. Linking runs one call at a time per session.
    The Chronolog authority does not limit an account alias to one member: the seal, not the log,
    decides which keyring Home holds, and replacing a keyring admits the new one before removing
-   the old, so the page always has one Home can reach.
+   the old, so the page always has one Home can reach. Home does not link itself: what would open
+   that link lies in Home.
 4. **Home opens a page for a device.** A device of the account that holds no key yet shows "Open
    this notebook with your Home" / **Open via Home**. Home (a pop-up) opens itself if needed,
    confirms with the host that the page is the account's at that origin and log, fetches the seal
@@ -53,7 +57,7 @@ mode keeps none of what follows.
    without the keys (hosted MCP) carries none (`carriesKeys: false`).
 
 6. **Home manages its pages.** Home's keyring on a linked page is an **owner** of the page log
-   (`HOME_KEYRING_ROLE`; an older reader link is renewed when an administrator device opens the
+   (`HOME_KEYRING_ROLE`).
    page). Home's Worker opens a page's log as that keyring, through Home's account route
    (`_tendril/account/t/<page>/log/<sub>`, owner only; the host's `access` summary, the page's Home
    seal, email binding, central access, and the signed log methods), with the page closed
@@ -217,7 +221,40 @@ paranoid ones (`server/src/central-access.ts`).
   the secret; removing the keyring on the log does the same. Turning it on makes a new secret.
 - The copy says the trade-off: with it on the host could read the page; on Home, also read the linked
   pages and act on them as their owner (Home's `access` group holds their `keyring:home` secrets).
-- Choosing **Only I hold the key** does not turn it off: that choice covers Home's recovery key alone.
+- With it off, somebody who comes through a link by signing in alone waits for a member's device. So
+  whoever makes such a link is asked first (`settleSignInLink`): an invite link instead, which carries
+  the keys; let them wait; or, the owner only, let the host keep a key while such a link is open.
+  Once none is left the offer ends and the keys are replaced.
+
+## Only I hold the key
+
+The account's choice (`accounts.host_keys`, `server/src/host-keys.ts`): the host keeps no key to Home
+nor to any private page, those made later included. Home carries it out (`hostKeys.leave`,
+`session/log-home.mjs`) in this order, and goes on where it stopped when it opens next:
+
+1. Home's central access goes, and its hosted recovery copy. The recovery code is a new one if the
+   host ever held the old.
+2. Home gets a new inbox key: the host could have read the earlier one. The earlier stays in the
+   access directory until every page is sealed to the new one.
+3. Each page Home can open loses the host's keyring, and its `keyring:home` is replaced by one with a
+   new secret. A page Home cannot open yet keeps the host's key until Home can (`untilLinked`), so a
+   new device never stands before a page nobody can open for it. A page an agent made before it had
+   an owner follows this choice from the moment the owner claims it.
+
+A new device then needs the recovery code, a passkey or trusted contacts for Home, and Home opens the
+pages with nobody else online. What was written before stays readable to whoever had the old keys;
+new keys protect what is written from then on. Choosing **Automatic** lets the host keep keys again.
+A Home that asks for approval of each device keeps the host's keys to its ordinary private pages,
+because nothing else opens them on a new device.
+
+## Devices joined while you were away
+
+A device keeps in its own store which devices of its person's account they have seen on this page
+(`session/log-arrivals.mjs`), and names the others when it opens, with how and when each got in as
+the log says it, to confirm or remove. The host cannot mark one as seen. On Home a confirmation is
+also written to the access directory under the signing device's key; another device takes it only from
+a device its person already confirmed there, so a device that slipped in cannot vouch for itself. The
+first opening on a device has nothing to compare with and lists all of them once.
 
 ## Trusted contacts
 
@@ -280,14 +317,16 @@ The host could name a key of its own as the inbox key. In the default mode it al
 the account's devices (host-attested admission), so this adds no trust; nor does Home's keyring
 being an owner, since the host can already attest an owner device. Central access is the one
 addition: the host holds key material and could read the page (with Home's, act as an owner of every
-linked page), which is why it can be turned off.
-Paranoid pages and Homes have no keyrings, no inbox and no central access.
+linked page), which is why it can be turned off. A trusted contact's part lies in that contact's own
+Home, so while the host keeps a key to enough of the contacts' Homes it could open those parts.
+Paranoid pages and Homes have no inbox and no central access. Their only keyring is the owner's own
+recovery code, if they made one: its key is made on their device and the host never gets it.
 
 ## Removal
 
 Removing `keyring:home` (Devices and access: **Disconnect from Home**) rotates the page's keys and
 ends the link; removing `keyring:central` turns central access off; switching a page to paranoid
-mode removes every keyring.
+mode removes every keyring but the recovery code made with the switch.
 
 ### One of the person's own devices
 
@@ -297,13 +336,21 @@ which key (`server/src/device-browsers.ts`: a random id per browser and account,
 account's person alone). The host's word only finds entries; the page's log decides. An entry without
 an id, or with one that does not fit, is asked about, and nothing counts as done that is still on the log.
 
-1. The account's sign-ins on that browser end, on other people's pages too, and the host refuses its
+1. If the person has a recovery code, they are asked first whether somebody else could have the device or
+   the code. If so, the code leaves Home's log now, before there is a new inbox key: a code still in force
+   could read that key. Devices that came in with the code where every device is approved are named by
+   it, to remove as well: later, no device from before could. A new code comes right after. Until then
+   Home says so when the device at hand is the only way in.
+2. The account's sign-ins on that browser end, on other people's pages too, and the host refuses its
    keys on the person's pages from then on.
-2. The device leaves Home, and Home's inbox key is made anew.
-3. Page by page, five at a time, private pages with other people first: Home's new list, then the
+3. The device leaves Home, and Home's inbox key is made anew.
+4. Page by page, five at a time, private pages with other people first: Home's new list, then the
    device and the invitations it made, then a new `keyring:home` in place of the old one. A page
    without that keyring is joined for the moment with a key of its own, marked `grp:home-visit`, which
    leaves in the same way whatever happens.
+
+Where several people approve on Home, the device and the code go once the others have confirmed, and no new
+key is made before.
 
 A page that approves every device is left to the person, with the way there. The record in Home's
 private directory (`removals`) outlives a closed Home: the next opening goes on by itself, and what

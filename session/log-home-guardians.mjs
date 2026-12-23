@@ -110,9 +110,9 @@ export function homeGuardianRoutes(base, fetcher = globalThis.fetch) {
  * `links()` is Home's access directory, `accessHolder()` refuses unless this device holds it,
  * `route` is `homeGuardianRoutes(base)` (null: no host, everything refuses).
  * @param {LogApplicationSession} app
- * @param {{ links: () => import('./log-home.mjs').HomeLinks, accessHolder: () => void, route: HomeGuardianRoutes | null }} options
+ * @param {{ links: () => import('./log-home.mjs').HomeLinks, accessHolder: () => void, route: HomeGuardianRoutes | null, sandbox?: () => NonNullable<import('@chronolog/peer-session/log-service').OpenLogApplicationOptions['sandbox']> }} options
  */
-export function homeGuardianExtensions(app, { links, accessHolder, route }) {
+export function homeGuardianExtensions(app, { links, accessHolder, route, sandbox }) {
   const requireRoute = () => {
     if (!route) throw refused('HOME_GUARDIANS_UNAVAILABLE', 'Trusted contacts are not available here.');
     return route;
@@ -154,7 +154,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
         try {
           // On this device's clock (the Home session's): the approval's author time is what the
           // recovery delay is measured against
-          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs() });
+          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs(), ...(sandbox ? { sandbox: sandbox() } : {}) });
           return { session, identity, close: async () => { await session.close().catch(() => {}); wipe(identity); } };
         } catch (error) { wipe(identity); throw error; }
       })();

@@ -67,9 +67,19 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
     await page.getByRole('button',{name:'Close',exact:true}).click();
     await page.getByRole('dialog').waitFor({state:'hidden'});
     await page.evaluate(()=>window.openRecovery('inbox',true));
-    await page.waitForFunction(()=>window.actions.length === 5);
+    await page.waitForFunction(()=>window.actions.length === 6);
     assert.equal(await page.getByRole('dialog').count(),0);
-    assert.deepEqual(await page.evaluate(()=>window.actions),['homeRecovery.enable','homeRecovery.open','homeRecovery.enable','homeRecovery.openHosted','homeRecovery.openHosted']);
+    assert.deepEqual(await page.evaluate(()=>window.actions),['homeRecovery.enable','hostKeys.leave','homeRecovery.open','homeRecovery.enable','homeRecovery.openHosted','homeRecovery.openHosted']);
+    // Leaving the account makes a new key, and the service gives up its own
+    await page.evaluate(()=>window.openRecovery('settings',true));
+    await page.getByRole('button',{name:'Only I hold the key',exact:true}).click();
+    await page.getByRole('heading',{name:'Keep the recovery key yourself'}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Other options'}).count(),0);
+    await page.getByRole('button',{name:'Use a recovery code'}).click();
+    assert.notEqual(await page.getByLabel('Home recovery code').inputValue(),code);
+    await page.getByRole('button',{name:'I saved my code'}).click();
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(()=>window.actions.slice(6)),['homeRecovery.enable','hostKeys.leave']);
 
     // Inline first-run mode renders inside one card (zero modal dialog overlay) and auto-completes hosted setup in 1 click.
     const inlineAuto = await page.evaluate(async () => {
