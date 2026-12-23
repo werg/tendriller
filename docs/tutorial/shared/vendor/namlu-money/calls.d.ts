@@ -43,8 +43,12 @@ export interface HoldState extends Standing {
     amount: number;
     /** Until then only the payee decides; afterwards it can only go back to the payer. */
     until: number;
+    /** What it is for: `holdReference` of what the payer named. Null when whoever placed it said nothing. */
+    reference: string | null;
     /** Still waiting to be captured or returned. */
     open: boolean;
+    /** Once it is closed, where known: how much the payee kept. */
+    captured?: number;
     /** Set when `amount` is too large to count exactly and the largest number stands for it. Never with ku. */
     inexact?: true;
 }
@@ -123,12 +127,14 @@ export interface MoneyCalls {
         to: string;
         amount: number;
         until: number;
+        reference: string;
         id: string;
         retry: boolean;
     }): Promise<HoldState>;
     /** By its id or the command id it was placed under. With a question: how that stands. */
     findHold(id: string, question?: string): Promise<HoldState | null>;
-    holds(): Promise<HoldState[]>;
+    /** The open ones. With a reference: all that carry it, also those that were closed unless `open`. */
+    holds(reference?: string, open?: boolean): Promise<HoldState[]>;
     capture(hold: string, amount: number): Promise<HoldState>;
     /** The payee gives it back early, or anyone returns it after its time. */
     release(hold: string): Promise<HoldState>;

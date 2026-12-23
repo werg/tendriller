@@ -49,7 +49,7 @@ const ku = namlu.money('Trips');                 // the person's money in that S
 
 await ku.balance();
 const paid = await ku.pay({ to: '@ben', amount: 40, id: orderId });                    // from a click
-const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, id: bookingId });
+const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, for: bookingId });
 ```
 
 - **Status.** `accepted` is done; `declined` is the person's no; `expired` means nobody answered for
@@ -57,6 +57,10 @@ const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, id: booki
 - **Holds** set money aside for someone. Until `until` they decide, in their page:
   `const [held] = await ku.holds()`, then from a click `held.capture(80)` keeps 80 and returns the rest,
   and `held.release()` returns all of it. After that time it goes back.
+- **`for`** says what a hold is for. Look before you ask for one: `await ku.holds({ for: bookingId })`
+  has every hold for it, also those that were taken or given back (`open: false`), whoever paid from
+  that account. Check `to`, `amount` and `until` too, since anyone may write any `for`. The error
+  `money_behind` means that Namlu can't tell yet: try again in a moment, and don't pay meanwhile.
 - **`id`** is yours. The same `id` never pays twice, so repeat a call that failed with the same one.
 - **Allowance.** Without one, Namlu's window opens for every payment. To let the page spend by
   itself within limits, ask when it connects:
@@ -68,7 +72,7 @@ const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, id: booki
   have there, or the id its rows carry.
 - `disconnect()` deletes the page's keys on this device.
 
-The Worker part is about 530 kB and loads when a page first uses money. Pages with a Worker of
+The Worker part is about 600 kB and loads when a page first uses money. Pages with a Worker of
 their own mount `moneyWorker` from `@tendriller/kit/helpers/namlu-money-worker`.
 
 Namlu limits what a page asks: a statement gets 15 seconds and may not `BEGIN`, `COMMIT`,

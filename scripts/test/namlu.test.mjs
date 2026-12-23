@@ -1,4 +1,5 @@
 // test-cache: never (timers, backoff and windows)
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNamlu, NamluError } from '../../docs/tutorial/shared/helpers/namlu.mjs';
@@ -339,6 +340,18 @@ test('whoever a hold is for keeps it in the window, and a no leaves it there', a
   assert.deepEqual([back.status, back.open], ['accepted', false]);
   assert.equal(tab.popups.length, 3);
   assert.ok(tab.popups.every(popup => popup.closed));
+});
+
+test('what was paid for something is found by what it is for, also once it was taken', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const reference = createHash('sha256').update('namlu/hold-reference/v1\nbooking-1').digest('hex');
+  server.holds.set('h1', { id: 'h1', from: 'b'.repeat(64), to: 'a'.repeat(64), amount: 100, until: Date.now() + 60_000, reference, open: false, captured: 80, status: 'final' });
+  const ku = namlu.money('Trips');
+  assert.deepEqual((await ku.holds({ for: 'booking-1' })).map(found => [found.id, found.open, found.captured]), [['h1', false, 80]]);
+  assert.deepEqual(await ku.holds({ for: 'booking-1', open: true }), []);
+  assert.deepEqual(await ku.holds({ for: 'booking-2' }), []);
+  assert.deepEqual(await ku.holds(), []);
 });
 
 test('a phone goes to Namlu again for the allowance and for a payment', async t => {
