@@ -211,7 +211,7 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       }
     }
     if (writeTrees.length > 0 || casRefFiles.length > 0) {
-      const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { readDriveFileList }] = await Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/sandbox-tools')]);
+      const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { readDriveFileList }] = await Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/sandbox-build')]);
       const mem = new ContentAddressedStore({ store: new MemoryBytesStore() });
       const exportBatch = async (/** @type {string[]} */ hashes) => {
         for (let i = 0; i < hashes.length; i += 32) {

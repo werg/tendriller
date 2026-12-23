@@ -15,7 +15,7 @@ import { createOs, prebuildWasiToolBuilds, putWasiToolPackage } from '@chronolog
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild } from '../../session/sandbox-build.mjs';
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
 import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
@@ -469,7 +469,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const repo = createSourceRepo(fake({
     content: app.content,
     query: (topic, input) => app.query(topic, input),
-    extensions: { call: async name => (name === 'source.meta' ? { bound: true, privateLog: true } : null) },
+    extensions: { call: async (name, args) => (name === 'source.meta' ? { bound: true, privateLog: true } : name === 'source.tree' ? readSourceTreeText(app, String(args?.[1])) : null) },
   }));
   const repoRead = await repo.readAllFiles('main');
   assert.match(new TextDecoder().decode(repoRead.files.get('page.mjs').bytes), /encrypted-src-v2/u);

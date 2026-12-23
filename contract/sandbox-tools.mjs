@@ -101,7 +101,7 @@ import { summarizeStops, withStops } from './page-stops.mjs';
 import { withProcessWrites } from './process-writes.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
-export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader };
+export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
 /** @param {Uint8Array} bytes @returns {string} */
 export function encodeBase64Bytes(bytes) {
