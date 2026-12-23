@@ -1,5 +1,7 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
+import { withProcessWrites } from '@tendriller/core/process-writes';
+
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads).
  * @typedef {{ type: string, pattern?: string, minimum?: number, maximum?: number, maxLength?: number, maxItems?: number, items?: Schema, enum?: string[],
  *   properties?: Record<string, Schema>, required?: string[], additionalProperties?: boolean }} Schema */
@@ -13,11 +15,11 @@
 /** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null, result?: unknown }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
 /** An in-memory fork of one log domain.
  * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
- *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
+ *   query(topic: string, input: object): Promise<unknown>, submit(request: { updates: Update[] }): Promise<StagedResult>, simulate(request: { updates: Update[] }): Promise<StagedResult> }} Fork query answers in the shape of its question */
 /** The attached page session, as far as these tools use it.
  * @typedef {{ branch(options: { domain: string, shared: boolean, follow: boolean }): Promise<Fork>, sync(): Promise<unknown>,
  *   query(topic: string, input: object): Promise<unknown>, simulate(request: { updates: Update[] }): Promise<StagedResult>,
- *   submit(request: { updates: Update[], operationId?: string, attest?: boolean, content?: string[], target?: 'log' }): Promise<{ materialized(): Promise<unknown> }> }} ComputerSession */
+ *   submit(request: { updates: Update[], operationId?: string, authorTimeMs?: number, attest?: boolean, content?: string[], target?: 'log' }): Promise<{ materialized(): Promise<unknown> }> }} ComputerSession */
 /** @typedef {{ factId?: string, topic: string, command: string, writes: { command?: string, path?: string }[], writeCount: number }} Change */
 /** @typedef {{ changes: Change[], busy: boolean, log?: Fork, timer?: NodeJS.Timeout }} ForkEntry */
 /** @typedef {Map<string, ForkEntry>} Forks by branch id */
@@ -196,14 +198,17 @@ async function run(session, key, args, entry, signal) {
     updates = withDrive(topic, command, { command, arguments: input }, drive);
   }
   signal?.throwIfAborted();
+  // A process command that names no drive still keeps the files its program writes
+  const prepare = async (/** @type {import('@tendriller/core/process-writes').Target<StagedResult>} */ on, own = {}) => key.startsWith('page_proc_') && !drive
+    ? (await withProcessWrites({ ...own, updates }, on)).submission : { ...own, updates };
   if (!entry && preview === false) {
-    const op = await session.submit({ updates, operationId, attest: true });
+    const op = await session.submit({ ...await prepare(session, { operationId }), attest: true });
     const observed = await op.materialized();
     const synced = await session.sync().then(() => true, () => false);
     return { topic, operationId, preview: false, synced, materialized: observed };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const result = entry ? await /** @type {Fork} */ (target).submit({ updates }) : await /** @type {ComputerSession} */ (target).simulate({ updates });
+  const result = entry ? await /** @type {Fork} */ (target).submit(await prepare(/** @type {Fork} */ (target))) : await /** @type {ComputerSession} */ (target).simulate({ updates });
   const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
   const state = /** @type {TopicState | undefined} */ (result.states?.[topic]);
   const out = { topic, preview: true, accepted, outcomes: result.outcomes };

@@ -14,6 +14,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   it. Source and drive file lists stored by an earlier version are not read.
   The daily clean-up of retired page content runs again.
 
+- **Fix: what we say about who can read a private page.** The front page, Home and the pages
+  themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
+  That was wrong: by default Tendriller keeps a key, so that a new device of yours opens your pages
+  when you sign in, and could therefore read them. The texts now say so, and where to turn it off
+  (in Home, for Home itself and for each page). A page that asks for approval of every device never
+  had such a key.
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
@@ -52,6 +58,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
+
+- **Fix: files that a program in the terminal writes after running for a while are saved.** So are
+  those it writes in its first moments, after input, or while it is being ended, in private and shared
+  windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
+  its file were there, and it was nowhere. A program that writes where the person may not write is
+  stopped there with the reason. A long program also runs on past 128 steps in its open window, as it
+  does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
+  don't save its files yet; they now say so.
+  `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the

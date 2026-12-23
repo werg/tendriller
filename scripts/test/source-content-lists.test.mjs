@@ -1,7 +1,7 @@
 // A source directory and a drive's file list are content lists: a node in clear that links their text
 // and everything it names (Chronolog docs/WASI_PROCESSES.md, "Content lists"). What one device
 // pushes, another reads byte for byte from the service alone; what the service lacks is an error
-// that names it, never an empty folder.
+// that names it, never an empty folder. The service's sweep of unretained content leaves all of it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
@@ -56,20 +56,23 @@ async function page(t, { privateLog = false } = {}) {
     t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
     return { app, session, repo: createSourceRepo(session) };
   };
-  return { device, withheld };
+  // The sweep of the page's daily clean-up
+  const sweep = async () => assert.ok((await service.sweepUnretainedRoots()).retainedNodes > 0);
+  return { device, withheld, sweep };
 }
 
 const bytesOf = async (repo, ref) => Object.fromEntries([...(await repo.readAllFiles(ref)).files].map(([path, file]) => [path, text(file.bytes)]));
 
 for (const privateLog of [false, true]) {
   test(`a ${privateLog ? 'private' : 'public'} page's push, pull and branch come back byte for byte on another device`, { timeout: 180_000 }, async t => {
-    const { device } = await page(t, { privateLog });
+    const { device, sweep } = await page(t, { privateLog });
     const writer = await device();
     const pushed = await writer.repo.commit({ files: tree(), message: 'first' });
     assert.equal(pushed.outcome, 'updated', JSON.stringify(pushed));
     const branched = await writer.repo.commit({ ref: 'feature', expectedOldSha: null, files: { ...tree(), 'many/f7.txt': 'changed\n', 'new/b.txt': 'b\n' }, message: 'branch' });
     assert.equal(branched.outcome, 'updated', JSON.stringify(branched));
     await writer.app.sync();
+    await sweep();
 
     const reader = await device();
     assert.deepEqual(await bytesOf(reader.repo, 'main'), tree());
@@ -103,7 +106,7 @@ test('a file or folder the service lacks is an error that names it, not an empty
 });
 
 test('a file named __proto__ is refused by a push, not dropped, and listed by name in a drive write', { timeout: 180_000 }, async t => {
-  const { device } = await page(t);
+  const { device, sweep } = await page(t);
   const writer = await device();
   await assert.rejects(writer.repo.commit({ files: { 'a.txt': 'a\n', ['__proto__']: 'x\n' }, message: 'm' }), { code: 'source_path_invalid' });
 
@@ -119,6 +122,7 @@ test('a file named __proto__ is refused by a push, not dropped, and listed by na
     assert.equal((await written.materialized()).outcome, 'accepted');
   }
   await app.sync();
+  await sweep();
 
   const reader = await device();
   const stat = await reader.app.query('vfs', { query: 'stat', arguments: { path: '/mnt/d/__proto__' } });

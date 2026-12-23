@@ -103,6 +103,7 @@ test('auto runs every file in the lane of its extension and refuses one that has
 test('a replay whose input is refused says so instead of answering with the frame it started from', async () => {
   const replay = (/** @type {boolean} */ takes) => replayProcFromFrame(sessionOf({ genesis, branch: async () => ({
     query: async () => ({ pid: 'dbg', status: 'waiting', stdout: '> ' }), close: async () => {},
+    simulate: async () => ({ accepted: true, outcomes: [], states: {} }),
     submit: async (/** @type {{ updates: Update[] }} */ { updates }) => takes || updates[0].command !== 'deliver' ? { accepted: true, outcomes: [] }
       : { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'proc:permission_denied' }] },
   }) }), { pid: 'job', stdin: 'yes\n' });

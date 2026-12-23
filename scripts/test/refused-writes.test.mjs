@@ -27,6 +27,7 @@ function fakeSession(outcomes = _submission => ({ outcome: 'accepted' })) {
   };
   const port = {
     refusals: async () => [...listed.values()],
+    simulate: async submission => ({ outcomes: [outcomes(submission)], states: {} }),
     async submit(submission, options = undefined) {
       assert.equal(options, undefined, 'what the caller expects never reaches the page session');
       const operationId = submission.operationId ?? `op-${++n}`, verdict = outcomes(submission);
@@ -39,7 +40,7 @@ function fakeSession(outcomes = _submission => ({ outcome: 'accepted' })) {
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
   });
   const submit = async (...args) => noted(await port.submit(...args));
-  const session = { publicKeyHex: 'bob', refusedWrites, query: async (_topic, _input) => 'read', submit,
+  const session = { publicKeyHex: 'bob', refusedWrites, query: async (_topic, _input) => 'read', simulate: port.simulate, submit,
     command: async (name, args, options) => submit({ ...options, updates: [update(undefined, name, args)] }) };
   return { session: /** @type {any} what the Desktop reads of a page session, and `submit` with its options */ (session), refuse, listed };
 }

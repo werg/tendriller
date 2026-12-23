@@ -32,7 +32,7 @@ test('the indicator says what the session reports, and claims nothing about read
   assert.match(hostOff.detail, /direct link stays open/u);
   assert.doesNotMatch(networkSummary({ people }).detail, /encrypted|public/u);
   assert.match(networkSummary({ hostCanRead: true }).detail, /anyone with the link can read/u);
-  assert.match(networkSummary({ hostCanRead: false }).detail, /cannot read/u);
+  assert.match(networkSummary({ hostCanRead: false }).detail, /keeps no key/u);
 });
 
 test('pausing takes the page off the network through session.network, and the indicator says what the status says', async () => {

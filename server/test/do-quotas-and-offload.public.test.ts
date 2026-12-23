@@ -222,7 +222,8 @@ it('first concurrent readers of a committed log need only the manifest in the wr
   calls.length = 0;
   const cold = createPureR2LogStore({ ...env, FILES: { ...files } } as unknown as Env, tid);
   expect((await cold.get('body'))?.[0]).toBe(13);
-  expect(calls).toHaveLength(3);
+  // The manifest, whose tail indexes what was just written, and the body
+  expect(calls.length, calls.join('\n')).toBe(2);
   await cold.put('body', Uint8Array.of(21));
   expect(await writer.get('body')).toEqual(Uint8Array.of(21));
 });

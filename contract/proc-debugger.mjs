@@ -14,6 +14,7 @@
  */
 
 import { followOutput } from '@chronolog/wasm-os/run-output';
+import { withProcessWrites } from './process-writes.mjs';
 import { refusalReason } from './sandbox-tools.mjs';
 
 /** @import { DriveCommand, SandboxSession, SandboxUpdate } from './sandbox-tools-types.mjs' */
@@ -242,7 +243,11 @@ export async function replayProcFromFrame(session, {
     throw Object.assign(new Error('Branch replay requires a session supporting session.branch().'), { code: 'proc_debug_branch_unsupported' });
   }
   const started = Date.now();
-  const branch = await session.branch({ domain: targetDomain });
+  const branch = /** @type {Awaited<ReturnType<typeof session.branch>> & Required<Pick<import('./sandbox-tools-types.mjs').SandboxBranch, 'simulate'>>} a session's branch can simulate */ (
+    await session.branch({ domain: targetDomain }));
+  // A replayed program reads back what it wrote, as the first one did
+  const run = async (/** @type {string} */ operationId, /** @type {SandboxUpdate} */ update) =>
+    branch.submit({ operationId, ...(await withProcessWrites({ updates: [update] }, branch)).submission });
   try {
     /** @type {SandboxUpdate[]} */
     const updates = [];
@@ -274,13 +279,10 @@ export async function replayProcFromFrame(session, {
     }
 
     if (typeof stdin === 'string' && stdin.length > 0) {
-      const delivered = await branch.submit({
-        operationId: `dbg.stdin.${globalThis.crypto.randomUUID()}`,
-        updates: [{
-          topic: procsTopic,
-          command: 'deliver',
-          input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
-        }],
+      const delivered = await run(`dbg.stdin.${globalThis.crypto.randomUUID()}`, {
+        topic: procsTopic,
+        command: 'deliver',
+        input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
       });
       if (!delivered?.accepted) {
         return { ok: false, replayPid, reason: refusalReason(delivered?.outcomes) ?? 'stdin_refused', elapsedMs: Date.now() - started };
@@ -293,10 +295,8 @@ export async function replayProcFromFrame(session, {
     let proc = await readProc();
     if (proc) replayFrames.push(proc);
     for (let i = 0; i < maxSteps && proc && proc.status === 'yielded'; i++) {
-      const stepped = await branch.submit({
-        operationId: `dbg.step.${i}.${globalThis.crypto.randomUUID()}`,
-        updates: [{ topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } }],
-      });
+      const stepped = await run(`dbg.step.${i}.${globalThis.crypto.randomUUID()}`,
+        { topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } });
       if (!stepped?.accepted) break;
       proc = await readProc();
       if (proc) replayFrames.push(proc);
