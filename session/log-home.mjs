@@ -293,7 +293,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * approves each device the code (its person's alone there: the host keeps no copy) lets this one in
    * first; where several approve it is its person's confirmation, and Home opens once the others confirm.
    * @param {unknown} seed
-   * @returns {Promise<{ recovered: true, keys: number } | { recovered: false, approval: import('./log-approval.mjs').ApprovalNeeded | null }>}
+   * @returns {Promise<{ recovered: true, keys: number } | { recovered: false, approval: import('./log-admission.mjs').ApprovalNeeded | null }>}
    */
   async function open(seed) {
     return withCode(seed, async (_bytes, keyring) => {

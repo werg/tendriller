@@ -120,11 +120,14 @@ test('Send again makes the change now, as a new write, and the refusal goes', { 
 test('a change an owner took back is told as that, and Send again makes it as a new change', { timeout: 60_000 }, async t => {
   const { tab } = await world(t);
   const { app, session } = await tab();
+  await app.sync();
   noticeRefusedWrites(session);
+  // Taken back before the page's host had it, so the host never takes it
+  app.setOnline(false);
   const written = await app.submit(add('Paint the door', { operationId: 'note.back' }));
   assert.equal((await written.materialized()).outcome, 'accepted');
-  await app.sync();
   await app.withdraw([written.id]);
+  app.setOnline(true);
   await until(() => refusedNotices().length === 1, 'the notice');
   assert.deepEqual(await session.query('notes'), []);
   const [notice] = refusedNotices();
