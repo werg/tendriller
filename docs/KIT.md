@@ -16,7 +16,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/connect-view`** A state-aware connection card for createOwnerConnection.
   `mountConnectionView`
 - **`@tendriller/kit/connection`** Optional presentation controller for local owner opening, not a peer authoring gate.
-  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`
+  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `waitingApprovalWords`
 - **`@tendriller/kit/helpers/access-feedback`** Human-facing recovery instructions.
   `accessFeedback`, `inviteLinkHint`
 - **`@tendriller/kit/helpers/activity-progress`** Unified >1s progress indication for Chronolog OS and Tendriller pages.
@@ -74,7 +74,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/gui-runtime`** The host retains checkpoints independently of command replay.
   `GUI_CHECKPOINT_LIMIT`, `compareGuiSuccessors`, `decodeGuiCheckpoint`, `encodeGuiCheckpoint`, `guiCheckpointBytes`, `guiCheckpointLength`, `guiCommand`, `guiDigest`, `guiFingerprint`, `guiReplayPlan`, `guiRestoreReply`, `replayGuiCommand`
 - **`@tendriller/kit/helpers/home-access`** Home's control over access, on the page logs (docs/design/HOME_KEYRING.md).
-  `CENTRAL_ACCESS_COPY`, `mountAgentAsks`, `mountCentralAccess`, `mountConnectedPageAccess`, `mountGovernance`
+  `CENTRAL_ACCESS_COPY`, `mountAgentAsks`, `mountCentralAccess`, `mountConnectedPageAccess`, `mountGovernance`, `mountHomeListNote`
 - **`@tendriller/kit/helpers/home-recovery`**
   `openHomeRecoveryDialog`
 - **`@tendriller/kit/helpers/home-setup`**
