@@ -299,42 +299,15 @@ async function privateLayout(app, { publicCopy = false } = {}) {
     }
     collectPublicCasHashes(b.config, refs);
     collectPublicCasHashes(b.initialState, refs);
-    const queue = [];
-    for (const hash of refs) {
-      if (!Object.hasOwn(modules, hash)) queue.push(hash);
-    }
+    const queue = [...refs];
     while (queue.length > 0) {
-      /** @type {string[]} */
-      const wave = [];
-      while (queue.length > 0 && wave.length < 128) {
-        const hash = /** @type {string} */ (queue.shift());
-        if (!Object.hasOwn(modules, hash) && !wave.includes(hash)) wave.push(hash);
-      }
-      if (wave.length === 0) break;
-      const missing = [];
-      const loaded = new Map();
-      for (const hash of wave) {
-        let node = await app.cas.get(hash, 'public');
-        if (!(node?.bytes instanceof Uint8Array) && typeof app.cas.ensureLoaded === 'function') {
-          await app.cas.ensureLoaded(hash).catch(() => {});
-          node = await app.cas.get(hash, 'public');
-        }
-        if (node?.bytes instanceof Uint8Array) loaded.set(hash, node);
-        else missing.push(hash);
-      }
-      if (missing.length > 0 && typeof app.session?.host?.getContent === 'function') {
-        const got = await app.session.host.getContent(app.logId, missing).catch(() => null);
-        const fetched = (got?.nodes ?? []).filter(n => n?.partition === 'public' && n.encoded instanceof Uint8Array && HEX64.test(n.hash ?? ''));
-        if (fetched.length > 0) {
-          await app.cas.putManyVerified(fetched.map(n => ({ hash: n.hash, bytes: n.encoded, partition: 'public' })));
-          for (const hash of missing) {
-            const node = await app.cas.get(hash, 'public');
-            if (node?.bytes instanceof Uint8Array) loaded.set(hash, node);
-          }
-        }
-      }
-      for (const hash of wave) {
-        const node = loaded.get(hash);
+      const wave = [...new Set(queue.splice(0, 128))].filter(hash => !Object.hasOwn(modules, hash));
+      const nodes = await Promise.all(wave.map(hash => app.cas.get(hash, 'public')));
+      const missing = wave.filter((_, i) => !(nodes[i]?.bytes instanceof Uint8Array));
+      // The session asks again for what one answer had no room for
+      if (missing.length > 0) await app.session.fetchContent(missing, undefined, { links: false }).catch(() => {});
+      for (const [i, hash] of wave.entries()) {
+        const node = nodes[i] ?? await app.cas.get(hash, 'public');
         if (!(node?.bytes instanceof Uint8Array)) throw refused('PAGE_FORK_DATA_MISSING', `This device lacks a program of the page (${hash.slice(0, 12)}). Open the page until it finishes syncing, then copy it.`);
         bytes += node.bytes.byteLength;
         if (bytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page\'s programs are too large to copy.');
