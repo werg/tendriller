@@ -31,8 +31,9 @@
  *   signalStream   `session.status.signalStream`: false while live cursors cannot flow
  *   browserOnline  `navigator.onLine`
  *   pending        writes waiting for the host (`status.pendingOperations`)
- *   hostCanRead    true on a public page (the host stores readable data), false when the page's
- *                  data is encrypted for members, null when unknown (then nothing is claimed)
+ *   hostCanRead    true on a public page (the host stores readable data), false when its
+ *                  data is encrypted and the host is known to keep no key to it, to the page's
+ *                  Home either; null when unknown (then nothing is claimed)
  * Returns `{ state, label, detail, direct, relayed, pending }`; `state` is one of 'offline',
  * 'paused', 'host-off', 'alone', 'direct', 'mixed', 'relay'.
  * @param {{
@@ -58,7 +59,7 @@ export function networkSummary({ people = [], links = [], meshEnabled = false, n
   const changes = (/** @type {number} */ n) => `${n} change${n === 1 ? '' : 's'}`;
   const trust = 'Your changes are signed on this device, and everyone checks the signatures, so neither the host nor anyone else can change or forge them.';
   const reading = hostCanRead === true ? ' This page is public: the host stores a copy, and anyone with the link can read it.'
-    : hostCanRead === false ? ' The page\'s data is encrypted for its members: the host stores a copy it cannot read.' : '';
+    : hostCanRead === false ? ' The page\'s data is encrypted for its members, and the host keeps no key to it.' : '';
   /** @type {ReturnType<typeof networkSummary>['state']} */
   let state;
   let label, detail;

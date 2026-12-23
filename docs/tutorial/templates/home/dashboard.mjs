@@ -537,7 +537,7 @@ const pageSheet = mountSheet({
       const vis = s?.visibility ?? (s?.open_writers ? 'public-write' : s?.open_readers ? 'public-read' : 'private');
       const visLabel = vis === 'public-write' ? 'Public · Open write'
         : vis === 'public-read' ? 'Public · Read-only'
-        : 'Private · E2EE';
+        : 'Private · Encrypted';
       const metaBits = [
         visLabel,
         s?.version ? `v${s.version}` : 'Not published yet',
@@ -1081,7 +1081,7 @@ function refreshSiteChrome() {
     homeFooter.replaceChildren(
       el('span.home-footer-brand', ...(brandName() === 'Tendriller' ? [brandIconNode('leaf', 22)] : []), el('span', brandName())),
       el('span.home-footer-links',
-        el('span', 'End-to-end encrypted Home'),
+        el('span', 'Encrypted Home'),
       ),
     );
   }
@@ -1104,9 +1104,9 @@ function renderHero() {
     ? `Personal Home · ${acct.planName} plan`
     : isTeamHome
       ? `Team Home · /@${teamSlug}`
-      : (scopeParam === 'account' ? 'Personal Home · End-to-end encrypted' : `${scopeParam} · Organization Home`);
+      : (scopeParam === 'account' ? 'Personal Home · Encrypted' : `${scopeParam} · Organization Home`);
   const leadText = acct
-    ? 'Your private app directory, templates, verified device sharing, and account controls — synced end-to-end across your devices.'
+    ? 'Your private app directory, templates, verified device sharing, and account controls — synced across your devices.'
     : isTeamHome
       ? (teamOverview?.team?.description || 'A shared Home for your team’s pages, people, and access.')
       : 'Your encrypted app directory, self-hosted templates, and verified device sharing.';

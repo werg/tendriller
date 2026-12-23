@@ -1,7 +1,7 @@
 // Security-posture banner for page-log pages.
 // Reads the page's admission state (`admission.state`, served by the page's owner extensions)
-// and tells people plainly when the page deviates from the default: private, end-to-end
-// encrypted, members only.
+// and tells people plainly when the page deviates from the default: private, encrypted,
+// members only.
 
 import { branded } from './brand.mjs';
 import { useStyle } from '../ui/foundation.mjs';
@@ -33,9 +33,21 @@ const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;
 /** What everyone may do on a page opened to them (`admission.state`'s `access`). @type {Record<string, string>} */
 const OPEN_ACCESS = { read: 'Anyone can read', write: 'Anyone signed in can edit', 'write-anonymous': 'Anyone can edit' };
 
+const ENCRYPTED_FOR = 'Its data is encrypted for the people you let in.';
 /**
- * Describe this page's access model from its log: whether it has key groups (end-to-end
- * encrypted), whether it requires approval for every device (paranoid mode), this device's
+ * What the host could read of a private page, as far as its log says: a key the host keeps for it
+ * (central access, on by default), or one it may keep to the Home that manages the page, which the
+ * page cannot see.
+ * @param {{ readonly centralAccess?: boolean, readonly homeSharing?: boolean }} state
+ */
+const hostKeyNote = state => branded(state.centralAccess !== false
+  ? 'By default Tendriller keeps a key to it, so that your new devices open it at once, and could therefore read it. You can turn that off in Home, under Access to connected pages.'
+  : state.homeSharing !== false
+    ? 'Tendriller keeps no key of its own to it. If it keeps one to your Home, it could still read this page through Home.'
+    : 'Tendriller keeps no key to it.');
+
+/**
+ * Describe this page's access model from its log: whether it has key groups (encrypted), whether it requires approval for every device (paranoid mode), this device's
  * role, and whether Hosted MCP is active. `session` is the page attachment (or anything with
  * `extensions.call`); a session without the admission extension reads as unknown.
  * @param {GovernedSession | null | undefined} session
@@ -79,11 +91,11 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
   return Object.freeze({ ...base,
     deviatesFromDefaultPrivacy: !privateLog,
     tone: /** @type {'default' | 'warn'} */ (privateLog ? 'default' : 'warn'),
-    badge: privateLog ? (state.paranoid ? 'Private · Approval required' : 'Private · E2EE') : 'Unencrypted · Member-gated',
-    title: privateLog ? 'Private page, end-to-end encrypted' : 'Members only, but not encrypted',
+    badge: privateLog ? (state.paranoid ? 'Private · Approval required' : 'Private · Encrypted') : 'Unencrypted · Member-gated',
+    title: privateLog ? 'Private page, encrypted' : 'Members only, but not encrypted',
     securityNote: privateLog
-      ? (state.paranoid ? branded('Only people you let in can read it, and every new device waits for an administrator’s approval; Tendriller can’t read it.') : branded('Only people you let in can read it; Tendriller can’t.'))
-      : 'Only signed-in members can open this page, but its data isn’t end-to-end encrypted. Don’t put secrets here.',
+      ? (state.paranoid ? branded('Only people you let in can read it, and every new device waits for an administrator’s approval; Tendriller can’t read it.') : `${ENCRYPTED_FOR} ${hostKeyNote(state)}`)
+      : 'Only signed-in members can open this page, but its data isn’t encrypted. Don’t put secrets here.',
   });
 }
 
@@ -98,7 +110,7 @@ export function hostedAgentCount(roster) {
 
 /**
  * Mount a calm, accessible security-posture banner that stays hidden on standard
- * private pages and tells people when the page is not end-to-end encrypted or the owner's
+ * private pages and tells people when the page is not encrypted or the owner's
  * opt-in Hosted MCP is active. It re-reads on every change the session reports.
  */
 /**

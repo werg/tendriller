@@ -5,7 +5,8 @@ import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
 test('Home recovery makes account storage explicit and keeps a saved code usable on desktop and phone', async t => {
-  const bundle = await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-recovery.mjs',import.meta.url).pathname],
+  const bundle = await build({stdin:{contents:"export * from './helpers/home-recovery.mjs'; export { adoptDesign } from './ui/design.mjs';",
+    resolveDir:new URL('../../../docs/tutorial/shared',import.meta.url).pathname},
     bundle:true,platform:'browser',format:'esm',write:false});
   const server = createServer((req,res) => {
     const script = req.url === '/recovery.mjs';
@@ -21,7 +22,8 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await page.evaluate(async () => {
-        const {openHomeRecoveryDialog} = await import(('/recovery.mjs'));
+        const {adoptDesign,openHomeRecoveryDialog} = await import(('/recovery.mjs'));
+        adoptDesign(); // as on a real page: where a toast lies decides what can be clicked
         window.actions = [];
         let saved,hosted = false;
         window.openRecovery = (mode,enabled) => {
