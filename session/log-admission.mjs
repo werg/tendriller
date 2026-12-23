@@ -14,8 +14,8 @@ import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accoun
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
-import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
-import { approvalNeeded, approves, codeForWaiting, confirmOthers, keyringOrigin } from './log-approval.mjs';
+import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite, takeKeyringBack } from './log-invite-keyring.mjs';
+import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, thisDevice } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
@@ -54,6 +54,7 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
  * @property {'confirmed' | 'device' | null} own The waiting device's own person: they confirmed, can on a device that is in, or neither.
  * @property {boolean} code They can confirm with a recovery code.
  * @property {boolean} confirmed This device's person confirmed.
+ * @property {boolean} ownerFirst An owner has to confirm it before this device's person can.
  */
 /** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly admits: boolean, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device; `admits`: it may let devices in, so only its person or an owner takes it back. */
 /** @typedef {import('./log-made-by.mjs').MadeInvite} MadeInvite */
@@ -687,13 +688,16 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
       await letDeviceBackIn(app, publicKey);
       const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
-      // Another approver asked already: this is one more confirmation of the same request
-      const asked = request && (flagless || inherit) ? approvalNeeded(app, publicKey)?.proposalId ?? null : null;
-      if (asked !== null) {
-        const { applied } = await app.endorse(asked);
-        return applied ? state() : { proposed: { proposalId: asked, applied }, state: await state() };
+      if (request && (flagless || inherit)) {
+        const together = () => app.approvalByProposal(publicKey) !== null;
+        if (!together()) {
+          try { await app.approveJoin(publicKey, inherit ? 'inherit' : approvalRole(app, request)); return await state(); }
+          catch (error) { await app.sync(); if (!together()) throw error; } // The page asks several approvers since
+        }
+        if (await confirmDevice(app, publicKey, thisDevice(app))) return state();
+        return { proposed: { proposalId: approvalNeeded(app, publicKey)?.proposalId ?? null, applied: false }, state: await state() };
       }
-      if (request) await app.approveJoin(publicKey, inherit ? 'inherit' : flagless ? approvalRole(app, request) : roleOf(role));
+      if (request) await app.approveJoin(publicKey, roleOf(/** @type {RoleInput} */ (role)));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
       else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
       return state();
@@ -719,7 +723,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         ...(app.approvalScope !== scope ? [{ relation: /** @type {const} */ ('approval_scope'), scope: /** @type {'every' | 'unnamed'} */ (scope) }] : []),
       ]));
       if (changed.applied === false && !changed.proposed.applied) return { proposed: changed.proposed, state: await state() };
-      if (on) for (const m of app.keyrings()) await governed(app, () => app.removeMember(m.principalHex));
+      if (on) for (const m of app.keyrings()) await governed(app, () => takeKeyringBack(app, m.principalHex));
       return { paranoid: on, state: await state() };
     },
     /**
@@ -904,8 +908,6 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
       if (outcome.applied === true) return outcome.value;
-      if (name === 'admission.approve' && !outcome.proposed.applied && await confirmOthers(app, /** @type {string} */ (args[0]), app.publicKeyHex, ({ relation, proposalId }) =>
-        (relation === 'endorse' ? app.endorse(proposalId) : app.withdrawProposal(proposalId)))) return state();
       // One approver was enough: it is done
       return outcome.proposed.applied ? state() : { proposed: outcome.proposed, state: await state() };
     };

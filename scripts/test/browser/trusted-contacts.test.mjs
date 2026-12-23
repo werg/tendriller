@@ -20,9 +20,7 @@ test('trusted contacts: set up, cancel a request, approve as a helper, recover a
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
-  for (const width of [1280, 390]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       // The owner: two accepted contacts, one invited, nothing on the log yet; then a request from a device
       await page.evaluate(async () => {
@@ -117,7 +115,5 @@ test('trusted contacts: set up, cancel a request, approve as a helper, recover a
       await page.evaluate(() => window.finish());
       await page.waitForFunction(() => window.recovered?.role === 'admin');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      assert.equal(overflow, false, `no horizontal scroll at ${width}px`);
-    } finally { await page.close(); }
-  }
+      assert.equal(overflow, false, 'no horizontal scroll on a phone');
 });

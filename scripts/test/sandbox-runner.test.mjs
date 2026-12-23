@@ -13,7 +13,6 @@ import { runSandboxTestSuite } from '../../contract/sandbox-test-runner.mjs';
 import { pageEnv } from '../../contract/page-env.mjs';
 import { createIncrementalHmrSession } from '../../contract/sandbox-tools.mjs';
 import { checkReducerModule } from '../../contract/source-tools.mjs';
-import { parseGitCommit } from '../../contract/source.mjs';
 
 const refOf = digit => `cas:sha256-${digit.repeat(64)}`;
 
@@ -219,13 +218,6 @@ test('an own program is not installed on a page whose content is encrypted', asy
   assert.ok('installed' in plan && plan.installed[0].name === 'tool');
   await assert.rejects(pageEnv(session, kit, request), { code: 'content_unsupported' });
   assert.deepEqual(submitted, []);
-});
-
-test('parseGitCommit refuses a commit without a tree', () => {
-  const who = 'A <a@example.com> 1700000000 +0000';
-  const commit = headers => new TextEncoder().encode(`${headers}author ${who}\ncommitter ${who}\n\nmessage\n`);
-  assert.equal(parseGitCommit(commit(`tree ${'a'.repeat(40)}\n`)).treeSha, 'a'.repeat(40));
-  assert.throws(() => parseGitCommit(commit(`parent ${'b'.repeat(40)}\n`)), { code: 'source_commit_invalid' });
 });
 
 test('checkReducerModule holds a module to the memory a page log gives it', async () => {

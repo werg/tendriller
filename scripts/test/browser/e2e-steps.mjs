@@ -31,13 +31,12 @@ export function steps(label) {
     say,
     current: () => current,
     limit(ms) { deadline = Date.now() + ms; },
-    mark(name) { current = name; say(name); stepTrace.push({ name, at: Date.now() }); },
+    mark(name) { current = name; say(name); },
     async step(name, boundMs, run) {
       const bound = Math.max(1_000, Math.min(boundMs, deadline - Date.now()));
       const began = Date.now();
       current = name;
       say(`${name}…`);
-      stepTrace.push({ name, at: began });
       const beat = setInterval(() => say(`… still ${current === name ? name : `${name}, at ${current}`} (${Math.round((Date.now() - began) / 1000)} s of at most ${Math.round(bound / 1000)} s)`), 30_000);
       let timer;
       try {
@@ -77,50 +76,4 @@ export async function provideHostImages({ step, say }, host) {
     () => host.provideImages({ log: line => say(`images: ${line}`), timeoutMs: FILL_BOUND_MS }));
   say(`host OS images: all ${images.roots} roots whole (${images.source === 'copy' ? 'copied' : images.source === 'fill' ? 'filled' : 'held'})`);
   return images;
-}
-
-/**
- * DESKTOP_TRACE=<dir>: every page of every context `browser` opens writes its Tendriller timeline
- * (`tendril:*` marks and spans, the desktop's `desktop.*` marks) and its slowest resources to
- * <dir>/<label>-<n>.json before the context closes, with the page's epoch time origin so the
- * entries line up with the scenario's step marks (`traceSteps`).
- */
-export function traceBrowser(browser, dir = process.env.DESKTOP_TRACE) {
-  if (!dir) return;
-  let n = 0;
-  const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (...args) => {
-    const context = await newContext(...args);
-    const label = `context-${n++}`;
-    const close = context.close.bind(context);
-    context.close = async (...closeArgs) => { await dumpContext(context, label, dir).catch(() => {}); return close(...closeArgs); };
-    return context;
-  };
-}
-
-async function dumpContext(context, label, dir) {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  await mkdir(dir, { recursive: true });
-  for (const [i, page] of context.pages().entries()) {
-    const trace = await page.evaluate(() => {
-      const entries = performance.getEntries()
-        .filter(e => /^(?:tendril:|desktop\.)/u.test(e.name))
-        .map(entry => /** @type {PerformanceMark} */ (entry)).map(e => ({ name: e.name, type: e.entryType, at: Math.round(e.startTime), ms: Math.round(e.duration), detail: e.detail ?? undefined }));
-      const resources = performance.getEntriesByType('resource')
-        .map(entry => /** @type {PerformanceResourceTiming} */ (entry)).map(r => ({ url: r.name.replace(/^https?:\/\/[^/]+/u, ''), at: Math.round(r.startTime), ms: Math.round(r.duration), bytes: r.transferSize, kind: r.initiatorType }));
-      return { url: location.href, timeOrigin: performance.timeOrigin, entries,
-        resourceTotals: { count: resources.length, bytes: resources.reduce((sum, r) => sum + (r.bytes || 0), 0) },
-        slowest: resources.sort((a, b) => b.ms - a.ms).slice(0, 40) };
-    }).catch(error => ({ error: String(error) }));
-    await writeFile(`${dir}/${label}-${i}.json`, JSON.stringify(trace, null, 1));
-  }
-}
-
-/** The scenario's step marks with epoch times, for DESKTOP_TRACE (written by `writeStepTrace`). */
-export const stepTrace = [];
-export async function writeStepTrace(dir = process.env.DESKTOP_TRACE) {
-  if (!dir) return;
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  await mkdir(dir, { recursive: true });
-  await writeFile(`${dir}/steps.json`, JSON.stringify(stepTrace, null, 1));
 }

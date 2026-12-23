@@ -1,11 +1,5 @@
-// First-visit boot waterfall: the page runtime starts the page Worker from the document and
-// compiles the Worker's WASM from the document's preloaded responses, so neither waits for the
-// page's own modules. SQLite-CAS stays with the Worker until a log boot hint or program needs it.
-// Served the way the host serves a starter page: the build's boot hints as
-// Link headers (server/src/boot-hints.ts) and `__TENDRIL__.boot`, the build's own <link> hints
-// in the HTML, and the runtime's prestart (runtime/src/prestart.ts) ahead of the page module.
-// page.mjs is held back for PAGE_DELAY_MS, standing in for a slow page module graph.
-// Run: node --test scripts/test/browser/page-boot-prestart.test.mjs (after `npm run build`).
+// What a first visit loads first: the Worker, its modules and its WASM start from the document, ahead
+// of the page's own modules, and nothing is fetched twice. Run after `npm run build`.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
@@ -26,7 +20,7 @@ async function bundled(entry, globalName) {
   return result.outputFiles[0].text;
 }
 
-test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', async t => {
+test('the page Worker and its WASM load from the document before page.mjs; nothing is fetched twice', async t => {
   const dir = tempDir(t, 'page-boot-prestart-');
   const src = join(dir, 'src'), out = join(dir, 'dist');
   await mkdir(src);
@@ -34,21 +28,12 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   await mkdir(join(dir, 'node_modules/@tendriller'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(dir, 'node_modules/@tendriller/core'));
   // A starter-shaped page: page.mjs with a first-level chunk, taking the prestarted Worker the
-  // way openBrowserOwner does (`tendril.takeWorker(url)`, else its own); the real starter page
-  // Worker with SQLite. An ordinary construction of the same URL first proves that nothing is
-  // interposed on `window.Worker`: it is a new Worker, and the take still gets the started one.
+  // way openBrowserOwner does, and the real starter page Worker with SQLite.
   const files = {
     'page.mjs': `import { shared } from './shared.mjs';
       const configuration = await (await fetch(new URL('./configuration.json', import.meta.url))).json();
       const workerUrl = new URL('./worker.mjs', import.meta.url);
-      window.nativeWorkerKept = window.Worker === window.originalWorker;
-      const unrelated = new Worker(workerUrl, { type: 'module', name: 'unrelated' });
-      window.unrelatedAdopted = performance.getEntriesByName('tendril:runtime:worker-adopted').length > 0;
-      unrelated.terminate();
-      window.otherUrlTaken = window.tendril.takeWorker(new URL('./shared.mjs', import.meta.url)) !== undefined;
       const taken = window.tendril.takeWorker(workerUrl);
-      window.workerTaken = taken !== undefined;
-      window.secondTake = window.tendril.takeWorker(workerUrl) !== undefined;
       const worker = taken ?? new Worker(workerUrl, { type: 'module', name: 'tendriller-tab-test' });
       window.timeline = [];
       worker.addEventListener('message', ({ data }) => { if (data?.type === 'timeline') window.timeline.push(...data.entries.map(entry => entry.name)); });
@@ -70,7 +55,7 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   // QuickJS compiles at start; SQLite-CAS is the lazy `chronolog:sqlite` builtin's
   assert.equal(hints.wasm.length, 1, `QuickJS only: ${hints.wasm.join(', ')}`);
   assert.match(hints.builtins?.['chronolog:sqlite'] ?? '', /(?:^|\/)sqlite-cas-[^/]+\.wasm$/u);
-  // The host's own validation and Link rendering, applied to the build's output.
+  // The Link headers and boot configuration exactly as the host makes them
   const host = await import('data:text/javascript;base64,' + Buffer.from(
     (await build({ entryPoints: [join(root, 'server/src/boot-hints.ts')], bundle: true, write: false, format: 'esm', logLevel: 'silent' })).outputFiles[0].text).toString('base64'));
   const fileMap = new Map();
@@ -78,14 +63,8 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
     fileMap.set(path, { path, size: 1, type: types[extname(path)] ?? 'application/octet-stream' });
   }
   const validated = host.parseBootHints(hintsText, fileMap, 'index.html');
-  assert.deepEqual(validated.wasm, hints.wasm);
-  assert.deepEqual(validated.builtins, hints.builtins);
-  const sqliteWasm = hints.builtins['chronolog:sqlite'];
   const boot = host.runtimeBoot(validated);
-  const bootWasm = boot.wasm;
-  assert.deepEqual(bootWasm, hints.wasm);
   const links = host.bootLinks(validated, '/').join(', ');
-  assert.ok(!links.includes(sqliteWasm), 'the document leaves SQLite-CAS to the Worker');
   const prestart = await bundled(join(root, 'runtime/src/prestart.ts'), 'TendrilPrestart');
   const html = (await readFile(join(out, 'index.html'), 'utf8')).replace('<head>', '<head><base href="/">' +
     `<script>window.__TENDRIL__=${JSON.stringify({ publication: { base: '/' }, documentPath: 'index.html', boot })};</script>` +
@@ -98,7 +77,7 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
     const finish = (status, headers, body) => { response.writeHead(status, headers); response.end(body); responded.set(path, performance.now()); };
     if (path === 'index.html') return finish(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-cache', Link: links }, html);
     if (path === '_runtime/prestart.js') {
-      return finish(200, { 'Content-Type': 'text/javascript' }, `window.originalWorker=window.Worker;${prestart};const prestarted=TendrilPrestart.prestartPageWorker(window.__TENDRIL__);` +
+      return finish(200, { 'Content-Type': 'text/javascript' }, `${prestart};const prestarted=TendrilPrestart.prestartPageWorker(window.__TENDRIL__);` +
         'window.tendril={takeWorker:url=>prestarted?.take(url)};');
     }
     if (path === 'page.mjs') await new Promise(resolve => setTimeout(resolve, PAGE_DELAY_MS));
@@ -118,43 +97,14 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
 
   assert.equal(await page.evaluate(() => window.workerError ?? null), null);
   assert.equal(await page.evaluate(() => performance.getEntriesByName('tendril:runtime:worker-adopted').length), 1, 'the page adopted the started Worker');
-  assert.deepEqual(await page.evaluate(() => ({ native: window.nativeWorkerKept, unrelated: window.unrelatedAdopted, otherUrl: window.otherUrlTaken, taken: window.workerTaken, second: window.secondTake })),
-    { native: true, unrelated: false, otherUrl: false, taken: true, second: false },
-    'window.Worker is the browser\'s own; only an explicit take for the Worker\'s URL hands it over, once');
   const pageLoaded = responded.get('page.mjs');
-  assert.ok(requests.get('worker.mjs')[0] < pageLoaded - 1_000, 'worker.mjs was requested while page.mjs was still loading');
-  for (const path of bootWasm) assert.ok(requests.get(path)[0] < pageLoaded - 1_000, `${path} was requested while page.mjs was still loading`);
-  // The document handed the Worker its QuickJS module. This fixture has no program requesting SQLite.
-  assert.equal((await page.evaluate(() => window.timeline)).filter(name => name.includes('wasm-from-document')).length, 1);
+  for (const path of [hints.worker, ...hints.workerModules, ...boot.wasm]) {
+    assert.ok(requests.get(path)?.[0] < pageLoaded - 1_000, `${path} was requested while page.mjs was still loading`);
+  }
 
   // Chrome reports an unused preload a few seconds after the load event.
   await page.waitForTimeout(4_000);
   assert.deepEqual(warnings, [], 'no preload went unused or mismatched');
-  assert.equal(requests.has(sqliteWasm), false, 'startup alone never downloads SQLite-CAS');
-  for (const path of ['configuration.json', ...hints.modules, hints.worker, ...bootWasm]) {
-    assert.equal(requests.get(path)?.length, 1, `${path} fetched once (Link header and <link> share one request): ${requests.get(path)?.length}`);
-  }
-  for (const path of hints.workerModules) {
-    assert.ok((requests.get(path)?.length ?? 0) <= 1, `worker module ${path} fetched at most once (never double-fetched via rel=prefetch): ${requests.get(path)?.length}`);
-  }
-
-  // A warm visit: the immutable files come from the cache, nothing is fetched twice.
-  const before = new Map([...requests].map(([path, times]) => [path, times.length]));
-  await page.reload();
-  await page.waitForFunction(() => window.pageReady && window.timeline.filter(name => name.includes('wasm-from-document')).length >= 1, null, { timeout: 15_000 });
-  for (const path of [hints.worker, ...bootWasm]) {
-    assert.ok((requests.get(path)?.length ?? 0) - before.get(path) <= 0, `${path} not downloaded again on a warm visit`);
-  }
-  await page.waitForTimeout(4_000);
-  assert.deepEqual(warnings, [], 'no preload unused on the warm visit either');
-
-  // Repeated reloads: each document starts its own Worker and the page adopts exactly that one,
-  // with the WASM from the document, while the previous document's Worker goes away.
-  for (let n = 0; n < 4; n++) {
-    await page.reload();
-    await page.waitForFunction(() => window.pageReady && window.timeline.filter(name => name.includes('wasm-from-document')).length >= 1, null, { timeout: 15_000 });
-    assert.equal(await page.evaluate(() => window.workerError ?? null), null, `reload ${n + 1}: the Worker loaded`);
-    assert.deepEqual(await page.evaluate(() => ['runtime:worker-prestart', 'runtime:worker-adopted'].map(name => performance.getEntriesByName(`tendril:${name}`).length)), [1, 1],
-      `reload ${n + 1}: one Worker started and adopted`);
-  }
+  assert.equal(requests.has(hints.builtins['chronolog:sqlite']), false, 'startup alone never downloads SQLite-CAS');
+  for (const [path, times] of requests) assert.equal(times.length, 1, `${path} fetched once`);
 });

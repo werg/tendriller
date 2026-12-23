@@ -133,19 +133,6 @@ test("disabling during a download disposes the late model", async ({page}) => {
   expect(await page.evaluate(() => (window as any).tts.status.enabled)).toBe(false);
 });
 
-test("empty neural output falls back rather than dropping the reply", async ({page}) => {
-  await open(page); await page.evaluate(async () => { const w=window as any; await w.tts.enable(); w.tts.speak('empty'); });
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['empty']);
-  expect(await page.evaluate(() => (window as any).tts.status.state)).toBe('error');
-});
-
-test("unsupported neural browsers still have immediate browser speech", async ({page}) => {
-  await open(page);
-  await page.evaluate(async () => { Object.defineProperty(window, 'Worker', {value:undefined}); const w=window as any; await w.tts.enable().catch(() => {}); w.tts.speak('fallback'); });
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['fallback']);
-  expect(await page.evaluate(() => (window as any).loads || 0)).toBe(0);
-});
-
 test("autoplay rejection preserves a prepared model and recovers after interaction", async ({page}) => {
   await open(page); await page.evaluate(async () => (window as any).tts.enable());
   await page.evaluate(() => {

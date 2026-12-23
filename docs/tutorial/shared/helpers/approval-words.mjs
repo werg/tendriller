@@ -28,8 +28,9 @@ export function waitingApprovalWords(approval, { code: recoverable = false } = {
  * @param {ApprovalNeeded} approval
  * @returns {string}
  */
-export function confirmationsText({ missing, threshold, confirmed }) {
+export function confirmationsText({ missing, threshold, confirmed, ownerFirst }) {
   const done = threshold - missing;
+  if (ownerFirst) return 'An owner confirms this device first, on a device of theirs or with a recovery code. Then you can.';
   if (confirmed) return `You confirmed. ${people(missing)} to confirm too.`;
   if (threshold === 1) return 'Your confirmation lets it in.';
   return `${done} of ${threshold} approvers confirmed.${missing === 1 ? ' Yours lets it in.' : ''}`;

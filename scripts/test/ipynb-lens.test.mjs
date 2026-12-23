@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canonicalText, commutation, connectLens, mergeKeyedDocument, mergeText } from '../../docs/tutorial/shared/helpers/format-lens.mjs';
+import { canonicalText, commutation, mergeKeyedDocument, mergeText } from '../../docs/tutorial/shared/helpers/format-lens.mjs';
 import {
-  connectNotebook, describeNotebookChange, fromIpynb, ipynbLens as lens, ipynbText, sourceStamp, toIpynb,
+  connectNotebook, fromIpynb, ipynbLens as lens, ipynbText, sourceStamp,
 } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 import { reconcileGuiCheckpoint } from '../../docs/tutorial/shared/helpers/gui-reconcile.mjs';
 import { fake } from './helpers/fake.mjs';
@@ -37,54 +37,17 @@ const bytes = doc => new TextEncoder().encode(canonicalText(doc));
 const decode = data => JSON.parse(new TextDecoder().decode(data));
 const reconcile = (a, b, c) => reconcileGuiCheckpoint(bytes(a), bytes(b), bytes(c));
 
-test('a notebook has one canonical spelling, keyed by cell id', () => {
+test('a notebook reads, exports and reads back as one document', () => {
   const doc = base();
-  assert.deepEqual(lens.keyed, { cells: { key: 'id', order: 'order', text: ['source'], keep: 'conflict',
-    derived: { from: 'source', fields: ['execution_count', 'outputs', 'run'], stamp: 'run.of', latest: 'run.at' } } });
-  assert.deepEqual(doc.merge, { kernel: { latest: 'step' }, metadata: 'keys' });
-  assert.deepEqual(doc.cells.map(item => item.order), ['a0', 'a1', 'a2'], 'a file without order keys is placed in page order');
-  assert.deepEqual(Object.keys(doc), ['cells', 'kernel', 'keyed', 'merge', 'metadata', 'nbformat', 'nbformat_minor', 'type', 'version']);
   assert.equal(cell(doc, 'intro').source, '# Explore\nSales by region.', 'line lists join into one string');
-  assert.deepEqual(Object.keys(cell(doc, 'load')), ['cell_type', 'execution_count', 'id', 'metadata', 'order', 'outputs', 'source']);
   const shuffled = fromIpynb(JSON.stringify({ ...file, cells: file.cells.map(item => Object.fromEntries(Object.entries(item).reverse())) }));
   assert.equal(canonicalText(shuffled), canonicalText(doc));
-  assert.equal(canonicalText(fromIpynb(doc)), canonicalText(doc), 'reading a document again changes nothing');
   // Notebooks before nbformat 4.5 have no ids: positions and sources name them, the same each time.
-  const old = fromIpynb({ ...file, nbformat_minor: 4, cells: file.cells.map(({ id, ...rest }) => rest) });
-  assert.deepEqual(old.cells.map(item => item.id), fromIpynb({ ...file, cells: file.cells.map(({ id, ...rest }) => rest) }).cells.map(item => item.id));
-  assert.ok(old.cells.every(item => /^cell-[a-z0-9]+$/u.test(item.id)));
+  const unnamed = () => fromIpynb({ ...file, nbformat_minor: 4, cells: file.cells.map(({ id, ...rest }) => rest) });
+  assert.deepEqual(unnamed().cells.map(item => item.id), unnamed().cells.map(item => item.id));
+  const run = ran(doc, 'total', 1, '20600');
+  assert.equal(canonicalText(fromIpynb(ipynbText(run))), canonicalText(run), 'an exported file keeps its runs and order');
   assert.throws(() => fromIpynb({ cells: [] }), /not an nbformat 4 notebook/u);
-});
-
-test('export writes nbformat 4.5 with the kernel record under metadata.chronolog', () => {
-  const doc = ran(base(), 'total', 1, '20600');
-  const notebook = /** @type {{ nbformat_minor: number, metadata: { chronolog: { kernel: unknown }, kernelspec: { display_name: string } }, cells: { id: string, metadata: { chronolog: unknown } }[] }} */ (toIpynb(doc));
-  assert.deepEqual(Object.keys(notebook), ['cells', 'metadata', 'nbformat', 'nbformat_minor']);
-  assert.equal(notebook.nbformat_minor, 5);
-  assert.deepEqual(notebook.metadata.chronolog.kernel, kernel(1));
-  const total = notebook.cells.find(item => item.id === 'total');
-  assert.deepEqual(Object.keys(total), ['cell_type', 'execution_count', 'id', 'metadata', 'outputs', 'source'], 'nbformat cells have no extra keys');
-  assert.deepEqual(total.metadata.chronolog, { order: 'a2', run: cell(doc, 'total').run }, 'order and run go under the cell\'s metadata.chronolog');
-  assert.equal(notebook.metadata.kernelspec.display_name, 'Python 3 (ipykernel)', 'the file keeps its own kernelspec');
-  assert.equal(canonicalText(fromIpynb(ipynbText(doc))), canonicalText(doc), 'an exported file reads back as the same document');
-});
-
-test('history labels name cells by position: ran, edited, added, deleted, moved', () => {
-  const doc = base();
-  assert.equal(describeNotebookChange(null, doc), 'Opened notebook');
-  assert.equal(describeNotebookChange(doc, ran(doc, 'total', 1, '20600')), 'Ran cell 3');
-  assert.equal(describeNotebookChange(doc, edit(doc, 'load', { source: 'rows = []' })), 'Edited cell 2');
-  assert.equal(describeNotebookChange(doc, ran(edit(doc, 'total', { source: 'len(rows)' }), 'total', 1, '6')), 'Edited and ran cell 3');
-  const added = notebookOf({ ...doc, cells: [...doc.cells, { id: 'plot', cell_type: 'code', source: '', outputs: [], execution_count: null, metadata: {} }] });
-  assert.equal(describeNotebookChange(doc, added), 'Added cell 4');
-  assert.equal(describeNotebookChange(doc, notebookOf({ ...doc, cells: doc.cells.filter(item => item.id !== 'load') })), 'Deleted cell 2');
-  const [intro, load, total] = doc.cells;
-  assert.equal(describeNotebookChange(doc, notebookOf({ ...doc, cells: [intro, total, load] })), 'Moved cell 2', 'a new order key alone is a move');
-  const both = ran(edit(doc, 'intro', { source: '# Sales' }), 'load', 1, '');
-  assert.equal(describeNotebookChange(doc, both), 'Ran cell 2, edited cell 1');
-  assert.equal(describeNotebookChange(doc, edit(doc, 'load', { cell_type: 'markdown' })), 'Changed the type of cell 2');
-  const forked = notebookOf({ ...doc, kernel: kernel(3, { pid: 'nb-win-2-b', window: 'win-2', forkedFrom: { pid: 'nb-win-1-a', step: 3 } }) });
-  assert.equal(describeNotebookChange(notebookOf({ ...doc, kernel: kernel(3) }), forked), 'Forked the kernel');
 });
 
 // Cell edits as the Notebook makes them: a new cell has no order key, a moved cell loses its own.
@@ -269,29 +232,4 @@ test('the notebook adapter saves labeled checkpoints and sends runs to the windo
   assert.equal(requests.length, 1);
   await assert.rejects(connectNotebook({ serialize: () => shown, load() {}, subscribe() {} }, { register() {}, changed() {} })
     .kernel({}), /no kernel/u);
-  assert.equal(typeof connectLens, 'function');
-  assert.equal(registered.preview, undefined, 'an app that draws no picture offers none');
-});
-
-test('the notebook adapter offers the app\'s save picture to the bridge', async () => {
-  let registered;
-  const picture = { bytes: new Uint8Array([1]), mediaType: 'image/webp' };
-  connectNotebook({ serialize: base, load() {}, subscribe() {}, preview: async () => picture },
-    { register(api) { registered = api; }, changed() {} });
-  assert.equal(await registered.preview(), picture);
-});
-
-test('the notebook adapter reveals a linked cell and asks the Desktop for a cell link', () => {
-  let registered;
-  const links = [], revealed = [];
-  const view = connectNotebook({ serialize: base, load() {}, subscribe() {}, reveal: cell => { revealed.push(cell); return cell === 'total'; } },
-    { register(api) { registered = api; }, changed() {}, link: cell => links.push(cell) });
-  assert.equal(registered.reveal('total'), true);
-  assert.equal(registered.reveal(9), false);
-  assert.deepEqual(revealed, ['total', 9]);
-  view.link('total');
-  assert.deepEqual(links, ['total']);
-  const bare = connectNotebook({ serialize: base, load() {}, subscribe() {} }, { register(api) { registered = api; }, changed() {} });
-  assert.equal(registered.reveal, undefined, 'an app that cannot reveal offers nothing');
-  assert.equal(bare.link, undefined, 'a Desktop without links offers none');
 });

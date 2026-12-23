@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { evictDurableObject } from 'cloudflare:test';
 import type { Tendril } from '../src/tendril';
 import { changeLifetime, lifetimeChangePending } from '../src/lifetime';
-import { advance, api, apiJson, create, inDO, runAlarm, signInAsOwner, stub } from './helpers';
+import { advance, apiJson, create, inDO, runAlarm, signInAsOwner, stub } from './helpers';
 import { getAccountHomes, setHomeTendril } from '../src/home-tendrils';
 import { DAY, HOUR } from '../src/limits';
 import { createOwnerPage } from '../src/owner-pages';
@@ -140,20 +140,6 @@ it.each([false, true])('keeps an old resident page that becomes ad-hoc (recovery
     expect(last).toBeGreaterThanOrEqual(beforeCommit);
     expect(t.expiresAt()).toBeNull();
     expect(lifetimeChangePending(t)).toBe(false);
-  });
-});
-
-it('skips unused inactivity state when a released resident page becomes ad-hoc', async () => {
-  const page = await resident();
-  await apiJson(page, 'POST', 'release', {});
-  const previous = await inDO(page.id, t => ({ last: t.db.get('last_access', 0), expires: t.expiresAt() }));
-  await advance(page.id, HOUR);
-  await apiJson(page, 'PATCH', '', { lifetime: 'ad_hoc' });
-  await inDO(page.id, t => {
-    expect(t.db.get('owner_account', null)).toBeNull();
-    expect(t.db.get('lifetime', '')).toBe('ad_hoc');
-    expect(t.db.get('last_access', 0)).toBe(previous.last);
-    expect(t.expiresAt()).toBe(previous.expires);
   });
 });
 

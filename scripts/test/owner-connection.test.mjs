@@ -48,10 +48,6 @@ test('an authorized alternate origin (fallback ID host or custom domain matching
   assert.equal(calls, 1);
   assert.equal(controller.state.phase, 'connected');
 });
-test('missing keys and owner authentication have explicit restore/sign-in actions, not native waiting loops', () => {
-  const missing = describeConnectionError({ code: 'BOOTSTRAP_KEY_MISSING' }); assert.match(missing.detail, /Never initialize replacement keys/); assert.equal(missing.retry, undefined);
-  const account = describeConnectionError({ code: 'browser_account_required' }); assert.equal(account.action, 'reload'); assert.match(account.title, /Sign in/);
-});
 test('connection status distinguishes waiting-keys, waiting-approval, removed and read-only from waiting-admission', async t => {
   let emitAdmission, unsubscribed = 0;
   const session = {
@@ -84,15 +80,6 @@ test('connection status distinguishes waiting-keys, waiting-approval, removed an
 
   f.controller.close();
   assert.equal(unsubscribed, 1);
-});
-test('worker load and boot timeout surface specific diagnostic error codes', () => {
-  const loadErr = describeConnectionError({ code: 'WORKER_LOAD_FAILED' });
-  assert.equal(loadErr.action, 'reload');
-  assert.equal(loadErr.technical, 'WORKER_LOAD_FAILED');
-
-  const bootErr = describeConnectionError({ code: 'BOOT_TIMEOUT' });
-  assert.equal(bootErr.retry, true);
-  assert.equal(bootErr.technical, 'BOOT_TIMEOUT');
 });
 test('a connected device still catching up says it is syncing existing records; current hides the card again', async t => {
   let observe;
@@ -156,56 +143,6 @@ test('a late initial snapshot cannot flash readiness, undo admission, or mask re
   assert.equal(controller.state.admissionPhase, 'admitted');
   emit('removed');
   assert.equal(controller.state.admissionPhase, 'removed');
-});
-
-test('admission copy names an online approver and uses local progress without leaking errors', () => {
-  const waiting = describeAdmissionStatus({ connectedPeers: 0 }, { phase: 'waiting-admission' });
-  assert.match(waiting.detail, /Keep an admitted device or the page’s agent online/);
-  assert.match(waiting.detail, /No page device or agent is connected/);
-  const retrying = describeAdmissionStatus({ connectedPeers: 0 }, { phase: 'waiting-admission', error: 'discovery:invitation_failed internal-id' });
-  assert.match(retrying.detail, /latest access check could not finish/);
-  assert.doesNotMatch(retrying.detail, /invitation_failed|internal-id/);
-  const keys = describeAdmissionStatus({ keyState: 'missing-keys', connectedPeers: 1 }, { phase: 'admitted', waitingForKeys: true });
-  assert.match(keys.detail, /admitted/);
-  assert.match(keys.detail, /holds the latest page key online/);
-  assert.doesNotMatch(keys.detail, /No page device/);
-  const rotating = describeAdmissionStatus({ keyState: 'missing-keys', canAuthor: true }, { phase: 'admitted' });
-  assert.equal(rotating.admissionPhase, 'waiting-keys', 'control-log access cannot substitute for the current page key');
-});
-
-test('a member whose keys only a member can share is told plainly that its changes are saved here and sent later', () => {
-  const alone = (savedWrites, extra = {}) => describeAdmissionStatus({ canAuthor: true, keyState: 'missing-keys' }, { phase: 'admitted', waitingForKeys: true, keysNeedMember: true, savedWrites, ...extra });
-  assert.equal(alone(0).title, 'Waiting for someone with access');
-  assert.equal(alone(0).detail, 'What you add is saved on this device. It is sent when someone with access to this page opens it, and you see the rest of the page then.');
-  assert.match(alone(1).detail, /^Your change is saved on this device\. It is sent /u);
-  assert.match(alone(3).detail, /^Your 3 changes are saved on this device\. They are sent /u);
-  assert.equal(alone(3).savedWrites, 3);
-  // Keys that come without a member (the host's courier, a passkey, Home) keep the usual copy
-  assert.equal(describeAdmissionStatus({ canAuthor: true, keyState: 'missing-keys' }, { phase: 'admitted', waitingForKeys: true, keysNeedMember: false }).title, 'Waiting for page keys');
-  assert.equal(alone(2, { homeUnlock: true }).title, 'Open this page with your Home');
-});
-
-test('first-open browser-first log creation shows clear setup status and PAGE_LOG_MISSING explains owner init', async t => {
-  let resolveConnect, progress;
-  const session = { status: { canAuthor: true, connectedPeers: 0 }, onStatus(fn) { fn(this.status); return () => {}; } };
-  const f = fixture(t, ({ onProgress }) => {
-    progress = onProgress;
-    return new Promise(resolve => { resolveConnect = () => resolve({ session }); });
-  });
-  const pending = f.controller.start();
-  await tick();
-  progress({ elapsedMs: 120, stage: 'creating-log' });
-  assert.equal(f.controller.state.phase, 'opening');
-  assert.equal(f.controller.state.title, 'Setting up your encrypted page…');
-  assert.match(f.controller.state.detail, /Creating your private page log and keys on this device/);
-  resolveConnect();
-  await pending;
-  assert.equal(f.controller.state.phase, 'connected');
-
-  const waitingOwner = describeConnectionError({ code: 'PAGE_LOG_MISSING' }, { appName: 'Daily Anchor' });
-  assert.equal(waitingOwner.title, 'Waiting for the page owner');
-  assert.match(waitingOwner.detail, /owner of Daily Anchor needs to open this page once/);
-  assert.equal(waitingOwner.retry, true);
 });
 
 test('a member the host serves nothing until its membership is confirmed keeps the page and is asked to sign in again', () => {

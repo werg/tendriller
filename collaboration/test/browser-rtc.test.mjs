@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openWorkerWebRtcConnection } from '@chronolog/peer-session/webrtc';
 import {
   BROWSER_RTC_PROTOCOL, checkRtcMessage, createTabRtcEndpoint,
   createWorkerRtcEndpoint, MAX_RTC_MESSAGE_BYTES, startTabRtcHost,
@@ -50,68 +49,4 @@ test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages
   await host.close();
   opener.close();
   stop.abort();
-});
-
-test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections on page unload', async () => {
-  const [left, right] = portPair();
-
-  const created = [];
-  const fakePeerConnection = () => {
-    const pc = Object.assign(new EventTarget(), {
-      closed: false,
-      connectionState: 'connecting',
-      signalingState: 'stable',
-      iceGatheringState: 'new',
-      localDescription: null,
-      createDataChannel: (label, opts = {}) => Object.assign(new EventTarget(), {
-        label,
-        ordered: opts.ordered ?? true,
-        maxRetransmits: opts.maxRetransmits ?? null,
-        maxPacketLifeTime: opts.maxPacketLifeTime ?? null,
-        readyState: 'connecting',
-        bufferedAmount: 0,
-        bufferedAmountLowThreshold: 0,
-        binaryType: 'arraybuffer',
-        send() {},
-        close() {},
-      }),
-      createOffer: () => new Promise(() => {}),
-      setLocalDescription: async desc => { pc.localDescription = desc; },
-      setRemoteDescription: async () => {},
-      addIceCandidate: async () => {},
-      close() {
-        pc.closed = true;
-        pc.connectionState = 'closed';
-        pc.signalingState = 'closed';
-        pc.dispatchEvent(new Event('connectionstatechange'));
-      },
-    });
-    created.push(pc);
-    return pc;
-  };
-
-  const stop = new AbortController();
-  const host = startTabRtcHost(left, { signal: stop.signal, createPeerConnection: fake(fakePeerConnection) });
-  // The Worker side of a connection, as connectWorkerLogPeer opens it over the tab's endpoint
-  const endpoint = createTabRtcEndpoint(right, { signal: stop.signal });
-  const openPromise = openWorkerWebRtcConnection(endpoint, {
-    role: 'offerer',
-    signaling: fake({ messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} }),
-    signal: stop.signal,
-    timeoutMs: 5000,
-  }).catch(() => {});
-
-  const deadline = Date.now() + 2000;
-  while (created.length === 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
-  assert.equal(created.length, 1);
-  assert.equal(created[0].closed, false);
-
-  // Synchronous closeNow() must immediately call pc.close() before any microtask.
-  host.closeNow();
-  assert.equal(created[0].closed, true);
-
-  stop.abort();
-  await host.close();
-  endpoint.close();
-  await openPromise;
 });

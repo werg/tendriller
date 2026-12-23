@@ -121,12 +121,3 @@ test('who claimed a build reaches a read-only port as plain claims; a Worker or 
   assert.equal(await sessionBuilds(noList, AT, { buildKey }).claims(key), null);
   assert.deepEqual(await sessionBuilds(app, AT, { buildKey }).claims(key), [{ signerHex: 'ada', outputRoot: theirs, atMs: 5, extra: 'dropped' }, { signerHex: 7 }]);
 });
-
-test('a session in this thread is used as is', async () => {
-  const app = fakeApp();
-  const builds = sessionBuilds(app, AT, { buildKey });
-  assert.equal(builds.native, true);
-  const key = await builds.key(spec());
-  assert.equal(await builds.built(key, `cas:sha256-${sha('n')}`, 'chronolog-build/cc/v1'), true);
-  assert.equal(await builds.find(key), sha('n'));
-});

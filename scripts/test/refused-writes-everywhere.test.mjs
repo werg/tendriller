@@ -8,7 +8,7 @@ import {
   ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, QuickJsSandbox, admitPrincipal, connectLogApplication,
   createLog, createLogIdentity, notaryPolicy, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
-import { backgroundWrite, describeWrite, refusalReport, refusalWords, writtenText } from '../../contract/refused-writes.mjs';
+import { backgroundWrite, refusalReport } from '../../contract/refused-writes.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { notedWrites } from '../../session/log-refusals.mjs';
 import { diagnosePageSession } from '../../session/diagnostics.mjs';
@@ -186,18 +186,6 @@ test('work no person made stays out of the notice and is counted in diagnostics 
   const hex = 'ab'.repeat(16);
   assert.deepEqual(['wake.1', 'sim.life.0.4', `sim.${hex}`, 'note.1'].map(operationId => backgroundWrite({ operationId, updates: [{ topic: 'notes' }] })), [true, true, false, false]);
   assert.equal(backgroundWrite({ operationId: 'x', updates: [{ topic: 'homeAccess' }] }), true);
-});
-
-test('a write is named by what the person did and copied as what they wrote; every reason has words', () => {
-  const routed = (/** @type {string} */ command, /** @type {object} */ args) => ({ updates: [{ topic: 'tasks', command, input: { command, arguments: args } }] });
-  assert.equal(describeWrite(routed('addTask', { title: 'Water the plants' })), 'Add task “Water the plants”');
-  assert.equal(describeWrite(routed('move_card', { id: 4 })), 'Move card');
-  assert.equal(writtenText(routed('addTask', { title: 'A', body: 'Long text\nover lines' })), 'A');
-  assert.equal(writtenText(routed('move_card', { id: 4 })), '{\n  "id": 4\n}');
-  for (const code of ['UNAUTHORIZED', 'late', 'quota', 'undetermined', 'ASSUMPTION_FAILED:notes', 'LOG_GONE', 'task_not_found', '']) {
-    const { title, next } = refusalWords(code);
-    assert.ok(title.endsWith('.') && next.endsWith('.') && !title.includes('_') && !/ASSUMPTION|UNAUTH|undetermined/u.test(title), `${code}: ${title} ${next}`);
-  }
 });
 
 test('waiting for a write on a page that was deleted meanwhile says that the page no longer exists', async () => {

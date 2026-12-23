@@ -398,7 +398,7 @@ test('Unix RPC performs a real WebSocket handshake on the selected socket with r
   websocket.on('connection', (socket, request) => {
     assert.equal(request.url, '/rpc'); assert.equal(request.headers.authorization, undefined);
     socket.on('message', data => {
-      const message = JSON.parse(data); methods.push(message.method);
+      const message = JSON.parse(String(data)); methods.push(message.method);
       if (message.id !== undefined) socket.send(JSON.stringify({ id: message.id,
         result: message.method === 'initialize' ? {} : { turnId: 'synthetic-turn' } }));
     });
@@ -437,7 +437,7 @@ test('WebSocket RPC retains remote bearer routing and rejects server-initiated i
   server.on('connection', (socket, request) => {
     assert.equal(request.headers.authorization, 'Bearer synthetic-token');
     socket.on('message', data => {
-      const message = JSON.parse(data); messages.push(message);
+      const message = JSON.parse(String(data)); messages.push(message);
       if (message.method === 'initialize') socket.send(JSON.stringify({ id: message.id, result: {} }));
       if (message.method === 'thread/read') socket.send(JSON.stringify({ id: 991, method: 'item/commandExecution/requestApproval', params: {} }));
     });
@@ -450,7 +450,7 @@ test('WebSocket RPC retains remote bearer routing and rejects server-initiated i
     for (const socket of server.clients) socket.terminate();
     await new Promise(resolve => server.close(resolve));
   });
-  const rpc = await openCodexRpc({ cwd: process.cwd(), remote: 'ws://127.0.0.1:' + server.address().port,
+  const rpc = await openCodexRpc({ cwd: process.cwd(), remote: 'ws://127.0.0.1:' + /** @type {import('node:net').AddressInfo} it listens on a port */ (server.address()).port,
     remoteAuthTokenEnv: 'TENDRILLER_CODEX_TEST_TOKEN', timeoutMs: 2000 });
   try { await assert.rejects(rpc.request('thread/read', { synthetic: true }), { code: 'CODEX_RPC_INTERACTION_REQUIRED' }); }
   finally { await rpc.close(); }

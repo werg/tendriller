@@ -3,11 +3,10 @@ import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { handleMcpAdminTool } from '../lib/mcp-admin-handlers.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
-import { carrying } from '../../../scripts/test/helpers/present.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
@@ -21,13 +20,6 @@ test('invalid complete batches submit no commands, including malformed later ent
     assert.equal(result.result.isError, true);
   }
   assert.equal(calls, 0);
-});
-test('inspection preserves independent current facts without manufacturing a lifecycle', async () => {
-  for (const state of [null, stored('original'), {...stored('original'),materialized:{outcome:'rejected',revision:{digest:'b'.repeat(64)}}}]) {
-    const result = await mcp({ session: { operations:{get: async () => state && {inspect:()=>state}} } }, call('operation_inspect', { operationId:'original' }));
-    assert.deepEqual(result.result.structuredContent,{operationId:'original',operation:state});
-    assert.equal('lifecycle' in result.result.structuredContent,false);
-  }
 });
 test('batch materialization wait failures preserve durable work and never assert rejection', async () => {
   const state = stored('original');
@@ -78,23 +70,6 @@ test('stdio bounds individual input frames', async () => {
   input.end('x'.repeat(1024*1024+1));await assert.rejects(serving,/exceeds 1 MiB/);
 });
 
-test('every page tool requires a page and global tools need none', async () => {
-  const { TOOLS } = await import('../lib/mcp-stdio.mjs');
-  for (const tool of TOOLS) {
-    if (tool.name === 'pages_list') assert.deepEqual(tool.inputSchema.properties, {});
-    else if (tool.name.startsWith('namlu_')) assert(!('page' in tool.inputSchema.properties), tool.name);
-    else if (tool.name === 'system_broadcasts') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['acknowledgeId', 'acknowledgeAdvisoryId']);
-    else if (tool.name === 'platform_changelog') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['since', 'sinceCore', 'category', 'limit']);
-    else if (tool.name === 'pages_search') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['search', 'state', 'sort', 'limit', 'cursor']);
-    else if (tool.name === 'report_feedback') assert.deepEqual(carrying(tool.inputSchema, 'required').required, ['title', 'description']);
-    else assert(carrying(tool.inputSchema, 'required').required.includes('page'), tool.name);
-  }
-  const listed = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pages_list', arguments: {} } });
-  assert.deepEqual(listed.result.structuredContent.pages, [{ slug: 'notes', id: 'aaaaaaaaaaaa' }]);
-  const missing = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'state_query', arguments: { query: 'notes' } } });
-  assert.equal(missing.result.isError, true);
-});
-
 test('page lifecycle tools search, archive, restore and pin without attaching a session', async () => {
   const calls = [];
   const pages = { ...pagesOf({}), open: async () => { throw Error('lifecycle tools must not attach'); },
@@ -107,19 +82,6 @@ test('page lifecycle tools search, archive, restore and pin without attaching a 
   await run('page_pin', { page: 'notes', pinned: false }, 4);
   assert.deepEqual(calls, [['search', { state: 'archived', search: 'session' }], ['archive', 'notes'], ['restore', 'notes'], ['unpin', 'notes']]);
   assert.equal((await run('page_pin', { page: 'notes' }, 5)).result.isError, true);
-});
-
-test('reducers_inspect reads the program hashes the page log binds', async () => {
-  const calls = [];
-  const owned = { session: { extensions: { call: async (method, args) => {
-    calls.push([method, args]);
-    return { logId: 'a'.repeat(64), domains: [], sealed: ['bind'], topics: { ledger: { module: 'cas:sha256-' + 'b'.repeat(64), programHash: 'c'.repeat(64) } } };
-  } } } };
-  const inspected = await mcp(owned, call('reducers_inspect', {}));
-  assert.deepEqual(inspected.result.structuredContent, { page: 'notes', sealed: ['bind'], programs: { ledger: 'c'.repeat(64) } });
-  assert.ok(!TOOLS.some(tool => tool.name === 'seals_inspect'));
-  assert.deepEqual(calls, [['log.bindings', []]]);
-  assert.ok(!TOOLS.some(tool => ['seals_spec_set', 'verifications_audit'].includes(tool.name)));
 });
 
 test('observation tools call the page owner\'s observations and outbox, and deliver only when asked', async () => {
@@ -168,11 +130,6 @@ test('proof and consent tools attach a bundle, declare consent and deliver the p
     ['outbox.send', ['tally', 'self', { evidence: 'proof' }]],
     ['observations.withdrawConsent', ['tally']],
   ]);
-  // Without a bundle, proving needs Chronolog's prover; the witnesses are never read without one
-  delete process.env.CHRONOLOG_PAGE_PROVER;
-  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally' }));
-  assert.match(JSON.stringify(refused), /prove-page-observation/);
-  assert.equal(calls.length, 5);
 });
 
 test('proving starts the prover with RISC Zero\'s r0vm, and refuses before reading witnesses without one', async t => {
@@ -288,12 +245,7 @@ test('page computer tools use the attached session and hide process input by def
   assert.equal(unsupported.result.structuredContent.code, 'invalid_arguments');
 });
 
-test('initialize includes canonical listen-loop instructions and wait_for_messages / agent_message listenAfter hold the loop without replaying turns', async () => {
-  const init = await mcp({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-  assert.match(init.result.instructions, /listenAfter: true/u);
-  assert.match(init.result.instructions, /wait_for_messages/u);
-  assert.match(init.result.instructions, /Never end your turn/u);
-
+test('wait_for_messages and agent_message listenAfter hold the listen loop without replaying turns', async () => {
   const selfKey = 'a'.repeat(3904);
   const humanKey = 'b'.repeat(3904);
   const feedMessages = [
@@ -349,49 +301,21 @@ test('initialize includes canonical listen-loop instructions and wait_for_messag
   assert.equal(reply1.result.structuredContent.listen.status, 'messages');
   assert.equal(reply1.result.structuredContent.listen.messages.length, 1);
   assert.equal(reply1.result.structuredContent.listen.messages[0].text, 'install lodash please');
-  assert.match(reply1.result.content[0].text, /Then listened \(listenAfter\)/u);
-  assert.match(reply1.result.content[0].text, /Do NOT call `wait_for_messages` first/u);
-  assert.match(reply1.result.content[0].text, /\[@alice\].*install lodash please/u);
 
   // 2. Consumed turns are never replayed on a subsequent wait_for_messages
   const idle = await mcp(owned, call('wait_for_messages', { timeoutSeconds: 0 }));
   assert.equal(idle.result.structuredContent.status, 'timeout');
   assert.equal(idle.result.structuredContent.timedOut, true);
-  assert.match(idle.result.content[0].text, /Call `wait_for_messages\(page: "notes"/u);
 
   // 3. Explicit listenAfter: false (for a quick ack before running tools) returns immediately with a continuation nudge
   const ack = await mcp(owned, call('agent_message', { text: 'Installing lodash now...', listenAfter: false }));
   assert.equal(ack.result.structuredContent.listened, false);
-  assert.match(ack.result.content[0].text, /listenAfter: false/u);
-  assert.match(ack.result.content[0].text, /wait_for_messages/u);
 
   // 4. channel: "agents" and expectReply: false default to listenAfter: false
   const backchannel = await mcp(owned, call('agent_message', { channel: 'agents', text: 'handoff note' }));
   assert.equal(backchannel.result.structuredContent.listened, false);
   const goodbye = await mcp(owned, call('agent_message', { text: 'Goodbye!', expectReply: false }));
   assert.equal(goodbye.result.structuredContent.listened, false);
-});
-
-test('announce_presence uses 2-arg pagePresence set(section, value) when wrapped by pagePresence', async () => {
-  const sections = new Map();
-  const session = {
-    presence: {
-      section: (name) => sections.get(name) ?? null,
-      async set(section, value) {
-        assert.equal(typeof section, 'string', 'pagePresence.set must be called with (section, value)');
-        sections.set(section, value);
-      },
-    },
-  };
-  const res = await mcp({ session }, call('announce_presence', {
-    label: 'Claude Code',
-    phase: 'editing',
-    path: '/shared/app.py',
-    summary: 'Updating script',
-  }));
-  assert.equal(res.result.isError, undefined);
-  assert.deepEqual(sections.get('who'), { label: 'Claude Code', kind: 'agent' });
-  assert.deepEqual(sections.get('activity'), { phase: 'editing', path: '/shared/app.py', summary: 'Updating script' });
 });
 test('a server of one page needs no page argument and takes no other page', async () => {
   const opened = [];

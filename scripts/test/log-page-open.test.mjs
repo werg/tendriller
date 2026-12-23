@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { onTimeline } from '../../session/timeline.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
-import { lendSandbox } from '../../session/log-page.mjs';
 
 /** A fetch that holds every log service request (all but the host's `log/page` answer) while `held`. */
 function gate(fetcher) {
@@ -132,7 +131,6 @@ test('a warm open the host answers for another account opens one session, signed
     assert.equal(opened(), 1, 'one session per page open');
     assert.equal(guest.accountId, 'acct:guest', 'the page is open as the account the host names');
     assert.equal(guest.app.identity, guest.identity, 'the session holds the device keys the open returns');
-    assert.deepEqual(Object.keys(guest.identity).sort(), ['publicKey', 'publicKeyHex', 'signingSeed', 'wrapPublicKey', 'wrapSecretKey'], 'a device identity is its keys alone');
     const done = await writeOutcome(guest, 'after sign-in');
     assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
     assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['kept', 'after sign-in']);
@@ -164,16 +162,4 @@ test('a warm open of a log the page replaced opens the page\'s log and keeps its
   } finally {
     await page.app.close();
   }
-});
-
-test('a lent sandbox is disposed only by the session that keeps it', () => {
-  let disposed = 0;
-  const sandbox = { dispose() { disposed++; }, run(x) { return [this === sandbox, x]; } };
-  const lent = lendSandbox(/** @type {any} any: a deliberately partial sandbox */ (sandbox));
-  assert.deepEqual(lent.sandbox.run(1), [true, 1], 'its methods are the sandbox\'s own');
-  lent.sandbox.dispose();
-  assert.equal(disposed, 0, 'a guess thrown away leaves the sandbox alone');
-  lent.keep();
-  lent.sandbox.dispose();
-  assert.equal(disposed, 1, 'kept, its session\'s close disposes it');
 });

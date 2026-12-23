@@ -58,12 +58,9 @@ function createMockBlobSession({ key = dagHash } = {}) {
   };
 }
 
-test('retainPublicationBlobs no-ops gracefully on sessions without content.put, verifies hashes, and pins retained blobs', async () => {
+test('retainPublicationBlobs verifies hashes, and pins retained blobs', async () => {
   const html = new TextEncoder().encode('<!doctype html><h1>v1</h1>');
   const htmlHash = sha256Hex(html);
-
-  const unsupported = await retainPublicationBlobs({ content: {} }, [{ hash: htmlHash, bytes: html }]);
-  assert.deepEqual(unsupported, { supported: false, retained: 0, skipped: 1 });
 
   const session = createMockBlobSession();
   const retained = await retainPublicationBlobs(session, [

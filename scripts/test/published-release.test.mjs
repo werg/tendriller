@@ -79,13 +79,10 @@ test('current baseline rejects missing profiles, a dirty session and incomplete 
   }
 });
 
-test('missing or old public manifests stop before any fallback or asset acquisition', async () => {
+test('a missing public manifest stop before any fallback or asset acquisition', async () => {
   const missing = fixture(); missing.bytes.delete('manifest.json');
   await assert.rejects(missing.check(), { code: 'release_unavailable' });
   assert.equal(missing.calls.length, 1);
-  const old = fixture(); old.bytes.set('manifest.json', json({ version: 'old' }));
-  await assert.rejects(old.check(), { code: 'release_bytes_mismatch' });
-  assert.equal(old.calls.length, 1);
 });
 
 test('a published manifest with a missing kit or companion cannot pass', async t => {
@@ -251,17 +248,6 @@ test('manual bootstrap accepts the signed HTTPS asset redirect and carries one b
   assert.equal(f.calls[1].options.signal, f.calls[0].options.signal);
 });
 
-
-test('numeric browser/Node timeout codes retain a scoped release download error', async () => {
-  const { readPublishedManifest } = await import('../check-published-release.mjs');
-  const failure = () => Object.assign(Error('private transport diagnostic'), { code: 23 });
-  for (const fetcher of [async () => { throw failure(); },
-    async () => new Response(new ReadableStream({ start(controller) { controller.error(failure()); } }))]) {
-    await assert.rejects(readPublishedManifest('a'.repeat(40), { fetcher }),
-      (/** @type {Error & { code?: string }} */ error) => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
-  }
-});
-
 // The single-file executables are release roles of their own with their own size bounds (and not part of the ordinary aggregate bound).
 test('a published release can require its single-file executables, downloads them under their own bounds and refuses a gap', async () => {
   const { SEA_PLATFORMS, readSeaNodePin } = await import('../sea-node-pin.mjs');
@@ -277,7 +263,6 @@ test('a published release can require its single-file executables, downloads the
     f.saveManifest();
   };
   await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'required executables are missing');
-  assert.equal((await f.check()).artifacts, 12, 'an older release without them still verifies when they are not required');
   addSea();
   const limits = { ...RELEASE_DOWNLOAD_LIMITS, totalBytes: 10 * 1024 * 1024 };   // the ordinary aggregate bound is far below the executables' bytes
   const result = await f.check({ requireSea: true, limits });

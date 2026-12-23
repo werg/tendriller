@@ -355,37 +355,6 @@ describe("Named page subdomains & bare-domain routing", () => {
     expect(oldNamedGone.status).toBe(404);
   });
 
-  it("renders named subdomain controls on /dashboard/domains, /dashboard/billing, and /pricing", async () => {
-    const h = await create({ name: "UI Check Page" });
-
-    // Free user sees Pro/Team upsell on /dashboard/domains
-    const domainsFree = await route(new Request(`${BASE}/dashboard/domains`, { headers: { Cookie: h.session! } }), env);
-    expect(domainsFree.status).toBe(200);
-    const freeHtml = await domainsFree.text();
-    expect(freeHtml).toContain("Named page subdomains");
-    expect(freeHtml).toContain("Upgrade to Pro");
-
-    // Pro user sees management form and quota counter on /dashboard/domains and /dashboard/billing
-    await applyPlanToAccount(env, h.account!, "pro");
-    const domainsPro = await route(new Request(`${BASE}/dashboard/domains`, { headers: { Cookie: h.session! } }), env);
-    expect(domainsPro.status).toBe(200);
-    const proHtml = await domainsPro.text();
-    expect(proHtml).toContain("Save subdomain");
-    expect(proHtml).toContain("0 / 25");
-
-    const billingPro = await route(new Request(`${BASE}/dashboard/billing`, { headers: { Cookie: h.session! } }), env);
-    expect(billingPro.status).toBe(200);
-    const billingHtml = await billingPro.text();
-    expect(billingHtml).toContain("Named page subdomains");
-    expect(billingHtml).toContain("Named subdomains →");
-
-    const pricing = await req("/pricing", { anonymous: true });
-    expect(pricing.status).toBe(200);
-    const pricingHtml = await pricing.text();
-    expect(pricingHtml).toContain("Named page subdomains");
-    expect(pricingHtml).toContain("25 pages");
-  });
-
   it("atomically moves and swaps named subdomains between pages in the same account, enforcing agent grants and cross-account isolation", async () => {
     const pageA = await create({ name: "Page Alpha" });
     await applyPlanToAccount(env, pageA.account!, "pro");

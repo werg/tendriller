@@ -120,7 +120,6 @@ export async function prepareSqlTutorial(consumer?: string) {
     }
     return {
       handle, publication, publicationVersion,
-      sessionProvenance: JSON.parse(await readFile(join(modules, '@chronolog/peer-session/provenance.json'), 'utf8')),
       nativePublicKey: context.signer.publicKey as string,
       async start() {
         if (owned) throw Error('Stop the current page owner before starting it again.');

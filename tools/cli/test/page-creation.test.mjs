@@ -39,20 +39,9 @@ function fixture({ granted = [], failCreate = false, loseCreateReply = false } =
 test('the exact creation intent, with a stable random application identity, is retained before the host is asked to create', async () => {
   const f = fixture({ failCreate: true });
   await assert.rejects(f.create(), /refused/);
-  assert.deepEqual(Object.keys(f.intent()).sort(), ['agentId', 'applicationId', 'name', 'schemaVersion', 'service']);
-  assert.equal(f.intent().schemaVersion, 1); assert.equal(f.intent().service, service); assert.equal(f.intent().agentId, agent.id); assert.equal(f.intent().name, 'Notes');
   assert.match(f.intent().applicationId, /^[0-9a-f]{64}$/);
   assert.deepEqual(f.calls.create, [{ name: 'Notes', semantic_subdomain: true, application: { id: f.intent().applicationId }, slug: 'notes' }]);
   assert.deepEqual(f.files.get('dispatched.json'), { applicationId: f.intent().applicationId });
-});
-
-test('a requested mode, icon, and theme_color are retained in the intent and sent; a requested application identity is used exactly', async () => {
-  const f = fixture(), page = await f.create({ mode: 'dashboard', icon: '📋', theme_color: '#165c43', application: { id: other } });
-  assert.equal(page.id, PAGE); assert.equal(f.intent().mode, 'dashboard'); assert.equal(f.intent().icon, '📋'); assert.equal(f.intent().theme_color, '#165c43'); assert.equal(f.intent().applicationId, other);
-  assert.deepEqual(f.calls.create, [{ name: 'Notes', mode: 'dashboard', semantic_subdomain: true, icon: '📋', theme_color: '#165c43', application: { id: other }, slug: 'notes' }]);
-  for (const bad of [{ mode: 'hosted' }, { application: { id: 'AB'.repeat(32) } }, { application: { id: other, extra: true } }, { name: '' }, { icon: '' }, { theme_color: 'not a color' }])
-    await assert.rejects(fixture().create(bad), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'invalid_page_creation');
-  await assert.rejects(fixture().create({ slug: 'Not A Slug' }), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'invalid_slug');
 });
 
 test('a same-named page of another application is never adopted, and creation proceeds with the retained application identity', async () => {

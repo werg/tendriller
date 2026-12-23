@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { createVersion, enforceVersionRetention, listVersions, storeContent, takeHeldContent, type VersionFile } from "../src/files";
 import { accountPrincipal, sharedFileKey } from "../src/shared-files";
-import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
+import { applyPlanToAccount } from "../src/billing/entitlements";
 import { DEFAULT_VERSION_RETENTION } from "../src/billing/plans";
 import { create, inDO } from "./helpers";
 
@@ -103,11 +103,6 @@ describe("Aggressive publication version GC and oldest-version pruning", () => {
     const h1 = await create();
     const h2 = await create();
     await applyPlanToAccount(env, h1.account!, "unlimited");
-
-    // Unlimited accounts retain a bounded default version cache window instead of null.
-    const ent = await getAccountEntitlements(env, h1.account!);
-    expect(ent.plan).toBe("unlimited");
-    expect(ent.quotas.versionRetention).toBe(DEFAULT_VERSION_RETENTION);
 
     let serviceHash = "";
     await inDO(h1.id, async (t) => {

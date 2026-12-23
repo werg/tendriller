@@ -1,25 +1,14 @@
 // DESKTOP_A11Y, second half: axe-core (pinned dev dependency) over the Desktop with a Terminal,
 // Life, Chess, the Notebook and the puzzles open, in the dark and light themes, including inside
 // the app frames; then the chrome at 200% zoom and in forced colours, where every visible control
-// must be on screen and not covered by another. Screenshots go to DESKTOP_A11Y_SHOTS
-// (default test-results/desktop-a11y). Wired into desktop-wm-e2e.test.mjs after checkA11y.
+// must be on screen and not covered by another. Wired into desktop-wm-e2e.test.mjs after checkA11y.
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { expect } from '@playwright/test';
 
 const require = createRequire(import.meta.url);
 const AXE = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
-const SHOTS = process.env.DESKTOP_A11Y_SHOTS || join(process.cwd(), 'test-results', 'desktop-a11y');
-
-// Serious or critical findings that are accepted, each with its reason (also listed in
-// chronolog-os docs/notes/accessibility.md). Keyed by rule id; `where` narrows it to one target.
-export const AXE_EXCEPTIONS = [
-  // Empty: add an entry here only with its reason, and list it in the accessibility note.
-];
-const excepted = (violation, node) => AXE_EXCEPTIONS.some(e => e.rule === violation.id &&
-  (!e.where || node.target.join(' ').includes(e.where)));
 
 /**
  * Waits for `target` (a page or frame) to stop moving: the animations and transitions that end (a window
@@ -52,7 +41,7 @@ export function contrastNote(finding) {
   return ` · ${data.fgColor} on ${data.bgColor} = ${Number(data.contrastRatio).toFixed(2)}:1, needs ${data.expectedContrastRatio}`;
 }
 
-/** Run axe in `target` (a page or frame) once it has stopped moving; returns the serious/critical findings not excepted. */
+/** Run axe in `target` (a page or frame) once it has stopped moving; returns the serious/critical findings. */
 export async function axeFindings(target, name) {
   const { waited, left } = await settle(target);
   if (waited.length) console.log('DESKTOP_A11Y settled', name, 'after', waited.join(', '), left ? `(${left} still running)` : '');
@@ -69,7 +58,7 @@ export async function axeFindings(target, name) {
       checks: [...n.any, ...n.all, ...n.none].map(c => ({ id: c.id, data: c.data })) })) }))));
   const all = result.flatMap(v => v.nodes.map(node => ({ where: name, rule: v.id, impact: node.impact ?? v.impact, help: v.help, ...node })));
   for (const f of all) console.log('DESKTOP_A11Y axe', f.impact, f.where, f.rule, f.target.join(' '), '·', f.help + contrastNote(f));
-  return all.filter(f => (f.impact === 'serious' || f.impact === 'critical') && !excepted({ id: f.rule }, f));
+  return all.filter(f => (f.impact === 'serious' || f.impact === 'critical'));
 }
 
 /** Visible controls of the chrome that are off screen, covered at their centre by something else, cut off, or whose icon has no size. */
@@ -107,11 +96,6 @@ export const layoutProblems = page => page.evaluate(() => {
   return out;
 });
 
-async function shot(page, file) {
-  await mkdir(SHOTS, { recursive: true });
-  await page.screenshot({ path: join(SHOTS, `${file}.png`), timeout: 10_000 }).catch(e => console.log('DESKTOP_A11Y screenshot failed', file, e.message));
-}
-
 async function theme(page, value) {
   await page.locator('#sb-settings').click();
   // It opens on the tab it was left on
@@ -135,7 +119,6 @@ export async function auditA11y(a, { launch }) {
   await a.locator('.wm-window[data-app-name="life"] .sim-view').first().waitFor({ timeout: 60_000 });
   await expect(a.locator('.wm-window[data-app-name="life"] canvas.sim-live').first()).toHaveAttribute('aria-describedby', /\S/u, { timeout: 15_000 });
   await top('terminal and Life');
-  await shot(a, 'terminal-life');
 
   // Chess, the Notebook and a puzzle (Fifteen, from the Puzzles picker), with axe inside their frames too
   for (const [button, title] of [['#open-chess', 'Chess'], ['#open-notebook', 'Notebook'], ['#open-puzzles', 'Fifteen']]) {
@@ -148,14 +131,12 @@ export async function auditA11y(a, { launch }) {
     await expect(a.locator(`iframe[title="${title}"]:not([inert])`).first()).toHaveAttribute('aria-label', /\S/u, { timeout: 30_000 });
     findings.push(...await axeFindings(frame, title));
     await top(title);
-    await shot(a, title.toLowerCase());
   }
 
   // Both themes for the chrome
   for (const value of ['Light', 'Dark']) {
     await theme(a, value);
     await top(`${value.toLowerCase()} theme`);
-    await shot(a, `theme-${value.toLowerCase()}`);
   }
 
   // 200% zoom (half the CSS viewport) and forced colours: nothing off screen or covered
@@ -171,7 +152,6 @@ export async function auditA11y(a, { launch }) {
     const problems = await layoutProblems(a);
     for (const p of problems) console.log('DESKTOP_A11Y layout', label, JSON.stringify(p));
     layout.push(...problems.map(p => ({ label, ...p })));
-    await shot(a, label);
     if (label === 'zoom-200') {
       // More windows than the taskbar holds: a mouse wheel alone reaches the last one
       const strip = a.locator('#window-tabs');
@@ -184,16 +164,13 @@ export async function auditA11y(a, { launch }) {
     // The shortcut help and Settings at this size
     await a.keyboard.press('Alt+Shift+Slash');
     await expect(a.locator('dialog.os-dialog[open]')).toBeVisible();
-    await shot(a, `${label}-help`);
     await a.keyboard.press('Escape');
     await a.locator('#sb-settings').click();
-    await shot(a, `${label}-settings`);
     await a.keyboard.press('Escape');
   }
   await a.setViewportSize(size);
   await a.emulateMedia({ forcedColors: 'none' });
 
-  console.log('DESKTOP_A11Y screenshots', SHOTS);
   assert.deepEqual(findings.map(f => `${f.where}: ${f.rule} (${f.impact}) at ${f.target.join(' ')}`), [],
     'serious or critical axe findings');
   assert.deepEqual(layout.map(p => `${p.label}: ${p.problem} ${p.control}${p.by ? ' by ' + p.by : ''}`), [],

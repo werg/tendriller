@@ -7,8 +7,8 @@ import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
-// Real Chromium: a private release is fetched alongside service-worker readiness, and a
-// participant routed to a branch view can open another one.
+// Real Chromium: a private release boots, also offline, and a participant routed to a branch view
+// can open another one.
 /** @typedef {import('../../../docs/tutorial/shared/helpers/private-app-loader.mjs').PrivateAppApi} PrivateApp the loader's `window.__TENDRIL_PRIVATE__` */
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const plugin = { name: 'public-branch-sdk', setup(builder) {
@@ -19,8 +19,6 @@ const bundle = async (contents, sourcefile) => (await build({ stdin: { contents,
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(() => browser.close());
 
-/** An HTTP server on a free loopback port, which a browser treats as a secure origin. */
-
 // The private loader and the helpers it imports, as a page serves them
 const helper = name => readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8');
 const loaderScripts = async () => ({
@@ -30,6 +28,7 @@ const loaderScripts = async () => ({
   '/page-storage.mjs': await helper('page-storage.mjs'),
   '/release.mjs': await bundle("export * from './session/private-publication.mjs';", 'private-release.mjs'),
 });
+/** An HTTP server on a free loopback port, which a browser treats as a secure origin. */
 async function listen(/** @type {(request: import('node:http').IncomingMessage, response: import('node:http').ServerResponse) => Promise<void>} */ handler) {
   const server = createServer((request, response) => void handler(request, response).catch(error => {
     response.statusCode = 500; response.end(String(error));
@@ -39,36 +38,6 @@ async function listen(/** @type {(request: import('node:http').IncomingMessage, 
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   } };
 }
-
-test('private release retrieval overlaps service-worker readiness before mounting the app', async t => {
-  const page = await browser.newPage();
-  t.after(() => page.close());
-  const scripts = {
-    ...await loaderScripts(),
-  };
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
-    <main id="app"></main><script type="module">
-    import {bootPrivateApp} from './loader.mjs';
-    let controllerChanged;
-    Object.defineProperty(navigator,'serviceWorker',{value:{controller:null,ready:new Promise(()=>{}),
-      addEventListener(type,listener){controllerChanged=listener;window.controllerWaitStarted=true;},removeEventListener(){}}});
-    const release={entry:'app.mjs',files:[],treeRoot:'cas:sha256-'+ '1'.repeat(64)};
-    const session={extensions:{call:async()=>new Promise(resolve=>{window.finishContent=()=>{
-      controllerChanged?.();
-      resolve({...release,files:[{path:'app.mjs',bytes:new TextEncoder().encode('export function mount(root){root.textContent="Usable";}'),type:'text/javascript'}],params:{},css:[],lazy:[]});
-    };})}};
-    window.boot=bootPrivateApp({session,publicationsByGroup:{default:{defaultBranch:'main',branches:{main:{current:release}}}}});
-    </script>`;
-  await page.route('https://private-startup.test/**', route => {
-    const script = scripts[new URL(route.request().url()).pathname];
-    return route.fulfill({contentType:script?'text/javascript':'text/html',body:script??html});
-  });
-  await page.goto('https://private-startup.test/');
-  await page.waitForFunction(()=>typeof window.finishContent==='function');
-  assert.equal(await page.evaluate(()=>window.controllerWaitStarted),true,'SW readiness already overlaps the blocked content read');
-  await page.evaluate(async()=>{window.finishContent();await window.boot;});
-  await page.getByText('Usable',{exact:true}).waitFor();
-});
 
 for (const worker of [false, true]) test(`a release with more modules than it opens with reads what the app imports, ${worker ? 'through the service worker' : 'on a cold visit'}`, async t => {
   const page = await browser.newPage();

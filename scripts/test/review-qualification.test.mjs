@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { writeFileSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
+import { writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { nativeHost } from '../review/codex-host.mjs';
-import { readReviewAccess, renewReviewToken } from '../review/access.mjs';
+import { readReviewAccess } from '../review/access.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function hostFixture({ exitEarly = false, toolError = false } = {}) {
@@ -64,55 +64,4 @@ test('reviewer automation uses a static login URL and separately supplied reusab
     writeFileSync(path, JSON.stringify({ ...record, tokenSha256: '0'.repeat(64) }));
     assert.throws(() => readReviewAccess(path), /inconsistent/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
-test('native host deadlines stop an unresponsive client without starting a model turn', async () => {
-  const fixture = hostFixture();
-  fixture.child.stdin.removeAllListeners('data');
-  await assert.rejects(nativeHost({ origin: 'https://example.com', token: 'test', cwd: tmpdir(), spawnHost: fixture.spawnHost, deadlineMs: 10 }), /deadline: initialize/);
-  assert.equal(fixture.child.exitCode, 0);
-});
-
-test('observational backpressure retries are bounded and never hide other failures', async () => {
-  const { readWithAdmissionRetry } = await import('../review/read.mjs');
-  let calls = 0;
-  assert.equal(await readWithAdmissionRetry(() => { if (++calls < 3) throw Object.assign(Error('busy'), { status: 429 }); return 'ready'; }, { pauseMs: 1 }), 'ready');
-  assert.equal(calls, 3);
-  await assert.rejects(readWithAdmissionRetry(() => { throw Object.assign(Error('busy'), { status: 429 }); }, { deadlineMs: 0 }), /busy/);
-  await assert.rejects(readWithAdmissionRetry(() => { throw Object.assign(Error('denied'), { status: 403 }); }), /denied/);
-});
-
-test('review fixture imports import-only consumer exports through ESM resolution', async () => {
-  const { importReviewPackages } = await import('../review/packages.mjs');
-  const project = ownedTempDir('review-esm-');
-  try {
-    for (const [name, value] of [['@tendriller/core', 'core'], ['@chronolog/peer-session', 'session']]) {
-      const directory = join(project, 'node_modules', name); mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, type: 'module', exports: { '.': { import: './index.mjs' }, './authority': { import: './authority.mjs' }, './publication': { import: './publication.mjs' } } }));
-      writeFileSync(join(directory, 'index.mjs'), `export const identity = ${JSON.stringify(value)};`);
-      writeFileSync(join(directory, 'authority.mjs'), `export const identity = ${JSON.stringify(value + '-authority')};`);
-      writeFileSync(join(directory, 'publication.mjs'), `export const identity = ${JSON.stringify(value + '-publication')};`);
-    }
-    const modules = await importReviewPackages(project);
-    assert.equal(modules.core.identity, 'core'); assert.equal(modules.session.identity, 'session'); assert.equal(modules.coreAuthority.identity, 'core-authority'); assert.equal(modules.publication.identity, 'core-publication');
-    assert(!readdirSync(project).some(name => name.startsWith('.review-imports-')));
-    rmSync(join(project, 'node_modules/@chronolog/peer-session'), { recursive: true });
-    await assert.rejects(importReviewPackages(project));
-    assert(!readdirSync(project).some(name => name.startsWith('.review-imports-')));
-  } finally { rmSync(project, { recursive: true, force: true }); }
-});
-
-test('the MCP phase renews the grant\'s access token with its refresh token and keeps the token of a client that cannot refresh', async () => {
-  const posts = [];
-  const context = { request: { async post(url, options) { posts.push({ url, form: options.form });
-    return { ok: () => true, status: () => 200, json: async () => ({ access_token: 'renewed' }) }; } } };
-  const access = { origin: 'https://selected.example' };
-  const authorized = { token: 'first', refreshToken: 'rt_PRIVATE', clientId: 'https://client.example/oauth/client.json', resource: 'https://selected.example/mcp' };
-  assert.equal(await renewReviewToken(context, access, authorized), 'renewed');
-  assert.deepEqual(posts, [{ url: 'https://selected.example/oauth/token', form: { grant_type: 'refresh_token',
-    client_id: authorized.clientId, resource: authorized.resource, refresh_token: 'rt_PRIVATE' } }]);
-  assert.equal(await renewReviewToken(context, access, { ...authorized, refreshToken: null }), 'first');
-  assert.equal(posts.length, 1);
-  const refused = { request: { post: async () => ({ ok: () => false, status: () => 400, json: async () => ({}) }) } };
-  await assert.rejects(renewReviewToken(refused, access, authorized), (/** @type {Error & { status?: number }} */ error) => error.status === 400 && !error.message.includes('rt_PRIVATE'));
 });

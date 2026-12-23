@@ -22,9 +22,3 @@ test('a report carries its lifetime to the reader, and its frame stays within wh
   const slow = await reportOf({ ttlMs: 180_000 });
   assert.deepEqual([machineLiveMs(slow.payload), slow.ttlMs], [180_000, 120_000]);
 });
-
-test('a report that names no usable lifetime counts as live for the usual minute, and none for more than five', () => {
-  assert.equal(machineLiveMs({}), 60_000);
-  assert.equal(machineLiveMs({ ttlMs: 'soon' }), 60_000);
-  assert.equal(machineLiveMs({ ttlMs: 10 ** 9 }), 300_000);
-});

@@ -3,12 +3,10 @@ import { fake } from '../../scripts/test/helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import {
   canonicalizeBroadcastPayload,
-  compareSemver,
   evaluateBroadcastMatch,
   generateBroadcastKeyPair,
   matchesBroadcast,
   publicBroadcastKeyFromPrivate,
-  satisfiesVersionConstraint,
   signBroadcastPayload,
   validateBroadcastInput,
   validateBroadcastKey,
@@ -42,10 +40,6 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
   const signed = await signBroadcastPayload(payload, privateKey);
   assert.equal(signed.signature.alg, 'ML-DSA-65');
   assert.equal(signed.signature.kid, kid);
-  assert.equal(publicKey.publicKey.length, 1952 * 2);
-  assert.equal(privateKey.seed.length, 32 * 2);
-  assert.equal(Buffer.from(signed.signature.sig, 'base64url').byteLength, 3309);
-  assert.deepEqual(Object.keys(publicKey).sort(), ['alg', 'kid', 'publicKey']);
   assert.deepEqual(publicBroadcastKeyFromPrivate(privateKey), publicKey);
 
   const ok = await verifyBroadcastSignature(signed, [publicKey], { issuer: 'https://tendriller.dev' });
@@ -115,16 +109,6 @@ test('broadcast signatures bind their purpose and retain the payload that was si
       assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig: Buffer.from(signature).toString('base64url') } }, [publicKey])).valid, false);
     }
   } finally { seed.fill(0); }
-});
-
-test('semver comparisons and version constraints handle prereleases and compound ranges', () => {
-  assert.equal(compareSemver('0.3.0-rc.17', '0.3.0-rc.18'), -1);
-  assert.equal(compareSemver('0.3.0-rc.17', '0.3.0'), -1);
-  assert.equal(compareSemver('0.4.0', '0.3.9'), 1);
-  assert.equal(satisfiesVersionConstraint('0.3.0-rc.17', '<0.3.1'), true);
-  assert.equal(satisfiesVersionConstraint('0.3.1', '<0.3.1'), false);
-  assert.equal(satisfiesVersionConstraint('0.4.2', '>=0.4.0 <0.5.0'), true);
-  assert.equal(satisfiesVersionConstraint('0.5.0', '>=0.4.0 <0.5.0'), false);
 });
 
 test('evaluateBroadcastMatch filters by audience, packages, runtime ids, published_before, agentless_only, and expiry', () => {

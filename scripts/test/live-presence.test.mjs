@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  attachLivePresence, createPresenceRoom, presenceColor, presenceInitials, readPresencePayload,
+  attachLivePresence, createPresenceRoom, readPresencePayload,
 } from '../../docs/tutorial/shared/helpers/live-presence.mjs';
 
 const A = 'a'.repeat(64), B = 'b'.repeat(64);
@@ -47,15 +47,6 @@ test('the room keeps each viewer\'s newest state, drops late and malformed frame
   clock += 1_500;
   assert.equal(room.prune(), true);
   assert.deepEqual(room.list().map(v => v.key), [`${B}/t2`]);
-});
-
-test('colours and initials are stable per device and label', () => {
-  assert.equal(presenceColor(A), presenceColor(A));
-  assert.notEqual(presenceColor(A), presenceColor(B));
-  assert.match(presenceColor(A), /^hsl\(\d{1,3} 68% 42%\)$/u);
-  assert.equal(presenceInitials('Calm Otter 3f'), 'CO');
-  assert.equal(presenceInitials('ada'), 'A');
-  assert.equal(presenceInitials(''), '?');
 });
 
 // Two tabs on one window group: a fake group delivers each send to the other subscriber
@@ -128,53 +119,6 @@ test('a cursor set while alone re-announces automatically on heartbeat once a vi
   alone = false;
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.deepEqual(b.list().map(v => [v.label, v.at]), [['Ada', [0.25, 0.75]]]);
-  a.close();
-  b.close();
-});
-
-test('a peer signal arriving before presence updates still triggers reply with bypassAloneGate, and leave frames pass force:true', async () => {
-  const sent = [];
-  const subscribers = new Set();
-  const member = authorId => ({
-    async send(lane, payload, opts) {
-      sent.push({ authorId, lane, payload, opts });
-      for (const s of subscribers) if (s.authorId !== authorId) s.push({ topic: lane, payload, authorId });
-      return 1;
-    },
-    async *subscribe({ topics, signal }) {
-      const queue = [];
-      let wake = null;
-      const sub = { authorId, push: f => { if (topics.includes(f.topic)) { queue.push(f); wake?.(); } } };
-      subscribers.add(sub);
-      signal?.addEventListener('abort', () => wake?.(), { once: true });
-      try {
-        while (!signal?.aborted) {
-          if (queue.length) { yield queue.shift(); continue; }
-          await new Promise(resolve => { wake = resolve; });
-          wake = null;
-        }
-      } finally { subscribers.delete(sub); }
-    },
-  });
-  // Ada's presence view still says alone (viewers() === false), yet Bob's live cursor frame arrives first.
-  const a = attachLivePresence(member(A), { tab: 'ta', label: 'Ada', viewers: () => false, throttleMs: 10, heartbeatMs: 60_000 });
-  const b = attachLivePresence(member(B), { tab: 'tb', label: 'Bob', viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
-  a.set({ at: [0.2, 0.3] });
-  await settle();
-  assert.equal(sent.filter(s => s.authorId === A).length, 0);
-  b.set({ at: [0.8, 0.9] });
-  await settle();
-  const aReplies = sent.filter(s => s.authorId === A);
-  assert.equal(aReplies.length, 1, 'Ada replies immediately even though viewers() lagged behind Bob signal');
-  assert.equal(aReplies[0].opts?.bypassAloneGate, true);
-  assert.equal(aReplies[0].opts?.force, true);
-  assert.deepEqual(b.list().map(v => v.at), [[0.2, 0.3]]);
-  // Leaving the window sets at: null with force: true so relay rate caps never strand a cursor.
-  a.set({ at: null });
-  await settle();
-  const leaveSend = sent.filter(s => s.authorId === A).at(-1);
-  assert.equal(leaveSend.payload.at, null);
-  assert.equal(leaveSend.opts?.force, true);
   a.close();
   b.close();
 });

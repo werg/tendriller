@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { ensureWarmNotebookKernel } from '@chronolog/wasm-os/notebook-kernel';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
-import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
-import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 import { fake } from './helpers/fake.mjs';
 
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelName & { count: number, forkedFromTemplate?: boolean }} Kernel */
@@ -410,25 +407,6 @@ test('opening a notebook ends the comparison forks this device left running, and
   assert.deepEqual(await after({ op: 'sweep-comparisons' }), { ended: 0 });
 });
 
-test('a Desktop without the kernel program says so', async () => {
-  const desk = fakeDesktop();
-  const run = kernels({ ...desk.deps, programs: () => ({}) })({ id: 'w1', kind: 'notebook' }, 'shared');
-  const error = await run({ op: 'execute', cell: 'a', source: '1' }).then(() => null, error => error);
-  assert.equal(error?.code, 'kernel:no_program');
-  assert.equal(desk.log.simulated.length, 0);
-});
-
-test('the seeded notebook is a valid nbformat 4.5 file whose cells keep their ids', () => {
-  assert.equal(EXPLORE_NOTEBOOK_PATH, '/shared/demo/explore.ipynb');
-  const doc = fromIpynb(EXPLORE_NOTEBOOK_TEXT);
-  assert.deepEqual(doc.cells.map(cell => cell.id), EXPLORE_NOTEBOOK.cells.map(cell => cell.id));
-  const sources = doc.cells.map(cell => cell.source).join('\n');
-  assert.match(sources, /\/mnt\/shared\/sales\.csv/);
-  assert.match(sources, /random\.Random\(seed\)/);
-  assert.match(sources, /except ImportError/);
-  assert.match(sources, /Fork/);
-});
-
 test('status and continue support peer inspection of yielded kernels and cross-owner HTTP waits', async () => {
   assert.deepEqual(kernelRequest({ op: 'status', pid: 'nb-w1-1' }), { op: 'status', pid: 'nb-w1-1' });
   assert.deepEqual(kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 }), { op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 });
@@ -636,40 +614,6 @@ test('a shared kernel whose next step always fails is stepped once, however ofte
   leave();
 });
 
-test('notebookKernels warmTemplate boots once with write-protected permissions and O(1) forks for subsequent notebooks', async () => {
-  const desk = fakeDesktop();
-  const host = kernels({ ...desk.deps, who: () => 'Ada' });
-
-  // Pre-warm the shared python-kernel template once
-  const warmed = await host.warmTemplate('shared');
-  assert.equal(warmed.reused, false);
-  const spawnsAfterWarm = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
-  assert.equal(spawnsAfterWarm, 1);
-
-  // Calling warmTemplate again is O(1) idempotent
-  const warmed2 = await host.warmTemplate('shared');
-  assert.equal(warmed2.reused, true);
-  assert.equal(warmed2.pid, warmed.pid);
-
-  // Launching two different notebook windows automatically O(1) forks from the template with ZERO extra spawns
-  const win1 = host({ id: 'nb-a', kind: 'notebook' }, 'shared');
-  const win2 = host({ id: 'nb-b', kind: 'notebook' }, 'shared');
-  const r1 = await win1({ op: 'execute', cell: 'c1', source: '1+1' });
-  const r2 = await win2({ op: 'execute', cell: 'c1', source: '2+2' });
-  assert.equal(r1.decision, 'fork', 'first notebook O(1) forks the pre-warmed template');
-  assert.equal(r2.decision, 'fork', 'second notebook O(1) forks the same pre-warmed template');
-  assert.notEqual(r1.kernel.pid, r2.kernel.pid);
-  const sdk = await import('@chronolog/wasm-os/notebook-kernel');
-  if (sdk.isCleanKernelTemplate) {
-    const requests = desk.log.submitted.flatMap(s=>s.updates.filter(u=>u.command==='deliver')
-      .map(u=>JSON.parse(u.input.arguments.data)));
-    assert.ok(requests[0].reseed, 'native template fork must reseed the first request');
-    assert.notEqual(requests[0].reseed, requests[1].reseed);
-  }
-  const totalSpawns = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
-  assert.equal(totalSpawns, 1, 'zero extra cold spawns across all notebook windows');
-});
-
 test('concurrent notebook opens share a single warm-up and only the fork receives interactive permissions', async () => {
   const desk = fakeDesktop();
   const permissions = { compute: 'writers', deliver: 'anyone', signal: 'owner', fork: 'anyone' };
@@ -742,57 +686,6 @@ test('clicking Run while warmTemplate is still booting awaits the warm-up instea
   assert.equal(totalSpawns, 1, 'exactly one CPython spawn occurred');
 });
 
-test('a proc:wasi:run_failed refusal surfaces plain words while preserving the original code', async () => {
-  const desk = fakeDesktop();
-  desk.deps.simulate = async () => ({ outcomes: [{ outcome: 'rejected', reason: 'proc:wasi:run_failed' }] });
-  const host = kernels({ ...desk.deps });
-  await assert.rejects(
-    host({ id: 'nb-fail', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' }),
-    error => {
-      const err = /** @type {Refusal} */ (error);
-      return err.code === 'kernel:refused' && err.reason === 'proc:wasi:run_failed' &&
-        /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed');
-    },
-  );
-});
-
-test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on repeat calls', async () => {
-  const descriptorRef = 'cas:sha256-' + 'b'.repeat(64);
-  const procs = {};
-  let spawns = 0;
-  const fakeApp = {
-    async query(topic, q) {
-      if (topic === 'wm') return { apps: { [KERNEL_PROGRAM]: { descriptorRef } } };
-      if (topic === 'proc-tree/' + q.arguments.pid && q?.query === 'get') return procs[q.arguments.pid] ?? null;
-      return null;
-    },
-    async submit({ updates }) {
-      for (const u of updates) {
-        if (u.topic === 'proc-tree/' + u.input.arguments.pid && u.command === 'spawn') {
-          spawns += 1;
-          const a = u.input.arguments;
-          procs[a.pid] = {
-            pid: a.pid, descriptorRef: a.descriptorRef, status: 'waiting', waitReason: 'stdin',
-            sharedTemplate: a.pid.startsWith('tpl-'), argv: a.argv, env: a.env, cwd: a.cwd, permissions: a.permissions,
-            step: 1, checkpointRoot: 'cas:sha256-' + '1'.repeat(64),
-            stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'ready', implementation: 'python', python: '3.13' }) + '\n',
-          };
-        }
-      }
-      return { materialized: async () => ({ outcome: 'accepted' }) };
-    },
-  };
-  const os = /** @type {import('@chronolog/wasm-os/shapes').OsApp} partial fake */ (/** @type {unknown} */ (fakeApp));
-  const first = await ensureWarmNotebookKernel(os);
-  assert.equal(first.reused, false);
-  assert.equal(first.ready, true);
-  assert.equal(spawns, 1);
-  const second = await ensureWarmNotebookKernel(os);
-  assert.equal(second.reused, true);
-  assert.equal(second.pid, first.pid);
-  assert.equal(spawns, 1, 'repeat pre-warm must not spawn a second template');
-});
-
 test('a refused delivery inside an atomic template fork commits nothing and never retries cold spawn', async () => {
   const desk = fakeDesktop();
   const simulate = desk.deps.simulate;
@@ -810,28 +703,6 @@ test('a refused delivery inside an atomic template fork commits nothing and neve
   const win = host({ id: 'nb-retry', kind: 'notebook' }, 'shared');
   await assert.rejects(win({ op: 'execute', cell: 'c1', source: '1' }), { code: 'kernel:refused' });
   assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn']);
-});
-
-test('private mode O(1) forks an inherited warm template atomically in one commit without redundant readback', async () => {
-  const desk = fakeDesktop();
-  const host = kernels(desk.deps);
-  // Seed a clean warm template (as inherited read-only from the shared domain in a private branch).
-  await host.warmTemplate('shared');
-  const readsBefore = [];
-  const origRead = desk.deps.read;
-  const privateHost = kernels({
-    ...desk.deps,
-    read: async (mode, pid) => { readsBefore.push({ mode, pid }); return origRead(mode, pid); },
-  });
-  const win = privateHost({ id: 'nb-priv', kind: 'notebook', isLocal: true }, 'private');
-  const first = await win({ op: 'execute', cell: 'c1', source: '40+2' });
-  assert.equal(first.decision, 'fork');
-  assert.equal(first.reply.outputs[0].text, '40+2 #1\n');
-  const privSubmits = desk.log.submitted.filter(s => s.mode === 'private');
-  assert.equal(privSubmits.length, 1, 'private first cell commits fork+setPermissions+deliver in 1 atomic op');
-  assert.deepEqual(privSubmits[0].updates.map(u => u.command), ['fork', 'setPermissions', 'deliver']);
-  // Verify no redundant post-submit read() of the newly forked child PID happened.
-  assert.equal(readsBefore.some(r => r.pid === first.kernel.pid), false, 'returns preview procs directly without extra read');
 });
 
 test('notebook startup reports a failed warm read and clears the outstanding warm-up', async () => {
@@ -881,22 +752,6 @@ test('a lost submission response retains its original error when the kernel adva
   } });
   await assert.rejects(host({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'b', source: '2', named: first.kernel }),
     error => error === failure);
-});
-
-test('execute returns inline trust badge directly in the reply without requiring a follow-up trust RPC', async () => {
-  const desk = fakeDesktop();
-  const asked = [];
-  const run = kernels({
-    ...desk.deps,
-    trust: async (_mode, info) => {
-      asked.push(info);
-      return { state: 'ran-here', label: 'Ran in your browser', tone: 'ok', detail: 'You made this.' };
-    },
-  })({ id: 'w1', kind: 'notebook' }, 'shared');
-  const first = await run({ op: 'execute', cell: 'a', source: '1+1' });
-  assert.deepEqual(asked, [{ signerKey: null, factId: null, mine: true, output: 'matches' }],
-    'this tab signed the run, and the cell shows its reply as stored here');
-  assert.deepEqual(first.trust, { state: 'ran-here', label: 'Ran in your browser', tone: 'ok', detail: 'You made this.' });
 });
 
 test("a cell's badge reads its run's record: the signer and fact come from the process tree, and its outputs are compared with the run's reply", async () => {

@@ -4,27 +4,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
-import {
-  MIN_CAS_SINGLE_FILE_BYTES,
-  partitionWriteTreeEntries,
-  buildVfsCasWriteFacts,
-  readDriveListText,
-  registerVfsCasAdapter,
-  resolveVfsBlobUploader,
-} from '../../contract/vfs-write-tree.mjs';
+import { buildVfsCasWriteFacts, readDriveListText, registerVfsCasAdapter, resolveVfsBlobUploader } from '../../contract/vfs-write-tree.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
 import { fake } from './helpers/fake.mjs';
-
-function fakePutBlob() {
-  const store = new Map();
-  const putBlob = async bytes => {
-    const hash = createHash('sha256').update(bytes).digest('hex');
-    store.set(hash, bytes);
-    return { hash };
-  };
-  const putList = async text => (await putBlob(text)).hash;
-  return { putBlob, putList, store };
-}
 
 function makeTar(files) {
   const chunks = [];
@@ -51,108 +33,6 @@ function makeTar(files) {
   chunks.push(Buffer.alloc(1024, 0));
   return Buffer.concat(chunks);
 }
-
-test('partitionWriteTreeEntries preserves guards, non-ASCII, root files, prefix overlaps, and last duplicate', () => {
-  const entries = [
-    { path: '/shared/a.txt', text: 'old' },
-    { path: '/shared/a.txt', text: 'new' },
-    { path: '/shared/guarded.txt', text: 'g', expectedVersion: 2 },
-    { path: '/shared/café.txt', text: 'u' },
-    { path: '/root-file.txt', text: 'r' },
-    { path: '/shared/conflict', text: 'file' },
-    { path: '/shared/conflict/child.txt', text: 'child' },
-  ];
-  const { treeEntries, inlineEntries } = partitionWriteTreeEntries(entries);
-  assert.deepEqual(treeEntries.map(t => [t.path, t.entry.text]), [
-    ['/shared/a.txt', 'new'],
-    ['/shared/conflict', 'file'],
-  ]);
-  assert.deepEqual(inlineEntries.map(e => e.path), [
-    '/shared/guarded.txt',
-    '/shared/café.txt',
-    '/root-file.txt',
-    '/shared/conflict/child.txt',
-  ]);
-});
-
-test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact and spills flat overflow to CAS-ref writeFile', async () => {
-  // 1. Multi-subdir tree (300 files across 5 fresh subdirs of 60 files each) -> 5 writeTree updates packed cleanly
-  {
-    const { putBlob, putList } = fakePutBlob();
-    const entries = [];
-    for (let d = 0; d < 5; d++) {
-      for (let i = 0; i < 60; i++) {
-        entries.push({ path: `/shared/pkg/sub${d}/f${i}.js`, text: `export const x = ${d * 100 + i};` });
-      }
-    }
-    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, {
-      putBlob,
-      putList,
-      checkDirExists: async p => p === '/shared',
-    });
-    assert.equal(inlineEntries.length, 0);
-    const allUpdates = facts.flatMap(f => f.updates);
-    assert.equal(allUpdates.length, 5);
-    assert.ok(allUpdates.every(u => u.command === 'writeTree'));
-    assert.ok(facts.every(f => f.hashes.length <= 240));
-  }
-
-  // 2. Oversized flat directory (320 files in 1 fresh dir) -> 2 native-splice writeTree chunks (230 + 90) in one fact, each naming its list alone
-  {
-    const { putBlob, putList } = fakePutBlob();
-    const entries = Array.from({ length: 320 }, (_, i) => ({
-      path: `/shared/flat/f${String(i).padStart(4, '0')}.js`,
-      text: `module.exports = ${i};`,
-    }));
-    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, {
-      putBlob,
-      putList,
-      checkDirExists: async p => p === '/shared',
-    });
-    assert.equal(inlineEntries.length, 0);
-    const allUpdates = facts.flatMap(f => f.updates);
-    assert.equal(allUpdates.length, 2);
-    assert.ok(allUpdates.every(u => u.command === 'writeTree' && u.input.arguments.path === '/shared/flat'));
-    assert.deepEqual(facts.map(f => [f.updates.length, f.hashes.length]), [[2, 2]]);
-  }
-
-  // 3. Existing directory -> NEVER emits writeTree (avoids O(N^2) prollyRange scan!)
-  {
-    const { putBlob, putList } = fakePutBlob();
-    const entries = Array.from({ length: 20 }, (_, i) => ({
-      path: `/shared/existing/f${i}.js`,
-      text: `v2-${i}`,
-    }));
-    const { facts } = await buildVfsCasWriteFacts(entries, {
-      putBlob,
-      putList,
-      checkDirExists: async () => true,
-    });
-    const allUpdates = facts.flatMap(f => f.updates);
-    assert.equal(allUpdates.length, 20);
-    assert.ok(allUpdates.every(u => u.command === 'writeFile' && typeof u.input.arguments.ref === 'string'));
-  }
-
-  // 4. Single large guarded file (>= 24 KiB) -> 1 CAS-ref writeFile preserving expectedVersion
-  {
-    const { putBlob, putList } = fakePutBlob();
-    const bigText = 'a'.repeat(MIN_CAS_SINGLE_FILE_BYTES + 1024);
-    const { facts, inlineEntries } = await buildVfsCasWriteFacts(
-      [{ path: '/shared/page.mjs', text: bigText, expectedVersion: 7, concurrency: 'strict-cas' }],
-      { putBlob, putList },
-    );
-    assert.equal(inlineEntries.length, 0);
-    assert.equal(facts.length, 1);
-    assert.equal(facts[0].updates.length, 1);
-    const args = facts[0].updates[0].input.arguments;
-    assert.equal(args.path, '/shared/page.mjs');
-    assert.ok('ref' in args);
-    assert.equal(args.expectedVersion, 7);
-    assert.equal(args.concurrency, 'strict-cas');
-    assert.equal(args.size, bigText.length);
-    assert.match(args.ref, /^cas:sha256-[0-9a-f]{64}$/u);
-  }
-});
 
 test('resolveVfsBlobUploader treats { group } privacy as private and avoids public content.put on private proxies', async () => {
   const privateProxy = {

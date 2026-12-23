@@ -39,11 +39,11 @@ jobs:
     env:
       OUT: test-results/desktop-e2e-${{ matrix.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         id: checkout
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         id: node
         with:
           node-version: 24
@@ -52,7 +52,7 @@ jobs:
         id: artifacts
       - run: npm ci --ignore-scripts
         id: install
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -71,7 +71,7 @@ jobs:
         run: node scripts/desktop-e2e-ci.mjs report --variant ${{ matrix.variant }} --out "$OUT"
       - name: Upload the result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-e2e-result-${{ matrix.variant }}
           path: ${{ env.OUT }}/result.json
@@ -79,7 +79,7 @@ jobs:
           retention-days: 7
       - name: Upload logs, TAP and screenshots
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-e2e-${{ matrix.variant }}
           path: ${{ env.OUT }}
@@ -93,14 +93,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       # No result downloaded is no pass: the summary then lists every variant as missing
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           pattern: desktop-e2e-result-*

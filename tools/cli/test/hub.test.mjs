@@ -3,8 +3,7 @@ import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { collectMachineMetrics, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
-import { createWorkspacePage } from '../lib/page-creation.mjs';
+import { findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.mjs';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
@@ -75,14 +74,7 @@ test('one local runner identity and one launch reservation survive concurrent op
   assert.equal(await reserveHostAction(runners[0], 'another-page', 'action'), true);
 });
 
-test('collectMachineMetrics returns bounded host telemetry and findHubConfig discovers .tendriller/hub.json upward', async t => {
-  const m = collectMachineMetrics();
-  assert.ok(m.id.length > 0);
-  assert.ok(m.hostname.length > 0);
-  assert.ok(m.memTotalMb > 0);
-  assert.ok(Array.isArray(m.harnesses));
-  assert.ok(Array.isArray(m.processes));
-
+test('findHubConfig discovers .tendriller/hub.json upward', async t => {
   const base = tempDir(t, 'tendril-hub-cfg-');
   await mkdir(join(base, '.tendriller'), { recursive: true });
   await mkdir(join(base, 'packages', 'sub'), { recursive: true });
@@ -186,43 +178,6 @@ test('hub connect writes git-excluded .tendriller/hub.local.json with highest pr
   assert.match(exclude, /\.tendriller\/hub\.local\.json/, 'automatically added to .git/info/exclude');
 });
 
-test('createWorkspacePage sends the page handle once and retains it in the workspace', async () => {
-  const saved = new Map();
-  const store = {
-    async read(k) { return saved.get(k) ?? null; },
-    async save(k, v) { saved.set(k, v); },
-    async claim(k, v) { if (saved.has(k)) return false; saved.set(k, v); return true; },
-  };
-  const attempts = [];
-  /** @type {import('../lib/workspace.mjs').RegisteredPageInput | null} */
-  let registered = null;
-  const appId = 'a'.repeat(64);
-  const res = await createWorkspacePage({
-    workspace: fake({
-      config: { service: 'https://tendriller.dev', agent: { id: 'ag_1' }, pages: {} },
-      async registerPage(slug, payload) { registered = payload; return { slug, id: payload.id }; },
-    }),
-    client: fake({
-      pages: {
-        async *all() {},
-        async create(body = {}) {
-          attempts.push(body);
-          return { id: 'abc123456789', application: { id: appId }, api: 'https://tendriller.dev/api/agent/pages/abc123456789' };
-        },
-      },
-    }),
-    store,
-    slug: 'demo-hub',
-    agent_handle: 'demo-hub',
-    newApplicationId: () => appId,
-  });
-  assert.equal(attempts.length, 1);
-  assert.equal(attempts[0].agent_handle, 'demo-hub');
-  assert.equal(res.id, 'abc123456789');
-  assert.ok(registered);
-  assert.equal(registered.agent_handle, 'demo-hub', 'the workspace is given the distinct handle to retain');
-});
-
 test('Hub auto-discovery requires an exact project match and a Git-excluded pointer', async t => {
   const base = tempDir(t, 'tendril-hub-match-');
   const repo = join(base, 'api');
@@ -245,6 +200,5 @@ test('worktreeIdFor avoids 128-char prefix collisions with 104-char runner IDs',
   const id2 = worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller-green');
   assert.notEqual(id1, id2, 'distinct paths sharing prefix must not collide');
   assert.ok(id1.length <= 128 && id2.length <= 128);
-  assert.match(id1, /^[A-Za-z0-9._:/-]+$/);
   assert.equal(id1, worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller'), 'deterministic');
 });

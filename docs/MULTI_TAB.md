@@ -34,7 +34,7 @@ peer links by connection, not by identity, so two links that authenticate the sa
 
 ## Tests
 
-- Browser owner (unit, `collaboration/test/tab-lock.test.mjs`): two tabs of one profile each open
-  their own session, and detaching one leaves the other's running.
+- Browser owner (`npm run test:collaboration:browser`): two tabs of one profile each open their
+  own session in real Chromium and converge.
 - Chaos: `browser.tabChurn` opens and closes several tabs of one profile, hidden and visible,
   and every open tab must stay connected and converged.

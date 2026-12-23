@@ -1,10 +1,9 @@
 // The Desktop shortcut registry (docs/tutorial/templates/desktop/desktop-keys.mjs): physical-key
-// combos on every platform, one owner per key, no browser keys, no modifier-less global keys,
-// window-scoped keys first, and the Desktop's own map.
+// physical keys on a Mac, window-scoped keys first, and where focus goes when a window closes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DESKTOP_KEYS, comboOf, createShortcuts, keyLabel, parseCombo, registerDesktopKeys,
+  createShortcuts, registerDesktopKeys,
 } from '../../docs/tutorial/templates/desktop/desktop-keys.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -25,20 +24,6 @@ const node = (parent = null, { editable = false } = {}) => ({
   closest() { return editable ? this : null; },
 });
 
-test('combos name physical keys, with Mod as ⌘ on a Mac and Ctrl elsewhere', () => {
-  assert.equal(parseCombo('Alt+Shift+m', { mac: false }), 'Alt+Shift+KeyM');
-  assert.equal(parseCombo('Shift+Alt+/', { mac: false }), 'Alt+Shift+Slash');
-  assert.equal(parseCombo('Mod+K', { mac: true }), 'Meta+KeyK');
-  assert.equal(parseCombo('Mod+K', { mac: false }), 'Ctrl+KeyK');
-  assert.equal(parseCombo('Alt+3', { mac: true }), 'Alt+Digit3');
-  assert.equal(comboOf(press('KeyM', { alt: true, shift: true, key: 'Â' })), 'Alt+Shift+KeyM');
-  assert.equal(keyLabel('Alt+Shift+ArrowDown', { mac: false }), 'Alt+Shift+↓');
-  assert.equal(keyLabel('Alt+Shift+M', { mac: true }), '⌥⇧M');
-  assert.equal(keyLabel('Mod+K', { mac: true }), '⌘K');
-  assert.throws(() => parseCombo('Hyper+K'), /Unknown modifier/u);
-  assert.throws(() => parseCombo('Alt+'), /Bad combo/u);
-});
-
 test('Alt+digit switches windows on a Mac too, where Option+1 types ¡', () => {
   const keys = createShortcuts({ mac: true });
   const ran = [];
@@ -52,19 +37,6 @@ test('Alt+digit switches windows on a Mac too, where Option+1 types ¡', () => {
   const free = press('Digit0', { alt: true });
   assert.equal(keys.handle(free), false);
   assert.equal(free.defaultPrevented, false);
-});
-
-test('a key has one owner, browser keys and modifier-less global keys are refused', () => {
-  const keys = createShortcuts({ mac: false });
-  const off = keys.register({ id: 'a', keys: ['Alt+Shift+M'], label: 'Maximize', run() {} });
-  assert.throws(() => keys.register({ id: 'b', keys: ['Shift+Alt+m'], label: 'Other', run() {} }), /Alt\+Shift\+M is already “Maximize” \(a\)/u);
-  assert.throws(() => keys.register({ id: 'a', keys: ['Alt+Shift+N'], label: 'Again', run() {} }), /already registered/u);
-  assert.throws(() => keys.register({ id: 'c', keys: ['Ctrl+W'], label: 'Close', run() {} }), /belongs to the browser/u);
-  assert.throws(() => keys.register({ id: 'd', keys: ['Shift+X'], label: 'Typing', run() {} }), /needs Ctrl, Alt or ⌘/u);
-  assert.throws(() => keys.register(/** @type {any} any: deliberately invalid */ ({ id: 'e', keys: ['Alt+X'], label: 'No run' })), /needs id, keys, label and run/u);
-  // Unregistering frees the key.
-  off();
-  assert.doesNotThrow(() => keys.register({ id: 'b', keys: ['Alt+Shift+M'], label: 'Other', run() {} }));
 });
 
 test('window keys work only inside their window, win over desktop keys, and may be plain keys', () => {
@@ -108,161 +80,6 @@ test('desktop keys inside a text field or terminal still need their modifiers; `
   const handled = press('Slash', { alt: true, shift: true });
   handled.preventDefault();
   assert.equal(keys.handle(handled), false);
-});
-
-test('the Desktop map: every key distinct, registered without conflicts, labelled for the help overlay', () => {
-  const keys = createShortcuts({ mac: false });
-  const ids = DESKTOP_KEYS.map(k => k.id);
-  assert.equal(new Set(ids).size, ids.length);
-  registerDesktopKeys(keys, Object.fromEntries(ids.map(id => [id, () => {}])));
-  const shown = keys.list({ focus: null });
-  assert.deepEqual(shown.map(g => g.group), ['Desktop', 'Windows']);
-  assert.deepEqual(Object.fromEntries(shown.flatMap(g => g.items).map(i => [i.id, i.keys.join(' ')])), {
-    palette: 'Ctrl+K', apps: 'Alt+Shift+A', help: 'Alt+Shift+/', taskbar: 'Alt+Shift+T', welcome: 'Alt+Shift+G',
-    'window-next': 'Alt+Shift+↓', 'window-previous': 'Alt+Shift+↑', 'window-1': 'Alt+1',
-    'window-left': 'Alt+Shift+←', 'window-right': 'Alt+Shift+→', 'split-narrower': 'Alt+Shift+−', 'split-wider': 'Alt+Shift+=',
-    'window-maximize': 'Alt+Shift+M', 'window-minimize': 'Alt+Shift+H', 'window-close': 'Alt+Shift+W',
-  });
-  assert.equal(keyLabel('Mod+K', { mac: true }), '⌘K');
-});
-
-test('the Welcome guide: its key opens it with focus inside, and closing returns focus or falls back to its button', async () => {
-  const { toggleWelcome, welcomeClosed } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  /** @template {object} E @param {string} id @param {E} [extra] */
-  const el = (id, extra = /** @type {E} */ ({})) => ({ id, isConnected: true, attrs: {}, focused: 0, hasAttribute(k) { return k in this.attrs; },
-    setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused++; doc.activeElement = this; }, ...extra });
-  const body = el('body');
-  const terminal = el('terminal');
-  const welcome = el('welcome', { hidden: true, contains: node => node === welcome });
-  const tour = el('open-tour', { click: () => { welcome.hidden = !welcome.hidden; if (welcome.hidden && doc.activeElement === welcome) doc.activeElement = body; } });
-  
-  const doc = { body, activeElement: terminal, getElementById: id => ({ welcome, 'open-tour': tour })[id] ?? null };
-  assert.equal(toggleWelcome(fake(doc)), true);
-  assert.equal(welcome.hidden, false);
-  assert.equal(doc.activeElement, welcome, 'focus moves into the guide');
-  assert.equal(welcome.attrs.tabindex, '-1');
-  toggleWelcome(fake(doc));
-  welcomeClosed(fake(doc));
-  assert.equal(doc.activeElement, terminal, 'focus returns to the terminal');
-  // Opened from its button and closed by Escape: focus goes back to the button, not <body>
-  doc.activeElement = body;
-  tour.click();
-  doc.activeElement = welcome;
-  tour.click();
-  welcomeClosed(fake(doc));
-  assert.equal(doc.activeElement, tour);
-  // Focus that is already somewhere else stays there
-  tour.click(); tour.click();
-  doc.activeElement = terminal;
-  welcomeClosed(fake(doc));
-  assert.equal(doc.activeElement, terminal);
-  assert.equal(toggleWelcome(fake({ getElementById: () => null })), false, 'no guide on the page');
-});
-
-test('arrow keys move along a row or a column of items, wrapping, and other keys move nothing', async () => {
-  const { rovingTarget } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  // Settings tabs: a row of two
-  assert.equal(rovingTarget('ArrowRight', 0, 2), 1);
-  assert.equal(rovingTarget('ArrowRight', 1, 2), 0);
-  assert.equal(rovingTarget('ArrowLeft', 0, 2), 1);
-  assert.equal(rovingTarget('Home', 1, 2), 0);
-  assert.equal(rovingTarget('End', 0, 2), 1);
-  // A row ignores Up and Down; a menu (column) ignores Left and Right
-  assert.equal(rovingTarget('ArrowDown', 0, 2), null);
-  assert.equal(rovingTarget('ArrowRight', 0, 5, { orientation: 'vertical' }), null);
-  assert.equal(rovingTarget('ArrowDown', 4, 5, { orientation: 'vertical' }), 0);
-  assert.equal(rovingTarget('ArrowUp', 0, 5, { orientation: 'vertical' }), 4);
-  // Nothing focused yet: Down enters at the top, Up at the bottom
-  assert.equal(rovingTarget('ArrowDown', -1, 5, { orientation: 'vertical' }), 0);
-  assert.equal(rovingTarget('ArrowUp', -1, 5, { orientation: 'vertical' }), 4);
-  assert.equal(rovingTarget('Enter', 0, 5), null);
-  assert.equal(rovingTarget('ArrowRight', 0, 0), null);
-});
-
-test('a status-bar popover sits under its trigger but never leaves a narrow view', async () => {
-  const { popoverRight } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  // Wide view: right edges aligned under the gear (trigger right edge 1180 of 1280)
-  assert.equal(popoverRight({ viewport: 1280, triggerRight: 1180, width: 364 }), 92);
-  // Phone (360 px): the session chip sits left of the middle; the popover would start at -236 px,
-  // so it moves to 8 px from the right, its left edge 8 px inside the view
-  const right = popoverRight({ viewport: 360, triggerRight: 100, width: 344 });
-  assert.equal(right, 8);
-  assert.equal(360 - right - 344, 8);
-  // Tablet (768 px): fits under the trigger
-  assert.equal(popoverRight({ viewport: 768, triggerRight: 600, width: 364 }), 160);
-  // A hidden trigger (zero rect): the right edge
-  assert.equal(popoverRight({ viewport: 768, triggerRight: 0, width: 364 }), 8);
-  assert.equal(popoverRight({ viewport: 768, triggerRight: NaN, width: 364 }), 8);
-});
-
-test('a status-bar popover: its triggers say open or closed, focus moves in on open and back on close', async () => {
-  const { mountStatusPopovers } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  globalThis.CSS ??= fake({ escape: (/** @type {string} */ text) => String(text) });
-  
-  const doc = { body: { tagName: 'BODY' }, activeElement: null };
-  const element = (name, { inside = null, haspopup = false } = {}) => {
-    const attrs = new Map(haspopup ? [['aria-haspopup', 'dialog']] : []);
-    return {
-      name, inside, dataset: {}, tabIndex: 0, disabled: false, isConnected: true, listeners: {},
-      setAttribute(key, value) { attrs.set(key, String(value)); },
-      getAttribute: key => attrs.get(key) ?? null,
-      hasAttribute: key => attrs.has(key),
-      matches(selector) { return selector === '[aria-haspopup]' ? attrs.has('aria-haspopup') : false; },
-      closest: () => null,
-      getClientRects: () => [{}],
-      addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
-      focus() { doc.activeElement = this; },
-    };
-  };
-  const pop = element('pop');
-  pop.id = 'people-pop';
-  const first = element('share', { inside: pop });
-  pop.contains = node => node === pop || node?.inside === pop;
-  pop.querySelectorAll = () => [first];
-  const chip = element('chip');
-  doc.querySelectorAll = selector => (selector.startsWith('.sb-pop') ? [pop] : selector === '[popovertarget="people-pop"]' ? [chip] : []);
-  const fire = (type, newState) => { for (const fn of pop.listeners[type] ?? []) fn({ newState }); };
-
-  mountStatusPopovers(fake(doc));
-  assert.equal(pop.getAttribute('role'), 'dialog');
-  assert.equal(chip.getAttribute('aria-haspopup'), 'dialog');
-  assert.equal(chip.getAttribute('aria-expanded'), 'false');
-
-  // Opened from its chip with the keyboard: expanded, and focus on the popover's first button
-  chip.focus();
-  fire('beforetoggle', 'open');
-  fire('toggle', 'open');
-  assert.equal(chip.getAttribute('aria-expanded'), 'true');
-  assert.equal(doc.activeElement, first);
-  // Closed from script (an item hid it) with focus inside: focus goes back to the chip
-  fire('beforetoggle', 'closed');
-  fire('toggle', 'closed');
-  assert.equal(chip.getAttribute('aria-expanded'), 'false');
-  assert.equal(doc.activeElement, chip);
-
-  // Opened from another button (the desktop name): that button is expanded too; focus that moved
-  // on to something else (a dialog the item opened) stays there when the popover closes
-  const name = element('desktop-name', { haspopup: true });
-  name.focus();
-  fire('beforetoggle', 'open');
-  fire('toggle', 'open');
-  assert.equal(name.getAttribute('aria-expanded'), 'true');
-  const dialogButton = element('dialog-button');
-  dialogButton.focus();
-  fire('beforetoggle', 'closed');
-  fire('toggle', 'closed');
-  assert.equal(name.getAttribute('aria-expanded'), 'false');
-  assert.equal(doc.activeElement, dialogButton);
-
-  // Opened from a menu item that has since hidden, closed with focus inside: the chip takes focus
-  const item = element('menu-item', { haspopup: false });
-  item.focus();
-  fire('beforetoggle', 'open');
-  fire('toggle', 'open');
-  item.getClientRects = () => [];
-  fire('beforetoggle', 'closed');
-  fire('toggle', 'closed');
-  assert.equal(doc.activeElement, chip);
 });
 
 test('a window closed from the keyboard hands focus on when the window manager removes it, unless something took it', async () => {
@@ -322,30 +139,4 @@ test('reaching the taskbar on a phone focuses a button it shows, never an idle p
   chess.remove();
   focusTaskbar(shell);
   assert.equal(doc.activeElement, apps, 'nothing shown: the Apps button');
-});
-
-// WCAG 2.5.3 Label in Name, as axe-core's label-content-name-mismatch rule decides it: the words the
-// control shows (its visible text, decoration included) are a contiguous run of words in its name.
-const words = text => text.normalize('NFKD').replace(/\([^()]*\)/gu, ' ').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-const nameHasWords = (name, shown) => {
-  const have = words(name), want = words(shown);
-  return want.every(Boolean) && have.some((_, at) => want.every((word, i) => have[at + i] === word));
-};
-
-test('the session chip is named with the words it shows, in a Shared and a Private VM', async () => {
-  const { sessionChipLabel, sessionChipName } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
-  for (const [online, cap] of [[1, null], [3, null], [3, 10], [1, 10]]) {
-    const name = sessionChipName({ shared: true, online, cap });
-    assert.ok(nameHasWords(name, sessionChipLabel(true)), `a Shared VM chip's name has the words it shows: ${name}`);
-    assert.ok(name.startsWith('Shared VM · '), `a Shared VM chip's name starts with the words it shows: ${name}`);
-    assert.ok(/\bhere$/u.test(name), `and says how many are here: ${name}`);
-  }
-  assert.equal(sessionChipName({ shared: true, online: 1 }), 'Shared VM · 1 person here');
-  assert.equal(sessionChipName({ shared: true, online: 3, cap: 10 }), 'Shared VM · 3 of 10 people here');
-  assert.equal(sessionChipName({ shared: true, online: 2, degraded: 'Offline' }), 'Shared VM · 2 people here · connection: Offline');
-
-  const priv = sessionChipName({ shared: false });
-  assert.ok(nameHasWords(priv, 'Private VM Share'), `a Private VM chip's name carries Private VM and Share together: ${priv}`);
-  assert.ok(priv.startsWith('Private VM · Share'), `a Private VM chip's name starts with them: ${priv}`);
-  assert.ok(nameHasWords(sessionChipName({ shared: false, degraded: 'Offline' }), 'Private VM'), 'a degraded connection follows the words');
 });

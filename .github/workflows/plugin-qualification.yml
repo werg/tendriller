@@ -45,12 +45,12 @@ jobs:
       REVIEW_ACCESS_PATH: /tmp/tendriller-review-access.json
       REVIEW_ORIGIN: ${{ matrix.environment == 'staging' && 'https://staging.tendriller.dev' || 'https://tendriller.dev' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -58,7 +58,7 @@ jobs:
       - run: npm ci
       - name: Check selected host source and readiness before restoring the release
         run: node scripts/review/preflight.mjs --source-only --origin "$REVIEW_ORIGIN"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.manifest_sha256 != '' || github.event_name == 'workflow_run'
         with:
           name: public-packages
@@ -92,7 +92,7 @@ jobs:
         run: node scripts/provision-test-access.mjs --config server/wrangler.${{ matrix.environment }}.jsonc --output "$REVIEW_ACCESS_PATH" --days 90 --renew
       - name: Exercise real native MCP tools and record all packaged cases
         run: npm run test:plugin:live -- --access "$REVIEW_ACCESS_PATH" --config server/wrangler.${{ matrix.environment }}.jsonc --output .results/plugin-review
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: native-mcp-${{ matrix.environment }}-evidence

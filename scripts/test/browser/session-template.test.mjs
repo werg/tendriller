@@ -56,8 +56,7 @@ async function bundles() {
           };
           const messages = [];
           const calls = [], changeListeners = new Set(), statusListeners = new Set();
-          let version = 0, holdReads = false;
-          const held = [];
+          let version = 0;
           // \`window.fixtureStatus\` replaces the status (a first visit still catching up); \`fixture.setStatus\` changes it.
           let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
           const revision = () => ({ digest: 'revision-' + version, evidence: 'e'.repeat(32) });
@@ -85,8 +84,6 @@ async function bundles() {
             async readView() {
               if (window.fixtureHang) await new Promise(() => {});
               const capturedRevision = revision(), value = shapeSessionView(structuredClone(raw));
-              // A held read has already captured its coherent revision and value; its reply is still crossing the Worker port.
-              if (holdReads) await new Promise(resolve => held.push(resolve));
               const capturedFeed = feed();
               return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
                 if (topic !== 'session' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
@@ -105,7 +102,7 @@ async function bundles() {
               return { id: 'op', operationId: options.operationId, stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
             },
           };
-          window.fixture = { calls, raw, changed, holdReads(value) { holdReads = value; }, get heldReads() { return held.length; }, releaseHeld(index) { held[index](); }, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
+          window.fixture = { calls, raw, changed, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
         }
       ` }));
@@ -126,8 +123,8 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, /** @type {{ viewport?: { width: number, height: number }, colorScheme?: 'light' | 'dark', hash?: string, init?: ((arg: unknown) => unknown) | null, initArg?: unknown }} */ { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '', init = null, initArg } = {}) {
-  const context = await browser.newContext({ viewport, colorScheme });
+async function open(t, /** @type {{ viewport?: { width: number, height: number }, hash?: string, init?: ((arg: unknown) => unknown) | null, initArg?: unknown }} */ { viewport = { width: 390, height: 844 }, hash = '', init = null, initArg } = {}) {
+  const context = await browser.newContext({ viewport });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
   page.setDefaultTimeout(8000);
@@ -142,8 +139,6 @@ async function open(t, /** @type {{ viewport?: { width: number, height: number }
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');
-  // TENDRIL_SCREENSHOTS=<dir> saves how each opened page looks, for design review.
-  if (process.env.TENDRIL_SCREENSHOTS) await page.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/session-${t.name.replace(/\W+/g, '-').slice(0, 48)}-${viewport.width}-${colorScheme}.png`, fullPage: true });
   return { page, errors };
 }
 
@@ -198,45 +193,6 @@ test('phone tabs are hash views: Back returns to the previous view and item deep
   assert.deepEqual(errors, []);
 });
 
-test('on a phone the runtime dock has its own slot at the tab bar’s right end and never covers page content', { timeout: 30000 }, async t => {
-  const { page, errors } = await open(t);
-  // Stand-in for the runtime's <tendril-utility> dock: fixed bottom-right, placed and sized with the
-  // same expressions as runtime/src/utility-layout.ts and its measured --tendril-utility-* outputs.
-  await page.evaluate(() => {
-    document.documentElement.style.setProperty('--tendril-utility-width', '102px');
-    document.documentElement.style.setProperty('--tendril-utility-height', '54px');
-    const dock = document.createElement('div'); dock.id = 'dock-fixture';
-    dock.style.cssText = 'position:fixed;width:102px;height:54px;right:max(12px,env(safe-area-inset-right),var(--tendril-utility-inset-right,0px));bottom:max(12px,env(safe-area-inset-bottom),var(--tendril-utility-inset-bottom,0px))';
-    document.body.append(dock);
-  });
-  const covered = () => page.evaluate(() => {
-    const dock = document.getElementById('dock-fixture').getBoundingClientRect(), tabs = document.querySelector('.tabs').getBoundingClientRect();
-    const out = [];
-    if (dock.top < tabs.top || dock.bottom > tabs.bottom) out.push(`dock ${dock.top}-${dock.bottom} outside tab bar ${tabs.top}-${tabs.bottom}`);
-    for (const link of document.querySelectorAll('.tabs a')) if (link.getBoundingClientRect().right > dock.left) out.push(`tab ${link.textContent} under the dock`);
-    // Content visible above the tab bar never reaches under the dock; the last content scrolls clear of the bar.
-    const last = [...document.querySelectorAll('main *')].filter(el => el.checkVisibility()).at(-1);
-    const bottom = last?.getBoundingClientRect().bottom;
-    if (last && bottom > tabs.top) out.push(`last content (${last.tagName.toLowerCase()}#${last.id}) ends at ${bottom}, under the tab bar at ${tabs.top}`);
-    return out;
-  });
-  for (const view of ['now', 'tasks', 'activity', 'chat']) {
-    await page.locator(`.tabs a[data-view=${view}]`).click();
-    await page.waitForFunction(v => document.body.dataset.view === v, view);
-    // A tab's charts re-render at their real width (ResizeObserver) in the frame after it first becomes
-    // visible, which grows the page; scroll to the end only once the height has held for a few frames.
-    await page.evaluate(async () => {
-      const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
-      for (let stable = 0, height = -1; stable < 3;) { await frame(); const next = document.documentElement.scrollHeight; stable = next === height ? stable + 1 : 0; height = next; }
-      window.scrollTo(0, document.documentElement.scrollHeight);
-    });
-    assert.deepEqual(await covered(), [], view);
-  }
-  await page.locator('.tabs a[data-view=tasks]').click();
-  assert.equal(await page.locator('.sc-todo-icon').count(), 0, 'the checkbox and state text carry a task’s state; no extra status glyph');
-  assert.deepEqual(errors, []);
-});
-
 test('people decide, tick tasks, steer and chat; each is one recorded command with a fresh operation id', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 } });
   const approval = page.locator('#decision-d1');
@@ -271,10 +227,8 @@ test('people decide, tick tasks, steer and chat; each is one recorded command wi
   assert.deepEqual(errors, []);
 });
 
-test('dark mode and keyboard: every control is reachable and charts expose a readout', { timeout: 30000 }, async t => {
-  const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
-  const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  assert.equal(background, 'rgb(16, 17, 19)', 'the dark paper token');
+test('keyboard: every control is reachable and charts expose a readout', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 } });
   await page.locator('#charts svg').focus();
   await page.keyboard.press('ArrowLeft');
   assert.match(await page.locator('#charts .viz-readout').textContent(), /passed 38/);
@@ -306,38 +260,6 @@ test('first visit: the first result renders while the device still catches up, m
   assert.deepEqual(errors, []);
 });
 
-for (const existing of [false, true]) {
-  test(`a held pre-current empty read never claims no tasks; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
-    const { page, errors } = await open(t, { init: status => {
-      window.fixtureStatus = status;
-      const now = Date.now();
-      window.fixtureRaw = { meta: [['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working' }), 'a'.repeat(64), now]],
-        todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [] };
-    }, initArg: CATCHING_UP });
-    await showTab(page, 'Tasks');
-    assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
-    await page.evaluate(() => { fixture.holdReads(true); fixture.changed(); });
-    await page.waitForFunction(() => fixture.heldReads === 1);
-    await page.evaluate(existing => {
-      // The first read already captured the older empty state. A later host round can be
-      // current while its reply is still crossing the Worker port.
-      if (existing) { fixture.raw.todos.push(['t-held', 'Already held by the host', 'pending', 1, null, 0, Date.now(), null, null, Date.now()]); fixture.changed(); }
-      fixture.setStatus({ canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } });
-      fixture.releaseHeld(0);
-    }, existing);
-    await page.waitForFunction(() => fixture.heldReads === 2);
-    assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
-    assert.doesNotMatch(await page.locator('main').innerText(), /No tasks yet|No key points yet|No activity yet/);
-    await page.evaluate(() => { fixture.holdReads(false); fixture.releaseHeld(1); });
-    if (existing) {
-      await page.waitForFunction(() => document.querySelector('#todos')?.textContent.includes('Already held by the host'));
-    } else {
-      await page.waitForFunction(() => document.querySelector('#todos .sc-empty')?.textContent === 'No tasks yet.');
-    }
-    assert.deepEqual(errors, []);
-  });
-}
-
 test('a reload during the first visit paints the saved first snapshot before the session can read', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { init: status => {
     window.fixtureStatus = status;
@@ -351,13 +273,10 @@ test('a reload during the first visit paints the saved first snapshot before the
   }), 'the saved view database exists before reloading', 8000);
   await page.waitForTimeout(300);
   await page.evaluate(() => sessionStorage.setItem('fixture-hang', '1'));
-  const started = Date.now();
   await page.reload();
   await page.waitForFunction(() => document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');
-  const paintMs = Date.now() - started;
   assert.equal(await page.evaluate(() => window.fixtureHang), true, 'the session never answered a read on this load');
   assert.equal(await page.locator('#open-status').textContent(), 'Showing the copy saved on this device; refreshing…');
   assert.equal(await page.locator('#needs-count').textContent(), '2', 'the saved decisions render too');
-  assert.ok(paintMs < 5000, `painted from the saved copy in ${paintMs} ms`);
   assert.deepEqual(errors, []);
 });

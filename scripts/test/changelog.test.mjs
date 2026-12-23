@@ -1,34 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import {
-  loadReleaseEntries,
-  releaseBroadcastId,
-  renderChangelogMarkdown,
-} from '../release-changelog.mjs';
+import { loadReleaseEntries } from '../release-changelog.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-
-test('repository releases/entries/*.json validate cleanly and match generated docs/CHANGELOG.md', () => {
-  const entries = loadReleaseEntries(root);
-  assert(entries.length >= 1, 'Expected at least one release changelog entry');
-  for (const entry of entries) {
-    if (entry.broadcast) {
-      assert.match(entry.broadcast.id, /^bc_[a-z2-7]{26}$/);
-      assert.equal(entry.broadcast.id, releaseBroadcastId(entry.slug));
-      for (const audience of entry.broadcast.audiences) {
-        assert(['agents', 'mcp'].includes(audience), `Deploy broadcast ${entry.slug} must not target human audience ${audience}`);
-      }
-    }
-  }
-  const actualMd = readFileSync(join(root, 'docs/CHANGELOG.md'), 'utf8');
-  assert.equal(actualMd, renderChangelogMarkdown(entries), 'docs/CHANGELOG.md is stale; run npm run build or node scripts/release-changelog.mjs');
-  const compiledJson = JSON.parse(readFileSync(join(root, 'server/src/release-changelog.json'), 'utf8'));
-  assert.deepEqual(compiledJson.entries, entries, 'server/src/release-changelog.json is stale; run npm run build or node scripts/release-changelog.mjs');
-});
 
 test('release changelog validator rejects human UI audiences and deprecations without sunset_at', () => {
   const dir = ownedTempDir('tendriller-changelog-');

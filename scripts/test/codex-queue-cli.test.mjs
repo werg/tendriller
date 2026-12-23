@@ -70,7 +70,7 @@ test('the codex-queue CLI accepts valid options, attaches every page and wakes t
   const methods = [];
   const server = createServer(), sockets = new WebSocketServer({ server });
   sockets.on('connection', socket => socket.on('message', data => {
-    const message = JSON.parse(data); methods.push(message.method);
+    const message = JSON.parse(String(data)); methods.push(message.method);
     if (message.id === undefined) return;
     const result = message.method === 'initialize' ? {}
       : message.method === 'thread/read' ? { thread: { id: threadId, cwd: workspace, status: { type: 'idle' }, canAcceptDirectInput: true } }

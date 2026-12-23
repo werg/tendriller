@@ -72,13 +72,13 @@
     "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "devDependencies": {
-    "@chronolog/pack": "file:test/artifacts/external/chronolog-pack-0.3.7.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-0.3.7.tgz",
-    "@chronolog/wasm-os": "file:test/artifacts/external/chronolog-wasm-os-0.11.0.tgz",
+    "@chronolog/pack": "file:test/artifacts/external/chronolog-pack-0.3.8.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-0.3.8.tgz",
+    "@chronolog/wasm-os": "file:test/artifacts/external/chronolog-wasm-os-0.12.0.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/external/chronolog-wasm-os-apps-0.6.1.tgz",
-    "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
-    "@chronolog/wasm-os-tools": "file:test/artifacts/external/chronolog-wasm-os-tools-0.7.2.tgz",
-    "@cloudflare/vitest-plugin": "^1.8.1",
+    "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.3.0.tgz",
+    "@chronolog/wasm-os-tools": "file:test/artifacts/external/chronolog-wasm-os-tools-0.8.0.tgz",
+    "@cloudflare/vitest-plugin": "^1.13.2",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
@@ -98,8 +98,8 @@
     "miniflare": "5.20261110.2-beta",
     "postject": "1.0.0-alpha.6",
     "typescript": "^7.0.2",
-    "undici": "7.30.1",
-    "vitest": "4.1",
+    "undici": "8.14.1",
+    "vitest": "5.1.2",
     "wrangler": "^4.161.0"
   },
   "dependencies": {
@@ -110,7 +110,7 @@
     "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
     "ipaddr.js": "^2.5.0",
-    "phonon-tts": "0.7.1",
+    "phonon-tts": "0.10.1",
     "quickjs-emscripten-core": "0.32.0"
   },
   "version": "0.3.0-rc.17",

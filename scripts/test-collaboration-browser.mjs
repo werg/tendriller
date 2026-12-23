@@ -263,6 +263,15 @@ try {
     assert.equal(await two.evaluate(async () => (await window.session.query('messages', null)).value.events.length), 2);
   });
 
+  await stage('closing-one-tab-leaves-the-other-session-open', async () => {
+    await two.close();
+    assert.equal(await one.evaluate(async () => {
+      const op = await window.session.command('say', 'third', { operationId: 'third' });
+      return (await op.materialized({ timeoutMs: 15000 })).outcome;
+    }), 'accepted');
+    assert.equal(await one.evaluate(() => window.session.signal.aborted), false);
+  });
+
   evidence.scenarios.push({
     mode: 'dedicated',
     oneSigner: true,

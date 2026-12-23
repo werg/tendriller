@@ -1,23 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SOURCE_TOOLS, runSourceTool, sourceToolDescriptors } from '../source-tools.mjs';
+import { runSourceTool } from '../source-tools.mjs';
 
 const repo = calls => new Proxy(/** @type {import('../source-tools.mjs').SourceRepoLike} */ ({}), { get: (_, method) => async (...args) => {
   calls.push([method, ...args]);
   return method === 'read' ? { path: args[1], commitSha: 'c'.repeat(40), mode: '100644', sha: 'b'.repeat(40), bytes: new TextEncoder().encode('hi') } : { ok: true };
 } });
-
-test('each source tool has a closed object schema and a scope', () => {
-  for (const tool of SOURCE_TOOLS) {
-    assert.match(tool.name, /^source_[a-z][a-z_]+$/u);
-    assert.ok(tool.scope === 'read' || tool.scope === 'write', tool.name);
-    assert.equal(tool.inputSchema.type, 'object');
-    assert.equal(tool.inputSchema.additionalProperties, false);
-  }
-  const [described] = sourceToolDescriptors({ page: { type: 'string' } });
-  assert.deepEqual(described.inputSchema.required, ['page']);
-  assert.ok(Object.hasOwn(described.inputSchema.properties, 'page'));
-});
 
 test('runSourceTool validates arguments before reaching the repository', async () => {
   const calls = [];

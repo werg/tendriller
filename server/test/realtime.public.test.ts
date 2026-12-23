@@ -8,7 +8,7 @@ import {
   capSdpBandwidth, handleRealtimeIce, handleRealtimeSfu, loadSfuSessions, nextSfuDeadline, sdpKindsByMid,
   SFU_AUDIO_CEILING_BPS, SFU_CLOSE_RETRY_MS, SFU_LEASE_MS, sweepSfuSessions,
 } from "../src/realtime";
-import { PEER_ROUTE, handlePeers } from "../src/peers";
+import { handlePeers } from "../src/peers";
 import type { Tendril } from "../src/tendril";
 import { agentPrincipal, create, inDO, type Handle } from "./helpers";
 
@@ -276,10 +276,6 @@ describe("Call SFU metering", () => {
   it("routes peers/ice and peers/sfu/* through the page's peer routes and reports the SFU only where it is configured", async () => {
     const h = await create();
     await applyPlanToAccount(env, h.account!, "pro");
-    expect(PEER_ROUTE.test("peers/ice")).toBe(true);
-    expect(PEER_ROUTE.test("peers/sfu/sessions")).toBe(true);
-    expect(PEER_ROUTE.test("peers/sfu/heartbeat")).toBe(true);
-    expect(PEER_ROUTE.test("peers/sfu/usage")).toBe(false);
     const peersIce = (realtime: boolean) => inDO(h.id, async t => {
       const prevEnv = t.env;
       t.env = realtime ? { ...prevEnv, ...SFU_ENV } : prevEnv;

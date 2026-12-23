@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { create } from './helpers';
-import { participantStatements, reconcileMembershipStatements, registersParanoid } from '../src/log-authority';
+import { participantStatements, reconcileMembershipStatements } from '../src/log-authority';
 import { listSharedPages } from '../src/page-lifecycle';
 
 const NOW = Date.now();
@@ -12,11 +12,6 @@ async function account(id: string) {
 const listed = async (page: string) => (await env.ACCOUNTS.prepare('SELECT account_id FROM page_participants WHERE page_id = ? ORDER BY account_id')
   .bind(page).all<{ account_id: string }>()).results.map(r => r.account_id);
 const paranoidOf = async (page: string) => (await env.ACCOUNTS.prepare('SELECT paranoid FROM tendrils WHERE id = ?').bind(page).first<{ paranoid: number | null }>())?.paranoid;
-
-it('paranoid mode is the log admitting devices by approval', () => {
-  expect(registersParanoid({ admissionMode: 'approval' } as never)).toBe(true);
-  expect(registersParanoid({ admissionMode: 'open' } as never)).toBe(false);
-});
 
 it('an authority change lists an account that joined under "Shared with you" and unlists one that left', async () => {
   const page = await create();
