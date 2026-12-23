@@ -4,8 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http2 from 'node:http2';
 import https from 'node:https';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { localhostCertificate, startH2Front } from '../harness/h2-front.mjs';
+import { localhostCertificate, precompressedFiles, startH2Front } from '../harness/h2-front.mjs';
 
 test('the front counts request and response bodies each way, and a refused upstream adds nothing', async t => {
   const { key, cert } = await localhostCertificate();
@@ -83,4 +86,26 @@ test('a slow line delays every reply by its round trip and makes them share its 
   const again = performance.now();
   assert.equal(await get(), 25_000);
   assert.ok(performance.now() - again < 200, `${performance.now() - again}`);
+});
+
+test('brotli is asked for first only where the measured build holds a copy, as production sends it', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'h2-precompressed-'));
+  await mkdir(join(directory, '_tendril/runtime/abc/sdk/chunks'), { recursive: true });
+  await writeFile(join(directory, '_tendril/runtime/abc/sdk/chunks/x.mjs.br'), 'x');
+  const { key, cert } = await localhostCertificate();
+  const upstream = https.createServer({ key, cert }, (req, res) => res.end(String(req.headers['accept-encoding'])));
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const front = await startH2Front({ upstreamPort: upstream.address().port, precompressed: precompressedFiles(directory) });
+  const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
+  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); await rm(directory, { recursive: true, force: true }); });
+  const asked = async (path, accept = 'gzip, deflate, br') => {
+    const stream = client.request({ ':path': path, 'accept-encoding': accept }); stream.end();
+    let text = '';
+    for await (const chunk of stream) text += chunk;
+    return text;
+  };
+  assert.equal(await asked('/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
+  assert.equal(await asked('/s/abc/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
+  assert.equal(await asked('/_tendril/sdk/chunks/y.mjs'), 'gzip, deflate, br');
+  assert.equal(await asked('/_tendril/sdk/chunks/x.mjs', 'gzip'), 'gzip');
 });
