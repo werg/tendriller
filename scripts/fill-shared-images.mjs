@@ -67,7 +67,7 @@ export const FILL_PROGRESS_MS = 5_000;
  */
 export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = /** @type {(line: string) => void} */ (() => {}), concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS, tally = null, quiet = false } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
-  // A busy host (429), a restarting one (5xx) or a dropped connection is retried with backoff: what
+  // A busy host (429), a restarting one (5xx), one still changing release or a dropped connection is retried with backoff: what
   // a call stored stays stored, and the next answer asks only for what is still missing
   const send = async (nodes, advance = true) => {
     for (let attempt = 1; ; attempt++) {
@@ -83,7 +83,8 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
         continue;
       }
       if (response.ok && answer) return answer;
-      const transient = response.status === 429 || response.status >= 500;
+      // Just after a deploy an edge machine of the release before can answer, which does not admit what the host lists
+      const transient = response.status === 429 || response.status >= 500 || answer?.error?.code === 'shared_root_not_admitted';
       if (!transient || attempt >= FILL_ATTEMPTS) throw new Error(`SHARED_IMAGE_REFUSED:${root}:${answer?.error?.code ?? response.status}`);
       const wait = Number(response.headers.get('Retry-After'));
       log(`${root}: HTTP ${response.status}; retrying (${attempt}/${FILL_ATTEMPTS})`);
