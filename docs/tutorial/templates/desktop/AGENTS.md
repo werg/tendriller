@@ -94,7 +94,7 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
 The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using standard Unix tools (`rg`, `sed`, `nano`, `python3`) or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit!
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the File Explorer or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh
   tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
