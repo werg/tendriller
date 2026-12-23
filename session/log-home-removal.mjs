@@ -63,6 +63,12 @@ async function pool(items, width, work) {
   await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => { for (let item; (item = queue.shift()) !== undefined;) await work(item); }));
 }
 
+/** Whether `secret` is that of the page's Home keyring `keyring`. @param {Uint8Array} secret @param {string} logId @param {string} keyring */
+async function opensAs(secret, logId, keyring) {
+  const identity = await homeKeyringIdentity(secret, logId);
+  try { return identity.publicKeyHex === keyring; } finally { secret.fill(0); wipe(identity); }
+}
+
 /** @returns {{ reason: OpenReason, message?: string }} */
 function reasonOf(/** @type {unknown} */ error) {
   const code = codeOf(error), message = String(/** @type {{ message?: unknown } | null} */ (error)?.message ?? error);
@@ -118,11 +124,17 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
   const homeBrowsers = (/** @type {PageAccessSummary | undefined} */ home, /** @type {RemovalRecord} */ record) =>
     new Set((home?.members ?? []).flatMap(m => (m.browser && m.browser !== record.browser && m.publicKey !== record.device ? [m.browser] : [])));
 
-  /** Open the page's log as `identity`. @param {string} pageId @param {string} logId @param {LogPrincipalIdentity} identity */
-  async function openAs(pageId, logId, identity) {
+  /**
+   * Open the page's log as `identity`. What one opening read of the log serves the next (`read`): a
+   * page is opened as its old Home keyring, then as the new one.
+   * @param {string} pageId @param {string} logId @param {LogPrincipalIdentity} identity
+   * @param {{ store: MemoryBytesStore, genesis: Awaited<ReturnType<import('@chronolog/peer-session/log-service').LogServiceApi['genesisOf']>> | null }} [read]
+   */
+  async function openAs(pageId, logId, identity, read = { store: new MemoryBytesStore(), genesis: null }) {
     const routes = /** @type {HomePageRoutes} */ (pages);
     const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
-    const page = await LogApplicationSession.open({ genesis: await host.genesisOf(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+    read.genesis ??= await host.genesisOf(logId);
+    const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0 });
     return { page, close: async () => { await page.close().catch(() => {}); wipe(identity); } };
   }
   /** The keys Home joins a page with, in the order it uses them up: each serves one visit. */
@@ -221,13 +233,16 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
     const routes = /** @type {HomePageRoutes} */ (pages);
     const secretOf = async () => {
       const link = linkOf(logId);
+      // The secret Home's directory has is the page's present one: its seal has nothing to add
+      if (link && await opensAs(hexToBytes(link.secret), logId, seal.keyring)) return hexToBytes(link.secret);
       const stored = (await routes.json(pageId, 'home-seal')).seal;
       if (stored && stored.inbox === inbox) return openSeal(logId, stored);
       return stored ? openSeal(logId, stored).catch(error => { if (link) return hexToBytes(link.secret); throw error; }) : hexToBytes(/** @type {NonNullable<typeof link>} */ (link).secret);
     };
+    const read = { store: new MemoryBytesStore(), genesis: null };
     /** Act as the page's Home keyring. @template T @param {Uint8Array} secret @param {(page: App) => Promise<T>} run */
     const asHome = async (secret, run) => {
-      const { page, close } = await openAs(pageId, logId, await homeKeyringIdentity(secret, logId));
+      const { page, close } = await openAs(pageId, logId, await homeKeyringIdentity(secret, logId), read);
       try {
         await page.sync();
         if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
