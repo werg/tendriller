@@ -321,10 +321,20 @@ interval of the paired change is above zero, or when the candidate fails a scena
 runs. A scenario the live release cannot run is reported. `gh workflow run load-comparison.yml -f
 self=true` compares the live release with itself, which shows the noise. No deployment waits.
 
-What the noise allows depends on the runner. With 30 pairs the small-page and fresh-device times
-had a noise of ±3 to ±8% and warm `dataRendered` (about 150 ms) ±12 to ±17%; with 12 pairs the
-large page's times had ±10 to ±33%. A slowdown is reliably red only when it is well above both 5%
-and the noise, which the table states per row. Requests and bytes repeat to within 1%.
+What the noise allows, comparing the live release with itself (2026-12-23, GitHub's 4-core runners;
+half the 99% interval):
+
+| scenario | pairs | times | a slowdown of 5% |
+| --- | ---: | --- | --- |
+| `private`, `private-warm` | 60 | ±1.5 to ±3% | is seen |
+| `cold`, `fresh-large` | 50 | ±3 to ±4% | is seen |
+| `warm` | 50 | `usable`, `canAuthor` ±4 to ±6%; `dataRendered` (about 150 ms) ±10% | mostly not: about 10% |
+| `large`, `large-phone` | 20 | ±4 to ±8% | marginal: about 8% |
+| `large-warm`, `large-phone-warm` | 20 | ±11 to ±15% | not seen: about 15% |
+
+A noisier runner doubles these; the table of each run states the noise it had. Requests and bytes
+repeat to within 1%, except the request bytes of some reloads (±2 to ±10%). The jobs take about 16
+(private), 19 (public) and 26 to 31 minutes (large).
 
 ## Compare pinned page builds
 
