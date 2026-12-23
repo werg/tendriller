@@ -1,4 +1,5 @@
 // Authentication resolves identity. Authorization and activity recording are explicit.
+import { browserEndedSql } from './accounts/browsers';
 import type { Role } from "../../contract/index.mjs";
 import type { Link, Tendril } from "./tendril";
 import { HttpError } from "./http";
@@ -99,7 +100,7 @@ export function localAgentGrant(t: Tendril, agentId: string): LocalAgentGrant | 
 // Cache immutable row snapshots only within this live object. Db invalidates
 // every snapshot on local writes and rollback; time-dependent checks stay below.
 const localSession = (t: Tendril, hash: string) => t.db.cached(`access:session:${hash}`, () =>
-  t.db.one<{ account_id: string; role: Role; expires_at: number }>("SELECT account_id,role,expires_at FROM page_sessions WHERE hash=?", hash), ['page_sessions']);
+  t.db.one<{ account_id: string; role: Role; expires_at: number; browser: string | null }>("SELECT account_id,role,expires_at,browser FROM page_sessions WHERE hash=?", hash), ['page_sessions']);
 
 /**
  * Resolves the agent named by the router's internal headers against the local
@@ -117,8 +118,8 @@ export function authenticateAgent(t: Tendril, req: Request): AgentPrincipal {
 }
 
 
-/** Check page-owner and optional visitor account policy in one primary read. */
-export async function pagePolicy(t: Tendril, visitor: string | null = null): Promise<"active" | "page" | "visitor"> {
+/** Check page-owner and optional visitor account policy in one primary read; with the visitor's page sign-in, that its person has not ended its browser. */
+export async function pagePolicy(t: Tendril, visitor: string | null = null, sessionHash: string | null = null): Promise<"active" | "page" | "visitor"> {
   if (t.db.get("disabled", false)) return "page";
   const ownershipUnchanged = pageOwnershipFence(t);
   const status = await t.env.ACCOUNTS.prepare(`SELECT t.state,t.owner_account,t.owner_team_id,a.id AS owner_id,a.suspended_at,a.deleting_at,
@@ -126,12 +127,16 @@ export async function pagePolicy(t: Tendril, visitor: string | null = null): Pro
     (SELECT id FROM page_session_revocations WHERE page_id=t.id AND account_id=?1) AS revocation_id,
     CASE WHEN ?1 IS NULL THEN 1 ELSE EXISTS(
       SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL
-    ) END AS visitor_active
-    FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid)
-    .first<{ state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number; revocation_token: string | null;revocation_id:number|null }>();
+    ) END AS visitor_active, ${browserEndedSql('?1', '?3')} AS browser_ended
+    FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? '')
+    .first<{ browser_ended: number;  state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number; revocation_token: string | null;revocation_id:number|null }>();
   // A directory result issued before a local handoff cannot undo that handoff
   // or renew the previous owner's open connection.
   if (!ownershipUnchanged()) return 'visitor';
+  if (status?.browser_ended) {
+    t.db.run('DELETE FROM page_sessions WHERE hash=?', sessionHash);
+    return 'visitor';
+  }
   if (visitor && status?.revocation_token) {
     if (await applyPageSessionRevocation(t, visitor, {id:status.revocation_id!,token:status.revocation_token,owner_account:status.owner_account})) return 'visitor';
     if (!ownershipUnchanged()) return 'visitor';
@@ -149,8 +154,9 @@ export async function pagePolicy(t: Tendril, visitor: string | null = null): Pro
 export async function pageAccessAllowed(t: Tendril): Promise<boolean> {
   return await pagePolicy(t) === "active";
 }
-export async function accountActive(t: Tendril, accountId: string): Promise<boolean> {
-  return !!await t.env.ACCOUNTS.prepare("SELECT 1 FROM accounts WHERE id=? AND suspended_at IS NULL AND deleting_at IS NULL").bind(accountId).first();
+export async function accountActive(t: Tendril, accountId: string, sessionHash: string | null = null): Promise<boolean> {
+  return !!await t.env.ACCOUNTS.prepare(`SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL AND NOT ${browserEndedSql('?1', '?2')}`)
+    .bind(accountId, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? '').first();
 }
 
 function sessionByHash(t: Tendril, hash: string): PageSession | null {
@@ -165,7 +171,7 @@ async function browserSession(t: Tendril, req: Request): Promise<PageSession | n
 
 export async function readPageSession(t: Tendril, req: Request): Promise<PageSession | null> {
   const session = await browserSession(t, req);
-  if (!session || !await accountActive(t, session.account_id)) return null;
+  if (!session || !await accountActive(t, session.account_id, session.hash)) return null;
   const current = sessionByHash(t, session.hash);
   return current && current.account_id === session.account_id && current.role === session.role ? current : null;
 }
