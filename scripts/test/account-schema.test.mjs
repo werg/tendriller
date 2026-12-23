@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -113,4 +114,10 @@ test('every way a page gives up an address records who had it', t => {
   bind('orphaned', 'p3'); domain('orphaned.example.test', 'p3', 1); db.exec("DELETE FROM accounts WHERE id='ann'");
   assert.deepEqual([last('orphaned'), last('orphaned.example.test'), last('cleared')], [[null, 'p3'], [null, 'p3'], [null, 'p1']]);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('a recorded account migration is never edited: production does not run it again', () => {
+  const { sha256 } = JSON.parse(readFileSync(new URL('../compat/account-migrations.json', import.meta.url), 'utf8'));
+  // A new migration is recorded in the same change; a recorded one is left alone and a new one added
+  assert.deepEqual(Object.fromEntries(MIGRATIONS.map(name => [name, createHash('sha256').update(readFileSync(new URL('../../server/migrations/' + name, import.meta.url))).digest('hex')])), sha256);
 });
