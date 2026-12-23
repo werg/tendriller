@@ -22,6 +22,14 @@ import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowles
 /** Who is asking: this device's keys, and how a key is named. @typedef {{ pid?: string, me?: readonly (string | null | undefined)[], who?: (key: unknown) => string }} Asker */
 
 /**
+ * What a command's block in the terminal says: its output, then its errors in red, or why it was refused.
+ * @param {{ accepted?: boolean, stdout?: string, stderr?: string, reason?: string | null }} res
+ */
+export const answerBlock = res => res.accepted
+  ? { text: res.stdout || (res.stderr ? '' : '(ok)'), errorText: res.stderr }
+  : { text: res.reason ?? 'refused', error: true };
+
+/**
  * Human-readable status line for a foreground job running in a terminal window.
  * Surfaces HTTP egress waits (with origin and whether another peer owns the prompt)
  * and cooperative multi-quantum compute progress across all effectful WASI tools.
@@ -180,8 +188,8 @@ export function createShellWindowMounter(ctx) {
         retained.add(operationId);
         if (operationId === pending || displayed.has(operationId)) continue;
         const line = `[${plain(user)}] shared:${plain(rowCmd.cwd)}$ ${plain(rowCmd.cmd)}`;
-        const output = plain(result.stdout) + plain(result.stderr);
-        term.appendBlock({ text: line + '\n' + (output || (result.exitCode ? 'exit ' + result.exitCode : '(ok)')), error: !!result.exitCode });
+        const out = plain(result.stdout), err = plain(result.stderr);
+        term.appendBlock({ text: line + '\n' + out + (out || err || result.exitCode ? '' : '(ok)'), errorText: err || (out || !result.exitCode ? '' : 'exit ' + result.exitCode) });
       }
       displayed = retained;
       trustStrip?.update();
@@ -519,8 +527,7 @@ export function createShellWindowMounter(ctx) {
             if (res.cwd) cwd = res.cwd;
             term.appendBlock({
               command: cmd,
-              text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
-              error: !res.ok,
+              ...answerBlock(res),
               meta: 'private',
               promptLabel: beforePrompt,
             });
@@ -531,8 +538,7 @@ export function createShellWindowMounter(ctx) {
 
           term.appendBlock({
             command: cmd,
-            text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
-            error: !res.ok,
+            ...answerBlock(res),
             meta: res.accepted ? 'shared' : 'refused',
             promptLabel: beforePrompt,
           });
@@ -575,7 +581,7 @@ export function createShellWindowMounter(ctx) {
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it. Try nano notes.txt, sqlite3 or rg.\x1b[0m'
+          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it.\x1b[0m'
           : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
 
@@ -770,7 +776,7 @@ export function createShellWindowMounter(ctx) {
       const out = followOutput(null, proc).text.replace(/\r?\n$/u, '');
       const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
       if (out) {
-        term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, error: Boolean(proc.exitCode), meta: 'job' });
+        term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, meta: 'job' });
       }
       if (proc.exitCode || !out) {
         term.appendBlock({

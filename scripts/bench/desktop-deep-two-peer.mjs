@@ -483,7 +483,7 @@ try {
         await peerA.page.locator('#instance-name').fill(`Private Lab ${tag}`);
         await peerA.page.locator('#instance-description').fill(`Persisted notes ${tag}`);
         await peerA.page.locator('.swatch-btn[data-wallpaper="nebula"]').click();
-        await peerA.page.locator('#instance-save').click();
+        await peerA.page.locator('#instance-description').press('Enter');
         await peerA.page.waitForTimeout(300);
         await gotoAndReady(peerA, baseUrl.href);
         const title = await peerA.page.locator('#title').innerText();

@@ -49,7 +49,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     void openTerminal({ forceNew: true }).catch(reportError);
   };
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
-  if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
+  if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'Files', 'file-explorer'); };
   if ($('open-preview')) $('open-preview').onclick = () => { setTour(false); openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview'); };
   if ($('open-shared-browser')) $('open-shared-browser').onclick = () => { setTour(false); openLocalWorkspaceApp('local-browser', 'Shared Browser', 'shared-browser'); };
   const openForksGallery = () => {
@@ -213,7 +213,8 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
       lbl.textContent = item.label;
       const hint = document.createElement('span');
       hint.className = 'palette-hint';
-      hint.textContent = item.hint;
+      // An app's group is there to be searched for; on every row it says nothing
+      hint.textContent = item.cat === 'App' ? '' : item.hint;
       btn.append(ico, lbl, cat, hint);
       btn.onclick = () => {
         closePalette();
@@ -235,6 +236,8 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   function openPalette() {
     const seq = ++paletteSeq;
     if (paletteEl.hidden) paletteReturn = document.activeElement;
+    // A status bar popover would lie over the palette, and over what is opened from it
+    for (const pop of document.querySelectorAll('.sb-pop:popover-open')) /** @type {HTMLElement} */ (pop).hidePopover();
     paletteEl.hidden = false;
     // A modal: the desktop behind it takes no focus or clicks (desktop-a11y.mjs keeps Tab inside).
     $('computer-chassis').inert = true;

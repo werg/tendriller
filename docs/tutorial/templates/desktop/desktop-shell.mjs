@@ -89,13 +89,10 @@ function closeDrawer() {
 function mountClock() {
   const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const day = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-  const long = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const tick = () => {
     const now = new Date();
     $('sb-clock').textContent = `${day.format(now)}  ${time.format(now)}`;
     /** @type {HTMLTimeElement} */ ($('sb-clock')).dateTime = now.toISOString();
-    $('widget-time').textContent = time.format(now);
-    $('widget-date').textContent = long.format(now);
     setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50);
   };
   tick();

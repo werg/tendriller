@@ -6,7 +6,7 @@ import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './star
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.mjs';
-import { createVmHubController, widgetScopeText } from './vm-hub-controller.mjs';
+import { createVmHubController } from './vm-hub-controller.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
@@ -947,7 +947,6 @@ const boot = async () => {
     });
     if ($('sb-agent')?.hidden && $('agent-pop')?.matches?.(':popover-open')) $('agent-pop').hidePopover();
     // The desktop card's "Connect an agent" is an empty state: gone while an agent is here
-    if ($('widget-connect-agent')) $('widget-connect-agent').hidden = people.some(p => p.kind === 'agent');
   }
 
   // After an agent changes files or apps, one toast offers Review (go there) and Rewind (time travel).
@@ -1919,7 +1918,7 @@ const boot = async () => {
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview, activity });
-        }, 'Loading File Explorer…', activity);
+        }, 'Loading Files…', activity);
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview, privatePreviewOs } = await loadLivePreview();
           const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
@@ -2082,8 +2081,6 @@ const boot = async () => {
     renderPackages?.();
     const isShared = vmScope === 'shared';
     document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
-    const widgetDesc = $('widget-desc');
-    if (widgetDesc && widgetDesc.dataset.custom !== 'true') widgetDesc.textContent = widgetScopeText(vmScope);
     const scopeNote = $('welcome-scope');
     const note = isShared ? 'New windows open for everyone in this Shared VM. Right-click an app to open it privately.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
@@ -2092,26 +2089,16 @@ const boot = async () => {
     if (drawerNote) {
       const nextDrawerNote = isShared
         ? 'Apps open in this Shared VM. Right-click (or long-press) an app to open it privately in this browser.'
-        : 'Private VM mode — apps and files stay in this browser. Launch a Shared VM to collaborate live.';
+        : '';
       // Written when the scope changes only: local-apps.mjs reports results and errors in this line too
       if (drawerNoteShown !== nextDrawerNote) drawerNote.textContent = drawerNoteShown = nextDrawerNote;
     }
-    const ctxText = $('settings-context-text');
-    if (ctxText) {
-      ctxText.textContent = isShared
-        ? 'Shared VM · Customizations & edits sync for everyone here'
-        : 'Private VM · Saved locally in this browser';
-    }
     const nameLbl = $('instance-name-label');
     if (nameLbl) nameLbl.textContent = isShared ? 'VM name' : 'Desktop name';
-    const saveBtn = $('instance-save');
-    if (saveBtn) saveBtn.textContent = isShared ? 'Save for VM' : 'Save locally';
     const resetPrivateBtn = $('instance-reset-private');
     if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
     const visBtn = $('instance-vis-toggle');
     if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
-    const copyInvBtn = $('instance-copy-invite');
-    if (copyInvBtn) copyInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
     // Keeping a private desktop or a temporary Shared VM as an owned VM (vm-hub-controller.mjs)
     const claimVmBtn = $('instance-claim-vm');
     if (claimVmBtn) claimVmBtn.hidden = !(isPrivateMode() || isTransitoryRoom());
@@ -2495,7 +2482,7 @@ const boot = async () => {
       await mounted.get(id)?.controller.openPath?.(clean);
       return;
     }
-    openLocalWorkspaceApp(id, 'File Explorer', 'file-explorer');
+    openLocalWorkspaceApp(id, 'Files', 'file-explorer');
     await mounted.get(id)?.controller?.openPath?.(clean);
   }
 
@@ -2866,9 +2853,6 @@ const boot = async () => {
   });
 
   // Standby card quick actions & desktop right-click context menu
-  if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
-  if ($('widget-connect-agent')) $('widget-connect-agent').onclick = () => openConnectAgent();
-  if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => openSharedVms();
   // The desktop name opens its details (name, description, look)
   if ($('sb-desktop-name')) $('sb-desktop-name').onclick = openCustomizePanel;
   // Session popover: Share (private), switch or launch, chat
@@ -3379,7 +3363,7 @@ const boot = async () => {
       pauseWhenHidden: true,
       onError(/** @type {unknown} */ caught) {
         const err = /** @type {Error | undefined} */ (caught);
-        if (!workspaceReady && /UNKNOWN_TOPIC:/u.test(String(err?.message ?? err))) return;
+        if (!workspaceReady && /(?:UNKNOWN_TOPIC|SESSION_TOPIC_NOT_QUERYABLE):/u.test(String(err?.message ?? err))) return;
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }

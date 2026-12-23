@@ -630,6 +630,9 @@
     @media (max-width: 720px) {
       .fe-split { grid-template-columns: 1fr; grid-template-rows: 190px 1fr; }
       .fe-left { border-right: 0; border-bottom: 1px solid var(--deck-line); }
+      /* Until a file or the SQL bar is open, the files have the whole window */
+      .fe-split:has(.fe-viewer:empty):has(.fe-sql-bar[hidden]) { grid-template-rows: 1fr; }
+      .fe-split:has(.fe-viewer:empty):has(.fe-sql-bar[hidden]) .fe-right { display: none; }
     }
 
     /* Cmd/Ctrl+K Quick Command Palette */
@@ -1157,7 +1160,7 @@
     .wm-titlebar .wm-sync-pill[data-phase="queued"] { background: color-mix(in srgb, var(--violet) 14%, transparent); border-color: color-mix(in srgb, var(--violet) 40%, transparent); color: var(--violet); }
     .wm-titlebar .wm-sync-pill[data-phase="conflict"] { background: color-mix(in srgb, var(--warn) 14%, transparent); border-color: color-mix(in srgb, var(--warn) 42%, transparent); color: var(--warn); }
 
-    /* Empty desktop: icons and a clock widget on the wallpaper. */
+    /* Empty desktop: icons on the wallpaper. */
     #empty-hint { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; min-height: 0; padding: 2px; }
     .desk-icons { display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-start; gap: 4px; max-height: 100%; min-width: 0; }
     #computer-chassis .desk-icon, #computer-chassis .desk-icon:hover:not(:disabled) {
@@ -1170,14 +1173,6 @@
       max-width: 100%; padding: 1px 7px; border-radius: 6px; font: 600 12px/1.3 var(--sans); text-align: center;
       background: color-mix(in srgb, var(--deck-surface) 74%, transparent); backdrop-filter: blur(6px);
     }
-    .desk-widget {
-      width: 300px; display: flex; flex-direction: column; gap: 4px; padding: 18px 20px; border-radius: 18px;
-      background: var(--glass); backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5);
-      border: 1px solid color-mix(in srgb, #fff 35%, transparent); box-shadow: var(--win-shadow);
-    }
-    .widget-time { font: 760 46px/1 var(--sans); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-    .widget-date { font: 600 13px var(--sans); color: var(--deck-muted); }
-    .desk-widget p { margin: 12px 0 6px; font-size: 13px; line-height: 1.5; color: var(--deck-muted); }
     .standby-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     #computer-chassis .standby-actions button { padding: .45rem .8rem; border-radius: 9px; font-size: 13px; font-weight: 650; }
 
@@ -1189,7 +1184,6 @@
       box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--deck-ink) 16%, transparent);
       animation: wm-in .22s cubic-bezier(.2, .8, .2, 1);
     }
-    body:has(#welcome:not([hidden])) .desk-widget { visibility: hidden; }
     body:has(#welcome:not([hidden])) #shell-layout::after {
       content: ""; position: absolute; inset: 0; z-index: 35; pointer-events: none;
       background: color-mix(in srgb, var(--wall-color) 42%, rgba(0, 0, 0, .35));
@@ -1341,7 +1335,6 @@
       .tb-pinned > button:not(.wtab) { display: none !important; }
       #sidebar { left: 6px; right: 6px; width: auto; }
       #split-resizer { display: none !important; }
-      .desk-widget { display: none; }
       .desk-icons { flex-direction: row; max-height: none; }
       #welcome { inset: var(--sb-h) 0 var(--tb-h); border-radius: 0; }
       .welcome-nav { display: none; }
@@ -1365,6 +1358,8 @@
     }
     @media (max-width: 520px) {
       #status, #topbar h1, #sb-session .sb-chip-text, .sb-project { display: none; }
+      /* A dot alone names nothing: the private VM's chip says what it is for */
+      #sb-session[data-mode=private] .sb-session-share { display: inline; padding-left: 0; border-left: 0; }
       /* Sign in stays reachable on a phone: the link alone, without its words around it */
       #status:has(a) { display: inline-flex; align-items: center; max-width: none; font-size: 0; margin-right: 2px; }
       #status:has(a) a { font-size: 13px; min-height: 40px; display: inline-flex; align-items: center; padding: 0 4px; }
@@ -1660,7 +1655,7 @@
   .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
   .wm-titlebar .wm-sync-pill { max-width: 88px; }
   .wm-titlebar button:is([data-action=invite], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
-  .wm-titlebar button[data-action]:not([data-action=invite], [data-action=fork], [data-action=maximize], [data-action=close]) {
+  .wm-titlebar button[data-action]:not([data-action=invite], [data-action=fork], [data-action=minimize], [data-action=maximize], [data-action=close]) {
     min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 }
 .os-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--os-space-2); min-height: 32px; padding: 0 var(--os-space-3);
@@ -1837,14 +1832,13 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 :root[data-os-mode=shared] [data-private-only] { display: none !important; }
 #settings-pop[data-panel=customize] [data-panel-only=settings] { display: none !important; }
 #settings-pop[data-panel=settings] [data-panel-only=customize] { display: none !important; }
+#instance-actions:not(:has(button:not([hidden]))) { display: none; }
 .pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .pop-tabs { display: inline-grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: var(--os-surface-2); border: 1px solid var(--os-line); width: 100%; }
 .sb-pop .pop-tab { border: 0; border-radius: 7px; padding: 5px 10px; background: transparent; color: var(--os-muted); font: 650 12px/1.2 var(--os-font-sans); cursor: pointer; text-align: center; }
 .sb-pop .pop-tab[aria-selected=true], .sb-pop .pop-tab[aria-selected=true]:hover:not(:disabled) { background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-sm); }
 .pop-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; margin-bottom: 8px; border-radius: 9px; font: 600 11.5px/1.3 var(--os-font-sans); background: var(--os-accent-soft); color: var(--os-accent); border: 1px solid color-mix(in srgb, var(--os-accent) 28%, transparent); }
 :root[data-os-mode=shared] .pop-context { background: var(--os-shared-soft); color: var(--os-shared); border-color: color-mix(in srgb, var(--os-shared) 30%, transparent); }
-.private-sync-note { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--os-surface-2); border: 1px solid var(--os-line); font-size: 12px; line-height: 1.45; color: var(--os-muted); }
-.private-sync-note strong { color: var(--os-ink); font-size: 12.5px; }
 .peer-tool.peer-tool-primary { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 38%, transparent); color: var(--green); }
 .peer-tool.peer-tool-primary:hover { background: var(--green); border-color: transparent; color: var(--os-on-accent); }
 /* Fork magic celebration banner */
@@ -1864,16 +1858,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   border-radius: 6px; display: grid; place-items: center; font-size: 14px; padding: 0; cursor: pointer;
 }
 .fork-magic-banner button:hover { background: var(--os-hover); color: var(--os-ink); }
-/* Shared VMs instant launcher card */
-.sr-instant {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 12px 14px; border-radius: 12px;
-  background: linear-gradient(135deg, var(--os-accent-soft) 0%, var(--os-surface-2) 100%);
-  border: 1px solid color-mix(in srgb, var(--os-accent) 36%, transparent);
-}
-.sr-instant-copy { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
-.sr-instant-copy strong { font-size: 13.5px; color: var(--os-ink); }
-.sr-instant-copy small { font-size: 12px; color: var(--os-muted); line-height: 1.35; }
 .sr-current {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 12px; border-radius: 11px; background: var(--os-shared-soft);
@@ -2039,35 +2023,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .desk-icon { transition: transform var(--os-motion-fast) var(--os-motion-ease), background var(--os-motion-fast), border-color var(--os-motion-fast); }
 .desk-icon:hover:not(:disabled) { transform: translateY(-2px); }
 .desk-icon:active:not(:disabled) { transform: translateY(0) scale(.97); }
-.desk-widget { display: grid; gap: 10px; width: 326px; max-width: calc(100vw - 32px); }
-.widget-clock { display: grid; gap: 2px; }
-.widget-meta { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--os-line); }
-.widget-title { font: 700 13.5px/1.25 var(--os-font-sans); color: var(--os-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.widget-desc { margin: 0; font: 500 12px/1.4 var(--os-font-sans); color: var(--os-muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.widget-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
-.widget-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 99px;
-  border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink);
-  font: 600 12px/1 var(--os-font-sans); cursor: pointer; transition: background var(--os-motion-fast), border-color var(--os-motion-fast), transform var(--os-motion-fast); }
-.widget-chip:hover { background: var(--os-surface-3); border-color: var(--os-accent); transform: translateY(-1px); }
-.widget-chip.primary { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
-.widget-chip.primary:hover { background: color-mix(in srgb, var(--os-accent) 88%, var(--os-ink)); }
-.widget-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 500 11.5px/1.2 var(--os-font-sans); color: var(--os-muted); }
-.widget-hint kbd { font: 650 10.5px/1 var(--os-font-mono); padding: 2px 5px; border-radius: 5px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); }
-.widget-shared-callout {
-  display: grid; gap: 7px; padding: 10px 11px; border-radius: 12px;
-  background: var(--os-surface-2); border: 1px solid var(--os-line);
-}
-.widget-shared-callout strong { font: 700 12.5px/1.25 var(--os-font-sans); color: var(--os-ink); display: flex; align-items: center; gap: 5px; }
-.widget-shared-callout p { margin: 0; font: 500 11.5px/1.4 var(--os-font-sans); color: var(--os-muted); }
-.widget-shared-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: 100%; height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--os-line-strong);
-  background: var(--os-surface); color: var(--os-ink); font: 650 12px/1 var(--os-font-sans); cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.widget-shared-btn:hover { border-color: var(--os-accent); background: var(--os-surface-3); }
-.widget-chip .app-icon { --s: 16px; border-radius: 5px; box-shadow: none; }
-.widget-chip[hidden] { display: none; }
 
 .desk-context-menu { position: fixed; z-index: 950; min-width: 214px; padding: 5px; border-radius: var(--os-r-md);
   background: var(--os-glass-strong); backdrop-filter: blur(16px) saturate(1.2); border: 1px solid var(--os-line-strong);
@@ -2096,6 +2051,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   animation: os-progress-in var(--os-motion-fast) var(--os-motion-ease);
 }
 .os-progress-hud[hidden] { display: none; }
+@media (max-width: 700px) { .os-progress-hud { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 44px); } }
 .os-progress-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .os-progress-spinner {
   flex: none; width: 13px; height: 13px; border-radius: 50%;
@@ -2137,7 +2093,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   .os-progress-spinner { animation: none; border-color: var(--os-accent); background: var(--os-accent-soft); }
   .os-progress-track[data-indeterminate=true] .os-progress-fill, .sr-create-progress::after { animation: none; width: 100%; opacity: .55; }
 }
-@media (max-width: 860px) { .desk-widget { display: none; } }
 @media (max-width: 720px) { #topbar .sb-chip { max-width: 168px; } }
 @media (max-width: 540px) { #taskbar { padding-right: max(10px, var(--tray-reserve, 72px)); } }
 /* Small screens, touch and keyboard across the shell. Phones (≤520 px) and tablets (≤860 px) keep
@@ -2175,6 +2130,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   .sb-pop button:not(.accent-dot), .sb-pop select, .pop-seg label, .palette-item, .desk-context-menu button { min-height: 40px; }
   .sb-pop .accent-dot { width: 40px; height: 40px; }
   .wm-ctl { width: 40px; height: 40px; }
+  /* The palette's key hints are for a keyboard */
+  .palette-foot { display: none; }
   .os-toast .os-btn { min-width: 44px; }
 }
   </style>
@@ -2270,31 +2227,17 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <button type="button" class="pop-tab" id="tab-settings" role="tab" data-pop-tab="settings" aria-selected="false">Settings</button>
           </div>
         </div>
-        <div class="pop-context" id="settings-context">
-          <span id="settings-context-text">Private VM · Saved locally in this browser</span>
+        <div class="pop-context" id="settings-context" data-shared-only>
+          <span id="settings-context-text">Shared VM · What you change here changes for everyone</span>
         </div>
         <div class="pop-row pop-stack" id="instance-customize" data-panel-only="customize">
           <form class="cust-form" id="instance-meta-form">
             <label><span id="instance-name-label">Desktop name</span><input type="text" id="instance-name" maxlength="100" placeholder="Chronolog OS"></label>
             <label><span id="instance-desc-label">Description</span><input type="text" id="instance-description" maxlength="240" placeholder="Describe this desktop or Shared VM"></label>
-            <div class="cust-actions">
-              <button type="submit" class="os-btn sm primary" id="instance-save">Save details</button>
-              <button type="button" class="os-btn sm" id="instance-vis-toggle" hidden>Visibility: Open</button>
-              <button type="button" class="os-btn sm" id="instance-copy-invite" hidden>Copy invite</button>
-              <button type="button" class="os-btn sm" id="instance-claim-vm" hidden title="Make a permanent copy of this VM that you own, with your files">Keep as my VM</button>
-              <button type="button" class="os-btn sm danger" id="instance-reset-private" hidden title="Clear your local persisted changes and restore a fresh private VM">Reset private VM</button>
-              <span class="cust-status" id="instance-meta-status" role="status"></span>
-            </div>
+            <span class="cust-status" id="instance-meta-status" role="status"></span>
           </form>
         </div>
         <div class="pop-row pop-stack" id="appearance-settings"></div>
-        <div class="pop-row pop-stack" id="private-sync-note" data-panel-only="settings" data-private-only>
-          <div class="private-sync-note">
-            <strong>Private VM mode</strong>
-            <span>Your files, terminal, and apps stay locally in this browser with no remote conflicts. Collaborative edit &amp; conflict settings appear inside Shared VMs.</span>
-            <div><button type="button" class="os-btn sm primary" id="settings-open-rooms">Launch or Join a Shared VM →</button></div>
-          </div>
-        </div>
         <div class="pop-row pop-stack" data-panel-only="settings" data-shared-only>
           <label for="shared-edit-mode">Shared edits</label>
           <select id="shared-edit-mode" aria-describedby="shared-edit-help">
@@ -2317,7 +2260,15 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <ul id="http-origins" role="list"></ul>
           <small id="http-origins-empty">No sites allowed yet. Programs ask first.</small>
         </div>
-        <div class="pop-row pop-stack" id="page-options-row" hidden>
+        <div class="pop-row pop-stack" id="instance-actions" data-panel-only="settings">
+          <span>This VM</span>
+          <div class="cust-actions">
+            <button type="button" class="os-btn sm" id="instance-vis-toggle" hidden>Visibility: Open</button>
+            <button type="button" class="os-btn sm" id="instance-claim-vm" hidden title="Make a permanent copy of this VM that you own, with your files">Keep as my VM</button>
+            <button type="button" class="os-btn sm danger" id="instance-reset-private" hidden title="Clear your local persisted changes and restore a fresh private VM">Reset private VM</button>
+          </div>
+        </div>
+        <div class="pop-row pop-stack" id="page-options-row" data-panel-only="settings" hidden>
           <button type="button" class="pop-link-row" id="settings-page-options">
             <span><strong>Page options</strong><small>Share, agents, voice, sync, offline &amp; diagnostics</small></span>
             <span class="sb-dot" id="page-options-dot" aria-hidden="true" hidden></span>
@@ -2357,32 +2308,11 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
-            <section class="desk-widget deck-standby" aria-label="Desktop quick start">
-              <div class="widget-clock">
-                <time class="widget-time" id="widget-time"></time>
-                <span class="widget-date" id="widget-date"></span>
-              </div>
-              <div class="widget-meta">
-                <strong class="widget-title" id="widget-title">Chronolog OS</strong>
-                <p class="widget-desc" id="widget-desc">Your private browser VM — files, terminals &amp; theme persist locally.</p>
-              </div>
-              <div class="widget-actions">
-                <button type="button" class="widget-chip primary" data-launch="open-local-shell">Terminal</button>
-                <button type="button" class="widget-chip" id="widget-connect-agent"><span class="app-icon" data-icon="agent"></span>Connect an agent</button>
-                <button type="button" class="widget-chip" id="widget-customize">Customize</button>
-              </div>
-              <div class="widget-shared-callout" data-private-only>
-                <strong>Try a live Shared VM</strong>
-                <p>Share terminals, Python, files, Excalidraw &amp; Doom Clone in real time with up to 10 people.</p>
-                <button type="button" class="widget-shared-btn" id="widget-shared-rooms">Launch or join a Shared VM</button>
-              </div>
-              <div class="widget-hint"><span>Right-click desktop for menu</span><kbd data-kbd="mod-k">⌘K</kbd></div>
-            </section>
           </div>
           <div id="desk-context-menu" class="desk-context-menu" role="menu" aria-label="Desktop menu" hidden>
-            <button type="button" role="menuitem" data-ctx="terminal"><span>New Terminal</span><kbd>Shell</kbd></button>
-            <button type="button" role="menuitem" data-ctx="files"><span>Open Files</span><kbd>VFS</kbd></button>
-            <button type="button" role="menuitem" data-ctx="preview"><span>Live Preview</span><kbd>App</kbd></button>
+            <button type="button" role="menuitem" data-ctx="terminal"><span>New Terminal</span></button>
+            <button type="button" role="menuitem" data-ctx="files"><span>Open Files</span></button>
+            <button type="button" role="menuitem" data-ctx="preview"><span>Live Preview</span></button>
             <hr>
             <button type="button" role="menuitem" data-ctx="customize"><span>Customize Wallpaper &amp; Theme…</span></button>
             <button type="button" role="menuitem" data-ctx="rooms"><span>Launch or Join a Shared VM…</span></button>
@@ -2479,7 +2409,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             </nav>
             <span id="welcome-copy-slot"></span>
             <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
-            <button type="button" class="wm-ctl" id="welcome-minimize" data-ctl="minimize" data-close-welcome title="Minimize to taskbar" aria-label="Minimize welcome window"></button>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
           <div class="welcome-scroll">
@@ -2749,7 +2678,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">
-      <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Search apps, windows, actions, or /shared files…" autocomplete="off" spellcheck="false">
+      <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Search apps, actions and files…" autocomplete="off" spellcheck="false">
       <div id="palette-list" class="palette-list"></div>
       <footer class="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>Esc</kbd> Close</span></footer>
     </div>
