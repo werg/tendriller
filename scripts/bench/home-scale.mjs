@@ -320,7 +320,9 @@ function gate(r) {
     // the wire (7,239 per request, 8,576 for the cut) whatever the change; the publish sends 23,648
     // bytes at N=100 and N=1000 alike. The budget is that fixed cost and a few hundred bytes, so a
     // change that grows what Home sends for two people fails here.
-    check(p.publish.bytesSent < 24_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 24,000)`);
+    // 24,000 before Chronolog 0.3.7, which reads the latest cut and syncs before it publishes (who may
+    // sign), 336 bytes more; back to 24,000 with Chronolog 0.4.0.
+    check(p.publish.bytesSent < 24_100, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 24,100)`);
     check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
     check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
     check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);

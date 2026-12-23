@@ -75,6 +75,16 @@ test('a person is their account on every device, as a guest or as a member', asy
   assert.equal(drive.reduce(state, guest(odd, { action: 'claimHome', name: 'grace' }), ctxFor({ users: { ...USERS, [principal]: { user: 'grace', uid: 1004 } } })).ok, true);
 });
 
+test('the machine makes a new user\'s home directory before the home is claimed, and nothing in it', async () => {
+  const { drive } = await loadDrive();
+  const as = (who, command) => drive.reduce(null, guest(who, { action: 'applyFrom', topic: 'os/commons' }), ctxFor({ topics: { 'os/commons': { driveOutput: { opId: 'op-1', commands: [command] } } } }));
+  // As Chronolog OS's `account` leaves it, applied in the claim's own fact (docs/PARALLEL_FOLDS.md)
+  const home = { command: 'mkdir', arguments: { path: '/home/bob', recursive: true } };
+  assert.equal(as('bob', home).ok, true);
+  assert.equal(as('ada', home).code, 'commons:not_yours');
+  assert.equal(as('bob', { command: 'writeFile', arguments: { path: '/home/bob/.profile', text: 'x' } }).code, 'commons:not_yours');
+});
+
 test('an os/commons command\'s staged drive writes pass the home rule all or none, and may make /home', async () => {
   const { drive, reached } = await loadDrive();
   const state = claimed(drive, 'ada');

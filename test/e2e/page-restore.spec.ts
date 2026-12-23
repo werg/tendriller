@@ -1,11 +1,11 @@
 // Page lifecycle round trip (issue #168) through the real agent workspace and CLI: an agent-first
 // page with data written by the agent, archived, its host copy deleted by the owner, then
-// `tendril page restore` while `tendril agent run` holds the workspace's local copy. The agent
-// program re-seeds the host (it restores the page log from its whole verified history as an
-// administrator, then re-sends the current release's files) and a fresh browser opens the page
-// and reads the data. No host data survives the deletion except the tombstone and the page's
-// sequencer key.
-import { test, expect } from '@playwright/test';
+// `tendril page restore` while `tendril agent run` holds the workspace's local copy. The page is its
+// owner's, so the agent gives back the page's files and says whom the data waits for: the owner opens
+// the page in the browser they used before, which gives the log back from its whole verified history,
+// and the agent is online again. A fresh browser then reads the data. No host data survives the
+// deletion except the tombstone and the page's sequencer key.
+import { test, expect, type BrowserContext } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
@@ -19,8 +19,8 @@ import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 const execute = promisify(execFile);
 const SLUG = 'notes', NOTE = 'Kept on the agent through archive, host deletion and restore';
 
-test('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
-  test.setTimeout(240_000);
+test('an archived page whose host copy was deleted comes back from its running agent and its owner\'s device', async ({ browser }) => {
+  test.setTimeout(300_000);
   const directory = ownedTempDir('page-restore-'), app = join(directory, 'workspace');
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
   const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
@@ -33,7 +33,7 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
   // A failed wait names what the agent program last reported.
   const waitFor = (match: (event: any) => boolean, label: string, timeoutMs: number) => program!.waitFor(match, label, timeoutMs)
     .catch((error: Error) => { throw Error(`${error.message.split('\n')[0]}\nLast agent events: ${JSON.stringify(events.slice(-20))}`); });
-  let program: ReturnType<typeof startAgentProgram> | undefined, token: string | undefined, pageId: string | undefined;
+  let program: ReturnType<typeof startAgentProgram> | undefined, token: string | undefined, pageId: string | undefined, owners: BrowserContext | undefined;
   try {
     // The public starter workspace with the built public packages (as a downloaded kit installs them).
     for (const path of TUTORIAL_FILES.filter(path => !path.startsWith('deploy/'))) {
@@ -66,13 +66,18 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
     const published = await tendril('page', 'publish', SLUG);
     expect(JSON.stringify(published)).toMatch(/[a-f0-9]{64}/);
 
-    // The owner opens the link once: the claim makes this agent and its page the owner's.
-    const claiming = await browser.newContext({ ignoreHTTPSErrors: true });
-    try { await signInFixture(claiming); await claim(claiming, { page_url: pageUrl }); } finally { await claiming.close(); }
+    // The owner claims the page (which makes this agent and its page theirs) and opens it.
+    owners = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+    await signInFixture(owners); await claim(owners, { page_url: pageUrl });
 
     program = startAgentProgram({ cwd: app, preload, cli, events, env: { TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' } });
     await waitFor(e => e.page === pageId && e.canAuthor === true, 'the page session can author data', 90_000);
     await tendril('command', 'putNote', JSON.stringify({ noteId: 'kept', text: NOTE }), '--operation', 'restore-round-trip-note', '--page', SLUG, '--wait', 'materialized');
+
+    const theirs = await owners.newPage();
+    await theirs.goto(pageUrl);
+    await expect(theirs.locator('#notes')).toContainText(NOTE, { timeout: 90_000 });
+    await theirs.close();
 
     // Archive frees the active slot; the agent program closes the page and keeps its local copy.
     program.from = events.length;
@@ -90,14 +95,25 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
     const listed = await (await http.get(`${SERVICE}/api/account/pages?state=host_data_deleted&search=${encodeURIComponent('Restore round trip')}`, { headers: owner })).json();
     expect(listed.pages).toEqual([expect.objectContaining({ id: pageId, bytes: 0 })]);
 
-    // Restore from the agent: the running agent program re-seeds the log, envelopes and publication.
+    // Restore from the agent: it sends the files back, and the command names who gives the data back.
     program.from = events.length;
     const restored = await tendril('page', 'restore', SLUG).catch((error: Error) => {
       const timeline = events.slice(program!.from).map(({ state, code, restore, reseed, hub }) => ({ state, code, restore, reseed, hub }));
       throw Error(`${error.message.split('\n')[0]}\nAgent restore events ${JSON.stringify(timeline.slice(-20))}`);
     });
-    expect(restored).toMatchObject({ lifecycle: 'active', reseed: 'complete' });
-    await waitFor(e => e.page === pageId && e.state === 'reseeded' && e.republished === true, 'the publication is re-sent', 60_000);
+    expect(restored).toMatchObject({ lifecycle: 'restoring', awaiting: 'log' });
+    expect(restored.next).toContain('once an owner of the page opens it');
+    await waitFor(e => e.page === pageId && e.state === 'reseed_waiting' && e.republished === true, 'the publication is re-sent', 60_000);
+
+    // The owner opens the page where they had it open before: that device gives the log back.
+    program.from = events.length;
+    const again = await owners.newPage();
+    await again.goto(pageUrl);
+    await expect(again.locator('#notes')).toContainText(NOTE, { timeout: 90_000 });
+    await waitFor(e => e.page === pageId && e.state === 'running', 'the agent is online on the page again', 60_000);
+    expect((await tendril('pages')).pages.find((page: any) => page.id === pageId)).toMatchObject({ lifecycle: 'active' });
+    await tendril('command', 'putNote', JSON.stringify({ noteId: 'after', text: 'Written after the restore' }), '--operation', 'after-restore-note', '--page', SLUG, '--wait', 'materialized');
+    await expect(again.locator('#notes')).toContainText('Written after the restore', { timeout: 60_000 });
 
     // A fresh browser profile of the owner opens the page and reads the agent's data.
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
@@ -107,9 +123,10 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
       const page = await context.newPage();
       await page.goto(pageUrl);
       await expect(page.locator('#notes')).toContainText(NOTE, { timeout: 90_000 });
-      await expect(page.locator('#count')).toContainText('1 note');
+      await expect(page.locator('#count')).toContainText('2 notes');
     } finally { await context.close(); }
   } finally {
+    await owners?.close().catch(() => {});
     await program?.stop().catch(() => {});
     if (token) {
       const http = await requester(), headers = { Authorization: `Bearer ${token}` };
