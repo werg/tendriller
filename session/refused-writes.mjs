@@ -119,11 +119,11 @@ export function noticeRefusedWrites(session) {
   const { refusedWrites } = session;
   refusedWrites.tell({
     show(refusal) {
-      const { title, next, again } = refusalWords(refusal.code), text = writtenText(refusal), id = refusal.operationId;
+      const { title, next, again, heading = 'Not saved', group = 'changes were not saved' } = refusalWords(refusal.code), text = writtenText(refusal), id = refusal.operationId;
       showPageNotice({
-        id: `refused:${id}`, group: 'changes were not saved',
+        id: `refused:${id}`, group,
         // A person knows it by what they wrote, not by the command's name
-        title: `Not saved: ${quotedText(refusal) ?? describeWrite(refusal)}`,
+        title: `${heading}: ${quotedText(refusal) ?? describeWrite(refusal)}`,
         advice: `${title} ${next}`,
         actions: [
           // Without access the same change is refused again: the entry stays, and says so

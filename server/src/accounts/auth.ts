@@ -1,3 +1,4 @@
+import { openAccountSession } from "./browsers";
 import { brand } from "../brand";
 import { identityForReview } from './required-identity';
 import { afterSignIn, safeReturn, type AccessMode } from "./access";
@@ -13,7 +14,8 @@ import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuth
 import { hasGitHubMemberships, recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
-export interface AccountSession { accessMode: AccessMode | null; accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
+/** `browserId`: this browser's random id for the account (accounts/browsers.ts). */
+export interface AccountSession { browserId: string | null; accessMode: AccessMode | null; accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
 
 const OAUTH_STATE_COOKIE = "__Host-tendriller-oauth";
 const OAUTH_STATE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
@@ -65,10 +67,10 @@ export async function serviceSession(req: Request, env: Env, includeSuspended = 
   if (!cookie) return null;
   const hash = await sha256Hex(cookie);
   const sql = includeDeleting
-    ? `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
+    ? `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt, s.browser_id AS browserId
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ?`
-    : `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt
+    : `SELECT a.id AS accountId, a.email, a.access_mode AS accessMode, a.created_at AS createdAt, a.suspended_at AS suspendedAt, a.deleting_at AS deletingAt, s.browser_id AS browserId
       FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.hash = ? AND s.expires_at > ? AND a.deleting_at IS NULL`;
   const row = await env.ACCOUNTS.prepare(sql).bind(hash, Date.now()).first<AccountSession>();
@@ -126,10 +128,10 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
         db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(provider, subject),
         db.prepare("INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)").bind(provider, subject, email),
       ]);
-      const session = randomUrlToken();
-      await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-        .bind(await sha256Hex(session), accountId, now, now + 30 * 86_400_000).run();
-      return redirect(account?.suspended_at ? "/dashboard" : await afterSignIn(env, accountId, account?.access_mode ?? null, returnTo), sessionCookieHeader(session, 2592000, env));
+      const session = randomUrlToken(), browserCookie = await openAccountSession(req, env, accountId, session);
+      const response = redirect(account?.suspended_at ? "/dashboard" : await afterSignIn(env, accountId, account?.access_mode ?? null, returnTo), sessionCookieHeader(session, 2592000, env));
+      response.headers.append("Set-Cookie", browserCookie);
+      return response;
     },
   });
   if (localResp) return localResp;
@@ -269,15 +271,14 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     } else if (readsOrgs && token.access_token) {
       await syncGitHubOrgGroups(env, profile.subject, accountId, profile.login, token.access_token).catch(() => {});
     }
-    const session = randomUrlToken();
-    await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-      .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
+    const session = randomUrlToken(), browserCookie = await openAccountSession(req, env, accountId, session);
     mark("account");
     const next = account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : await afterSignIn(env, accountId, account?.access_mode ?? null, pending.return_to);
     // Someone pages know by their GitHub organizations: each sign-in confirms those too. GitHub answers
     // at once, having asked for this permission before; without it again, the sign-in stands as it is
     const confirm = provider === "github" && existing && !pending.link_account && !account?.suspended_at && !readsOrgs && await hasGitHubMemberships(env, profile.subject).catch(() => false);
     const response = redirect(confirm ? `/auth/link/github?org_sync=1&return_to=${encodeURIComponent(next)}` : next, sessionCookieHeader(session, 2592000, env));
+    response.headers.append("Set-Cookie", browserCookie);
     response.headers.append("Set-Cookie", oauthStateCookieHeader(remainingStates));
     if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));

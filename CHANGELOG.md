@@ -9,6 +9,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Home removes a device from all your pages.** *Remove from Home and all pages* signs a browser out
+  of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
+  Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
+  itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+  A Home recovery code can do everything an owner's device can on Home, managing devices included, so
+  that it works when your only device is gone. The same goes for the copy Tendriller keeps if you chose
+  *Automatic*.
+
 - **Fix: `npm install` works in a page's sandbox.** Every install failed with `chronolog:invalid_request`.
   Version ranges such as `^2.1` or `typescript@^5` now find their version too. For packages with very
   long version lists `npm` asks `api.npmjs.org`, an address the owner approves like the registry's own.

@@ -1,4 +1,6 @@
 // Optional presentation controller for local owner opening, not a peer authoring gate.
+import { waitingApprovalWords } from './helpers/approval-words.mjs';
+export { waitingApprovalWords };
 // Loaded when first needed: the connection view stays importable without the runtime (Node tests)
 const homeLink = () => import('@tendriller/core/home-link');
 /** @typedef {import('@tendriller/core/log-admission').AdmissionState} AdmissionState */
@@ -18,9 +20,11 @@ const homeLink = () => import('@tendriller/core/home-link');
  * @typedef {object} ConnectionAdmission
  * @property {string | null} [phase]
  * @property {unknown} [error]
+ * @property {import('@tendriller/core/log-admission').ApprovalNeeded | null} [approval]
  * @property {unknown} [homeSharing]
  * @property {unknown} [passkeyUnlock]
  * @property {unknown} [homeUnlock]
+ * @property {boolean} [homeRecoveryEnabled] A recovery code of this person's lets the device in.
  * @property {boolean} [waitingForKeys]
  * @property {boolean} [keysNeedMember]
  * @property {number} [savedWrites]
@@ -158,7 +162,10 @@ function describeAccess(status, admission) {
       : 'Keep an admitted device or the page’s agent online to approve this browser and share the page key. The page opens automatically when access arrives.';
     return {phase:'key-required', admissionPhase:phase, title:'Waiting for device access', detail: detail + waitingProgress(status, admission)};
   }
-  if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. An administrator must approve this browser in Devices and access on an admitted device.' + waitingProgress(status, admission) };
+  if (phase === 'waiting-approval') {
+    const { title, detail } = waitingApprovalWords(admission?.approval, { code: admission?.homeRecoveryEnabled });
+    return { phase: 'key-required', admissionPhase: phase, title, detail: detail + waitingProgress(status, admission) };
+  }
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
   if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys')) {
     if (admission?.homeUnlock) return { phase: 'key-required', admissionPhase: 'waiting-keys', homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };

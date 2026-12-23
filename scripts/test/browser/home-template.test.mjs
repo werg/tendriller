@@ -62,7 +62,7 @@ async function buildMockedHomeBundle() {
               window.__TEST_HOME__.inbox++;
               return window.inboxGate;
             }
-            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], keyrings: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             // Agents asking to be let into a private area (session/log-group-asks.mjs): none
             if (name === 'homePages.asks' || name === 'groups.asks') return [];
             // Trusted contacts (session/log-home-guardians.mjs): none yet
@@ -535,12 +535,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], keyrings: [], pending: [], invites: [], notices: [] }));
       assert.doesNotMatch(await page.locator('[aria-label="Admission and recovery status"]').textContent(), /null/u);
       await page.waitForSelector('text=Waiting for access to your Home');
       const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
       assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], keyrings: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
     // A failed image keeps the card usable and displays the deterministic letter avatar fallback.
