@@ -237,3 +237,11 @@ test('a device this one cannot remove says where to remove it, in place of the b
   assert.match(own, /came in with your recovery code.*Remove it from that device/s);
   assert.doesNotMatch(own, /Open your Home|refused/);
 });
+
+test('Home on a page for a moment, to remove a device, is named as that and offers no button', async t => {
+  const root = await mounted(t, { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true, canModerate: true, invites: [], pending: [], notices: [], keyrings: [], access: 'private',
+    members: [member({ publicKey: 'b'.repeat(64), self: true, accountId: 'acct-me' }), member({ label: 'Home, removing a device', visiting: true })] });
+  assert.match(root.text(), /Home, removing a device.*leaves by itself/s);
+  assert.equal(root.click('remove'), null);
+  assert.equal(root.click('remove-account'), null);
+});

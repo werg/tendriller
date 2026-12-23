@@ -546,7 +546,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
       // One's own device, in one's Home: it goes from every page as well
       const everywhere = personalHome && !isKeyring(member) && !!member.accountId && value.members.some(m => m.self && m.accountId === member.accountId);
-      const remove = value.administrator && !member.self && !(admits && made?.accountId && !made.mine && !value.canModerate) ? button(recoveryKit ? onlyCode ? 'Turn off Home recovery' : 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : everywhere ? 'Remove from Home and all pages' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
+      const remove = value.administrator && !member.self && !member.visiting && !(admits && made?.accountId && !made.mine && !value.canModerate) ? button(recoveryKit ? onlyCode ? 'Turn off Home recovery' : 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : everywhere ? 'Remove from Home and all pages' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
         const message = recoveryKit && !onlyCode ? `Take back the recovery code made ${madeText(made)}? It lets no device in after that.`
           : recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
@@ -579,7 +579,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
       const account = member.accountId;
-      const removeAll = value.administrator && !member.self && member.subject === 'device' && account &&
+      const removeAll = value.administrator && !member.self && !member.visiting && member.subject === 'device' && account &&
         !value.members.some(other => other.self && other.accountId === account)
         ? button('Remove all their devices', async () => {
           const count = value.members.filter(other => other.accountId === account && other.subject === 'device').length;
@@ -589,7 +589,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       const row = person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: recoveryKit ? `Restores Home management and connected-page access${made ? ` · ${made.mine ? 'yours, ' : ''}made ${madeText(made)}` : ''}` : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        detail: member.visiting ? 'Here only while Home removes a device from this page. It leaves by itself; if it stays, open Home.' : recoveryKit ? `Restores Home management and connected-page access${made ? ` · ${made.mine ? 'yours, ' : ''}made ${madeText(made)}` : ''}` : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject}${member.creator ? ' · created this page' : ''} · key ${short(member.publicKey)}`,
         acts: elsewhere.has(member.publicKey) ? [removeElsewhere(value)] : [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
       return row;
