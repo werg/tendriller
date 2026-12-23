@@ -570,7 +570,7 @@
     }
   },
   "checkpoints": {
-    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): one a minute while the writes turn final, plus small ones of the authority: 12 publications, 3 requests and 2,766,093 bytes each on average (2026-12-23, CI). ownWritesRefused: the owner's own writes of the page its signers refused for good (Chronolog `session.ownWrite.refused:<code>`), always 0; a write refused as late is written again (`session.ownWrite.rewritten:late`, reported, not budgeted).",
+    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): the rules allow the app domain one per 256 final writes (8) and one a minute, and the authority one a minute, so at most about 20 in the 5 minutes the seeding takes: 12 and 16 publications, 3 requests and 2.5-2.8 MB each on average (2026-12-23, 2 CI runs). ownWritesRefused: the owner's own writes of the page its signers refused for good (Chronolog `session.ownWrite.refused:<code>`), always 0; a write refused as late is written again (`session.ownWrite.rewritten:late`, reported, not budgeted).",
     "small": {
       "publications": [
         0,
@@ -590,7 +590,7 @@
     "bulk": {
       "publications": [
         1,
-        14
+        20
       ],
       "requestsPerPublication": 8,
       "bytesPerPublication": 14200000,
