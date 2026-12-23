@@ -124,7 +124,7 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
       await who.page.mouse.up();
     },
     async palette(who, _n, { text }) { await calm(who.page); await who.page.keyboard.press('Control+KeyK'); await expect(who.page.locator('#cmd-palette')).toBeVisible(); await who.page.keyboard.type(text); },
-    async theme(who, _n, { theme }) { await calm(who.page); await who.page.locator('#sb-settings').click(); await who.page.getByRole('radio', { name: theme }).check(); },
+    async theme(who, _n, { theme }) { await calm(who.page); await who.page.locator('#sb-settings').click(); await who.page.locator('#tab-customize').click(); await who.page.getByRole('radio', { name: theme }).check(); },
     async resize(who, _n, { size }) { await who.page.setViewportSize(VIEWPORTS[size]); },
     async offline(who) { await who.page.context().setOffline(true); who.online = false; },
     async online(who) { await who.page.context().setOffline(false); who.online = true; },
@@ -188,6 +188,8 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     return { do: action, who: name, n, ...ACTIONS[action].args?.(rng) };
   };
   try {
+    // Both have used a terminal once: a device that never loaded the shell cannot run it without a network
+    for (const who of Object.values(people)) await run(who, 'true', `warm-${who.name}`);
     for (let i = 0; i < (given?.length ?? steps); i++) {
       const entry = given ? given[i] : next(i + 1), started = performance.now();
       played.push(entry);
