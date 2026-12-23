@@ -595,6 +595,11 @@
       "ownWritesRefused": 0
     }
   },
+  "kitMain": {
+    "note": "@tendriller/kit itself in the built SDK (scripts/bench/kit-main.mjs): files and brotli bytes a page loads by importing from it. Measured 6 and 49,614. Whatever only some pages need belongs in its own file.",
+    "files": 8,
+    "bytes": 50500
+  },
   "finalityWaits": {
     "note": "Every .finalized( call in shipped code (scripts/bench/finality-guard.mjs). opt-in: the flow asked for finality; debt: a normal flow waiting for finality, a list that may only shrink.",
     "maxDebt": 0,

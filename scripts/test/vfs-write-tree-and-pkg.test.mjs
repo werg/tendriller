@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
-import { buildVfsCasWriteFacts, resolveVfsBlobUploader } from '../../contract/vfs-write-tree.mjs';
+import { buildVfsCasWriteFacts, readDriveListText, registerVfsCasAdapter, resolveVfsBlobUploader } from '../../contract/vfs-write-tree.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -45,9 +45,12 @@ test('resolveVfsBlobUploader treats { group } privacy as private and avoids publ
     genesis: { domains: [{ domain: 'app', privacy: { content: 'public' } }] },
     content: { put: async () => ({ hash: 'a'.repeat(64) }), get: async () => new Uint8Array() },
   };
-  const uploader = await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((publicProxy)), { domain: 'app' });
-  assert.equal(typeof uploader, 'function');
-  assert.deepEqual(await uploader(new Uint8Array([1, 2, 3])), { hash: 'a'.repeat(64) });
+  // Without the owner's extensions there is nobody to make a list: the writes go inline
+  assert.equal(await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((publicProxy)), { domain: 'app' }), null);
+  const owned = { ...publicProxy, extensions: { call: async () => 'b'.repeat(64) } };
+  const uploader = await resolveVfsBlobUploader(/** @type {typeof fake<Parameters<typeof resolveVfsBlobUploader>[0]>} */ (fake)((owned)), { domain: 'app' });
+  assert.deepEqual(await uploader?.putBlob(new Uint8Array([1, 2, 3])), { hash: 'a'.repeat(64) });
+  assert.equal(await uploader?.putList(new Uint8Array([1]), []), 'b'.repeat(64));
 });
 
 test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarballs, and extracts >180 KiB files', async () => {
@@ -173,8 +176,8 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   const {
     LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
   } = await import('@chronolog/peer-session/log-service');
-  const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
-  await import('../../session/os-bridge.mjs'); // registers the putBlobDag CAS adapter
+  const { seedStandardModules, putBlobDag, readBlobDag, contentListNodes } = await import('@chronolog/peer-session/kernel');
+  registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
 
   const identity = createLogIdentity();
   const hostIdentity = createLogIdentity();
@@ -198,20 +201,23 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
     assert.equal(bound.ok, true);
     await app.sync();
 
-    const putBlob = await resolveVfsBlobUploader(app, { domain: 'app' });
-    assert.equal(typeof putBlob, 'function');
+    const uploader = await resolveVfsBlobUploader(app, { domain: 'app' });
+    assert.ok(uploader);
     const entries = Array.from({ length: 8 }, (_, i) => ({ path: `/mnt/src/f${i}.js`, text: `export const n = ${i};` }));
-    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, { putBlob, vfsTopic: 'vfs' });
+    const { facts, inlineEntries } = await buildVfsCasWriteFacts(entries, { ...uploader, vfsTopic: 'vfs' });
     assert.equal(inlineEntries.length, 0);
     assert.deepEqual(facts.map(f => f.updates.map(u => u.command)), [['writeTree']]);
 
     const branch = await app.branch({ domain: 'app' });
     try {
-      // The nearest refusal: the same write without its declaration names the first file blob it reads
-      const bare = await branch.submit({ updates: facts[0].updates });
+      // The nearest refusal: a list that does not link a file it names
+      const { tree } = /** @type {{ tree: string }} */ (facts[0].updates[0].input.arguments);
+      const text = await readDriveListText(app.cas, tree);
+      const names = JSON.parse(new TextDecoder().decode(text)).files.map((/** @type {[string, string, number]} */ file) => file[1]);
+      const short = await uploader.putList(text, names.slice(1));
+      const bare = await branch.submit({ content: [short], updates: [{ topic: 'vfs', command: 'writeTree', input: { command: 'writeTree', arguments: { path: '/mnt/src', tree: `cas:sha256-${short}` } } }] });
       assert.equal(bare.accepted, false);
-      assert.match(bare.outcomes[0].reason, /^content:undeclared: [0-9a-f]{64}$/u);
-      assert.ok(facts[0].hashes.includes(bare.outcomes[0].reason.slice('content:undeclared: '.length)));
+      assert.match(bare.outcomes[0].reason, /^vfs:invalid_tree/u);
 
       const staged = await branch.submit({ content: facts[0].hashes, updates: facts[0].updates });
       assert.equal(staged.accepted, true, JSON.stringify(staged.outcomes));

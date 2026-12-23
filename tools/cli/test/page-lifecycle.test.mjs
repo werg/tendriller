@@ -11,14 +11,14 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // A deleted host copy: the running agent re-seeds it (the whole log's content, then the release),
 // here becoming active after 40 s on a clock the test moves
-function restoringWorkspace({ activeAfterMs, agentRunning = true }) {
+function restoringWorkspace({ activeAfterMs, agentRunning = true, awaiting = ['log', 'publication'] }) {
   let clock = 0;
   const host = {
     restore: async () => ({ lifecycle: /** @type {const} */ ('restoring'), reseed: /** @type {const} */ ('required') }),
-    info: async () => ({ lifecycle: { lifecycle: clock >= activeAfterMs ? /** @type {const} */ ('active') : /** @type {const} */ ('restoring') } }),
+    info: async () => ({ lifecycle: { lifecycle: clock >= activeAfterMs ? /** @type {const} */ ('active') : /** @type {const} */ ('restoring'), awaiting } }),
   };
   return {
-    workspace: /** @type {import('../lib/workspace.mjs').Workspace} */ (fake({ page: async () => ({ id: 'p1', slug: 'notes' }), client: async () => ({ page: () => host }),
+    workspace: /** @type {import('../lib/workspace.mjs').Workspace} */ (fake({ page: async () => ({ id: 'p1', slug: 'notes', page_url: 'https://notes.test/' }), client: async () => ({ page: () => host }),
       attachBinding: async () => agentRunning ? { id: 'local-terminal', token: 't' } : null })),
     now: () => clock, pause: async ms => { clock += ms; },
   };
@@ -33,6 +33,12 @@ test('page restore waits for the running agent to re-seed a page that takes 40 s
   const pending = await changePageLifecycle(stuck.workspace, 'restore', 'notes', { now: stuck.now, pause: stuck.pause });
   assert.equal(pending.lifecycle, 'restoring');
   assert.match(/** @type {{ next: string }} */ (pending).next, /re-seeding/);
+  // The agent sent the files and may not give the log back: it names who can, and waits no longer
+  const owners = restoringWorkspace({ activeAfterMs: Infinity, awaiting: ['log'] });
+  const waiting = await changePageLifecycle(owners.workspace, 'restore', 'notes', { now: owners.now, pause: owners.pause });
+  assert.equal(owners.now(), 1000);
+  assert.deepEqual([waiting.lifecycle, /** @type {{ awaiting: string }} */ (waiting).awaiting], ['restoring', 'log']);
+  assert.match(/** @type {{ next: string }} */ (waiting).next, /once an owner of the page opens it \(https:\/\/notes\.test\/\)/);
   // No agent program: nothing to wait for
   const idle = restoringWorkspace({ activeAfterMs: 0, agentRunning: false });
   const unattended = await changePageLifecycle(idle.workspace, 'restore', 'notes', { now: idle.now, pause: idle.pause });

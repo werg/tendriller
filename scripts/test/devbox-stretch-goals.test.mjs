@@ -55,7 +55,6 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
     version: '1.2.3',
     integrity: 'sha512-abc',
     treeRef: `cas:sha256-${treeHash}`,
-    hashes: [fileHash],
     fileCount: 1,
     totalBytes: 19,
     main: 'index.js',

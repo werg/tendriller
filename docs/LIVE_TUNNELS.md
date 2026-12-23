@@ -47,7 +47,7 @@ A reader's requests travel as signed live signals relayed by the page's log serv
 
 ### Embed a live tunnel inside any custom Tendril app
 
-Import `mountTunnelPreview` and `watchTunnels` from `@tendriller/kit/helpers/tunnel` (or `@tendriller/kit`):
+Import `mountTunnelPreview` and `watchTunnels` from `@tendriller/kit/helpers/tunnel`:
 
 ```js
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';

@@ -210,7 +210,7 @@ test('an interrupted run is not signed, and files a cell writes publish with it'
   const desk = fakeDesktop({ drive: true });
   const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'open("/mnt/shared/x", "w")' });
-  assert.deepEqual(desk.log.submitted.at(-1).updates.map(update => update.command), ['deliver', 'applyFrom']);
+  assert.deepEqual(desk.log.submitted.at(-1).updates.map(update => update.command), ['deliver']);
   const stop = new AbortController();
   stop.abort();
   const signed = desk.log.submitted.length;

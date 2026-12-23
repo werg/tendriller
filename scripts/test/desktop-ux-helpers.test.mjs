@@ -187,3 +187,11 @@ test('a stalled terminal job offers the way out: retry the network wait, or stop
   assert.equal(diagnoseStalledJob(waiting, { pid: 'npm-1', elapsedMs: 16_000, me: ['me'] })?.action, 'retry-network');
   assert.equal(diagnoseStalledJob(fake({ argv: ['npm'], status: 'yielded', step: 12 }), { pid: 'npm-1', elapsedMs: 25_000 })?.action, 'stop');
 });
+
+test('the shell keeps what a program printed when it ends, but not the screen of an editor', async () => {
+  const { printedText } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+  const ended = (/** @type {string} */ stdout) => printedText(/** @type {import('@chronolog/wasm-os/shapes').ProcRecord} */ ({ status: 'exited', stdout }));
+  assert.equal(ended('total 119999995\n'), 'total 119999995');
+  assert.equal(ended('\x1b[2K\r\x1b[32mdone\x1b[0m\r\n'), '\x1b[2K\r\x1b[32mdone\x1b[0m', 'a progress line and colours stay');
+  for (const screen of ['\x1b[?1049hGNU nano\x1b[?1049l', '\x1b[H\x1b[2Jtop', 'a\x1b[12;4Hb']) assert.equal(ended(screen), '');
+});

@@ -37,7 +37,7 @@ async function homeLog(t: Tendril): Promise<HomeLog | null> {
     logId,
     paranoid: regs.admissionMode === 'approval',
     recovery: key ? { key, enrollment: await recoveryEnrollmentId(key) } : null,
-    deviceAccount: publicKey => regs.revoked.has(publicKey) ? null : regs.settledJoins.get(publicKey) ?? regs.accounts.get(publicKey) ?? null,
+    deviceAccount: publicKey => regs.revoked.has(publicKey) ? null : regs.accounts.get(publicKey) ?? null,
     wrapKey: publicKey => regs.wrapKeys?.get(publicKey) ?? null,
   };
 }

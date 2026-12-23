@@ -124,8 +124,8 @@ export function holdsPageGrant(regs: Pick<AuthorityRegisters, 'grants' | 'timeMs
 }
 
 /** The account a device signed in as on the page (an attested join, or an admission bound to it). */
-export function accountOfDevice(regs: Pick<AuthorityRegisters, 'accounts' | 'settledJoins'>, principalHex: string): string | undefined {
-  return regs.accounts.get(principalHex) ?? regs.settledJoins.get(principalHex);
+export function accountOfDevice(regs: Pick<AuthorityRegisters, 'accounts'>, principalHex: string): string | undefined {
+  return regs.accounts.get(principalHex);
 }
 
 /** A keyring's scope (`recovery`, `central`, `invite:<id>`), or undefined for an ordinary device. */
@@ -272,7 +272,7 @@ export function orgMembersOf(genesis: AuthorityGenesis, regs: AuthorityRegisters
   }
   if (groupsOf.size === 0) return out;
   const devices = new Map<string, string[]>();
-  for (const hex of new Set([...regs.accounts.keys(), ...regs.settledJoins.keys()])) {
+  for (const hex of regs.accounts.keys()) {
     const account = accountOfDevice(regs, hex)!;
     if (groupsOf.has(account)) devices.set(account, [...(devices.get(account) ?? []), hex]);
   }

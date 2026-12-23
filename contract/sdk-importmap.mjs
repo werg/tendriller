@@ -28,7 +28,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['core-home-link', '@tendriller/core/home-link', 'core', 'home-link'],
   ['core-page-notices', '@tendriller/core/page-notices', 'core', 'page-notices'],
   ['core-refused-writes', '@tendriller/core/refused-writes', 'core', 'refused-writes'],
-  ['core-process-writes', '@tendriller/core/process-writes', 'core', 'process-writes'],
   ['core-source', '@tendriller/core/source', 'core', 'source'],
   ['core-timeline', '@tendriller/core/timeline', 'core', 'timeline'],
   ['kit', '@tendriller/kit', 'kit', ''],
@@ -89,6 +88,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-builds-session', '@tendriller/kit/helpers/builds-session', 'kit', 'helpers/builds-session'],
   ['kit-provisional-proc', '@tendriller/kit/helpers/provisional-proc', 'kit', 'helpers/provisional-proc'],
   ['kit-process-scheduler', '@tendriller/kit/helpers/process-scheduler', 'kit', 'helpers/process-scheduler'],
+  ['kit-silent-steps', '@tendriller/kit/helpers/silent-steps', 'kit', 'helpers/silent-steps'],
   ['kit-canvas-view', '@tendriller/kit/helpers/canvas-view', 'kit', 'helpers/canvas-view'],
   ['kit-vfs-bridge', '@tendriller/kit/helpers/vfs-bridge', 'kit', 'helpers/vfs-bridge'],
   ['kit-room-agents', '@tendriller/kit/helpers/room-agents', 'kit', 'helpers/room-agents'],
@@ -172,6 +172,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['wasm-os-run-output', '@chronolog/wasm-os/run-output', 'wasm-os', 'run-output'],
   ['wasm-os-step-refusals', '@chronolog/wasm-os/step-refusals', 'wasm-os', 'step-refusals'],
   ['wasm-os-timeline', '@chronolog/wasm-os/timeline', 'wasm-os', 'timeline'],
+  ['wasm-os-typed-input', '@chronolog/wasm-os/typed-input', 'wasm-os', 'typed-input'],
   ['wasm-os-zk-verifier', '@chronolog/wasm-os/zk-verifier', 'wasm-os', 'zk-verifier'],
 ]);
 
@@ -179,6 +180,33 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
 export const SHARED_SDK_STATIC_IMPORTS = Object.freeze({
   '@chronolog/peer-session/sequence-verifier.wasm': 'chronolog-sequence-verifier.mjs',
 });
+
+/** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
+export const KIT_MAIN_NAMES = Object.freeze(['browserProfileId', 'liveViewKey', 'liveViewStorage', 'loadPublicConfiguration',
+  'openPageStorage', 'pageElement', 'persistedSnapshot', 'syncState', 'untilLocalOpen', 'zeroRecordState']);
+
+const KIT_MAIN_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*["']([^"']+)["']/gu;
+
+/**
+ * What is wrong when `code` imports a name from `@tendriller/kit` that is not in it, and which file has
+ * it; else null. The compiler leaves SDK imports to the browser, where the page would stay empty.
+ * `main`: where the build's import map has `@tendriller/kit`, when that is no `/…/kit.mjs`.
+ * @param {string} path @param {string} code @param {string} [main] @returns {Promise<string | null>}
+ */
+export async function kitImportProblem(path, code, main) {
+  const missing = new Set();
+  for (const [, names, from] of code.matchAll(KIT_MAIN_IMPORT)) {
+    if (from !== '@tendriller/kit' && from !== main && !/^\/.+\/kit\.mjs$/u.test(from)) continue;
+    for (const name of names.split(',').map(name => name.trim().split(/\s+as\s+/u)[0])) if (name && !KIT_MAIN_NAMES.includes(name)) missing.add(name);
+  }
+  if (!missing.size) return null;
+  const { KIT_FILES } = await import('./kit-names.mjs');
+  const where = [...missing].map(name => {
+    const files = Object.entries(KIT_FILES).filter(([, names]) => names.split(' ').includes(name)).map(([file]) => `'${file}'`);
+    return files.length ? `${name} is in ${files.join(' or ')}.` : `The kit has no ${name}.`;
+  });
+  return `${path} imports ${[...missing].join(', ')} from '@tendriller/kit', which doesn't have ${missing.size > 1 ? 'them' : 'it'}. ${where.join(' ')}`;
+}
 
 /** Build the `{ [specifier]: url }` import map for a given SDK base URL. @returns {Record<string, string>} */
 export function buildSdkImportmap(baseUrl = '/_tendril/sdk') {

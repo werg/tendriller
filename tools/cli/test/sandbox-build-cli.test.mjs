@@ -218,6 +218,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
 
     // 1. Seed initial private source commit via createSourceRepo (sealed private content).
     const { putSourceObjects } = await import('../../../session/log-source.mjs');
+    const { readSourceTreeText } = await import('../../../contract/source.mjs');
     const owner = Object.assign(app, { extensions: {
       async call(/** @type {string} */ name, /** @type {unknown[]} */ args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
@@ -225,6 +226,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
           const rest = /** @type {Parameters<typeof putSourceObjects> extends [unknown, ...infer Rest] ? Rest : never} */ (args);
           return putSourceObjects(app, ...rest);
         }
+        if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         throw new Error(`Unexpected extension call: ${name}`);
       },
     } });
@@ -262,10 +264,13 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     const { files: afterFiles } = await repo.readAllFiles('refs/heads/main');
     assert.ok(decoder.decode(afterFiles.get('page.tsx').bytes).includes('hello-v2-from-private-os'));
     const summary = /** @type {{ head: string }} */ (await app.query('source', { kind: 'summary' }));
-    const commitsRes = /** @type {{ commits?: { treeRef?: { profile?: string, id?: string } }[] }} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
-    const headCommit = commitsRes?.commits?.[0];
-    assert.equal(headCommit?.treeRef?.profile, 'authored-content-v1', `Expected sealed authored-content-v1 treeRef, got: ${JSON.stringify(headCommit?.treeRef)}`);
-    assert.ok(typeof headCommit?.treeRef?.id === 'string' && headCommit.treeRef.id.length === 64, 'Expected PrivateContentReference id');
+    const commitsRes = /** @type {{ commits?: { treeRef?: string }[] }} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
+    const root = String(commitsRes?.commits?.[0]?.treeRef).replace(/^cas:sha256-/u, '');
+    const { openContentList } = await import('@chronolog/peer-session/kernel');
+    const node = await app.cas.get(root, 'public');
+    assert.ok(node, 'the directory list is on the device');
+    const listed = openContentList(root, () => [node]).text;
+    assert.equal(/** @type {{ profile?: string }} */ (listed).profile, 'authored-content-v1', `Expected a sealed directory, got: ${JSON.stringify(listed)}`);
 
     // 5. Build directly from `/src` (pageDir: 'auto', ZERO `sourceFiles` staging!) on an ephemeral branch.
     const committed = async () => {

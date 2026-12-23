@@ -1035,7 +1035,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     const { executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
     const program='cas:sha256-'+await app.cas.put(linkStep(inspected.module, inspected.length), [], 'public');
     const { output: result }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
-      descriptor:{format:'chronolog-wasi-process-descriptor/v2',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
+      descriptor:{format:'chronolog-wasi-process-descriptor/v3',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
     const output=/** @type {{ exitCode: number, rejected?: string, stdout: string }} */ (result);
     assert.equal(output.exitCode,0,output.rejected);
     assert.deepEqual(Buffer.from(output.stdout,'base64'),Buffer.from(mem.buffer,0,inspected.length));

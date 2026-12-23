@@ -11,7 +11,7 @@ import {
 import { connectPageOwner } from '../../session/native.mjs';
 import { sourceExtensions } from '../../session/log-source.mjs';
 import { PAGE_SOURCE_TOPIC } from '../../session/log-page.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
 
 /** A public page whose host counts its content requests; `offline` refuses them. */
 async function publicPage(t) {
@@ -61,7 +61,7 @@ test('a 113-file commit puts its trees and files on the host in a few content re
   const reader = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => reader.close());
   await reader.sync();
-  const tree = JSON.parse(new TextDecoder().decode(await reader.content.get(committed.treeHash.replace(/^cas:sha256-/u, ''))));
+  const tree = JSON.parse(new TextDecoder().decode(await readSourceTreeText(reader, committed.treeHash)));
   assert.equal(tree.files, 113);
   const [, , , fileRef] = tree.entries.find(([name]) => name === 'file-0.mjs');
   assert.match(new TextDecoder().decode(await reader.content.get(fileRef)), /^export const n = 0;/u);

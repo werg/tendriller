@@ -168,8 +168,6 @@ export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest' | 'autho
   readonly operationId?: string | null;
   /** Aborts the write while this device prepares it. */
   readonly signal?: AbortSignal;
-  /** The updates come from a planner that simulated them and applies the files they write (`planProcOperation`). */
-  readonly prepared?: boolean;
 }
 export type ProcUpdate = Pick<LogSubmission['updates'][number], 'topic' | 'command'> & { readonly input?: unknown };
 /** An input for a process; `data` other than text is sent as JSON. */

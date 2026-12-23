@@ -57,10 +57,10 @@ test('process operations simulate by default and keep stable IDs on live writes'
   await assert.rejects(call('proc_deliver', { ...args, preview: false }), { code: 'invalid_arguments' });
   await assert.rejects(call('proc_signal', { pid: 'watcher', signal: 'unknown' }), { code: 'invalid_arguments' });
   await assert.rejects(call('proc_signal', { pid: 'watcher', signal: 'SIGKILL', preview: 'false' }), { code: 'invalid_arguments' });
-  const result = (await call('proc_deliver', { ...args, operationId: 'my.op', preview: false, drive: 'vfs' }));
+  const result = (await call('proc_deliver', { ...args, operationId: 'my.op', preview: false }));
   assert.equal(result.materialized.outcome, 'accepted');
   assert.equal(carrying(calls[1][1], 'operationId').operationId, 'my.op');
-  assert.equal(carrying(calls[1][1], 'updates').updates[1].command, 'applyFrom');
+  assert.equal(carrying(calls[1][1], 'updates').updates.length, 1, 'the tree has the drive take its files');
   assert.equal(calls.length, 3);
 });
 
