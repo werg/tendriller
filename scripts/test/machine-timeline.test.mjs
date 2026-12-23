@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import './helpers/public-sdk.mjs';
-import { fake } from './helpers/fake.mjs';
 import { backgroundWrite } from '../../contract/refused-writes.mjs';
 
 const {

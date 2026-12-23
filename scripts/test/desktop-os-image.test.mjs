@@ -231,7 +231,7 @@ async function graph(cas, root) {
   return seen;
 }
 
-for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') + ' Desktop uses shared packages without uploading them and enforces the machine execution policy', { timeout: 600_000 }, async t => {
+for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') + ' Desktop uses shared packages without uploading them and enforces the machine execution policy', { timeout: 600_000 }, async () => {
   const exceptions = DESKTOP_SANDBOX.exceptions;
   // The host's shared store: the release's image root and kit root, held whole
   const store = new MemoryBytesStore(), shared = new ContentAddressedStore({ store });
