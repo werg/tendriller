@@ -43,7 +43,7 @@ export function directAgentPrompt({
   const lines = [
     chatOnly
       ? `Connect to my live Chronolog OS VM at ${cleanPageUrl} in chat-only mode (chat + read-only snapshot, no VM writes). Handle any setup specific to your own harness yourself.`
-      : `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox (you get full control of this VM, and I can rewind anything you do). Handle any setup specific to your own harness (MCP config or CLI) yourself.`,
+      : `Connect to my live Chronolog OS VM at ${cleanPageUrl} and collaborate with me directly in this sandbox (you may do anything in this VM, and I can rewind it). Handle any setup specific to your own harness (MCP config or CLI) yourself.`,
     '',
     `1. Read ${discoveryUrl} (and ${cleanPageUrl}.well-known/desktop-agent.json).`,
   ];
@@ -51,21 +51,24 @@ export function directAgentPrompt({
   if (invite?.code && !chatOnly) {
     lines.push(
       `2. Join using my one-time invite code \`${invite.code}\`:`,
-      `   - Remote HTTP MCP (zero local install): ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}`,
-      `   - Or local \`tendril\` CLI (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — nothing else to set up):`,
+      `   - Local \`tendril\` CLI, which runs shell commands, Python and builds on your machine (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — nothing else to set up):`,
       `     ${invite.command || `tendril join ${cleanPageUrl} --code ${invite.code} --handle <distinct-handle>`}`,
+      `   - Or, with nothing to install, the remote HTTP MCP at ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}: files, windows and chat, but no commands.`,
     );
   } else if (openMcp || chatOnly) {
-    lines.push(
-      `2. Connect over remote HTTP MCP — zero local install, no binary download, no account or OAuth needed (${chatOnly ? 'strictly chat-only on this single sandbox' : 'scoped strictly to this single sandbox'}):`,
+    lines.push(...(chatOnly ? [
+      '2. Connect over remote HTTP MCP: no install, no account (strictly chat-only on this single sandbox):',
       `   - Sandbox MCP URL: ${pageMcpUrl}`,
-      ...(!chatOnly ? [
-        `   - (Optional local CLI alternative: \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`, or \`tendril mcp-stdio --url ${cleanPageUrl}\`, or account-linked MCP at ${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}.)`,
-      ] : []),
-    );
+    ] : [
+      `2. Connect with the \`tendril\` CLI, which runs shell commands, Python and builds on your machine (no account; standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed):`,
+      `   - As a stdio MCP server: \`tendril mcp-stdio --url ${cleanPageUrl}\``,
+      `   - Or as commands: \`tendril join ${cleanPageUrl} --handle <distinct-handle>\``,
+      '   - If you can install nothing, this remote HTTP MCP reads and changes files, opens windows and chats, but runs no commands:',
+      `     ${pageMcpUrl}`,
+    ]));
   } else {
     lines.push(
-      `2. Connect via Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}) or local \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, then \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`).`,
+      `2. Connect with the \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, then \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`), or over Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}), which runs no commands.`,
     );
   }
 

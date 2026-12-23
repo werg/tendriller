@@ -2629,6 +2629,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       let entry = null;
       /** @type {import('./mcp-stdio.mjs').McpPages} */
       const pages = {
+        only: slug,
         list: async () => [{ slug, id: slug, url: targetUrl, anonymous: true }],
         async open(ref, { signal: requestSignal } = {}) {
           if (ref && ref !== slug && ref !== targetUrl) {
