@@ -197,7 +197,7 @@ Pass `localSandbox: true` to `servePageWorker` (`@tendriller/kit/helpers/page-wo
 servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
 ```
 
-This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first visit, Desktop starts in a **Private Persisted Workspace**: the Worker opens a local branch owned by the browser's key and persists private VFS diffs, customization metadata (name, theme, wallpaper), and private windows across page reloads (`localSandboxExtensions`), with **zero shared log writes** and zero sign-in friction. From the topbar, Welcome window, or drawer, visitors can:
+This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). Where a person's windows open depends on the page. In a Shared VM and in your own Desktop, whoever may write opens them shared ("Open privately" is in each app's menu). Visitors of the public demo (`demoMode`), and everyone who may not write, start in a **Private Persisted Workspace**: the Worker opens a local branch owned by the browser's key and persists private VFS diffs, customization metadata (name, theme, wallpaper), and private windows across page reloads (`localSandboxExtensions`), with **zero shared log writes** and zero sign-in friction. From there, visitors can:
 
 - **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
 - **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
