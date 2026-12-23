@@ -25,7 +25,7 @@ import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, 
 import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
-import { syncCentralAccess } from './log-central-access.mjs';
+import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
@@ -877,9 +877,19 @@ export async function openLogPage({
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
+    // The host's keyring is on the log from its first fact and gets the keys as the log opens: a new
+    // device of the owner then never depends on this one, not even if this one closes right away
+    const central = firstCentralAccess(page.centralAccess, keys);
+    const open = openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params));
     // `createLog` asks the service for its clock and to open the log, nothing else
     const opener = /** @type {import('@chronolog/peer-session/log-service').LogServiceApi} */ (/** @type {unknown} */ ({
-      info, openLog: openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params)) }));
+      info, openLog: async (/** @type {Parameters<typeof host.openLog>[0]} */ params) => {
+        const lockboxes = await central.lockboxes(params);
+        if (!lockboxes.length) return open(params);
+        const opened = await open({ ...params, lockboxes });
+        await answerFirstPresence(host, lockboxes);
+        return opened;
+      } }));
     const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
     const initialPublicAccess = seed?.publicAccess
       ? publicAccessAssertions({
@@ -902,6 +912,7 @@ export async function openLogPage({
         { relation: 'grant', subject: accountSubject(handover.agent), role: 'admin', target: PAGE },
         { relation: 'revoke_grant', subject: accountSubject(handover.agent), role: 'owner', target: PAGE },
       ]) : []),
+      ...central.assertions,
     ];
     // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
     // separate `wrap_key` authority fact + 3 follow-up `pullAfter` calls on a newly created log.
@@ -1193,15 +1204,7 @@ export async function openLogPage({
         if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
-        // The host only offers central access once the page log exists (`centralAccessOffer` returns
-        // null before `openLog`). Re-read `log/page` after creating a private log so the creator
-        // admits the central-access keyring immediately, even when Personal Home is not set up yet.
-        let info = page;
-        if (created && info.centralAccess === null && app.can('admit') && (app.session.authority?.latest().registers.groups.size ?? 0) > 0) {
-          const fresh = await (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal })).catch(() => null);
-          if (fresh && typeof fresh === 'object') info = { ...info, ...fresh };
-        }
-        await keepInStep(info);
+        await keepInStep(page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
     let /** @type {Promise<void> | null} */ handoverDone = null;

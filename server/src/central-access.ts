@@ -4,7 +4,9 @@
 // The page's Durable Object keeps one 32-byte secret per page log. The keyring it derives
 // (contract/keyring.mjs; a keyring of scope `central`) is admitted by the owner's device as a
 // `courier` with its wrap key in the same fact, so members seal it every epoch's keys like any
-// member's. When a device of a signed-in account joins and lacks keys, the host opens the keys
+// member's. The device that makes the page's log does so in the log's first fact, and hands the
+// keys over in the same request: there is no moment in which the log exists and only that device
+// can open it. When a device of a signed-in account joins and lacks keys, the host opens the keys
 // sealed to the keyring and seals them to that device (`storeLockboxes`): a new device of the
 // account opens Home and the account's private pages with nothing else online.
 //
@@ -15,7 +17,7 @@
 
 import { HttpError, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
-import { keyringPublicKeys, logServiceHost, pageLogId, sealKeyringKeys, type GroupLockbox } from './log-service';
+import { keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, type GroupLockbox, type HostKeyring } from './log-service';
 import { holdsPageGrant, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
@@ -27,10 +29,12 @@ export const CENTRAL_KEYRING_ROLE = 'courier';
 const RECORD_KEY = 'central_access';
 const HEX = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
+/** The public keys of the keyring the host keeps for a page: what is admitted to its log. */
+export interface CentralOffer { readonly keyring: string; readonly wrapKey: string }
 interface CentralRecord {
   /** `off`: the owner turned it off (or removed its keyring); no record means on (the default). */
   readonly state: 'on' | 'off';
-  /** The page log the secret is for; a page that got a new log gets a new secret. */
+  /** What its keys are derived under beside the secret: the page log's id, or a random one when the page had no log yet. */
   readonly logId?: string;
   readonly secret?: string;
   readonly keyring?: string;
@@ -48,17 +52,19 @@ async function eligibility(t: Tendril): Promise<{ logId: string; private: boolea
 }
 
 /**
- * The keyring the owner's device admits (`{ keyring, wrapKey }`), or null: no log yet, a public
- * page, a paranoid page, or central access turned off. Makes the secret on first ask.
+ * The keyring the owner's device admits (`{ keyring, wrapKey }`), or null: a public page, a
+ * paranoid page, a log that waits to be restored, or central access turned off. A page with no log
+ * yet has one too: the device that makes the log admits it there. Makes the secret on first ask.
  */
-export async function centralAccessOffer(t: Tendril): Promise<{ keyring: string; wrapKey: string } | null> {
+export async function centralAccessOffer(t: Tendril): Promise<CentralOffer | null> {
   const at = await eligibility(t);
   const current = record(t);
-  if (!at || !at.private || at.paranoid || current?.state === 'off') return null;
-  if (current?.secret && current.logId === at.logId && current.keyring && current.wrapKey) return { keyring: current.keyring, wrapKey: current.wrapKey };
+  if ((at ? !at.private || at.paranoid : pageLogToRestore(t) !== null) || current?.state === 'off') return null;
+  if (current?.secret && current.keyring && current.wrapKey) return { keyring: current.keyring, wrapKey: current.wrapKey };
   const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
-  const keys = await keyringPublicKeys(secret, at.logId);
-  const next: CentralRecord = { state: 'on', logId: at.logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex };
+  const logId = at?.logId ?? HEX(crypto.getRandomValues(new Uint8Array(32)));
+  const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
+  const next: CentralRecord = { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex };
   t.db.set(RECORD_KEY, next);
   return { keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex };
 }
@@ -72,7 +78,7 @@ export async function centralAccessStatus(t: Tendril): Promise<{
 }> {
   const at = await eligibility(t);
   const current = record(t);
-  const keyring = current?.state === 'on' && current.logId === at?.logId ? current.keyring ?? null : null;
+  const keyring = current?.state === 'on' ? current.keyring ?? null : null;
   let onLog = false;
   if (at && keyring) {
     const regs = await logServiceHost(t).service.authorityRegisters(at.logId);
@@ -93,6 +99,11 @@ export async function setCentralAccess(t: Tendril, on: boolean): Promise<void> {
   const current = record(t);
   if (current?.state === 'off') t.db.del(RECORD_KEY);
   await centralAccessOffer(t);
+}
+
+/** The page's log was deleted: the next one gets a keyring of its own. Turned off stays off. */
+export function forgetCentralKey(t: Tendril): void {
+  if (record(t)?.state === 'on') t.db.del(RECORD_KEY);
 }
 
 /**
@@ -220,22 +231,22 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
 async function sealCentralKeys(t: Tendril): Promise<readonly GroupLockbox[]> {
   const current = record(t);
   const logId = pageLogId(t);
-  if (!current?.secret || current.state !== 'on' || logId === null || current.logId !== logId) return [];
+  if (!current?.secret || !current.logId || current.state !== 'on' || logId === null) return [];
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
   if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring!, CENTRAL_KEYRING_ROLE)) return [];
-  return sealKeyringKeys(t, current.secret);
+  return sealKeyringKeys(t, { secretHex: current.secret, saltHex: current.logId });
 }
 
 /**
- * The central keyring's secret while it holds its role on the page log (`regs`: the log's current
+ * The central keyring while it holds its role on the page log (`regs`: the log's current
  * registers), for the host to act as the keyring (home-delegation.ts moves a page to Home's latest
  * cut with it). Never leaves this object.
  */
-export function centralKeyringSecret(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): string | null {
+export function centralKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): HostKeyring | null {
   const current = record(t);
-  if (!current?.secret || current.state !== 'on' || current.logId !== pageLogId(t) || !current.keyring) return null;
+  if (!current?.secret || !current.logId || current.state !== 'on' || !current.keyring) return null;
   if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring, CENTRAL_KEYRING_ROLE)) return null;
-  return current.secret;
+  return { secretHex: current.secret, saltHex: current.logId };
 }
 
 /**
