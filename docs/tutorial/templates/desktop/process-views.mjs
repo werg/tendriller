@@ -708,6 +708,12 @@ export function desktopProcessViews({
         barrier: policy.barrier,
       });
     }
+    const type = (/** @type {string} */ data) => {
+      if (scrubbed().historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
+      if (pendingExit || exitChoice?.input(data)) return;
+      term.feedbackRawInput?.(data);
+      deliverInput(data);
+    };
     const term = createTerminalWidget(termMount, {
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
@@ -717,12 +723,7 @@ export function desktopProcessViews({
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
       prompt: () => `${win.pid}>`,
       getLineTty,
-      onRawData: (/** @type {string} */ data) => {
-        if (scrubbed().historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
-        if (pendingExit || exitChoice?.input(data)) return;
-        term.feedbackRawInput?.(data);
-        deliverInput(data);
-      },
+      onRawData: type,
       onInterrupt: isJob ? null : () => {
         if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
@@ -865,6 +866,8 @@ export function desktopProcessViews({
     };
 
     return {
+      /** Keys typed before this program had the keyboard */
+      type(/** @type {string} */ data) { if (data) type(data); },
       focusFromShell() {
         term.focus();
         // Keyboard launches have no pointerdown in the new terminal. Size

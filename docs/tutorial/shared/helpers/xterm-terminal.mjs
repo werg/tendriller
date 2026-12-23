@@ -193,6 +193,8 @@ export function createXtermTerminal(container, {
   let cursor = 0;
   let busy = false;
   let promptActive = false;
+  /** What was typed while a command ran, key by key: the prompt or the program it opened gets it. @type {string[]} */
+  let ahead = [];
 
   const wrap = doc.createElement('div');
   wrap.className = 'xt-wrap cterm';
@@ -325,13 +327,25 @@ export function createXtermTerminal(container, {
   };
 
   const paintRunningLine = () => {
+    const status = `${SPINNER_FRAMES[0]} running ${runningLabel}… (Ctrl+C to stop)`;
+    // The end of what waits, on the one row this line has
+    const typed = [...ahead.join('').replace(/\r/gu, ' ⏎ ')].slice(-Math.max(0, term.cols - status.length - 3)).join('');
     const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
     runningFrame += 1;
     runningVisible = true;
     term.write(runningInterrupting
       ? `\r\x1b[2K\x1b[33m^C stopping ${runningLabel}…\x1b[0m`
-      : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
+      : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m${typed && `  ${typed}`}`);
   };
+
+  /** Keeps a key for later; the keys that edit a line edit what waits of it. */
+  const typeAhead = (/** @type {string} */ data) => {
+    if (data === '\x7f' || data === '\b') { if (ahead.length && ahead.at(-1) !== '\r') ahead.pop(); }
+    else if (data === '\x15') ahead = ahead.slice(0, ahead.lastIndexOf('\r') + 1);
+    else if (data === '\r' || (!data.startsWith('\x1b') && data >= ' ')) ahead.push(data);
+    if (runningVisible) paintRunningLine();
+  };
+  const takeTyped = () => { const typed = ahead.join(''); ahead = []; return typed; };
 
   const startRunningLine = (/** @type {string} */ cmd) => {
     if (!isInlineShell) return;
@@ -345,6 +359,7 @@ export function createXtermTerminal(container, {
   };
 
   const triggerInterrupt = () => {
+    ahead = [];
     if (isInlineShell && busy && !runningInterrupting) {
       runningInterrupting = true;
       paintRunningLine();
@@ -424,7 +439,7 @@ export function createXtermTerminal(container, {
     ev.stopImmediatePropagation();
     if (!text) return;
     if (rawKeys && onRawData) void onRawData(text);
-    else if (isInlineShell && !busy) insertInlineText(text);
+    else if (isInlineShell) (busy ? typeAhead : insertInlineText)(text.replace(/[\r\n]+/gu, ' '));
   };
   wrap.addEventListener('paste', onPaste, true);
 
@@ -795,6 +810,7 @@ export function createXtermTerminal(container, {
       if (isInlineShell) redrawInlinePrompt();
       // The person may have moved on while it ran (the taskbar, the palette): leave the caret there
       if (refocusAfterCommand(doc?.activeElement, wrap, doc?.body)) term.focus();
+      while (ahead.length && !busy) onKey(/** @type {string} */ (ahead.shift()));
     }
   };
 
@@ -820,7 +836,7 @@ export function createXtermTerminal(container, {
   };
 
   // Native xterm key handling
-  const dataSub = term.onData(data => {
+  const onKey = (/** @type {string} */ data) => {
     if (rawKeys && onRawData) {
       if (data === '\x03' && onInterrupt) { void onInterrupt(); return; }
       void onRawData(data);
@@ -828,6 +844,7 @@ export function createXtermTerminal(container, {
     }
     if (!isInlineShell || busy) {
       if (data === '\x03' && onInterrupt) triggerInterrupt();
+      else if (isInlineShell) typeAhead(data);
       return;
     }
     if (data === '\x03') {
@@ -921,7 +938,8 @@ export function createXtermTerminal(container, {
     if (!data.startsWith('\x1b') && data >= ' ') {
       insertInlineText(data);
     }
-  });
+  };
+  const dataSub = term.onData(onKey);
 
   // The command line as typed, for live presence ("Calm Otter is typing: ls"): after each key,
   // a bubbling `terminal-line` event with the line (helpers run after the handler above)
@@ -941,6 +959,8 @@ export function createXtermTerminal(container, {
     feedbackRawInput,
     clear,
     runCommand: (/** @type {string} */ cmd) => submitLine(cmd, { echoed: false }),
+    /** What was typed while the command still ran, once: for the program that takes the keyboard over */
+    takeTyped,
     focus: () => term.focus(),
     fit: doFit,
     getSize: () => ({ cols: term.cols, rows: term.rows }),

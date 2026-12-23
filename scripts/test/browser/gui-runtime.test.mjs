@@ -1084,3 +1084,32 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.keyboard.press('Enter');
   assert.equal(await page.evaluate(()=>window.calls.length),6);
 });
+
+test('what is typed while a command runs waits for it: later commands run in order, Ctrl+C drops them, and a program gets what was typed for it',async t=>{
+  const {outputFiles}=await build({entryPoints:[fileURLToPath(new URL('xterm-terminal.mjs',helpers))],
+    bundle:true,write:false,globalName:'Widgets',loader:{'.css':'text'}});
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent('<div id="mount" style="width:796px;height:610px"></div>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    window.ran=[]; window.stopped=0;
+    window.w=Widgets.createTerminalWidget(document.querySelector('#mount'),{mode:'shell',prompt:()=>'$',
+      onInterrupt:()=>{window.stopped++;window.done?.();},
+      onSubmit:line=>{window.ran.push(line);return new Promise(resolve=>{window.done=resolve;});}});
+    window.w.focus();
+  });
+  const ran=()=>page.evaluate(()=>window.ran), done=()=>page.evaluate(async()=>{window.done();await new Promise(r=>setTimeout(r,20));});
+  await page.keyboard.type('one\ntwoo'); await page.keyboard.press('Backspace'); await page.keyboard.type('\nthree\nfou');
+  assert.deepEqual(await ran(),['one']);
+  await done(); assert.deepEqual(await ran(),['one','two']);
+  await done(); assert.deepEqual(await ran(),['one','two','three']);
+  await done(); await page.keyboard.type('r\nfive\nsix\n');
+  assert.deepEqual(await ran(),['one','two','three','four']);
+  await page.keyboard.press('Control+c'); await page.waitForTimeout(50);
+  await page.keyboard.type('seven\nprint(1)\n');
+  assert.deepEqual([await ran(),await page.evaluate(()=>window.stopped)],[['one','two','three','four','seven'],1]);
+  assert.equal(await page.evaluate(()=>window.w.takeTyped()),'print(1)\r');
+  await done(); assert.equal((await ran()).length,5);
+});
