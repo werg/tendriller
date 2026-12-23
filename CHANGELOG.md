@@ -117,6 +117,9 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   don't save its files yet; they now say so.
   `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
+- **Chronolog 0.3.8: a command that writes many files keeps them, and what a closed tab had not sent is
+  sent by another open tab.** Programs whose calls nest deeply can run, and a program run again starts
+  from memory.
 - **Chronolog 0.3.7: programs that ask the page often are faster, and large files with holes work.** A
   command that looks through many topics takes about a tenth of the time. A file made larger without
   being written takes no room, on every device. What a device wrote offline is still there after it
