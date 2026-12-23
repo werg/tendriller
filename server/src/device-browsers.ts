@@ -1,7 +1,9 @@
 /**
  * Which browser holds which device key on this page, as far as this host saw it: noted when a signed-in
  * browser opens the page's log or has its device attested, and never changed after, so no browser can
- * put its own key under another's. Only the account's person is told (their Home, removing a device).
+ * put its own key under another's. Only the page owner's devices are noted, and only that person is told
+ * (their Home, removing a device): the notes go with the page, or when it changes hands
+ * (page-session-revocation.ts).
  */
 import { closeHeldSockets, pageLogRegisters } from './log-service';
 import type { Principal } from './access';
@@ -15,7 +17,7 @@ export function browserOfSession(t: Tendril, sessionHash: string | null | undefi
 
 /** Note that this sign-in's browser holds the device with this ML-DSA-65 key. */
 export function noteDeviceBrowser(t: Tendril, principal: Principal, deviceHex: string): void {
-  if (principal.kind !== 'page' || !principal.accountId) return;
+  if (principal.kind !== 'page' || !principal.accountId || principal.accountId !== t.db.get<string | null>('owner_account', null)) return;
   const browser = browserOfSession(t, principal.sessionHash);
   if (browser === null) return;
   t.db.run('INSERT INTO device_browsers (device, account_id, browser, noted_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', deviceHex, principal.accountId, browser, t.now());
