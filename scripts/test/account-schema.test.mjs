@@ -34,7 +34,7 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
     'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
     'subscriptions', 'billing_events', 'usage_periods',
     'premium_grants', 'service_usage_daily', 'service_inventory_daily',
-    'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules']) {
+    'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules', 'page_org_members']) {
     assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', table)?.name, table);
   }
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'account_setup%'").get(), undefined);

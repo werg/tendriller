@@ -599,7 +599,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_moderate',
-    description: 'Moderate guests (administrator only). `ban`: a guest key (hex) or an account (`account:<id>`) stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
+    description: 'Moderate guests (needs an owner\'s device). `ban`: a guest key (hex) or an account (`account:<id>`) that can do no more here than this device stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
     inputSchema: { type: 'object', properties: {
       ban: { type: 'string', minLength: 1, maxLength: 4000 }, lift: { type: 'boolean' },
       withdraw: { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{64}$' }, minItems: 1, maxItems: 1024 },
@@ -613,13 +613,18 @@ const TOOL_SPECS = [
   },
   {
     name: 'device_remove',
-    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. Administrator only.',
+    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. A person\'s last device removes the person, as account_remove does. Administrator only.',
     inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' } }, required: ['publicKey'], additionalProperties: false },
   },
   {
     name: 'account_remove',
-    description: 'Remove every device of one account (its role ends; a new device of it is no longer admitted automatically) and rotate the page key. Administrator only.',
+    description: 'Remove a person: every device and role of one account, and rotate the page key. The account stays out, whatever else would let it in, until account_let_back_in. Administrator only; somebody who can do more here than you, only an owner removes.',
     inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
+  },
+  {
+    name: 'account_let_back_in',
+    description: 'Let a removed account (page_devices lists them as removed) back in, as a writer unless `role` says otherwise. Administrator only; somebody an owner removed (`needsOwner`), only an owner.',
+    inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['accountId'], additionalProperties: false },
   },
   {
     name: 'page_observations',
@@ -856,7 +861,7 @@ function validateArguments(name, raw, tools) {
   if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{3904}$/u.test(args.publicKey)))
     throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
   if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(/** @type {string} */ (args.role))) throw invalid('role must be reader, writer or admin');
-  if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
+  if ((name === 'account_remove' || name === 'account_let_back_in') && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
   if (args.wait !== undefined && !['stored', 'materialized', 'finalized'].includes(/** @type {string} */ (args.wait))) throw invalid('wait must be stored, materialized or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
 }

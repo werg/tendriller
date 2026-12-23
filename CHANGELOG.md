@@ -9,6 +9,16 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Removing someone keeps them out until an administrator lets them back in.** One action removes a
+  person's devices and roles, with every browser, account sign-in and invitation of theirs. People
+  removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and
+  MCP `account_let_back_in`. The question before removing says what the page still leaves everyone.
+
+- **A page follows the memberships its organization rules rest on.** A membership counts for 30 days
+  after the last sign-in that confirmed it. Once it ends, the host stops serving the page to that
+  account, administrators find a notice in Devices and access, and when the membership is back so is
+  the access, together with what the person wrote meanwhile.
+
 - **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
   a page that may come back, so the tab asked again for as long as it was open, and each try for the
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without

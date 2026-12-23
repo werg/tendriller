@@ -400,7 +400,7 @@ holds. On a private page an invite created by a device that holds the page keys 
 so the invitee opens the page with nobody online. The fragment is the only copy of the token;
 share it only with the invitee. `revoke-invite` withdraws it (and retires its keyring). On a
 log with a quorum (`governance.setQuorum`), `approve`, `remove-device`, `remove-account`,
-`paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
+`let-back-in`, `paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
 the change. Presence and live signals go through the log service, which relays them between
 the log's readers.
 `builders` and its per-topic policies are not on the log either (see below).

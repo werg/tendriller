@@ -58,7 +58,7 @@ export async function agentLogIdentity(context) {
 /** The agent's page API, as `openLogPage`'s host routes. */
 /**
  * @param {PageContext} context
- * @returns {Pick<LogPageOptions, 'pageInfo' | 'fetchIce' | 'attest' | 'stateDefinition' | 'inviteEmail' | 'homeSeal' | 'homeSource' | 'rosterSource' | 'openLog'>}
+ * @returns {Pick<LogPageOptions, 'pageInfo' | 'fetchIce' | 'attest' | 'stateDefinition' | 'inviteEmail' | 'departures' | 'homeSeal' | 'homeSource' | 'rosterSource' | 'openLog'>}
  */
 function agentPageRoutes(context) {
   const host = context.host;
@@ -72,6 +72,7 @@ function agentPageRoutes(context) {
     attest: deviceHex => request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: body => request('/log/definition', { method: 'PUT', body }),
     inviteEmail: body => request('/log/invite-email', { method: 'POST', body }),
+    departures: () => request('/log/departures'),
     // One function both reads (no argument) and replaces the seal
     homeSeal: /** @type {NonNullable<LogPageOptions['homeSeal']>} */ (async (/** @type {unknown} */ body = undefined) => body === undefined
       ? (await /** @type {Promise<{ seal?: unknown }>} */ (request('/log/home-seal'))).seal ?? null
@@ -197,7 +198,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   });
   // The pinned sequence verifier ships with Chronolog's package (the session checks its hash)
   const verifier = async () => new Uint8Array(await (await import('node:fs/promises')).readFile(new URL(import.meta.resolve('@chronolog/peer-session/sequence-verifier.wasm'))));
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, observations, store, verifier, groups: groups ?? null });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, departures: opened.departures, observations, store, verifier, groups: groups ?? null });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
