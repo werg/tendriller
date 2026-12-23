@@ -211,6 +211,7 @@ test('with a quorum of two, a recovery code is its own person\'s confirmation; a
 
 test('where an administrator confirms last, a device that used its code opens Home by itself, the access list included', { timeout: 120_000 }, async () => {
   const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, 'admin');
+  await laptop.home['homeDelegation.publish']();
   await laptop.app.close();
   const list = partner.app.groupOfTopic('homeAccess');
   assert.ok(list);
@@ -223,6 +224,10 @@ test('where an administrator confirms last, a device that used its code opens Ho
   for (let i = 0; i < 40 && state.waitingForKeys; i++) { await new Promise(done => setTimeout(done, 50)); state = await phone.state(); }
   assert.deepEqual([state.phase, state.waitingForKeys], ['admitted', false]);
   assert.equal(phone.app.can('admin'), true);
+  // Signing Home's list comes last
+  const listed = async () => { await phone.home['homeDelegation.publish'](); return (await phone.home['homeDelegation.failure']()) === null; };
+  for (let i = 0; i < 40 && !await listed(); i++) await new Promise(done => setTimeout(done, 50));
+  assert.equal(await phone.home['homeDelegation.failure'](), null, 'the pages take Home\'s list from this device');
   for (const s of [partner, phone]) await s.app.close();
 });
 
