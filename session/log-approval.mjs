@@ -36,6 +36,31 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
 }
 
 /**
+ * Two approvers who confirm a device in the same moment each open a proposal. So once one's own
+ * confirmation did not let it in, confirm the others open for it too: whoever came last sees both,
+ * and takes back the one that is not needed any more. Answers whether the device is in.
+ * @param {LogApplicationSession} app
+ * @param {string} publicKey The waiting device's.
+ * @param {string} voter The key that confirms: this device's, or a recovery code's keyring's.
+ * @param {(assertion: { relation: 'endorse' | 'withdraw_proposal', proposalId: string }) => Promise<unknown>} submit Signs with it.
+ */
+export async function confirmOthers(app, publicKey, voter, submit) {
+  const waits = () => registersOf(app)?.joinRequests.has(publicKey) === true;
+  const open = () => app.proposals().filter(p => p.assertions.some(a => a.relation === 'approve_join' && a.principalHex === publicKey));
+  const person = personOf(app, voter), confirmed = (/** @type {{ readonly endorsers: readonly string[] }} */ p) => p.endorsers.some(key => key === voter || (person !== null && personOf(app, key) === person));
+  await app.sync();
+  const mine = open().filter(confirmed);
+  for (const { proposalId } of open().filter(p => !confirmed(p))) {
+    if (!waits()) break;
+    await submit({ relation: 'endorse', proposalId }).catch(() => {}); // Decided or lapsed since
+    await app.sync();
+  }
+  if (waits()) return false;
+  for (const { proposalId } of mine) if (app.proposals().some(p => p.proposalId === proposalId)) await submit({ relation: 'withdraw_proposal', proposalId }).catch(() => {});
+  return true;
+}
+
+/**
  * Whether a recovery code (its keyring's key) lets a waiting device of this account in: its own
  * person's, or where the page can name nobody for the code, that of an account with a role here.
  * @param {LogApplicationSession} app @param {string} keyring @param {string | null | undefined} accountId

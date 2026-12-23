@@ -15,7 +15,7 @@ import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
 import { removeDevice } from './log-removal.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
-import { approvalNeeded, codeLetsIn, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
+import { approvalNeeded, codeLetsIn, confirmOthers, ownRecoveryCodes, RECOVERY_SCOPE } from './log-approval.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -366,7 +366,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices, and this one has not asked yet. Check your connection, then use your code again.');
     }
     if (!codeLetsIn(app, keyring.publicKeyHex, request.accountId)) throw notTheirs();
-    try { return (await app.approveJoinWith(keyring)).applied; } catch (error) {
+    try {
+      return (await app.approveJoinWith(keyring)).applied
+        || await confirmOthers(app, app.publicKeyHex, keyring.publicKeyHex, assertion => app.session.submitAuthorityAs(keyring, [assertion]));
+    } catch (error) {
       throw String(/** @type {{ code?: unknown } | null} */ (error)?.code ?? '').startsWith('AUTHORITY_') ? Object.assign(notTheirs(), { cause: error }) : error;
     }
   }
@@ -753,8 +756,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       /** Make (once) and publish Home's inbox key, so the account's private pages link to Home on their own. */
       'homeInbox.ensure': async () => {
         if (!app.can('admin') || app.admissionMode === 'approval') return { inbox: null };
+        const first = !links()[HOME_INBOX_ENTRY];
         const pair = await inbox({ publish: true });
         pair.privateKey.fill(0);
+        // Pages link to Home from now on, and follow its list only if it has one by then
+        if (first) await delegation.flush();
         return { inbox: pair.publicKey };
       },
       'homeLink.unlink': async (/** @type {string} */ logId) => {

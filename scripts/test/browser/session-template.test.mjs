@@ -70,7 +70,7 @@ async function bundles() {
           const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], rooms: [], receipts: {}, asks: asks(), controls: [] });
           const owner = { applicationId, definition, identity: { publicKey: me }, signal: new AbortController().signal,
             extensions: { async call(name) { if (name !== 'admission.state') throw Error('unsupported ' + name);
-              return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], pending: [], invites: [], notices: [] }; },
+              return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], keyrings: [], pending: [], invites: [], notices: [] }; },
               subscribe() { return () => {}; } },
             signals: { async send() {}, subscribe({ signal }) { return { async *[Symbol.asyncIterator]() { await new Promise(resolve => signal?.addEventListener('abort', resolve)); } }; } },
             // The page's one presence (session/presence.mjs \`pagePresence\`): nobody else here
