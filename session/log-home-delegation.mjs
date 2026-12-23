@@ -29,6 +29,7 @@ import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
+/** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
 /** @typedef {import('@chronolog/peer-session/log-service').LogServiceApi} LogServiceApi */
 /** @typedef {import('@chronolog/peer-session/log-service').DelegationGrant} DelegationGrant */
@@ -116,6 +117,7 @@ export function cutGrants(cut) {
 }
 
 const grantKey = (/** @type {DelegationGrant} */ g) => (g.accountId !== undefined ? `account:${g.accountId}` : g.deviceHex);
+const hexOf = (/** @type {ArrayBuffer} */ bytes) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 const sameGrant = (/** @type {DelegationGrant} */ a, /** @type {DelegationGrant} */ b) => a.role === b.role && (a.expiresAtMs ?? null) === (b.expiresAtMs ?? null);
 const messageOf = (/** @type {unknown} */ error) => String(/** @type {Caught} */ (error)?.message ?? error);
 const notFound = (/** @type {unknown} */ error) => /EXPORT_VIEW_NOT_FOUND/u.test(messageOf(error));
@@ -184,16 +186,24 @@ export function homeDelegationCutTime(host, homeLogId) {
 
 // --- Home's side ---
 
+/** @typedef {{ readonly changed: boolean, readonly signers: readonly string[] }} HomeSigners */
 /**
- * Bring the keys Home's list may be signed with up to date with Home's log: its owners' devices. Pages
- * take a list only from those, so this runs as Home opens, after a new device of an owner joins, and
- * before a device leaves (`without`). Nothing happens when they are right already.
- * @param {LogApplicationSession} app @param {{ readonly without?: string }} [change]
+ * Whether this device may sign Home's list: an owner's. Pages take the list from nobody else, so what
+ * an administrator changes on Home reaches the pages once an owner's device has Home open.
+ * @param {LogApplicationSession} app
+ */
+export const signsHomeList = app => app.can('bind') && app.members().some(m => m.principalHex === app.publicKeyHex && m.role === 'owner');
+/**
+ * Bring the keys Home's list may be signed with up to date with Home's log. Publishing does so by
+ * itself; this is for when nothing is published: a new owner's device joined, or one is about to leave
+ * (`without`). Nothing happens when they are right.
+ * @param {LogApplicationSession} app @param {{ readonly without?: string, readonly signer?: LogPrincipalIdentity }} [change] `signer`: a recovery code that may sign, where no signing device is left.
+ * @returns {Promise<HomeSigners | null>}
  */
 export async function updateHomeSigners(app, change = {}) {
   // Chronolog's name for it (0.3.7): the one place it stands
-  const call = /** @type {{ updateViewSigners?: (view: string, change: { readonly without?: string }) => Promise<unknown> }} */ (/** @type {unknown} */ (app)).updateViewSigners;
-  if (call && app.session.host && app.can('bind')) await call.call(app, HOME_DELEGATION_VIEW, change);
+  const call = /** @type {{ updateViewSigners?: (view: string, change: object) => Promise<HomeSigners> }} */ (/** @type {unknown} */ (app)).updateViewSigners;
+  return call && app.session.host && signsHomeList(app) ? call.call(app, HOME_DELEGATION_VIEW, change) : null;
 }
 
 /** @typedef {{ readonly cutTimeMs: number, readonly grants: Map<string, DelegationGrant> }} KnownCut */
@@ -230,8 +240,7 @@ async function latestCut(app, host) {
 }
 
 /**
- * Publish Home's view when it differs from the last cut (needs `bind` on Home: an owner's or
- * administrator's device): only what changed (`{ set, removed }`), so Home and every page that
+ * Publish Home's view when it differs from the last cut (an owner's device does, `signsHomeList`): only what changed (`{ set, removed }`), so Home and every page that
  * follows it do work in proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
  * `cutTimeMs` is null before the first cut.
  * @param {LogApplicationSession} app @param {readonly DelegationGrant[]} grants
@@ -239,7 +248,7 @@ async function latestCut(app, host) {
  */
 export async function publishHomeDelegation(app, grants) {
   const host = app.session.host;
-  if (!host || !app.can('bind')) return { published: false, cutTimeMs: null };
+  if (!host || !signsHomeList(app)) return { published: false, cutTimeMs: null };
   const current = await latestCut(app, host);
   const wanted = new Map(grants.map(g => [grantKey(g), g]));
   const set = grants.filter(g => { const had = current?.grants.get(grantKey(g)); return !had || !sameGrant(had, g); });
@@ -255,44 +264,48 @@ export async function publishHomeDelegation(app, grants) {
   return { published: true, cutTimeMs: view.cutTimeMs };
 }
 
+/** @typedef {{ readonly get: () => Promise<string | null>, readonly set: (value: string) => Promise<unknown> }} DeviceNote A short text this device keeps. */
+/** How long after Home is ready its list is looked at: what a person waits for goes first. */
+const HOME_LIST_IDLE_MS = 2_000;
+
 /**
- * Keep Home's view in step with its roster while Home runs: after each change of Home's log, the
- * grants `grantsOf()` computes are published if they changed (a short delay folds a burst of
- * changes into one cut), and the keys it may be signed with as Home opens and when an owner's device
- * joins. Returns `{ flush, failure, stop }`; `flush()` publishes now, `failure()` is why the last try
- * did not work (null once one did): pages then keep the list they have.
+ * Keep Home's view in step with its roster while Home runs, from a device that may sign it: after each
+ * change of Home's log, the grants `grantsOf()` computes are published if they changed (a short delay
+ * folds a burst of changes into one cut), and its signers follow the owners' devices. The first look
+ * waits until Home is `ready` and idle, and asks the host nothing when `kept` says this device last
+ * left the list as it is now. Returns `{ flush, failure, stop }`; `flush()` publishes now, `failure()`
+ * is why the last try did not work (null once one did): pages then keep the list they have.
  * @param {LogApplicationSession} app
  * @param {() => DelegationGrant[]} grantsOf
- * @param {{ delayMs?: number }} [options]
+ * @param {{ delayMs?: number, idleMs?: number, ready?: Promise<unknown>, kept?: DeviceNote | null }} [options]
  */
-export function watchHomeDelegation(app, grantsOf, { delayMs = 500 } = {}) {
-  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, /** @type {string | null} */ signers = null, /** @type {{ code: string | null, message: string } | null} */ failed = null, stopped = false;
+export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOME_LIST_IDLE_MS, ready = Promise.resolve(), kept = null } = {}) {
+  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, /** @type {string | null} */ signers = null, /** @type {{ code: string | null, message: string } | null} */ failed = null, stopped = false, looked = false;
   let /** @type {Promise<DelegationPublication | null>} */ running = Promise.resolve(null);
   const flush = () => {
     running = running.then(async () => {
-      if (stopped || !app.can('bind')) return null;
-      const owners = JSON.stringify(app.members().flatMap(m => (m.role === 'owner' ? [m.principalHex] : [])).sort());
+      if (stopped || !signsHomeList(app)) return null;
+      const grants = grantsOf(), list = JSON.stringify(grants);
+      const owners = JSON.stringify(app.members().flatMap(m => (m.role === 'owner' && app.can('bind', m.principalHex) ? [m.principalHex] : [])).sort());
+      const digest = kept ? hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${owners} ${list}`))) : null;
+      if (last === null && kept && await kept.get().catch(() => null) === digest) { last = list; signers = owners; }
+      if (list === last && owners === signers) return null;
       if (owners !== signers) { await updateHomeSigners(app); signers = owners; }
-      const grants = grantsOf();
-      const key = JSON.stringify(grants);
-      if (key !== last) {
-        const outcome = await publishHomeDelegation(app, grants);
-        last = key; failed = null;
-        return outcome;
-      }
-      failed = null;
-      return null;
+      const outcome = list === last ? null : await publishHomeDelegation(app, grants);
+      last = list; failed = null;
+      if (kept && digest) await kept.set(digest).catch(() => {});
+      return outcome;
     }).catch(error => { failed = { code: /** @type {Caught} */ (error)?.code ?? null, message: messageOf(error) }; return null; });
     return running;
   };
-  const schedule = () => {
+  const schedule = (/** @type {number} */ ms) => {
     if (stopped || timer) return;
-    timer = setTimeout(() => { timer = undefined; void flush(); }, delayMs);
-    timer.unref?.();
+    timer = setTimeout(() => { timer = undefined; void flush(); }, ms);
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (timer)).unref?.();
   };
-  const stopChange = app.onChange(schedule);
-  const stopStatus = app.onStatus(schedule);
-  schedule();
+  const changed = () => { if (looked) schedule(delayMs); };
+  const stopChange = app.onChange(changed), stopStatus = app.onStatus(changed);
+  void ready.catch(() => {}).then(() => { looked = true; schedule(idleMs); });
   const stop = () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
   app.signal?.addEventListener('abort', stop, { once: true });
   return { flush, failure: () => failed, stop };

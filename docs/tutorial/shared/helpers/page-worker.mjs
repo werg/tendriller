@@ -543,7 +543,7 @@ export function servePageWorker({
             if (effHome) {
               const {
                 centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
-                homePageRoutes, homeRecoveryBackup, rosterDelegationSource,
+                homePageRoutes, homeRecoveryBackup, rosterDelegationSource, deviceNote,
               } = await import('@tendriller/core/log-home');
               attachRegistered(homeExtensions(opened.app, {
                 identity: opened.identity,
@@ -553,6 +553,7 @@ export function servePageWorker({
                 central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
                 roster: rosterDelegationSource(base),
                 guardians: homeGuardianRoutes(base),
+                ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));
             }
             // Public page `worker-extensions.mjs` loading (mirrors encrypted release post-decrypt loading)
