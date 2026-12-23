@@ -34,7 +34,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
 import { allocateFork } from './owner-pages';
 import {
-  bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
+  bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck, type ListedPage,
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward } from './steward';
