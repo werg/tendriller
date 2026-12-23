@@ -46,13 +46,13 @@ Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_IN
 
 <a id="2026-12-23-namlu-pages-load-faster"></a>
 
-### 2026-12-23 · [Breaking] A Namlu Space is a session, and its rows show sooner
+### 2026-12-23 · [Breaking] A page names its Namlu Spaces, and each is a session
 
 Core `0.3.0-rc.17` · Slug `2026-12-23-namlu-pages-load-faster` · Changelog only
 
-createLiveView follows a Space like the page's own log. The page asks for its rows at once and still misses no change.
+openSpaces takes the place of createNamlu. The person picks the Space for each source, and createLiveView follows it like the page's own log.
 
-namlu.space(name) now has readView, onChange, onStatus and status, so createLiveView, syncState and zeroRecordState work for it. space.live and the plain status word are gone: write createLiveView(space, view => view.sql`…`). Queries go out together with the change stream. Both say up to which change they are, so the page asks again only when something changed in between. It keeps where Namlu's addresses are and renews that beside its work, so a later visit doesn't wait for it.
+openSpaces({ url, sources }) answers one session for each source at once: { space, rights, why }, where space is an app's name, an id or '*'. A session has join, leave, sql, transaction, extras, rules, readView, onChange, onStatus and status, so createLiveView, syncState and zeroRecordState work for it. createNamlu, space.live and the plain status word are gone: write createLiveView(space, view => view.sql`…`). Money is at connection.money(source). Queries go out together with the change stream. Both say up to which change they are, so the page asks again only when something changed in between. It keeps where Namlu's addresses are and renews that beside its work, so a later visit doesn't wait for it.
 
 Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
 

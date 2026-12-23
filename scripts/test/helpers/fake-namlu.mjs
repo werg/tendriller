@@ -17,7 +17,9 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 
 export function fakeNamlu() {
   const server = {
-    spaces: [{ id: TRIPS, name: 'Trips' }, { id: HOME, name: 'Home' }],
+    spaces: [{ id: TRIPS, name: 'Trips', app: 'trips' }, { id: HOME, name: 'Home' }],
+    /** What the person allowed, by the page's names; those in `without` they leave out. */
+    granted: {}, without: [],
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
     log: [], extras: [], grants: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
     connection: 'connection-1', money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
@@ -37,7 +39,7 @@ export function fakeNamlu() {
       const access = `at-${randomUUID()}`, refresh = `rt-${randomUUID()}`;
       server.access.set(access, true);
       server.refreshTokens.set(refresh, { used: 0 });
-      return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', connection: server.connection, spaces: server.spaces };
+      return { access_token: access, token_type: 'Bearer', expires_in: 300, refresh_token: refresh, scope: 'namlu:page', connection: server.connection, sources: server.granted };
     },
     expireAccess() { server.access.clear(); },
     notify(space, tables) { server.changes += 1; for (const stream of server.streams) if (stream.space === space) stream.send('changes', { tables, at: server.position() }); },
@@ -248,6 +250,10 @@ export function fakeNamlu() {
       callback.searchParams.set('state', q.get('state'));
       if (server.decide === 'deny') callback.searchParams.set('error', 'access_denied');
       else {
+        server.granted = Object.fromEntries(Object.entries(JSON.parse(q.get('sources'))).flatMap(([name, { space, rights = 'read' }]) => {
+          const found = server.without.includes(name) ? undefined : server.spaces.find(item => space === '*' || [item.id, item.app].includes(space));
+          return found ? [[name, { id: found.id, name: found.name, rights }]] : [];
+        }));
         const code = randomUUID();
         server.codes.set(code, { challenge: q.get('code_challenge'), client: q.get('client_id'), redirect: q.get('redirect_uri') });
         callback.searchParams.set('code', code);

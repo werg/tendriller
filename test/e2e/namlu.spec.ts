@@ -59,18 +59,17 @@ async function namluServer(namlu: any) {
 
 const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>Connect</button><button>Allow</button><output></output>
 <script type="module">
-  import { createNamlu } from '/helpers/namlu.mjs';
+  import { openSpaces } from '/helpers/namlu.mjs';
   const call = async (name, args) => {
     const { value, error } = await (await fetch('${service}/worker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, args }) })).json();
     if (error) throw Object.assign(new Error(error.message), error);
     return value;
   };
-  const namlu = createNamlu({ url: '${service}', app: 'trips', session: { extensions: { call } } });
+  const { spaces: { trips }, connection } = openSpaces({ url: '${service}', sources: { trips: { space: 'trips', rights: 'write', why: 'Who has booked what' } }, session: { extensions: { call } } });
   const out = document.querySelector('output');
   document.querySelector('button').onclick = async () => {
     try {
-      await namlu.connect();
-      const trips = namlu.space('Trips');
+      await trips.join();
       const rows = await trips.sql\`select * from trips.bookings where id > \${0}\`;
       out.textContent = 'sql ' + rows.length;
       let shown = '';
@@ -83,7 +82,7 @@ const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>
     } catch (error) { out.textContent = 'error ' + error.code + ' ' + error.message; }
   };
   document.querySelectorAll('button')[1].onclick = async () => {
-    const { allowance } = await namlu.connect({ allow: { perDay: 20, days: 30 } });
+    const { allowance } = await connection.connect({ allow: { perDay: 20, days: 30 } });
     out.textContent = 'allowance ' + allowance.status;
   };
 </script>`;

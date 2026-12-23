@@ -4,14 +4,14 @@
  * Space gateway directly, and the credential stays in this origin's storage: the page's host sees
  * neither. Namlu's `docs/pages-protocol.md` is the contract.
  *
- *   const namlu = createNamlu({ url: 'https://namlu.example' });
- *   button.onclick = () => namlu.connect({ app: 'trips' });
- *   const trips = namlu.space('Trips');
- *   await trips.sql`insert into trips.bookings (id, trip_id) values (${id}, ${trip})`;
- *   const live = createLiveView(trips, view => view.sql`select * from trips.bookings`);
+ *   const { spaces: { club }, connection } = openSpaces({ url: 'https://namlu.example', sources: {
+ *     club: { space: 'trips', rights: 'write', why: 'Who has booked what' } } });
+ *   button.onclick = () => club.join();          // Namlu's window, for all of `sources` at once
+ *   await club.sql`insert into trips.bookings (id, trip_id) values (${id}, ${trip})`;
+ *   const live = createLiveView(club, view => view.sql`select * from trips.bookings`);
  *   live.subscribe(({ value }) => render(value));
  *
- *   const ku = namlu.money('Trips');                       // needs `session` in the options
+ *   const ku = connection.money('club');         // needs `session` in the options
  *   await ku.pay({ to: '@ben', amount: 40, id: orderId });
  *
  * Space data is online only: offline, calls reject with `code: 'offline'` and nothing is queued.
@@ -22,11 +22,11 @@ import { NamluError, createSpaces, parseJson } from './namlu-space.mjs';
 
 export { NamluError, statement } from './namlu-space.mjs';
 
-/** @typedef {import('./namlu-types.d.mts').NamluOptions} NamluOptions */
-/** @typedef {import('./namlu-types.d.mts').NamluSpaceRef} NamluSpaceRef */
-/** @typedef {import('./namlu-types.d.mts').NamluStatus} NamluStatus */
-/** @typedef {import('./namlu-types.d.mts').NamluStatement} NamluStatement */
-/** @typedef {import('./namlu-types.d.mts').NamluSpace} NamluSpace */
+/**
+ * @template {string} [Name=string]
+ * @typedef {import('./namlu-types.d.mts').NamluOptions<Name>} NamluOptions
+ */
+/** @typedef {import('./namlu-types.d.mts').NamluGranted} NamluGranted */
 /** @typedef {import('./namlu-types.d.mts').NamluMoney} NamluMoney */
 /** @typedef {import('../vendor/namlu-money/page.js').Hold} Hold */
 /** @typedef {import('../vendor/namlu-money/page.js').Allowance} Allowance */
@@ -35,7 +35,7 @@ export { NamluError, statement } from './namlu-space.mjs';
 /** @typedef {import('./namlu-types.d.mts').NamluSession} NamluSession */
 /** @typedef {import('./namlu-types.d.mts').NamluRules} NamluRules */
 /** @typedef {import('./namlu-types.d.mts').NamluReturned} NamluReturned */
-/** @typedef {import('./namlu-types.d.mts').Namlu} Namlu */
+/** @typedef {import('./namlu-types.d.mts').NamluConnection} NamluConnection */
 /** @typedef {import('./namlu-types.d.mts').NamluWindow} NamluWindow */
 /** @typedef {import('./namlu-types.d.mts').NamluPlatform} NamluPlatform */
 
@@ -86,26 +86,27 @@ function browserPlatform() {
 
 /**
  * What this origin stores about its connection.
- * @typedef {{ access_token: string, refresh_token: string, expires_at: number, connection?: string, spaces?: NamluSpaceRef[], app?: string }} TokenRecord
+ * @typedef {{ access_token: string, refresh_token: string, expires_at: number, connection?: string, sources: Record<string, NamluGranted> }} TokenRecord
  */
 /** @typedef {{ issuer: string, gateway: string, authorize: string, token: string, approve: string,
  *   money?: import('../vendor/namlu-money/page.js').MoneyLedger[] }} Discovery */
-/** @typedef {{ verifier: string, state: string, app: string | undefined, allow?: NamluAllow }} Attempt */
+/** @typedef {{ verifier: string, state: string, allow?: NamluAllow }} Attempt */
 
 /**
- * @param {NamluOptions} options
- * @returns {Namlu}
+ * A session for each Space the page names in `sources`, at once: before the person has allowed any, too.
+ * All share one connection, its tokens and its windows.
+ * @template {string} Name
+ * @param {NamluOptions<Name>} options
+ * @returns {{ spaces: Record<Name, import('./namlu-types.d.mts').NamluSpace>, connection: NamluConnection }}
  */
-export function createNamlu(options) {
-  if (!options?.url) throw new TypeError('createNamlu needs the Namlu service url');
+export function openSpaces(options) {
+  if (!options?.url) throw new TypeError('openSpaces needs the address of Namlu');
   const service = new URL(options.url).origin;
   const p = /** @type {NamluPlatform} */ ({ ...browserPlatform(), ...options.platform });
   const origin = p.location.origin;
   const callbackUrl = `${origin}${CALLBACK_PATH}`;
   const storeKey = `namlu:v1:${service}`, discoveryKey = `namlu:v1:discovery:${service}`;
 
-  /** @type {Set<() => void>} */
-  const statusListeners = new Set();
   /** @type {{ value: Discovery, at: number } | null} */
   let discovered = null;
   /** @type {Promise<Discovery> | null} */
@@ -114,13 +115,15 @@ export function createNamlu(options) {
   let refreshing = null;
   /** @type {{ cancel(error: NamluError): void } | null} */
   let popupAttempt = null;
-  let networkDown = false, lastStatus = '';
+  /** Why the last visit to Namlu gave no connection. @type {NamluError | null} */
+  let refused = null;
+  let networkDown = false;
 
   // --- storage -------------------------------------------------------------
   /** @returns {TokenRecord | null} */
   const read = () => {
     const record = parseJson(p.storage.getItem(storeKey));
-    return record && typeof record.refresh_token === 'string' ? record : null;
+    return record && typeof record.refresh_token === 'string' && record.sources ? record : null;
   };
   const write = (/** @type {TokenRecord} */ record) => p.storage.setItem(storeKey, JSON.stringify(record));
   /** The connection is over: so are the keys the page's Worker had for it, and whatever they could still spend. */
@@ -131,47 +134,12 @@ export function createNamlu(options) {
   };
 
   // --- status --------------------------------------------------------------
-  const spaces = () => (read()?.spaces ?? []).map(({ id, name }) => ({ id, name }));
-
-  /** @param {string} key */
-  function resolveSpace(key) {
-    const list = spaces();
-    if (!read()) throw new NamluError('disconnected', 'Not connected to Namlu. Call namlu.connect() from a click.');
-    const byId = list.find(space => space.id === String(key).toLowerCase());
-    if (byId) return byId.id;
-    let named = list.filter(space => space.name === key);
-    if (!named.length) named = list.filter(space => space.name.toLowerCase() === String(key).toLowerCase());
-    if (named.length === 1) return named[0].id;
-    if (named.length) throw new NamluError('ambiguous_space', `Several connected Spaces are named ${key}; use the id from namlu.spaces.`);
-    if (UUID_RE.test(String(key))) throw new NamluError('not_connected', 'This page was not allowed that Space. Connect again and allow it.');
-    throw new NamluError('unknown_space', `No connected Space is named ${key}. Connect again and allow it.`);
-  }
-
+  /** The Spaces that the person chose, by the page's names. */
+  const granted = () => read()?.sources ?? {};
   const reachable = () => p.online() && !networkDown;
-  /** @returns {NamluStatus} */
-  const status = () => (!read() ? 'disconnected' : reachable() ? 'online' : 'offline');
-
-  function emitStatus() {
-    const signature = `${status()}|${spaces().map(space => space.id + space.name).join()}|${networkDown}`;
-    if (signature === lastStatus) return;
-    lastStatus = signature;
-    for (const listener of [...statusListeners]) listener();
-    opened.statusChanged();
-  }
-
-  /** @param {(status: NamluStatus) => void} listener */
-  function onStatus(listener) {
-    let previous = status();
-    const check = () => { const next = status(); if (next !== previous) { previous = next; listener(next); } };
-    statusListeners.add(check);
-    return () => statusListeners.delete(check);
-  }
 
   /** The stored connection changed: here, or in another tab. */
-  function changed() {
-    opened.connectionChanged();
-    emitStatus();
-  }
+  const changed = () => opened.connectionChanged();
 
   // --- HTTP ----------------------------------------------------------------
   /** @param {string} url @param {RequestInit} init */
@@ -182,12 +150,12 @@ export function createNamlu(options) {
     try {
       const response = await p.fetch(url, { ...init, credentials: 'omit', signal: controller.signal });
       const text = await response.text();
-      if (networkDown) { networkDown = false; emitStatus(); }
+      if (networkDown) { networkDown = false; opened.statusChanged(); }
       return { status: response.status, ok: response.ok, body: parseJson(text) };
     } catch {
       if (controller.signal.aborted) throw new NamluError('timeout', 'Namlu did not answer in time. A write may or may not have happened.');
       networkDown = true;
-      emitStatus();
+      opened.statusChanged();
       throw new NamluError('offline', 'Namlu could not be reached.');
     } finally { clearTimeout(timer); }
   }
@@ -257,18 +225,16 @@ export function createNamlu(options) {
   }
 
   /**
-   * @param {{ access_token?: unknown, refresh_token?: unknown, expires_in?: unknown, connection?: unknown, spaces?: unknown } | null | undefined} body
-   * @param {TokenRecord | null} previous
+   * @param {{ access_token?: unknown, refresh_token?: unknown, expires_in?: unknown, connection?: unknown, sources?: unknown } | null | undefined} body
    * @returns {TokenRecord}
    */
-  const tokenRecord = (body, previous) => {
+  const tokenRecord = body => {
     if (typeof body?.access_token !== 'string' || typeof body.refresh_token !== 'string') throw new NamluError('bad_token_response');
     return {
-      ...previous,
       access_token: body.access_token, refresh_token: body.refresh_token,
       expires_at: Date.now() + Number(body.expires_in || 300) * 1000,
       connection: typeof body.connection === 'string' ? body.connection : undefined,
-      spaces: Array.isArray(body.spaces) ? body.spaces : previous?.spaces ?? [],
+      sources: /** @type {Record<string, NamluGranted>} */ (body.sources ?? {}),
     };
   };
 
@@ -300,8 +266,12 @@ export function createNamlu(options) {
         if (current) { forget(); queueMicrotask(changed); }
         throw new NamluError('disconnected', 'This page is no longer connected to Namlu. Connect again.');
       }
-      const next = tokenRecord(response.body, record);
-      if (unchanged) { write(next); queueMicrotask(emitStatus); }
+      const next = tokenRecord(response.body);
+      if (unchanged) {
+        write(next);
+        // Somebody may have left a Space, or may only read there now
+        if (JSON.stringify(next.sources) !== JSON.stringify(record.sources)) queueMicrotask(changed);
+      }
       return next.access_token;
     });
   }
@@ -309,7 +279,7 @@ export function createNamlu(options) {
   /** @param {string} [rejected] */
   async function accessToken(rejected) {
     const record = read();
-    if (!record) throw new NamluError('disconnected', 'Not connected to Namlu. Call namlu.connect() from a click.');
+    if (!record) throw new NamluError('disconnected', 'Not connected to Namlu. Ask with join() from a click.');
     if (usable(record, rejected)) return record.access_token;
     refreshing ??= refresh(rejected).finally(() => { refreshing = null; });
     const token = await refreshing;
@@ -334,8 +304,10 @@ export function createNamlu(options) {
 
   // --- Spaces --------------------------------------------------------------
   /** Everything a Space session needs of this connection (namlu-space.mjs). */
-  const opened = createSpaces({
-    resolve: resolveSpace,
+  const opened = createSpaces(Object.keys(options.sources), {
+    granted: name => granted()[name] ?? null,
+    connected: () => Boolean(read()),
+    refused: () => refused,
     async query(id, statements, readOnly) {
       const json = { statements: statements.map(({ sql, params }) => ({ sql, params })), ...(readOnly ? { readOnly: true } : {}) };
       return (await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly)).body;
@@ -352,15 +324,21 @@ export function createNamlu(options) {
         response = await ask();
       }
       if (!response.ok) throw failure(response.status, parseJson(await response.text()));
-      if (networkDown) { networkDown = false; emitStatus(); }
+      if (networkDown) { networkDown = false; opened.statusChanged(); }
       return response;
     },
     online: reachable,
     hidden: () => p.document?.visibilityState === 'hidden',
-    app: () => options.app ?? read()?.app ?? '',
-    /** One window for all Spaces this page has named. */
-    join: () => connect({ spaces: opened.names.filter(name => UUID_RE.test(name)) }),
-    rules: key => rules(key),
+    /** `extras` stand under the app the page asked for. With one Space by its id, or any, there is none. */
+    app(name) {
+      const { space } = options.sources[/** @type {Name} */ (name)];
+      if (space === '*' || UUID_RE.test(space)) throw new NamluError('no_app', `Extras belong to an app, and ${name} names none.`);
+      return space;
+    },
+    join: connect,
+    leave: disconnect,
+    rules,
+    closed: stop,
   });
 
   // --- windows -------------------------------------------------------------
@@ -436,22 +414,29 @@ export function createNamlu(options) {
   // --- connecting ----------------------------------------------------------
   /** @param {URLSearchParams} params @param {Attempt} attempt */
   async function exchange(params, attempt) {
-    const refused = params.get('error');
-    if (refused) throw new NamluError(refused, refused === 'access_denied' ? 'The connection was not allowed.' : 'Namlu refused the connection.');
-    const response = await tokenRequest({ grant_type: 'authorization_code', code: params.get('code') ?? '', redirect_uri: callbackUrl, code_verifier: attempt.verifier });
-    if (!response.ok) throw failure(response.status, response.body);
-    await locked(async () => write({ ...tokenRecord(response.body, null), ...(attempt.app ? { app: attempt.app } : {}) }));
+    try {
+      await null; // after a redirect, so that whoever has just opened the sessions hears of it
+      const answer = params.get('error');
+      if (answer) throw new NamluError(answer, answer === 'access_denied' ? 'The connection was not allowed.' : 'Namlu refused the connection.');
+      const response = await tokenRequest({ grant_type: 'authorization_code', code: params.get('code') ?? '', redirect_uri: callbackUrl, code_verifier: attempt.verifier });
+      if (!response.ok) throw failure(response.status, response.body);
+      await locked(async () => write(tokenRecord(response.body)));
+      refused = null;
+    } catch (error) {
+      refused = /** @type {NamluError} */ (error);
+      opened.statusChanged();
+      throw error;
+    }
     networkDown = false;
     changed();
-    return { spaces: spaces() };
   }
 
   /**
-   * Call from a click. Resolves once connected.
-   * `choose` shows the Space picker even when the page is already connected. `allow` goes on to ask, in
-   * the same window, to let this page spend by itself; whatever the person says, the page is connected.
-   * @param {{ app?: string, spaces?: string[], choose?: boolean,
-   *   allow?: { perDay?: number, perPayment?: number, total?: number, days: number, space?: string, unit?: string } }} [request]
+   * Call from a click: asks for all of `sources`, since the answer replaces what was allowed before.
+   * `choose` shows the choice even when nothing new is asked. `allow` goes on to ask, in the same
+   * window, to let this page spend by itself; whatever the person says, the page is connected.
+   * @param {{ choose?: boolean, allow?: NamluAllow }} [request]
+   * @returns {Promise<{ allowance?: NamluAllowance }>}
    */
   function connect(request = {}) {
     if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
@@ -460,17 +445,16 @@ export function createNamlu(options) {
       try {
         const { authorize } = await discovery(true);
         // `next.` keeps the window open after the callback
-        const { allow } = request, attempt = { verifier: randomToken(), state: `${popup && allow ? 'next.' : ''}${randomToken()}`, app: request.app ?? options.app };
+        const { allow } = request, attempt = { verifier: randomToken(), state: `${popup && allow ? 'next.' : ''}${randomToken()}` };
         const challenge = encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(attempt.verifier))));
         const url = new URL(authorize);
         for (const [name, value] of Object.entries({ response_type: 'code', client_id: origin, redirect_uri: callbackUrl, scope: 'namlu:page', code_challenge: challenge, code_challenge_method: 'S256', state: attempt.state })) url.searchParams.set(name, value);
-        for (const space of request.spaces ?? []) url.searchParams.append('space', space);
-        if (attempt.app) url.searchParams.set('app', attempt.app);
+        url.searchParams.set('sources', JSON.stringify(options.sources));
         if (request.choose) url.searchParams.set('prompt', 'select');
         if (!popup) return await redirectTo(url.toString(), { type: 'connect', ...attempt, allow });
         const { params } = await inWindow(popup, url.toString(), found => found.get('state') === attempt.state);
-        const connected = await exchange(/** @type {URLSearchParams} */ (params), attempt);
-        return allow ? { ...connected, allowance: await allowanceIn(popup, attempt.state, allow) } : connected;
+        await exchange(/** @type {URLSearchParams} */ (params), attempt);
+        return allow ? { allowance: await allowanceIn(popup, attempt.state, allow) } : {};
       } catch (error) {
         popup?.close?.();
         throw error;
@@ -482,7 +466,7 @@ export function createNamlu(options) {
    * Goes on in the window that connected the page: to Namlu's screen for this allowance, or it closes.
    * @param {NamluWindow} popup @param {string} state @param {NamluAllow} allow @returns {Promise<NamluAllowance>}
    */
-  async function allowanceIn(popup, state, { space = spaces()[0]?.id, unit, again, ...terms }) {
+  async function allowanceIn(popup, state, { source = Object.keys(granted())[0], unit, again, ...terms }) {
     const go = (/** @type {string | null} */ url) => {
       if (!p.BroadcastChannel) return; // then the window closed by itself
       const channel = new p.BroadcastChannel(CHANNEL);
@@ -490,7 +474,7 @@ export function createNamlu(options) {
       channel.close();
     };
     try {
-      const ku = purse(space, unit), offered = await ku.offer({ ...terms, again });
+      const ku = purse(source, unit), offered = await ku.offer({ ...terms, again });
       if (offered.status !== 'approval' || !offered.approveUrl) { go(null); return { status: offered.status }; }
       const answered = async () => { const now = await ku.offer(terms); return now.status === 'approval' ? null : now; };
       try { await inWindow(popup, approvalAddress(offered.approveUrl), isApproval(approvalId(offered.approveUrl)), answered, go); }
@@ -530,11 +514,11 @@ export function createNamlu(options) {
    * Makes `state` of money: what `send` answers, once the person decided about it when they had to.
    * Closing Namlu's window without an answer leaves it at `approval`.
    * @template {{ status: string, approveUrl?: string, id?: string, command?: string | null }} T
-   * @param {'payment' | 'hold' | 'capture' | 'allowance'} kind @param {string} space
+   * @param {'payment' | 'hold' | 'capture' | 'allowance'} kind @param {string} source
    * @param {() => Promise<T>} send @param {(state: any) => Promise<T>} [again] How to look at it again
    * @returns {Promise<T>}
    */
-  function decided(kind, space, send, again = state => state.refresh()) {
+  function decided(kind, source, send, again = state => state.refresh()) {
     if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
     const redirect = wantsRedirect();
     const early = !redirect && p.strictPopups() ? openBlank() : null;
@@ -545,7 +529,7 @@ export function createNamlu(options) {
         if (state.status !== 'approval' || !state.approveUrl) return state;
         const url = approvalAddress(state.approveUrl), id = approvalId(state.approveUrl);
         if (!redirect) popup ??= openBlank();
-        if (!popup) return await redirectTo(url, { type: kind, id, space, command: state.command ?? state.id });
+        if (!popup) return await redirectTo(url, { type: kind, id, source, command: state.command ?? state.id });
         const now = () => again(state);
         const answered = async () => { const found = await now(); return found.status === 'approval' ? null : found; };
         try {
@@ -562,69 +546,71 @@ export function createNamlu(options) {
   /** @param {string} name @param {readonly unknown[]} args @returns {Promise<any>} from the page's Worker, which holds the keys */
   async function callWorker(name, args) {
     const session = await (typeof options.session === 'function' ? options.session() : options.session);
-    if (!session?.extensions?.call) throw new NamluError('no_session', 'Pass the page\'s session to createNamlu to use money.');
+    if (!session?.extensions?.call) throw new NamluError('no_session', 'Pass the page\'s session to openSpaces to use money.');
     return session.extensions.call(name, args);
   }
 
-  /** @param {string} space @param {string} [unit] */
-  function purse(space, unit) {
+  /** @param {string} source @param {string} [unit] */
+  function purse(source, unit) {
     const whose = async () => {
       const connection = read()?.connection;
       if (!connection) throw new NamluError('disconnected', 'Connect to Namlu first.');
-      const { issuer, money: units = [] } = await discovery(), id = resolveSpace(space);
+      const { issuer, money: units = [] } = await discovery(), space = granted()[source];
+      if (!space) throw new NamluError('not_connected', `This page was not allowed a Space for ${source}.`);
       const found = unit === undefined ? units[0] : units.find(one => one.name === unit);
       if (!found) throw new NamluError('no_money', unit === undefined ? 'This Namlu service has no money.' : `This Namlu service has no ${unit}.`);
-      return { namlu: issuer, connection, space: id, money: found };
+      return { namlu: issuer, connection, space: space.id, money: found };
     };
     return pageMoney({ call: callWorker, whose, token: accessToken });
   }
 
   /**
-   * The person's money in one connected Space, and what this page may spend of it.
-   * @param {string} space @param {string} [unit] @returns {NamluMoney}
+   * The person's money in one of the Spaces, and what this page may spend of it.
+   * @param {string} source The page's name for that Space @param {string} [unit] @returns {NamluMoney}
    */
-  function money(space, unit) {
-    const ku = purse(space, unit);
+  function money(source, unit) {
+    const ku = purse(source, unit);
     // Whoever a hold is for, and whoever gave an allowance, may have to say so in Namlu's window too
     /** @param {Hold} found @returns {Hold} */
     const hold = found => ({
       ...found,
       settled: async options => hold(await found.settled(options)),
       refresh: async () => hold(await found.refresh()),
-      capture: amount => decided('capture', space, async () => hold(await found.capture(amount))),
-      release: () => decided('capture', space, async () => hold(await found.release())),
+      capture: amount => decided('capture', source, async () => hold(await found.capture(amount))),
+      release: () => decided('capture', source, async () => hold(await found.release())),
     });
     /** @param {Allowance} found @returns {Allowance} */
     const allowance = found => ({
       ...found,
       settled: async options => allowance(await found.settled(options)),
       refresh: async () => allowance(await found.refresh()),
-      revoke: () => decided('allowance', space, async () => allowance(await found.revoke())),
+      revoke: () => decided('allowance', source, async () => allowance(await found.revoke())),
     });
     /** @type {NamluMoney} */
     const asking = {
       ...ku,
-      pay: request => decided('payment', space, () => ku.pay(request)),
-      hold: request => decided('hold', space, async () => hold(await ku.hold(request))),
+      pay: request => decided('payment', source, () => ku.pay(request)),
+      hold: request => decided('hold', source, async () => hold(await ku.hold(request))),
       findHold: async id => { const found = await ku.findHold(id); return found && hold(found); },
       holds: async filter => (await ku.holds(filter)).map(hold),
       allowances: async () => (await ku.allowances()).map(allowance),
       /** Asks the person to let this page spend by itself. The same terms are answered once; `again` asks anew, and looking doesn't. */
-      offer: ({ again, ...terms }) => decided('allowance', space, () => ku.offer({ ...terms, again }), () => ku.offer(terms)),
+      offer: ({ again, ...terms }) => decided('allowance', source, () => ku.offer({ ...terms, again }), () => ku.offer(terms)),
     };
     return Object.freeze(asking);
   }
 
-  /** @param {string} spaceKey @returns {Promise<{ pending?: NamluRules['pending'], approveUrl?: string }>} */
-  async function pendingRules(spaceKey) {
+  /** @param {string} space Its id @returns {Promise<{ pending?: NamluRules['pending'], approveUrl?: string }>} */
+  async function pendingRules(space) {
     const { issuer } = await discovery();
-    return (await api(`${issuer}/page/rules?space=${encodeURIComponent(resolveSpace(spaceKey))}`)).body;
+    return (await api(`${issuer}/page/rules?space=${encodeURIComponent(space)}`)).body;
   }
 
-  /** @param {string | NamluSpaceRef | NamluSpace} space @returns {Promise<NamluRules>} */
-  async function rules(space) {
-    const key = typeof space === 'string' ? space : space.id;
-    const found = await pendingRules(key);
+  /** @param {string} source @returns {Promise<NamluRules>} */
+  async function rules(source) {
+    const id = granted()[source]?.id;
+    if (!id) throw new NamluError('not_connected', `This page was not allowed a Space for ${source}.`);
+    const found = await pendingRules(id);
     return {
       pending: found.pending ?? [],
       approveUrl: found.approveUrl,
@@ -632,12 +618,12 @@ export function createNamlu(options) {
       open() {
         if (!found.approveUrl) return Promise.resolve({ status: 'approved', pending: [] });
         const popup = wantsRedirect() ? null : openBlank();
-        const url = approvalAddress(found.approveUrl), id = approvalId(found.approveUrl);
-        if (!popup) return redirectTo(url, { type: 'rules', id });
+        const url = approvalAddress(found.approveUrl), approval = approvalId(found.approveUrl);
+        if (!popup) return redirectTo(url, { type: 'rules', id: approval });
         return (async () => {
           try {
-            const { params } = await inWindow(popup, url, isApproval(id));
-            return { status: /** @type {URLSearchParams} */ (params).get('status'), pending: (await pendingRules(key)).pending ?? [] };
+            const { params } = await inWindow(popup, url, isApproval(approval));
+            return { status: /** @type {URLSearchParams} */ (params).get('status'), pending: (await pendingRules(id)).pending ?? [] };
           } finally { popup.close?.(); }
         })();
       },
@@ -647,12 +633,12 @@ export function createNamlu(options) {
   // --- the page's life -----------------------------------------------------
   /** @type {[EventTarget | undefined, string, (event: Event) => void][]} */
   const listeners = [
-    [p.window, 'online', () => { networkDown = false; emitStatus(); opened.nudge(); }],
-    [p.window, 'offline', () => { opened.restart(); emitStatus(); }],
+    [p.window, 'online', () => { networkDown = false; opened.statusChanged(); opened.nudge(); }],
+    [p.window, 'offline', () => { opened.restart(); opened.statusChanged(); }],
     [p.window, 'storage', changedElsewhere => {
       const event = /** @type {StorageEvent} */ (changedElsewhere);
       if (event.key !== storeKey && event.key !== null) return;
-      const before = parseJson(event.oldValue)?.spaces, after = parseJson(event.newValue)?.spaces;
+      const before = parseJson(event.oldValue)?.sources, after = parseJson(event.newValue)?.sources;
       // Another tab's routine refresh is not a change here.
       if (event.key === storeKey && JSON.stringify(before) === JSON.stringify(after)) return;
       changed();
@@ -660,7 +646,10 @@ export function createNamlu(options) {
     [p.document, 'visibilitychange', () => opened.visibilityChanged()],
   ];
   for (const [target, type, listener] of listeners) target?.addEventListener?.(type, listener);
-  emitStatus();
+  function stop() {
+    popupAttempt?.cancel(new NamluError('closed'));
+    for (const [target, type, listener] of listeners) target?.removeEventListener?.(type, listener);
+  }
 
   /** The outcome of a full-page redirect that just returned, else null. */
   /** @returns {Promise<NamluReturned | null>} */
@@ -673,41 +662,33 @@ export function createNamlu(options) {
     if (!params) return null;
     try {
       if (pending.type === 'connect') {
-        const connected = await exchange(params, pending);
+        await exchange(params, pending);
         // Off to Namlu once more, as soon as the page has its session
         if (pending.allow && options.session) {
-          const { space = connected.spaces[0]?.id, unit, ...terms } = pending.allow;
-          money(space, unit).offer(terms).catch(() => {});
+          const { source = Object.keys(granted())[0], unit, ...terms } = pending.allow;
+          money(source, unit).offer(terms).catch(() => {});
         }
-        return { type: 'connect', status: 'connected', ...connected };
+        return { type: 'connect', status: 'connected' };
       }
       if (pending.type === 'rules') return { type: 'rules', status: params.get('status') };
-      return { type: pending.type, status: params.get('status'), space: pending.space, id: pending.command };
+      return { type: pending.type, status: params.get('status'), source: pending.source, id: pending.command };
     } catch (error) {
       return { type: pending.type, status: 'failed', error: /** @type {NamluError} */ (error) };
     }
   }
 
-  return Object.freeze({
-    /** Await it at start-up: it completes a connection or approval that came back by redirect. */
-    ready: returned(),
-    connect,
-    disconnect,
-    get connected() { return Boolean(read()); },
-    get spaces() { return spaces(); },
-    get status() { return status(); },
-    onStatus,
-    /** By name or id: a session a live view can follow. */
-    space: opened.space,
-    /** `space` by name or id; `unit` by name, else the service's first. */
-    money,
-    rules,
-    /** Stops streams and listeners; the connection is kept. */
-    close() {
-      opened.close();
-      statusListeners.clear();
-      popupAttempt?.cancel(new NamluError('closed'));
-      for (const [target, type, listener] of listeners) target?.removeEventListener?.(type, listener);
-    },
-  });
+  return {
+    spaces: /** @type {Record<Name, import('./namlu-types.d.mts').NamluSpace>} */ (opened.spaces),
+    connection: Object.freeze({
+      /** Await it at start-up: it completes a connection or approval that came back by redirect. */
+      ready: returned(),
+      connect,
+      disconnect,
+      get connected() { return Boolean(read()); },
+      /** `source`: the page's name for a Space; `unit` by name, else the service's first. */
+      money,
+      /** Closes all sessions; the page stays connected. */
+      close: opened.close,
+    }),
+  };
 }

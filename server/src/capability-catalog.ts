@@ -102,7 +102,7 @@ const capabilities = [
     keywords: ['database', 'postgres', 'sql', 'shared data', 'namlu', 'space', 'live query', 'payments', 'multi-user'],
     owner: 'Namlu (a separate service); the page is its own OAuth client', availability: 'provided',
     imports: ['@tendriller/kit/helpers/namlu'],
-    api: ['createNamlu', 'namlu.connect', 'namlu.space(name).sql', 'createLiveView(namlu.space(name), view => view.sql`…`)', 'namlu.space(name).extras', 'namlu.money(name).pay', 'namlu.money(name).hold', 'tendril namlu'],
+    api: ['openSpaces', 'space.join', 'space.sql', 'createLiveView(space, view => view.sql`…`)', 'space.extras', 'connection.money(source).pay', 'connection.money(source).hold', 'tendril namlu'],
     guide: '/docs/NAMLU.md', example: 'shared/helpers/namlu.mjs',
     boundary: 'Online only: offline calls reject and nothing is queued. Namlu reads Space data; the page host does not. Code on the page can do in a connected Space what its user can.' },
   { id: 'operation-state', title: 'Independent operation facts and exact original retry',

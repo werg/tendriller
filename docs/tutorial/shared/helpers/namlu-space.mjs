@@ -16,16 +16,17 @@
 /** @typedef {import('./namlu-types.d.mts').NamluSpaceStatus} NamluSpaceStatus */
 /** @typedef {import('./namlu-types.d.mts').NamluChange} NamluChange */
 /** @typedef {import('./namlu-types.d.mts').NamluView} NamluView */
+/** @typedef {import('./namlu-types.d.mts').NamluGranted} NamluGranted */
 /** @typedef {{ command?: string, rows?: Record<string, any>[], rowCount?: number }} Result */
 /** `at` is null only while the gateway can't listen to the Space. @typedef {{ results: Result[], tables: string[] | null, at: string | null }} QueryAnswer */
 /**
  * What a Space needs of the page's connection.
  * @typedef {{
- *   resolve(space: string): string,
+ *   granted(name: string): NamluGranted | null, connected(): boolean, refused(): NamluError | null,
  *   query(id: string, statements: readonly NamluStatement[], readOnly: boolean): Promise<QueryAnswer>,
  *   stream(id: string, signal: AbortSignal, sure: boolean): Promise<Response>,
- *   online(): boolean, hidden(): boolean, app(): string,
- *   join(): Promise<unknown>, rules(space: string): Promise<import('./namlu-types.d.mts').NamluRules>,
+ *   online(): boolean, hidden(): boolean, app(name: string): string, closed(): void,
+ *   join(request?: { choose?: boolean }): Promise<unknown>, leave(): Promise<void>, rules(name: string): Promise<import('./namlu-types.d.mts').NamluRules>,
  * }} SpaceAccess
  */
 /** An answer as it was given, without its rows once they may no longer be handed out again. @typedef {{ asked: number, at: string | null, tables: string[] | null, json: string | null, rowCount: number }} Answer */
@@ -43,7 +44,7 @@ const STATEMENT = Symbol('namlu.statement');
 /** Every table. */
 const ANY = Symbol('namlu.any');
 /** Codes after which the stream is not tried again until the connection changes. */
-const REFUSED = ['disconnected', 'not_a_member', 'not_found', 'not_connected', 'unknown_space'];
+const REFUSED = ['disconnected', 'not_a_member', 'not_found', 'not_connected'];
 
 export class NamluError extends Error {
   /**
@@ -120,10 +121,8 @@ function tell(listeners, value) {
   }
 }
 
-/** The Spaces of one connection. @param {SpaceAccess} access */
-export function createSpaces(access) {
-  /** @type {Map<string, NamluSpace>} */
-  const opened = new Map();
+/** One session for each of `names`, all on one connection. @param {readonly string[]} names @param {SpaceAccess} access */
+export function createSpaces(names, access) {
   /** One change stream for each Space, by its id. @type {Map<string, Stream>} */
   const streams = new Map();
   /** @type {Set<Session>} */
@@ -236,8 +235,16 @@ export function createSpaces(access) {
     return stream;
   }
 
-  /** @param {string} key @returns {NamluSpace} */
-  function open(key) {
+  /** The id of the Space that the person chose for `name`. @param {string} name */
+  function idOf(name) {
+    const id = access.granted(name)?.id;
+    if (id) return id;
+    if (access.connected()) throw new NamluError('not_connected', `This page was not allowed a Space for ${name}. Ask with join() from a click.`);
+    throw new NamluError('disconnected', 'Not connected to Namlu. Ask with join() from a click.');
+  }
+
+  /** @param {string} name @returns {NamluSpace} */
+  function open(name) {
     /** @type {Set<(change: NamluChange) => void>} */
     const changeListeners = new Set();
     /** @type {Set<(status: NamluSpaceStatus) => void>} */
@@ -250,7 +257,7 @@ export function createSpaces(access) {
     let closed = false, caughtUp = false, owed = false, asking = 0, writes = 0, told = 0, lastStatus = '';
 
     // --- status ---
-    const member = () => { try { access.resolve(key); return true; } catch { return false; } };
+    const member = () => access.granted(name) !== null;
     /** @returns {NamluSpaceStatus['extensions']['history']} */
     function history() {
       if (!member()) return 'awaiting-admission';
@@ -259,7 +266,10 @@ export function createSpaces(access) {
       return caughtUp || !changeListeners.size ? 'current' : 'catching-up';
     }
     /** @returns {NamluSpaceStatus} */
-    const status = () => ({ phase: closed ? 'closed' : 'ready', online: !closed && member() && access.online(), extensions: { history: history() } });
+    function status() {
+      const error = member() ? null : access.refused();
+      return { phase: closed ? 'closed' : 'ready', online: !closed && member() && access.online(), extensions: { history: history() }, ...(error ? { error: { code: error.code, message: error.message } } : {}) };
+    }
     function emitStatus() {
       if (!stream?.ready) caughtUp = false;
       const now = status(), signature = JSON.stringify(now);
@@ -307,8 +317,8 @@ export function createSpaces(access) {
 
     /** Follows the Space's stream as long as somebody wants to hear of changes. */
     function follow() {
-      let id = null;
-      if (changeListeners.size && !closed) try { id = access.resolve(key); } catch { /* not connected: `connectionChanged` comes back here */ }
+      // Without a Space yet, `connectionChanged` comes back here
+      const id = changeListeners.size && !closed ? access.granted(name)?.id ?? null : null;
       const wanted = id === null ? null : streams.get(id) ?? openStream(id);
       if (wanted === stream) return;
       if (stream) {
@@ -325,11 +335,11 @@ export function createSpaces(access) {
     }
 
     // --- reading ---
-    /** @param {string} name @param {Answer} answer */
-    function remember(name, answer) {
-      if ((answers.get(name)?.asked ?? 0) > answer.asked) return;
-      answers.delete(name);
-      answers.set(name, answer);
+    /** @param {string} asked @param {Answer} answer */
+    function remember(asked, answer) {
+      if ((answers.get(asked)?.asked ?? 0) > answer.asked) return;
+      answers.delete(asked);
+      answers.set(asked, answer);
       const [oldest] = answers.keys();
       // The oldest become one, about which nothing is known but that it was given
       if (answers.size > MAX_ANSWERS) { answers.delete(oldest); answers.set('', { asked: 0, at: '.0', tables: null, json: null, rowCount: 0 }); }
@@ -337,25 +347,25 @@ export function createSpaces(access) {
 
     /** What the statements answer, read at one position. @param {readonly NamluStatement[]} statements @returns {Promise<Answer[]>} */
     async function ask(statements) {
-      const names = statements.map(({ sql, params }) => JSON.stringify([sql, params]));
+      const keys = statements.map(({ sql, params }) => JSON.stringify([sql, params]));
       if (stream?.ready && Date.now() - told < HELD_MS) {
-        const held = names.flatMap(name => { const answer = answers.get(name); return answer && answer.json !== null ? [answer] : []; });
-        if (held.length === names.length) { owed = false; setTimeout(session.check); return held; }
+        const held = keys.flatMap(one => { const answer = answers.get(one); return answer && answer.json !== null ? [answer] : []; });
+        if (held.length === keys.length) { owed = false; setTimeout(session.check); return held; }
       }
       const asked = clock += 1, before = writes;
       asking += 1;
       owed = false;
       try {
-        const { results, tables, at } = await access.query(access.resolve(key), statements, true);
+        const { results, tables, at } = await access.query(idOf(name), statements, true);
         return results.map(({ rows, rowCount }, i) => {
           // Without a position, a stream that is ready later makes it be asked again
           const answer = { asked, at: at ?? '.0', tables, json: JSON.stringify(rows ?? []), rowCount: rowCount ?? rows?.length ?? 0 };
           // A write of this page's own while it was read: it may lack that before anybody tells
-          remember(names[i], before === writes ? answer : { ...answer, json: null });
+          remember(keys[i], before === writes ? answer : { ...answer, json: null });
           return answer;
         });
       } catch (error) {
-        for (const name of names) remember(name, { asked, at: null, tables: null, json: null, rowCount: 0 });
+        for (const one of keys) remember(one, { asked, at: null, tables: null, json: null, rowCount: 0 });
         throw error;
       } finally {
         asking -= 1;
@@ -404,41 +414,42 @@ export function createSpaces(access) {
     // --- writing, and what goes past the live view ---
     /** @param {readonly NamluStatement[]} statements */
     async function run(statements) {
-      const id = access.resolve(key), wrote = () => { for (const one of sessions) one.wrote(); };
+      const id = idOf(name), wrote = () => { for (const one of sessions) one.wrote(); };
       wrote();
       try { return await access.query(id, statements, false); }
       finally { wrote(); }
     }
     /** @param {readonly NamluStatement[]} statements */
-    const look = async statements => access.query(access.resolve(key), statements, true);
+    const look = async statements => access.query(idOf(name), statements, true);
+    const app = () => access.app(name);
     /** @type {NamluExtras} */
     const extras = {
-      async set(collection, name, value) {
+      async set(collection, key, value) {
         await run([statement`insert into namlu.extras (app, collection, key, value)
-          values (${access.app()}, ${collection}, ${name}, ${JSON.stringify(value ?? null)}::text::jsonb)
+          values (${app()}, ${collection}, ${key}, ${JSON.stringify(value ?? null)}::text::jsonb)
           on conflict (nml_owner, app, collection, key) do update set value = excluded.value`]);
       },
       /** Your own value; with `owner`, the one that person shared with you. */
-      async get(collection, name, { owner } = {}) {
+      async get(collection, key, { owner } = {}) {
         const answer = await look([owner
-          ? statement`select value from namlu.extras where app = ${access.app()} and collection = ${collection} and key = ${name} and nml_owner = ${owner}`
-          : statement`select value from namlu.extras where app = ${access.app()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`]);
+          ? statement`select value from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = ${owner}`
+          : statement`select value from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
         return answer.results[0].rows?.[0]?.value;
       },
       /** Yours and those shared with you. */
       async list(collection) {
         const answer = await look([statement`select key, value, nml_owner as owner, nml_owner = namlu.owner_self() as mine
-          from namlu.extras where app = ${access.app()} and collection = ${collection} order by key, nml_owner`]);
+          from namlu.extras where app = ${app()} and collection = ${collection} order by key, nml_owner`]);
         return /** @type {any[]} */ (answer.results[0].rows);
       },
-      async remove(collection, name) {
-        await run([statement`delete from namlu.extras where app = ${access.app()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`]);
+      async remove(collection, key) {
+        await run([statement`delete from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
       },
       /** Lets `person` (their id in this Space) read your entry, or with `edit` also change it. */
-      async share(collection, name, person, { edit = false } = {}) {
+      async share(collection, key, person, { edit = false } = {}) {
         const answer = await run([statement`select namlu.grant_to(${person}::uuid, ${edit ? 'editor' : 'viewer'},
           jsonb_build_object('table', 'namlu.extras', 'pk', extra_id::text), ${JSON.stringify(edit ? { select: true, update: true } : { select: true })}::text::jsonb) as grant_id
-          from namlu.extras where app = ${access.app()} and collection = ${collection} and key = ${name} and nml_owner = namlu.owner_self()`]);
+          from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
         const grant = answer.results[0].rows?.[0]?.grant_id;
         if (!grant) throw new NamluError('not_found', 'You have no such entry to share.');
         return grant;
@@ -449,7 +460,9 @@ export function createSpaces(access) {
     lastStatus = JSON.stringify(status());
     follows.set(session, follow);
     return Object.freeze({
-      get id() { return access.resolve(key); },
+      get id() { return access.granted(name)?.id ?? null; },
+      get name() { return access.granted(name)?.name ?? null; },
+      get rights() { return access.granted(name)?.rights ?? null; },
       /**
        * One statement in its own transaction.
        * @template [T=Record<string, any>]
@@ -461,9 +474,11 @@ export function createSpaces(access) {
       /** @param {NamluStatement[]} statements */
       transaction: async statements => (await run(statements)).results.map(rowsOf),
       extras: Object.freeze(extras),
-      rules: () => access.rules(key),
+      rules: () => access.rules(name),
       isMember: member,
-      join: async () => { await access.join(); },
+      /** @param {{ choose?: boolean }} [request] */
+      join: async request => { await access.join(request); },
+      leave: access.leave,
       readView,
       /** @param {(change: NamluChange) => void} listener */
       onChange(listener) {
@@ -485,20 +500,13 @@ export function createSpaces(access) {
         for (const listeners of [changeListeners, statusListeners]) listeners.clear();
         sessions.delete(session);
         follows.delete(session);
-        opened.delete(key);
+        if (!sessions.size) access.closed();
       },
     });
   }
+  const spaces = Object.fromEntries(names.map(name => [name, open(name)]));
   return {
-    /** By name or id. @param {string} key */
-    space(key) {
-      const known = opened.get(key);
-      if (known) return known;
-      const made = open(key);
-      opened.set(key, made);
-      return made;
-    },
-    get names() { return [...opened.keys()]; },
+    spaces,
     /** The connection, or the Spaces it allows, changed. */
     connectionChanged() {
       const before = new Set(streams.values());
@@ -511,6 +519,6 @@ export function createSpaces(access) {
     restart() { for (const stream of streams.values()) stream.restart(); },
     /** A hidden tab holds no stream; on return it asks again. */
     visibilityChanged() { for (const stream of streams.values()) { if (access.hidden()) stream.stop(); else stream.start(); } },
-    close() { for (const space of [...opened.values()]) space.close(); },
+    close() { for (const space of Object.values(spaces)) space.close(); },
   };
 }
