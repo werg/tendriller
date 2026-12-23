@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgreement, buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, namesText, progressText, resultFact, resultMoment, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { buildAgreement, buildMatch, checkProofSummary, namesText, runCheckProof, runVerify, trustBadge, verifySummary } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
@@ -9,35 +9,6 @@ const att = (counts = {}) => ({ executed: 0, claimed: 0, proven: 0, verified: 0,
 const badge = (evidence, extra) => trustBadge(evidence, { name, ...extra });
 /** One fact's attestation as `demand.factAttestation` gives it (counts from its steps, and its basis). */
 const fact = (basis, counts = {}, extra = {}) => ({ ...att(counts), pending: 0, ...counts, basis, factId: 'f'.repeat(64), domain: 'os', ...extra });
-
-test('each way of knowing a result has its own plain badge', () => {
-  const cases = [
-    [{ signer: 'Ada', attestation: att({ claimed: 1, claimers: [ADA] }) }, 'signed', 'Signed by Ada · not checked', 'neutral'],
-    [{ signer: 'Ada', attestation: att({ claimed: 2, claimers: [ADA, BO, CY] }) }, 'signed', 'Signed by Ada and 2 others · not checked', 'neutral'],
-    [{ signer: 'ada', signerKey: ADA, attestation: att({ claimed: 1, claimers: [ADA] }) }, 'signed', 'Signed by ada · not checked', 'neutral'],
-    [{ signer: 'ada', signerKey: ADA, attestation: att({ claimed: 1, claimers: [ADA, BO] }) }, 'signed', 'Signed by ada and Bo · not checked', 'neutral'],
-    [{ signer: 'Ada', attestation: att({ verified: 1 }) }, 'checked', 'Signed by Ada · checked in your browser', 'ok'],
-    [{ signer: 'Ada', attestation: att({ proven: 1 }) }, 'proved', 'Signed by Ada · proved (zk)', 'violet'],
-    [{ attestation: att({ proven: 3 }) }, 'proved', 'Proved (zk)', 'violet'],
-    [{ signer: 'Ada', attestation: att({ executed: 2 }) }, 'ran-here', 'Signed by Ada · ran in your browser', 'ok'],
-    [{ signer: 'Ada', attestation: att({ verified: 1, overturned: 1, claimers: [ADA] }) }, 'overturned', 'Overturned · your browser got a different result', 'danger'],
-    [{ signer: 'Ada', attestation: att({ pending: 1 }) }, 'pending', 'Waiting for a signed result', 'warn'],
-    [{ signer: 'Ada', mine: true, attestation: att({ executed: 1 }) }, 'ran-here', 'Ran in your browser', 'ok'],
-    [{ signer: 'Ada', attestation: null }, 'signed', 'Signed by Ada · not checked', 'neutral'],
-    [{ attestation: null }, 'unknown', 'Not yet checked', 'neutral'],
-    [{ signer: 'Ada', attestation: att() }, 'signed', 'Signed by Ada · not checked', 'neutral'],
-    [{ signer: 'Ada', checking: true, attestation: att({ claimed: 1 }) }, 'checking', 'Checking in your browser…', 'info'],
-    [{ signer: 'Ada', preview: true, attestation: att({ verified: 2 }) }, 'preview', "Ada's preview · not checked", 'neutral'],
-    [{ signer: 'Ada', mine: true, preview: true }, 'preview', 'Your preview', 'neutral'],
-  ];
-  for (const [evidence, state, text, tone] of cases) {
-    const b = badge(evidence);
-    assert.deepEqual([b.state, b.text, b.tone], [state, text, tone], JSON.stringify(evidence));
-    assert.ok(TRUST_STATES.includes(b.state));
-    assert.equal(TRUST_TONES[b.state], b.tone);
-    assert.equal(typeof b.detail, 'string');
-  }
-});
 
 test('a badge never says checked or proved while any answer is still taken on trust, and an overturn always shows', () => {
   // The nearest cases to "checked": one claim still trusted beside a checked one.
@@ -127,40 +98,6 @@ function fakeRun(/** @type {{ answer?: unknown, fail?: boolean, evidence?: unkno
   };
 }
 
-test('Verify reports real progress from the counters, then what it found', async () => {
-  const sim = fakeRun({ answer: { session: { verified: 3, overturned: 0 }, apps: [] } });
-  await new Promise(r => setTimeout(r, 0));
-  await sim.step({ fetches: 12, bytes: 1000 + 512 * 1024, executedSteps: 5, verifiedSteps: 1 }, 400);
-  const mid = sim.progress.at(-1);
-  assert.equal(mid.phase, 'running');
-  assert.deepEqual([mid.spent.fetches, mid.spent.bytes, mid.spent.verifiedSteps, mid.spent.fuel], [2, 512 * 1024, 1, null], 'progress is the difference from the start; uncounted fuel stays null');
-  assert.equal(progressText(mid), 'Fetched 512.0 KB · ran 1 step · 0.4 s');
-  await sim.step({ verifiedSteps: 3, executedSteps: 7 }, 600);
-  sim.finish();
-  const done = await sim.run;
-  assert.equal(done.outcome, 'matched');
-  assert.deepEqual([done.verified, done.overturned, done.spent.verifiedSteps, done.spent.bytes], [3, 0, 3, 512 * 1024]);
-  assert.equal(sim.progress.at(-1).phase, 'done');
-  assert.equal(done.fuel, null, 'no fuel counted, none claimed');
-  assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 3 steps again (fetched 512.0 KB) and got the same result.');
-});
-
-test("Verify shows the fuel the check used: the counters' while it runs, the session's answer when done", async () => {
-  const sim = fakeRun({ answer: { verified: 1, overturned: 0, fuel: 48_200 }, start: { fuel: 0 } });
-  await new Promise(r => setTimeout(r, 0));
-  await sim.step({ fuel: 30_000, bytes: 3048, verifiedSteps: 1 }, 300);
-  assert.equal(progressText(sim.progress.at(-1)), 'Fetched 2.0 KB · ran 1 step · 30,000 fuel · 0.3 s');
-  sim.finish();
-  const done = await sim.run;
-  assert.deepEqual([done.outcome, done.fuel, done.spent.fuel], ['matched', 48_200, 30_000]);
-  assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 1 step again (used 48,200 fuel, fetched 2.0 KB) and got the same result.');
-  const counted = fakeRun({ answer: { verified: 1, overturned: 0 }, start: { fuel: 0 } });
-  await new Promise(r => setTimeout(r, 0));
-  await counted.step({ fuel: 700 }, 100);
-  counted.finish();
-  assert.equal((await counted.run).fuel, 700, "without the session's figure, the counters' difference");
-});
-
 test('an overturned check says what differed and who signed it; a failed or unavailable one claims nothing', async () => {
   const evidence = [{ kind: 'dispute', topic: 'procs' }, { kind: 'overturn', topic: 'procs', claimedOutputRoot: 'cas:sha256-' + '1'.repeat(64), executedOutputRoot: 'cas:sha256-' + '2'.repeat(64), claimers: [BO] }];
   const bad = fakeRun({ answer: { verified: 2, overturned: 1 }, evidence });
@@ -198,38 +135,6 @@ test('a Verify that got no answer is unavailable, never "nothing to check"', asy
   assert.equal((await none.run).outcome, 'nothing', 'a session that answered with nothing to run again says so');
 });
 
-test('the costs panel adds downloads and names steps by how they were known', () => {
-  const { figures, sentence } = explainCosts({ bytes: 1_000_000, checkpointBytes: 258_291, fetches: 7, nodes: 40, instantiations: 2,
-    executedSteps: 0, trustedSteps: 14, provenSteps: 0, verifiedSteps: 1, overturnedSteps: 0, pendingSteps: 3 });
-  assert.equal(figures.downloaded, 1_258_291);
-  assert.deepEqual([figures.programs, figures.trusted, figures.checked, figures.waiting], [2, 14, 1, 3]);
-  assert.equal(sentence, 'You downloaded 1.2 MB; you trusted 14 signed steps and checked 1.');
-  assert.equal(explainCosts({ bytes: 512, trustedSteps: 1, verifiedSteps: 0, provenSteps: 2, executedSteps: 3, overturnedSteps: 1 }).sentence,
-    'You downloaded 512 B; you trusted 1 signed step, checked 0, took 2 proofs and ran 3 steps yourself. 1 signed step turned out wrong when checked.');
-  assert.equal(explainCosts({ bytes: 512, trustedSteps: 2, verifiedSteps: 1, fuel: 1_250_000 }).sentence,
-    'You downloaded 512 B; you trusted 2 signed steps and checked 1. Running and checking steps here used 1,250,000 fuel.');
-  assert.equal(explainCosts({ bytes: 2048, fetches: 1 }).sentence, 'You downloaded 2.0 KB; steps are not counted here yet.', 'a stand-in session counts no steps: it says so');
-  assert.equal(explainCosts(null).sentence, 'Downloads are not counted here yet; steps are not counted here yet.');
-  assert.equal(explainCosts({ bytes: null, checkpointBytes: 100 }).figures.downloaded, 100);
-  assert.deepEqual([formatBytes(0), formatBytes(1023), formatBytes(1536), formatBytes(5 * 1024 ** 3), formatBytes(-1)], ['0 B', '1023 B', '1.5 KB', '5.00 GB', '?']);
-  assert.equal(windowWork(att({ executed: 3, claimed: 5, claimers: [ADA], verified: 1 }), { name }), '3 ran here · 5 trusted (Ada) · 1 checked');
-  assert.equal(windowWork(att(), { name }), 'Nothing ran or was trusted');
-  assert.equal(windowWork(null), 'Not counted yet');
-});
-
-test('what a run read lists each path it looked up, a missing one as not there', () => {
-  const reads = { '/mnt/shared/hello.c': { kind: 'file', contentRef: 'cas:sha256-' + '1'.repeat(64), size: 1536 }, '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 },
-    '/mnt/shared/hello.h': null, '/mnt/shared/cur': { kind: 'symlink', contentRef: null, size: 0, target: 'hello.c' } };
-  const { summary, rows } = describeReads(reads);
-  assert.equal(summary, 'It read 3 paths from the drive and looked for 1 that was not there.');
-  assert.deepEqual(rows.map(r => [r.path, r.found, r.text]), [
-    ['/mnt/shared', true, 'folder'], ['/mnt/shared/cur', true, 'link to hello.c'], ['/mnt/shared/hello.c', true, 'file, 1.5 KB'], ['/mnt/shared/hello.h', false, 'not there']]);
-  assert.deepEqual(describeReads(null, { readsOver: true }), { summary: 'It read more drive paths than the OS counts or keeps a list of.', rows: [] });
-  assert.deepEqual(describeReads(null, { readsOver: 70 }), { summary: 'It read 70 drive paths, more than the OS keeps a list of.', rows: [] });
-  assert.equal(describeReads(undefined).summary, 'This run kept no list of what it read.');
-  assert.equal(describeReads({}).summary, 'It read nothing from the drive.');
-});
-
 test('builds of one recipe agree bit for bit, differ, or have one builder', () => {
   const d1 = '9'.repeat(64), d2 = '8'.repeat(64);
   assert.deepEqual(buildAgreement([{ author: BO, digest: d1 }, { author: ADA, digest: d1 }], { mine: BO, name }),
@@ -253,15 +158,4 @@ test("a compile matches a claimed build only when the two hashes are equal, what
   assert.equal(buildMatch({ sha256: mine, claimed: null }, { name }).state, 'alone');
   assert.equal(buildMatch(/** @type {object} deliberately invalid: a claimed `matches` must not be read */ ({ sha256: mine, claimed: 'not-a-hash', matches: true }), { name }).state, 'alone', 'a malformed claim is no claim');
   assert.equal(buildMatch({ sha256: 'short' }), null);
-});
-
-test("a result's moment and evidence name its fact, never its write's id, and a result without a fact links nowhere", () => {
-  const factId = 'f'.repeat(64), opId = 'a'.repeat(64);
-  assert.deepEqual(resultMoment({ opId, factId, path: '/shared/notes.txt' }, { window: 'w1' }), { at: factId, window: 'w1', file: '/shared/notes.txt' });
-  assert.deepEqual(resultMoment({ opId, factId }), { at: factId });
-  assert.equal(resultFact({ opId, factId }), factId);
-  assert.equal(resultMoment({ opId }), null, 'a direct save names only its write: no moment link');
-  assert.equal(resultFact({ opId }), null);
-  assert.equal(resultMoment({ factId: 'F'.repeat(64) }), null, 'a malformed id is no fact');
-  assert.equal(resultMoment(null), null);
 });

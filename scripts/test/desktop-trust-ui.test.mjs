@@ -50,10 +50,3 @@ test("a cell's badge names the run's signer from its key and says whether the ou
   assert.equal((await trust.runBadge({ mine: true, output: 'matches' })).text, 'Ran in your browser', 'a run this tab made needs no comparison words');
   assert.equal((await trust.runBadge({ signer: 'Ada' })).text, 'Signed by Ada · not checked', 'no comparison leaves the badge as it was');
 });
-
-test('the trust words say only what is known: a direct drive entry may be an old command', async () => {
-  const { madeByText } = await import('../../docs/tutorial/templates/desktop/trust-ui.mjs');
-  assert.doesNotMatch(madeByText({ source: 'direct' }), /not a shell command/u, 'a direct entry may be a command older than the kept runs');
-  assert.match(madeByText({ source: 'direct' }), /or a command older than the runs the OS keeps/u);
-  assert.match(madeByText({ source: 'unknown' }), /^unknown/u);
-});

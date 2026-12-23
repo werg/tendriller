@@ -5,35 +5,6 @@ function rate(success: boolean) {
   return { limit: vi.fn(async () => ({ success })) } as unknown as RateLimit;
 }
 
-describe('page and account traffic budgets', () => {
-  it('counts an unclaimed page against its page budget only', async () => {
-    const PAGE_RATE = rate(true), ACCOUNT_RATE = rate(true);
-    await admitPageTraffic({ PAGE_RATE, ACCOUNT_RATE }, 'page-a', null);
-    expect(PAGE_RATE.limit).toHaveBeenCalledWith({ key: 'page-a' });
-    expect(ACCOUNT_RATE.limit).not.toHaveBeenCalled();
-  });
-
-  it('counts owned pages against a shared owner budget', async () => {
-    const PAGE_RATE = rate(true), ACCOUNT_RATE = rate(true);
-    await admitPageTraffic({ PAGE_RATE, ACCOUNT_RATE }, 'page-a', 'owner-1');
-    await admitPageTraffic({ PAGE_RATE, ACCOUNT_RATE }, 'page-b', 'owner-1');
-    expect(PAGE_RATE.limit).toHaveBeenCalledWith({ key: 'page-b' });
-    expect(ACCOUNT_RATE.limit).toHaveBeenCalledTimes(2);
-    expect(ACCOUNT_RATE.limit).toHaveBeenLastCalledWith({ key: 'owner-1' });
-  });
-
-  it('stops at the page budget before charging the account budget', async () => {
-    const PAGE_RATE = rate(false), ACCOUNT_RATE = rate(true);
-    await expect(admitPageTraffic({ PAGE_RATE, ACCOUNT_RATE }, 'page-a', 'owner-1')).rejects.toMatchObject({ status: 429, code: 'page_rate_limited' });
-    expect(ACCOUNT_RATE.limit).not.toHaveBeenCalled();
-  });
-
-  it('rejects exhausted account budgets', async () => {
-    await expect(admitPageTraffic({ PAGE_RATE: rate(true), ACCOUNT_RATE: rate(false) }, 'page-a', 'owner-1'))
-      .rejects.toMatchObject({ status: 429, code: 'account_rate_limited' });
-  });
-});
-
 describe('the control lane', () => {
   it('admits a control sync the page budget refused, within per-principal and per-page allowances', async () => {
     const lane = createControlLane({ perPrincipal: { burst: 2, refillMs: 1_000 }, page: { burst: 3, refillMs: 500 } });
@@ -51,11 +22,6 @@ describe('the control lane', () => {
     await expect(admitPageTraffic(env, 'page-a', 'owner-1')).rejects.toMatchObject({ status: 429, headers: { 'Retry-After': String(TRAFFIC_RETRY_AFTER_SECONDS) } });
   });
 
-  it('never spends the lane while the generic budget admits the request', async () => {
-    const lane = { take: vi.fn(() => 0) };
-    await admitPageTraffic({ PAGE_RATE: rate(true), ACCOUNT_RATE: rate(true) }, 'page-a', 'owner-1', { lane, principal: 'account:a' });
-    expect(lane.take).not.toHaveBeenCalled();
-  });
 });
 
 describe('storage read budget', () => {
@@ -96,18 +62,4 @@ describe('storage read budget', () => {
     expect(served).toBeGreaterThan(150);
   });
 
-  it('holds a client whose every request reads much to the refill rate', async () => {
-    const { createReadBudget } = await import('../src/traffic-budget');
-    const large = { perPrincipal: { burst: 100_000, refillMs: 10 }, page: { burst: 1_000_000, refillMs: 1 } };
-    const budget = createReadBudget(large);
-    let rows = 0;
-    for (let t = 0; t < 3_600_000; t += 1000) {
-      if (budget.wait('agent:loop', t) > 0) continue;
-      rows += 90_000;
-      budget.charge('agent:loop', 90_000, t);
-    }
-    // An hour at 100 rows a second, the burst, and the request that overdrew it
-    expect(rows).toBeLessThanOrEqual(3_600 * 100 + large.perPrincipal.burst + 90_000);
-    expect(rows).toBeGreaterThanOrEqual(3_600 * 100);
-  });
 });

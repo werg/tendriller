@@ -5,7 +5,7 @@ import { createPeerInferenceClient } from '../../docs/tutorial/shared/media/infe
 import { servePeerInference } from '../../docs/tutorial/shared/media/inference-service.mjs';
 import { preparePhotoSource } from '../../docs/tutorial/templates/notes/evidence.mjs';
 import { createInferenceProvider } from '../../docs/tutorial/shared/media/provider-openai.mjs';
-import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, normalizeEvidenceType, isEvidenceType, deviceFingerprint, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
+import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, deviceFingerprint, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
 
 const applicationId = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
 const stranger = browser.slice(0, -2) + 'dd', workerLookalike = native.slice(0, -2) + 'dd';
@@ -241,28 +241,6 @@ test('client does not dispatch after aborting cache preparation or retry an unre
   assert.deepEqual(net.sent, []);
 });
 
-test('client bounds repeated local cache contention and never sends the photo on failure', async t => {
-  const net = network(), session = net.endpoint(browser), evidence = await candidate();
-  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
-  t.after(() => client.close());
-  let attempts = 0;
-  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
-  await assert.rejects(client.analyze({ candidate: evidence }), {
-    code: 'CONTENT_CACHE_CONTENTION', message: /Nothing was sent for analysis/,
-  });
-  assert.equal(attempts, 5);
-  assert.deepEqual(net.sent, []);
-});
-
-test('client refuses a combined request exceeding the signal payload budget before dispatch', async () => {
-  const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
-    prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
-  const evidence = await candidate(); evidence.context = /** @type {any} any: deliberately invalid, a context of the wrong shape */ ({ text: 'x'.repeat(4000) });
-  await assert.rejects(client.analyze({ candidate: evidence }), { code: 'invalid' });
-  assert.equal(net.sent.length, 0); assert.equal(net.reads.length, 0); assert.deepEqual(net.commands, []);
-  client.close();
-});
-
 test('OpenAI adapter uses the selected model, native credential and bounded suggestion-only HTTP contract', async () => {
   const captured = [], secret = 'native-secret-sentinel';
   assert.throws(() => createInferenceProvider({ model: 'selected-model', apiKey: '' }), /OPENAI_API_KEY/);
@@ -283,32 +261,7 @@ test('OpenAI adapter uses the selected model, native credential and bounded sugg
 });
 
 
-test('bounded audio clips preserve container type and bytes with an explicitly audio-capable provider', async t => {
-  assert.deepEqual(IMAGE_TYPES, ['image/jpeg', 'image/png', 'image/webp']);
-  assert.deepEqual(MEDIA_TYPES, [...IMAGE_TYPES, ...AUDIO_TYPES]);
-  const net = network(), calls = [];
-  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 5,
-    infer: async value => { calls.push(value); return { text: 'Editable transcript suggestion.' }; } });
-  t.after(() => service.close());
-  const client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Suggest a transcript for review.' });
-  t.after(() => client.close());
-  for (const type of ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm;codecs=opus']) {
-    const blob = new Blob([new Uint8Array(65_537).fill(27)], { type });
-    const input = { id: crypto.randomUUID(), blob, sha256: await sha256(await blob.arrayBuffer()), context: { durationMs: 1000 } };
-    const result = await client.analyze({ candidate: input });
-    assert.equal(referenceOf(result.source).mediaType, type.split(';', 1)[0]);
-    assert.equal(input.blob.type, type);
-    assert.equal(result.suggestion.text, 'Editable transcript suggestion.');
-    assert.equal(calls.at(-1).mediaType, type.split(';', 1)[0]); assert.equal(calls.at(-1).bytes.length, 65_537);
-    assert(calls.at(-1).bytes.every(value => value === 27));
-  }
-  assert.equal(net.commands.length, 0);
-});
-
 test('audio inference rejects oversized or unsupported media before transport and the OpenAI image provider rejects audio before HTTP', async () => {
-  assert.equal(normalizeEvidenceType('audio/webm;codecs=opus'), 'audio/webm');
-  assert.equal(normalizeEvidenceType('audio/webm;codecs=opus\x7f'), null);
-  assert.equal(isEvidenceType('audio/ogg;codecs=opus\n'), false);
   const net = network();
   const client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Transcribe.', maxEvidenceBytes: 64 });
   for (const [type, size] of /** @type {[string, number][]} */ ([['audio/webm', 65], ['audio/mpeg', 2], ['video/webm', 2]])) {

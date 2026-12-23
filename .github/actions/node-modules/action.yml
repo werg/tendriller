@@ -29,7 +29,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
         node-version: ${{ inputs.node-version }}
     - id: identity
@@ -45,13 +45,13 @@ runs:
     # and a cache keyed on anything less brings back roots of another Chronolog pin, which the build
     # bakes into the host while the fill computes others (a peer-session keyed as absent did this)
     - id: restore
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ inputs.directory }}/node_modules
         key: node-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ steps.identity.outputs.os }}-${{ steps.identity.outputs.node }}-scripts-${{ inputs.ignore-scripts != 'true' }}-${{ steps.identity.outputs.lock }}
     - id: npm-cache
       if: steps.restore.outputs.cache-hit != 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ steps.identity.outputs.npm-cache }}
         key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}
@@ -59,7 +59,7 @@ runs:
     # The image and upstream tarballs package.json installs from test/artifacts/external/ (not in git),
     # as .github/actions/external-artifacts fetches them. Run even on a node_modules cache hit because
     # packaging and pin-verification tests read test/artifacts/external/*.tgz directly.
-    - uses: actions/cache@v4
+    - uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/tendriller-artifacts
         key: tendriller-artifacts-v1-${{ hashFiles(format('{0}/test/artifacts/external.json', inputs.directory)) }}
@@ -73,12 +73,12 @@ runs:
       working-directory: ${{ inputs.directory }}
       run: npm ci ${{ inputs.ignore-scripts == 'true' && '--ignore-scripts' || '' }}
     - if: steps.restore.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ inputs.directory }}/node_modules
         key: ${{ steps.restore.outputs.cache-primary-key }}
     - if: steps.restore.outputs.cache-hit != 'true' && steps.npm-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ steps.identity.outputs.npm-cache }}
         key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}

@@ -108,7 +108,7 @@ separate one-shot unit. Use `Restart=no`, no boot enablement and a unique output
 directory: the runner refuses an existing output directory, so a manual restart
 cannot silently recreate the application. Freeze separate harness/dependency and
 release copies before starting; preserve their hashes and unit configuration.
-This lab does not resume an interrupted idle segment or reuse the live soak.
+This lab does not resume an interrupted idle segment.
 `run.json` records the observer PID, container name, requested profile/duration,
 Node/entry hashes, resource bounds and verified product source, runtime,
 composition, manifest and package hashes. `network-progress.json` records the
@@ -140,4 +140,4 @@ conversation wake. Timeline records contain UTC receipt times, fixed phase/event
 labels and bounded numeric counters only, capped at 256 with a dropped count.
 URLs, peer identifiers, tokens and application data are discarded. A stop-request
 marker precedes interruption so shutdown activity cannot silently enter a claimed
-closed idle segment. Historical 48-hour soak evidence is independent and untouched.
+closed idle segment.

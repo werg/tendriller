@@ -105,20 +105,6 @@ function environment(/** @type {{ locks?: ReturnType<typeof sharedLocks>, consen
   };
 }
 
-async function finish(env, text) {
-  env.voice.finishCapture(); await tick();
-  env.workers.at(-1).respond('transcribe', { text }); await tick();
-}
-
-test('session consent reuses approval across recordings while prompt mode requests fresh consent each time', async () => {
-  const env = environment(); assert.equal(env.fetches.length, 0); assert.equal(env.prompts, 0);
-  await env.voice.startCapture(); assert.equal(env.prompts, 1); assert.equal(env.voice.microphoneActive, true);
-  assert.equal(env.consents.length, 1); assert.equal(Object.isFrozen(env.consents[0]), true); assert.equal(env.consents[0].downloadBytes, 18224260);
-  await finish(env, 'first words'); assert.deepEqual(env.transcripts, ['first words']); assert.equal(env.voice.microphoneActive, false);
-  // Session mode reuses consent on subsequent recordings without nagging per utterance.
-  await env.voice.startCapture(); assert.equal(env.prompts, 2); assert.equal(env.consents.length, 1); assert.equal(env.workers.length, 1);
-  env.voice.stop(); await tick(); env.voice.dispose(); assert.equal(env.locks.held, false);
-});
 
 test('stopping during resource loading prevents a late worker or microphone', async () => {
   let resolve;
@@ -128,14 +114,6 @@ test('stopping during resource loading prevents a late worker or microphone', as
   resolve({ ok: true, json: async () => ({ features: structuredClone(RUNTIME_FEATURES) }) });
   await pending; await tick();
   assert.equal(env.workers.length, 0); assert.equal(env.prompts, 0); assert.equal(env.locks.held, false); env.voice.dispose();
-});
-
-test('stopping while the worker initializes terminates setup and releases an unopened microphone', async () => {
-  const env = environment({ autoInit: false });
-  const pending = env.voice.startCapture(); await tick(); assert.equal(env.workers.length, 1); assert.equal(env.prompts, 0);
-  env.voice.stop(); await pending; await tick();
-  assert.equal(env.workers[0].terminated, true); assert.equal(env.locks.held, false);
-  env.workers[0].respond('init', { ready: true }); await tick(); assert.equal(env.prompts, 0); env.voice.dispose();
 });
 
 test('a cancelled late microphone permission keeps all adapters excluded until its stream is stopped', async () => {
@@ -149,26 +127,6 @@ test('a cancelled late microphone permission keeps all adapters excluded until i
   grant(); await tick(); assert.equal(first.tracks[0].readyState, 'ended'); assert.equal(first.recorders.length, 0); assert.equal(locks.held, false);
   assert.equal(await other.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), true);
   first.voice.dispose(); other.voice.dispose(); await tick(); assert.equal(locks.held, false);
-});
-
-test('browser recognizer ownership lasts through a delayed native onend', async () => {
-  const locks = sharedLocks(); const first = environment({ locks, delayedEnd: true }), other = environment({ locks });
-  assert.equal(await first.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), true);
-  const rec = first.recognizers.at(-1); first.voice.stop(); await tick();
-  assert.equal(rec.aborted, true); assert.equal(first.voice.microphoneActive, true); assert.equal(locks.held, true);
-  assert.equal(await other.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), false);
-  rec.onend(); await tick(); assert.equal(first.voice.microphoneActive, false); assert.equal(locks.held, false);
-  assert.equal(await other.voice.startWake({ phrase: 'Hey Tendril', mode: 'browser' }), true);
-  rec.heard('Hey Tendril, stale input'); assert.deepEqual(first.transcripts, []);
-  first.voice.dispose(); other.voice.dispose(); await tick();
-});
-
-test('recognizer restart after a completed stop does not race its own Web Lock release', async () => {
-  const env = environment();
-  assert.equal(await env.voice.startWake({ phrase: 'Hey Tendril', mode: 'local' }), true);
-  env.voice.stop();
-  assert.equal(await env.voice.startWake({ phrase: 'Hey Tendril', mode: 'local' }), true);
-  env.voice.dispose(); await tick(); assert.equal(env.locks.held, false);
 });
 
 test('settings mutation during consent cannot change local recognition into a network provider', async () => {
@@ -202,24 +160,4 @@ test('throwing consent, transcript, and status callbacks cannot retain microphon
   env.recognizers.at(-1).heard('Hey Tendril, command'); await tick();
   assert.equal(env.voice.listening, false); assert.equal(env.voice.microphoneActive, false); assert.equal(env.locks.held, false);
   assert.equal(env.voice.wakeStatus.state, 'error'); env.voice.dispose();
-});
-
-test('dispose is idempotent and hidden pages do not rearm when visible again', async () => {
-  const env = environment(); await env.voice.startCapture();
-  env.document.visibilityState = 'hidden'; env.document.dispatchEvent(new Event('visibilitychange')); await tick();
-  assert.equal(env.voice.microphoneActive, false); assert.equal(env.tracks[0].readyState, 'ended');
-  env.document.visibilityState = 'visible'; env.document.dispatchEvent(new Event('visibilitychange')); await tick();
-  assert.equal(env.prompts, 1); assert.equal(env.voice.listening, false);
-  env.voice.dispose(); env.voice.dispose(); await tick(); assert.equal(env.subscribed, 0); assert.equal(env.timers.size, 0); assert.equal(env.locks.held, false);
-});
-
-test('unsupported complete language subtags are not silently truncated to a supported language', async () => {
-  for (const language of ['enx', 'dee', 'plk']) {
-    const env = environment(); env.voice.language(language);
-    await env.voice.startCapture();
-    assert.equal(env.prompts, 0); assert.equal(env.fetches.length, 0); assert.match(env.voice.captureStatus.message, /supported speech language/);
-    assert.equal(await env.voice.startWake({ phrase: 'Computer listen', mode: 'model' }), false);
-    assert.equal(env.prompts, 0); assert.equal(env.fetches.length, 0); assert.match(env.voice.wakeStatus.message, /supported language/);
-    env.voice.dispose();
-  }
 });

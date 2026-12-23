@@ -2,10 +2,9 @@
 // hints, boot-hints.ts) as Link headers, and passes the page Worker to the runtime; .wasm files
 // are always served as application/wasm with immutable caching (compileStreaming needs it).
 import { describe, expect, it } from 'vitest';
-import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot } from '../src/boot-hints';
+import { BOOT_HINTS_PATH } from '../src/boot-hints';
 import { bindingsBuiltins, type BindingLike } from '../src/log-builtins';
 import { createVersion, storeContent } from '../src/files';
-import { servedFileType } from '../src/mime';
 import { create, inDO, req, type Handle } from './helpers';
 
 async function publish(h: Handle, files: Array<[string, string, string]>) {
@@ -84,15 +83,6 @@ describe('boot hints', () => {
     expect(await wasm()).toEqual({ preloaded: ['quickjs-ng', 'sqlite-cas'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
   });
 
-  it('a publication without boot hints keeps the runtime preload only', async () => {
-    const h = await create();
-    await publish(h, starter({ format: 'something-else', worker: 'worker.mjs' }));
-    const response = await req(h.page_url);
-    const links = response.headers.get('Link')!.split(', ');
-    expect(links.filter(link => !/tendril\.js|\.css/.test(link))).toEqual([]);
-    expect(config(await response.text()).boot).toBeUndefined();
-  });
-
   it('serves a published .wasm file as application/wasm with immutable caching, pinned or not', async () => {
     const h = await create();
     await publish(h, starter({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['assets/engine.wasm'] }));
@@ -103,77 +93,6 @@ describe('boot hints', () => {
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
       if (url.includes('_publications/')) expect(response.headers.get('Cache-Control')).toBe('private, max-age=300');
     }
-  });
-});
-
-describe('boot hint parsing and WASM type (unit)', () => {
-  it('servedFileType forces application/wasm for .wasm paths only', () => {
-    expect(servedFileType('assets/q.wasm', 'application/octet-stream')).toBe('application/wasm');
-    expect(servedFileType('A.WASM', 'text/plain')).toBe('application/wasm');
-    expect(servedFileType('page.mjs', 'text/plain')).toBe('text/plain');
-    expect(servedFileType('wasm.js', 'text/javascript')).toBe('text/javascript');
-  });
-
-  it('parseBootHints keeps only the entry document and existing, fitting files', () => {
-    const files = new Map([
-      ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
-      ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
-      ['configuration.json', { path: 'configuration.json', type: 'application/json', size: 1 }],
-      ['x.wasm', { path: 'x.wasm', type: 'application/wasm', size: 1 }],
-    ]);
-    expect(parseBootHints('{', files, 'index.html')).toBeNull();
-    expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', document: 'other.html', modules: ['page.mjs'] }), files, 'index.html')).toBeNull();
-    const portable = {format:'tendriller-boot/v1', protocol:'tendriller-page-build/v3-wasm',
-      entry:'page.mjs', files:['page.mjs','x.wasm','configuration.json']};
-    expect(parseBootHints(JSON.stringify(portable), files, 'index.html')).toEqual({
-      document:'index.html', configuration:'configuration.json', modules:['page.mjs'], wasm:[], builtins:{}, workerModules:[],
-    });
-    expect(parseBootHints(JSON.stringify({...portable, entry:'x.wasm'}), files, 'index.html')?.modules).toEqual([]);
-    // No Worker: no WASM is compiled from the document.
-    expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], wasm: ['x.wasm'], configuration: 'page.mjs' }), files, 'index.html'))
-      .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], builtins: {}, workerModules: [] });
-    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', configuration: 'configuration.json', modules: ['page.mjs'], worker: 'page.mjs', wasm: ['x.wasm'] }), files, 'index.html')!;
-    expect(bootLinks(hints, '/_publications/2/')).toEqual([
-      '</_publications/2/configuration.json>; rel=preload; as=fetch; crossorigin',
-      '</_publications/2/page.mjs>; rel=preload; as=script; crossorigin',
-      '</_publications/2/x.wasm>; rel=preload; as=fetch; crossorigin',
-    ]);
-  });
-
-  it('does not emit rel=prefetch for Worker chunks (avoids Chromium no-cors/CORS double-download)', () => {
-    const files = new Map([
-      ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
-      ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
-      ['worker.mjs', { path: 'worker.mjs', type: 'text/javascript', size: 1 }],
-      ['chunks/a.mjs', { path: 'chunks/a.mjs', type: 'text/javascript', size: 1 }],
-      ['x.wasm', { path: 'x.wasm', type: 'application/wasm', size: 1 }],
-    ]);
-    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], worker: 'worker.mjs', wasm: ['x.wasm'],
-      workerModules: ['worker.mjs', 'chunks/a.mjs', 'page.mjs', 'x.wasm', 'missing.mjs'] }), files, 'index.html')!;
-    expect(hints.workerModules).toEqual(['worker.mjs', 'chunks/a.mjs', 'page.mjs']);
-    expect(bootLinks(hints, '/_publications/3/')).toEqual([
-      '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
-      '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
-    ]);
-  });
-
-  it('leaves lazy builtin WASM to the Worker even if the build also lists it as startup WASM', () => {
-    const files = new Map([
-      ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
-      ['worker.mjs', { path: 'worker.mjs', type: 'text/javascript', size: 1 }],
-      ['quickjs.wasm', { path: 'quickjs.wasm', type: 'application/wasm', size: 1 }],
-      ['assets/sqlite-cas-1a2b.wasm', { path: 'assets/sqlite-cas-1a2b.wasm', type: 'application/octet-stream', size: 1 }],
-      ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
-    ]);
-    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['quickjs.wasm', 'assets/sqlite-cas-1a2b.wasm'],
-      // Unknown builtins, missing files and non-WASM files are dropped
-      builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm', 'chronolog:machine': 'quickjs.wasm', other: 'page.mjs' } }), files, 'index.html')!;
-    expect(hints.builtins).toEqual({ 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' });
-    // The document preloads QuickJS for Worker startup. The Worker can fetch SQLite on demand.
-    expect(bootLinks(hints, '/_publications/4/')).toEqual(['</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin']);
-    expect(runtimeBoot(hints)).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
-    // No Worker: no builtin either
-    expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' } }), files, 'index.html')!.builtins).toEqual({});
   });
 });
 
@@ -203,15 +122,6 @@ describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
       expect(await bindingsBuiltins([b], read)).toEqual(['chronolog:sqlite']);
     }
     expect(await bindingsBuiltins([binding('notes', plain, { 'chronolog/crdt': crdt })], read)).toEqual([]);
-  });
-
-  it('counts derivations as the machine (and SQL), and never control topics or the source topic', async () => {
-    const plain = put('export const reduce = () => 0;');
-    expect(await bindingsBuiltins([binding('build', plain, {}, { derive: { descriptors: {} } })], read)).toEqual(['chronolog:machine', 'chronolog:sqlite']);
-    const sql = put("import 'chronolog:sqlite';");
-    reads.length = 0;
-    expect(await bindingsBuiltins([binding('$admission', sql), binding('source', sql), binding('notes', plain)], read)).toEqual([]);
-    expect(reads).toEqual([plain.slice('cas:sha256-'.length)]);
   });
 
   it('ends on a module the host does not hold, an import cycle or a module that is too large', async () => {

@@ -41,10 +41,9 @@ that any deployment has run.
 
 ### Change the accounts database
 
-Add the next numbered file to `server/migrations/` and record its SHA-256 in `scripts/compat/account-migrations.json`.
-`scripts/test/account-schema.test.mjs` fails if a recorded file was edited, renamed or removed.
+Add the next numbered file to `server/migrations/`; never edit one that has been applied.
 The release that is still running uses the database while the new one is deployed, so a migration adds. Take a table or
-column away only after the deployed release has stopped using it, and say so under `dropped` in the same file.
+column away only after the deployed release has stopped using it.
 
 ### Before and after an upgrade
 
@@ -225,6 +224,6 @@ Require exactly 1 changed row and re-read `/api/readiness`. To re-pause after a 
 ## Headless staging validation and MCP qualification
 
 - **Staging E2E (`npm run test:e2e:public`):** targets `https://staging.tendriller.dev`, requires open readiness and matching build identity, provisions a short-lived synthetic owner via `ACCOUNTS`, exercises claim, signed publication, and live invitations, and cleans up its own pages/account. Optional `E2E_CHRONOLOG_CONSUMER` and `E2E_CHRONOLOG_WASM` add native and browser SQL scenarios.
-- **Full staging acceptance (`node scripts/run-staging-acceptance.mjs`):** checks readiness first, runs browser SQL opening checks and live scenarios (plus mobile WebKit/Chromium matrix when `E2E_MOBILE_MATRIX=1`).
+- **Full staging acceptance (`node scripts/run-staging-acceptance.mjs`):** checks readiness first, runs browser SQL opening checks and live scenarios.
 - **Live MCP qualification (`npm run test:plugin:live`):** requires clean `build:artifacts` + `release:artifacts` matching the deployed build, runs real Codex MCP tool checks against an isolated synthetic app, and removes only its own fixture. If a fixture fails before saving its handle, retain the private directory and reconcile manually instead of bulk-deleting pages. `npm run test:plugin:local` runs the same qualifier against a local Worker built from the checkout (see `plugin/REVIEW.md`); run it before pushing a change to the product or the qualifier.
 - **Storage reconciliation:** retained signed releases keep immutable R2 references; orphan cleanup must preserve them. Page/account deletion removes hosted resources while peer-retained Chronolog data follows application policy.

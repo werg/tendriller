@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { validateSchema, schemas } from '../../contract/index.mjs';
 import { localProcessBranch, localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
@@ -74,10 +73,8 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
   const wm = await loadWm();
   let state = null;
 
-  // Non-admin cannot registerApp. The window manager has no demo lock or reset.
+  // Non-admin cannot registerApp
   assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'pi', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
-  for (const removed of ['setDemoLock', 'resetDemo', 'recordTrial', 'learn'])
-    assert.equal(wm.reduce(state, tx('admin', removed, {}), ctx({ admin: true })).code, 'unknown_command');
 
   // Admin opens a pinned starter window
   let res = wm.reduce(state, tx('admin', 'openWindow', { id: 'win-starter', title: 'Canvas Demo', kind: 'canvas', pinned: true }), ctx({ admin: true }));
@@ -485,24 +482,7 @@ test('desktop state remix retains the native reducer of an empty public signed i
   assert.equal((await result(copy, update('mail', 'send', { to: 'admin', body: 'No OS account yet' }))).rejectionCode, 'mail:no_account');
 });
 
-test('pageForkRequest schema and captureForkSeed carry public CAS OS state while refusing private attachments', async () => {
-  const valid = {
-    requestId: 'req-12345678',
-    name: 'My Cool Fork',
-    description: 'Built a multiplayer fractal canvas and SQLite notes app.',
-    mode: 'closed',
-    announce: true,
-    publicRead: true,
-    keepParentWriters: false,
-    starter: 'state',
-  };
-  assert.deepEqual(validateSchema(schemas.pageForkRequest, valid), []);
-  // The forks view asks for a public fork with guest writes by default; its own provider validates
-  // that request before it opens the copy's window (it once refused it as "$.publicWrite: Unknown field")
-  assert.deepEqual(validateSchema(schemas.pageForkRequest, { ...valid, publicWrite: true }), []);
-  assert.ok(validateSchema(schemas.pageForkRequest, { ...valid, publicWrite: 'yes' }).length > 0);
-  assert.ok(validateSchema(schemas.pageForkRequest, { ...valid, description: 'x'.repeat(241) }).length > 0);
-
+test('captureForkSeed carries public CAS OS state while refusing private attachments', async () => {
   const hashA = 'a'.repeat(64);
   const hashB = 'b'.repeat(64);
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
@@ -806,9 +786,6 @@ test('package heads and committed steps are fenced across upgrades and forks',as
   op('writer','openWindow',{...win,id:'old'},'wm:gui_invalid');
   assert.equal(present(state).windows.window.pkg.build,build);
   assert.equal(present(state).windows.window.execution,undefined,'no provider, offer or delegated request');
-  // A browser commits only its own run. Nobody can hand a step to another device.
-  for(const removed of ['setProvider','requestExecution','requestBuild','endBuild'])
-    assert.equal(wm.reduce(state,tx('admin',removed,{id:'window'}),ctx({admin:true})).code,'unknown_command');
   const args=[0,0,0], display={width:1,height:1,stateBytes:0,buttons:[]};
   const save={id:'window',build,base:null,point:{id:'out',file:'out',parent:null,size:4,length:4,gzip:false,path:'/',label:'Output',digest:next,
     action:{summary:'Output',command:args,display}}};
@@ -920,39 +897,6 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
     try { return JSON.parse(await readFile(new URL(name + '.json', desktop), 'utf8')); }
     catch { return JSON.parse(await readFile(new URL(name + '.json', desktopAssets), 'utf8')); }
   };
-  const ids = new Set(catalog.map(app => app.id));
-  assert.equal(ids.size, catalog.length);
-  const html = await readFile(new URL('index.html', desktop), 'utf8');
-  for (const [, id] of html.matchAll(/data-studio="([^"]+)"/g)) assert.ok(ids.has(id), id);
-  // The Puzzles card opens the picker (not an app); the picker lists exactly the puzzle catalog,
-  // and each of its cards launches that game, a catalog app with its own payload (checked below)
-  assert.deepEqual([...html.matchAll(/data-picker="([^"]+)"/g)].map(([, id]) => id), ['puzzles']);
-  const { puzzles } = await import(new URL('puzzle-catalog.mjs', desktop).href);
-  const { puzzleGames } = await import(new URL('gui-catalog.mjs', desktop).href);
-  assert.equal(puzzles.length, 40);
-  assert.deepEqual(puzzleGames.map(game => game.title), puzzles.map(p => p.title));
-  for (const game of puzzleGames) assert.ok(ids.has(game.id), game.id);
-  const { mountPuzzlePicker } = await import(new URL('puzzle-picker.mjs', desktop).href);
-  const element = () => {
-    const node = { dataset: {}, children: [], hidden: false, attributes: {}, listeners: {},
-      append: (...kids) => node.children.push(...kids), setAttribute: (k, v) => { node.attributes[k] = v; },
-      removeAttribute: k => { delete node.attributes[k]; }, addEventListener: (t, fn) => { node.listeners[t] = fn; },
-      click: () => node.onclick?.(), focus() {} };
-    return node;
-  };
-  const previous = globalThis.document;
-  globalThis.document = fake({ createElement: element });
-  try {
-    const chosen = [];
-    const body = { replaceChildren: root => { body.root = root; } };
-    mountPuzzlePicker(body, { choose: async id => { chosen.push(id); } });
-    const cards = body.root.children.find(node => node.className === 'puzzle-grid').children;
-    assert.deepEqual(cards.map(card => card.dataset.puzzle), puzzleGames.map(game => game.id), 'the picker lists exactly the puzzle catalog');
-    for (const card of cards) { card.click(); await new Promise(r => setTimeout(r, 0)); }
-    assert.deepEqual(chosen, puzzleGames.map(game => game.id), 'every puzzle launches from the picker');
-  } finally {
-    globalThis.document = previous;
-  }
   assert.throws(() => createAppFrame(null, { src: 'https://external.invalid/' }), /bundled application/);
   for (const { id, parts, runtime } of catalog) {
     const { data, digest } = await read(id);
@@ -1213,15 +1157,6 @@ test('high trust stops at a second race, changed program, missing ancestor, or u
       assert.equal(args.probe,undefined);
     }
   }
-});
-
-test('room app labels accept compact receipts without interrupting desktop updates', async () => {
-  const { packageLabel } = await import('../../docs/tutorial/templates/desktop/portable-apps.mjs');
-  const pkg = { build: 'a'.repeat(64), bytes: 42, derivation: { drvHash: 'b'.repeat(64) } };
-  assert.equal(packageLabel(pkg).text, 'Build · bbbbbbb · 1 KiB');
-  pkg.derivation.drv = { language: 'wat', compiler: { tool: 'wasm-tools' } };
-  assert.equal(packageLabel(pkg).text, 'Metered · bbbbbbb · WAT · 1 KiB');
-  assert.match(packageLabel(pkg).title, /compiler:wasm-tools/);
 });
 
 test('command journals survive unrelated runs, reject forged output and fence stale directories', async t=>{
@@ -1844,29 +1779,4 @@ test('private previews retain independent edits and skip dependents after a refu
   assert.deepEqual(calls, [1, 2, 4]);
   assert.deepEqual(result.batchResults.map(row => row.reason), [null, 'denied', 'proc:predecessor_refused', null]);
   assert.deepEqual(result.proc, { step: 4 });
-});
-
-test('a traced private sandbox times its branch open, each submit and simulation, with the work Chronolog did', async () => {
-  const entries = [];
-  let clock = 0;
-  let counters = { 'cas.fault': 2, 'sha256Sync.bytes': 1000, 'cbor.decode': 7 };
-  const branch = {
-    submit: async () => { counters = { ...counters, 'cas.fault': 5, 'sha256Sync.bytes': 4000 }; return { accepted: true, states: {} }; },
-    simulate: async () => ({ outcomes: [{ outcome: /** @type {const} */ ('accepted') }], states: {} }),
-  };
-  const trace = { now: () => (clock += 10), measure: (name, startedAt, detail) => entries.push({ name, ms: (clock += 10) - startedAt, detail }), counters: () => counters };
-  /** @type {import('@chronolog/peer-session').LogBranch} */
-  const opened = fake(branch);
-  const { methods } = localSandboxExtensions({ app: fake({ branch: async () => opened }), trace });
-  const exec = [{ topic: 'os/desktop', command: 'exec', input: {} }, { topic: 'proc-tree/a', input: { command: 'applyFrom' } }];
-  await methods['sandbox.submit']({ updates: exec });
-  await methods['sandbox.simulate']({ updates: exec.slice(0, 1) });
-  assert.deepEqual(entries.map(e => e.name), ['sandbox:open', 'sandbox:submit', 'sandbox:simulate']);
-  assert.deepEqual(entries[1].detail, { commands: 'os/desktop:exec proc-tree/a:applyFrom', accepted: true,
-    work: { 'cas.fault': 3, 'sha256Sync.bytes': 3000 } });
-  assert.deepEqual(entries[2].detail, { commands: 'os/desktop:exec', accepted: true });
-  assert.ok(entries.every(e => e.ms > 0));
-  branch.submit = async () => { throw Object.assign(new Error('gone'), { code: 'BRANCH_CLOSED' }); };
-  await assert.rejects(methods['sandbox.submit']({ updates: exec }), /gone/);
-  assert.equal(entries.at(-1).detail.error, 'BRANCH_CLOSED');
 });

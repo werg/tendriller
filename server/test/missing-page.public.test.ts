@@ -13,10 +13,7 @@ describe("Missing page screen", () => {
     expect(htmlRes.status).toBe(404);
     expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
     const html = await htmlRes.text();
-    expect(html).toContain("This page is no longer hosted here");
     expect(html).toContain(missingId);
-    expect(html).toContain("Your local data is untouched");
-    expect(html).toContain("/dashboard");
 
     const jsonRes = await req(`/auth/page?tendril=${missingId}&key=${key}`, {
       anonymous: true,

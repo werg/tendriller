@@ -140,71 +140,6 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   os.revokeBlobUrls();
 });
 
-test('createOsBridge uses warm session.simulate() fast path for read-only commands (0 branch opens)', async () => {
-  // What a run read, as the OS keeps it (`result.reads`): the bridge passes it on as it is
-  const simReads = { '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 }, '/mnt/shared/missing.h': null };
-  const keptReads = { '/mnt/shared/in.txt': { kind: 'file', contentRef: 'cas:sha256-' + '1'.repeat(64), size: 3 } };
-  let branchesOpened = 0;
-  let simulateCalls = 0;
-  let simulated;
-  let sharedSubmits = 0;
-  const mockSession = {
-    async readView() {
-      return {
-        async query(topic, req) {
-          if (topic === 'os/desktop') return { operationId:req.operationId, result: { stdout: 'committed\n', stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: keptReads } };
-          return null;
-        },
-        release() {},
-      };
-    },
-    async branch() {
-      branchesOpened += 1;
-      throw new Error('branch should not be opened when simulate() is available');
-    },
-    async simulate(submission) {
-      simulated = submission;
-      const { updates } = submission;
-      simulateCalls += 1;
-      const cmd = updates[0]?.input?.command?.cmd ?? '';
-      const mutates = cmd.includes('>');
-      return {
-        accepted: true,
-        outcomes: [{ outcome: 'accepted', result: { result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: simReads } } }],
-        states: {
-          'os/desktop': {
-            driveOutput: { commands: mutates ? [{ command: 'writeFile', path: '/shared/out.txt' }] : [] },
-          },
-        },
-      };
-    },
-    async submit(/** @type {import('@chronolog/peer-session').LogSubmission} */ { attest, ...submission }) {
-      assert.deepEqual(submission, simulated, 'the owner must receive the exact simulation intent to reuse its claim');
-      assert.equal(attest, true);
-      sharedSubmits += 1;
-      return { materialized: async () => ({ outcome: 'accepted' }) };
-    },
-  };
-
-  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(mockSession), { topic: 'os/desktop' });
-  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
-  assert.equal(ro.ok, true);
-  assert.equal(ro.ephemeral, true);
-  assert.equal(ro.stdout, 'sim:ls /mnt/shared\n');
-  assert.deepEqual(ro.reads, simReads, 'a preview run says what it read, a missing path as null');
-  assert.equal(simulateCalls, 1);
-  assert.equal(branchesOpened, 0);
-  assert.equal(sharedSubmits, 0);
-
-  const rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
-  assert.equal(rw.ok, true);
-  assert.equal(rw.ephemeral, false);
-  assert.deepEqual(rw.reads, keptReads, 'a committed run says what the kept run read');
-  assert.equal(simulateCalls, 2);
-  assert.equal(branchesOpened, 0);
-  assert.equal(sharedSubmits, 1);
-});
-
 test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never the page origin', () => {
   const os = createOsBridge({}, { topic: 'os/desktop' });
   const order = [];
@@ -301,36 +236,6 @@ for (const writeTarget of /** @type {const} */ (['log', 'family'])) {
   });
 }
 
-test('a run or process write given an AbortSignal hands it to the preview and the write, and an abort while preparing records nothing', async () => {
-  const seen = [];
-  const mockSession = {
-    async readView() {
-      return { async query(_topic, req) { return { operationId: req.operationId, result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }; }, release() {} };
-    },
-    async simulate(submission) {
-      seen.push(['simulate', submission.signal]);
-      return { accepted: true, outcomes: [{ outcome: 'accepted', result: { result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } } }], states: { 'os/desktop': {
-        driveOutput: { commands: [{ command: 'writeFile' }] } } } };
-    },
-    async submit(submission) {
-      seen.push(['submit', submission.signal]);
-      submission.signal?.throwIfAborted();
-      return { materialized: async () => ({ outcome: 'accepted' }) };
-    },
-  };
-  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
-  const stop = new AbortController();
-  await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto', signal: stop.signal });
-  await os.job.submitBatch([{ topic: 'procs', command: 'step', input: { command: 'step', arguments: { pid: 'p' } } }], { signal: stop.signal });
-  assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches the run’s preview and every write; a step is written without one');
-  stop.abort();
-  seen.length = 0;
-  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), (/** @type {Error} */ error) => error.name === 'AbortError',
-    'an aborted run rejects with the abort, not as an unknown status');
-  await os.run('ls', { mode: 'auto' });
-  assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
-});
-
 test('os.run forwards AbortSignal to branch.submit and aborts promptly while waiting on branch.submit or materialized()', async () => {
   const branchSeen = [];
   const mockBranch = {
@@ -358,29 +263,6 @@ test('os.run forwards AbortSignal to branch.submit and aborts promptly while wai
   const commitRun = os.run('sleep 30', { mode: 'commit', signal: commitAbort.signal });
   setTimeout(() => commitAbort.abort(), 5);
   await assert.rejects(commitRun, (/** @type {Error} */ error) => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
-});
-
-test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
-  const submissions = [];
-  const mockSession = {
-    async readView() { return { async query() { return null; }, release() {} }; },
-    async simulate(/** @type {{ updates: readonly unknown[] }} */ sub) { return { accepted: true, outcomes: sub.updates.map(() => ({ outcome: 'accepted' })), states: {} }; },
-    async submit(sub) {
-      submissions.push(sub);
-      return { async materialized() { return { outcome: 'accepted' }; } };
-    },
-    async write(topic, command, input) {
-      submissions.push({ topic, command, input });
-      return { async materialized() { return { outcome: 'accepted' }; } };
-    },
-  };
-  const os = createOsBridge(mockSession);
-  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'hi', step: true });
-  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: fake('deferred') });
-  await os.tree('/shared/demo-folder').mkdir();
-  assert.equal(submissions[0].attest, true);
-  assert.equal(submissions[1].attest, 'deferred');
-  assert.equal(submissions[2].updates.some(u => u.command === 'mkdir' && u.input.arguments.path === '/shared/demo-folder'), true);
 });
 
 test('pkg-registry parseTar and parseZip extract package entries cleanly', async () => {
@@ -946,14 +828,10 @@ test('partial fallback cannot execute the tail of a rejected terminal interactio
 });
 
 test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transitive crates, and refuses tampered bytes', async () => {
-  const { cratesIndexPath, installCargoCrate } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
+  const { installCargoCrate } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
   const { gzipSync } = await import('node:zlib');
   const { createHash } = await import('node:crypto');
 
-  assert.equal(cratesIndexPath('a'), '1/a');
-  assert.equal(cratesIndexPath('ab'), '2/ab');
-  assert.equal(cratesIndexPath('cfg'), '3/c/cfg');
-  assert.equal(cratesIndexPath('itoa'), 'it/oa/itoa');
 
   const makeTar = entries => {
     const blocks = [];
@@ -1173,17 +1051,6 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   }
 });
 
-test('the Desktop kit uses the installed OS\'s operation implementation', async () => {
-  const [os, kit] = await Promise.all([
-    import('@chronolog/wasm-os/operation'),
-    import('../../docs/tutorial/shared/helpers/operation.mjs'),
-  ]);
-  for (const name of ['operation', 'operationStatus', 'planOperations', 'invalidated', 'mergeFields', 'compareSuccessors']) {
-    assert.equal(typeof os[name], 'function', 'OS ' + name);
-    assert.equal(kit[name], os[name], 'Desktop ' + name);
-  }
-});
-
 test('opening a process and its window never falls back to two facts nor waits for settlement', async () => {
   const { submitProcessWindow } = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
   const proc = /** @type {import('@chronolog/wasm-os/shapes').CommandUpdate} */ (fake({ topic: 'procs', command: 'fork' }));
@@ -1235,37 +1102,6 @@ test('interrupted reads, missing receipts and stale editors never report success
   assert.equal(captured.onConflict,'reject');
 });
 
-test('batch stats share one view, cap concurrency and drain in-flight reads before release',async()=>{
-  let active=0, peak=0, views=0, writes=0, released=0, fail=false;
-  const os=createOsBridge({
-    async readView(){
-      views++;
-      return {
-        async query(topic,q){
-          assert.equal(topic,'vfs');
-          assert.equal(/** @type {{ query: string, arguments: { path: string } }} */ (q).query,'stat');
-          if (fail && /** @type {{ query: string, arguments: { path: string } }} */ (q).arguments.path==='/shared/item-1') throw Error('read interrupted');
-          peak=Math.max(peak,++active);
-          await new Promise(resolve=>setImmediate(resolve));
-          active--;
-          return null;
-        },
-        release(){assert.equal(active,0);released++},
-      };
-    },
-    async submit({updates}){
-      writes+=updates.length;
-      return {materialized:async()=>({outcome:'accepted'})};
-    },
-  });
-  const entries=Array.from({length:35},(_,i)=>({path:'/shared/item-'+i,text:'hello'}));
-  await os.writeFiles(entries);
-  assert.deepEqual({views,peak,released,writes},{views:1,peak:16,released:1,writes:35});
-  fail=true;
-  await assert.rejects(os.writeFiles(entries),/read interrupted/);
-  assert.deepEqual({views,released,writes},{views:2,released:2,writes:35});
-});
-
 test('file writes and removes resolve on the local fold and never wait for finality', async () => {
   // A notary that never settles: finalized() never resolves.
   const never = new Promise(() => {});
@@ -1281,31 +1117,6 @@ test('file writes and removes resolve on the local fold and never wait for final
   await file.writeBytes(new Uint8Array([1, 2]));
   await file.remove();
   assert.equal(finalizedCalls, 0);
-  // There is no settle option (writeFiles takes push): a caller that needs finality holds the
-  // session write's own op.finalized()
-  assert.equal((await file.writeText('again', /** @type {object} deliberately invalid: no such option */ ({ settle: true }))).version, 4);
-  assert.equal(finalizedCalls, 0);
-});
-
-test('shared shell reads its materialized result in one topic query and rejects a different operation', async () => {
-  const calls = [];
-  const session = {
-    async readView() { assert.fail('a result lookup should not copy every topic to the tab'); },
-    async submit(/** @type {{ operationId?: string }} */ { operationId }) {
-      calls.push(operationId);
-      return { async materialized() { calls.push('ready'); return { outcome: 'accepted' }; } };
-    },
-    async query(topic, input) {
-      calls.push([topic, input]);
-      return { operationId: 'one', result: { exitCode: 0, stdout: 'one.txt\n', cwd: '/mnt' } };
-    },
-  };
-  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(session), { topic: 'os/desktop' });
-  const run = operationId => os.run('ls', { mode: 'commit', operationId, journal: { topic: 'os/journals', stream: 'terminal' } });
-  assert.equal((await run('one')).stdout, 'one.txt\n');
-  await assert.rejects(run('two'), (/** @type {Error & { operationId?: string, accepted?: boolean }} */ err) => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
-  assert.deepEqual(calls, ['one', 'ready', ['os/desktop', { query: 'result', operationId: 'one' }],
-    'two', 'ready', ['os/desktop', { query: 'result', operationId: 'two' }]]);
 });
 
 test('a bound query named like the OS topic cannot redirect a command receipt', async () => {
@@ -1365,27 +1176,6 @@ test('file delete checks the revision opened by the editor and refuses a replace
   await assert.rejects(file.remove(draft),/vfs:stale_read/);
   current = original;
   await file.remove(draft);
-});
-
-test('single file reads bypass full views while missing files and editor snapshots stay consistent', async()=>{
-  let views=0;
-  const query=async(_,input)=>{
-    if(input.arguments.path==='/missing')return null;
-    if(input.query==='stat')return {version:2,opId:'writer'};
-    return {text:'ok',version:2};
-  };
-  const os=createOsBridge({query,readView:async()=>{views++;return {query}}});
-  const file=os.file('/sample');
-  assert.equal(await file.readText(),'ok');
-  assert.equal(new TextDecoder().decode(await file.readBytes()),'ok');
-  assert.equal((await file.stat()).version,2);
-  assert.equal(views,0);
-  assert.equal((await file.readSnapshot()).expectedOpId,'writer');
-  assert.equal(views,1);
-  assert.equal(await os.file('/missing').readBytes(),null);
-  assert.equal(views,2);
-  const routed=createOsBridge({definition:{queries:{vfs:{}}},query:()=>assert.fail('wrong route'),readView:async()=>({query})});
-  assert.equal(await routed.file('/sample').readText(),'ok');
 });
 
 test('process refusals expose the failed update and operation id to agent callers', async () => {

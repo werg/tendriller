@@ -27,16 +27,8 @@ const openNotice = async tab => {
   return pop;
 };
 
-/** @param {{ ada: import('@playwright/test').Page, bob: import('@playwright/test').Page, openGuest: () => Promise<import('@playwright/test').Page>, shots?: string }} tabs */
-export async function checkStopped({ ada, bob, openGuest, shots }) {
-  const shot = async (tab, name) => {
-    if (!shots) return;
-    await tab.screenshot({ path: join(shots, `stopped-${name}.png`) });
-    const theme = await tab.evaluate(() => { const was = document.documentElement.dataset.theme ?? ''; document.documentElement.dataset.theme = 'dark'; return was; });
-    await tab.waitForTimeout(400); // colours fade over
-    await tab.screenshot({ path: join(shots, `stopped-${name}-dark.png`) });
-    await tab.evaluate(was => { if (was) document.documentElement.dataset.theme = was; else delete document.documentElement.dataset.theme; }, theme);
-  };
+/** @param {{ ada: import('@playwright/test').Page, bob: import('@playwright/test').Page, openGuest: () => Promise<import('@playwright/test').Page> }} tabs */
+export async function checkStopped({ ada, bob, openGuest }) {
   const write = (tab, name) => tab.evaluate(path => window.fixtureWrite(path, 'here').then(() => 'written', error => error.code), `/shared/${name}`);
   await expect(ada.locator('#sb-stopped')).toBeHidden();
   assert.equal(await ada.evaluate(cmd => window.fixtureRecord(cmd), STOPS), 'FOLD_STOPPED');
@@ -47,7 +39,6 @@ export async function checkStopped({ ada, bob, openGuest, shots }) {
   await expect(mine).toContainText(/you sent today at \d/u);
   await expect(mine.locator('[data-action="take-back"]')).toBeVisible();
   await expect(ada.locator('.os-toast', { hasText: STOPS })).toHaveCount(0);
-  await shot(ada, 'administrator');
 
   // 2. Bob and the guest: which command, who can take it back, and no button; a write ends
   const guest = await openGuest();
@@ -55,13 +46,11 @@ export async function checkStopped({ ada, bob, openGuest, shots }) {
     const pop = await openNotice(tab);
     await expect(pop).toContainText('can take this one command back');
     await expect(pop.locator('[data-action="take-back"]')).toHaveCount(0);
-    await shot(tab, name);
     assert.equal(await write(tab, `late-${name}`), 'FOLD_STOPPED');
   }
   const size = guest.viewportSize();
   await guest.setViewportSize({ width: 390, height: 844 });
   await expect(await openNotice(guest)).toBeInViewport();
-  await shot(guest, 'phone');
   await guest.setViewportSize(size);
 
   // 3. It asks first, and the first focus is on Cancel
@@ -69,7 +58,6 @@ export async function checkStopped({ ada, bob, openGuest, shots }) {
   await mine.locator('[data-action="take-back"]').click();
   await expect(mine).toContainText('cannot be undone');
   await expect(mine.locator('[data-action="take-back-cancel"]')).toBeFocused();
-  await shot(ada, 'confirm');
   await mine.locator('[data-action="take-back-confirm"]').click();
 
   // 4. Everyone goes on

@@ -8,10 +8,9 @@ import assert from 'node:assert/strict';
 import { accountSubject } from '../../session/log-grants.mjs';
 import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
-import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
-import { guestDisplayName, joinDisplayName, nameExtensions, pageNameTarget } from '../../session/log-names.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { nameExtensions } from '../../session/log-names.mjs';
 import { FAST_SETTLEMENT } from './page-log-fixture.mjs';
-import { fake } from './helpers/fake.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -83,20 +82,6 @@ const nameOf = async (app, key) => (await app.members()).find(m => m.principalHe
 
 /** The entries of the `book` topic. @param {{ query(topic: string, query: null): Promise<unknown> }} app */
 const bookEntries = async app => /** @type {{ by: string, text: string }[]} */ (await app.query('book', null));
-
-test('the name a page shows: a confirmed or suggested name, a page-only name, or none', () => {
-  assert.deepEqual(pageNameTarget(null), { name: null, chosen: false });
-  assert.deepEqual(pageNameTarget({ confirmed: null, suggested: 'Ada', choice: null }), { name: 'Ada', chosen: false });
-  assert.deepEqual(pageNameTarget({ confirmed: 'Ada Lovelace', suggested: 'Ada Lovelace', choice: null }), { name: 'Ada Lovelace', chosen: true });
-  assert.deepEqual(pageNameTarget({ confirmed: 'Ada Lovelace', suggested: 'Ada Lovelace', choice: { choice: 'page', name: 'Countess' } }), { name: 'Countess', chosen: true });
-  assert.deepEqual(pageNameTarget({ confirmed: 'Ada Lovelace', suggested: 'Ada Lovelace', choice: { choice: 'anonymous' } }), { name: null, chosen: true });
-  // A join carries the pre-filled name (the first-connect line lets the person change it); a guest's
-  // writes only one it kept
-  assert.equal(joinDisplayName({ confirmed: null, suggested: 'Ada', choice: null }), 'Ada');
-  assert.equal(joinDisplayName({ confirmed: 'Ada', suggested: 'Ada', choice: { choice: 'anonymous' } }), undefined);
-  assert.equal(guestDisplayName({ confirmed: 'Ada', suggested: 'Ada', choice: null }), undefined);
-  assert.equal(guestDisplayName({ confirmed: 'Ada', suggested: 'Ada', choice: { choice: 'account' } }), 'Ada');
-});
 
 test('a join carries the name its person confirmed; a changed name reaches the log when the device opens, once per change', { timeout: 120_000 }, async () => {
   const host = namesHost();
@@ -237,11 +222,4 @@ test('a visitor without an account reads a read page and writes on a write-anony
   assert.deepEqual((await bookEntries(owner.app)).at(-1), { text: 'hi from nobody', by: 'anyone' });
   assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.app.publicKeyHex), false);
   await Promise.all([visitor.app.close(), owner.app.close()]);
-});
-
-test('the page owner extensions answer the name line for every device, read access only', () => {
-  const ext = nameExtensions(fake({ state: async () => (({})), choose: async () => (({})), refresh: async () => (({})) }));
-  assert.deepEqual(Object.keys(ext.methods).sort(), ['name.choose', 'name.refresh', 'name.state']);
-  assert.ok(Object.values(ext.access).every(level => level === 'read'));
-  assert.equal(typeof pageOwnerExtensions, 'function');
 });

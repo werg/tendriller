@@ -1,34 +1,9 @@
-// Game canvases in words (docs/tutorial/templates/desktop/game-descriptions.mjs): Life and
-// Freedoom described from their own heads-up values and lobby, events said once, calmly.
+// Game canvases in words (docs/tutorial/templates/desktop/game-descriptions.mjs): events said
+// once, calmly, and a description that follows the canvas.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeDoom, describeLife, gameEvents, mountCanvasDescription, whoText } from '../../docs/tutorial/templates/desktop/game-descriptions.mjs';
+import { gameEvents, mountCanvasDescription } from '../../docs/tutorial/templates/desktop/game-descriptions.mjs';
 import { fake } from './helpers/fake.mjs';
-
-const players = [
-  { slot: 0, name: 'You', here: true, colourName: 'green' },
-  { slot: 1, name: 'Ada', here: false, colourName: 'indigo' },
-];
-
-test('Life: generation, live cells, speed or pause, the cell under the cursor, who plays', () => {
-  assert.equal(describeLife({ values: { generation: 1204, alive: 342, paused: 0, speed: 2 }, players }),
-    'Game of Life, generation 1,204, 342 live cells, running normal. Playing: you (green), Ada (indigo).');
-  assert.equal(describeLife({ values: { generation: 7, alive: 1, paused: 1, speed: 2 }, cursor: { x: 0, y: 4, alive: false } }),
-    'Game of Life, generation 7, 1 live cell, paused. Cell column 1, row 5, empty. No one is playing.');
-  assert.equal(whoText([{ name: 'Ada', here: false, colourName: 'brown' }]), 'Playing: Ada (brown).');
-});
-
-test('Doom Clone: your health, armor and ammo; a watcher follows the first player; down at zero health', () => {
-  const said = [
-    describeDoom({ values: { health: 87, armor: 12, ammo: 40 }, seat: 0, players }),
-    describeDoom({ values: { health: 0, armor: 0, ammo: 3 }, seat: -1 }),
-  ];
-  assert.deepEqual(said, [
-    'Doom Clone. You: health 87, armor 12, ammo 40. Playing: you (green), Ada (indigo).',
-    'Doom Clone. Watching the green player: down. No one is playing.',
-  ]);
-  for (const text of said) assert.doesNotMatch(text, /\bP\d+\b|\bseats?\b/iu, 'no place numbers or seats in what a screen reader hears');
-});
 
 test('events: said once when they happen, not on every reading', () => {
   const life = (alive, paused) => ({ values: { generation: 1, alive, paused, speed: 2 } });

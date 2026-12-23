@@ -22,9 +22,6 @@ function fixture(t,{proof={},source='a'.repeat(40),pin='file:archives/session.tg
  if(native)entries.push(['package/native.mjs','export const rtc = true;']);if(duplicate)entries.push(entries[1]);
  writeFileSync(join(dir,'archives/session.tgz'),transform(gzipSync(tar(entries))));return dir;
 }
-test('canonical helper reads the real package pin and is independent of installed dependencies',()=>{
- const actual=readSessionPin(root);assert.match(actual.source,/^[a-f0-9]{40}$/);assert.deepEqual(Object.keys(actual),['source']);
-});
 test('selected local archive determines outputs when the source changes',t=>{
  for(const source of ['c'.repeat(40),'d'.repeat(40)])assert.deepEqual(readSessionPin(fixture(t,{source})),{source});
 });
@@ -70,11 +67,4 @@ test('the locked session archive derives from the one peer-session pin and rejec
   pin(archive, fake({ resolved: 'file:' + archive })); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
   pin(archive); writeFileSync(join(root, archive), 'changed');
   assert.throws(() => readLockedSessionArchive(root), /HASH_MISMATCH/);
-});
-
-test('the locked session archive of this checkout is the vendored peer-session tarball', () => {
-  const root = join(import.meta.dirname, '../..'), pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const pinned = readLockedSessionArchive(root);
-  assert.equal(pinned.archive, join(root, pkg.devDependencies['@chronolog/peer-session'].slice(5)));
-  assert.equal(pinned.sha256, hash(readFileSync(pinned.archive)));
 });

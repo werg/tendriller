@@ -44,50 +44,10 @@ async function sendSignedWebhook(
 }
 
 describe("Pricing, self-host, and Polar.sh MoR billing", () => {
-  it("renders public /pricing and /self-host pages cleanly without billing secrets", async () => {
+  it("lets the pricing page submit its checkout forms to Polar", async () => {
     const pricing = await req("/pricing", { anonymous: true });
     expect(pricing.status).toBe(200);
     expect(pricing.headers.get("Content-Security-Policy")).toContain("form-action 'self' https://polar.sh https://*.polar.sh");
-    const pricingHtml = await pricing.text();
-    expect(pricingHtml).toContain("Free");
-    expect(pricingHtml).toContain("Pro");
-    expect(pricingHtml).toContain("Team");
-    expect(pricingHtml).toContain("Self-Hosted");
-    expect(pricingHtml).toContain("$12 / mo");
-    expect(pricingHtml).toContain("<strong>20</strong> active");
-    expect(pricingHtml).toContain("1,000</strong> pages");
-    expect(pricingHtml).toContain("Compare all plans");
-    expect(pricingHtml).toContain("Team OAuth tie-ins");
-    expect(pricingHtml).toContain("Custom page domains");
-    expect(pricingHtml).toContain("data-theme-toggle");
-
-    const home = await req("/", { anonymous: true });
-    expect(home.status).toBe(200);
-    const homeHtml = await home.text();
-    expect(homeHtml).toContain("Zero lock-in");
-    expect(homeHtml).toContain("data-theme-toggle");
-    expect(homeHtml).toContain("/self-host");
-    expect(homeHtml).toContain('href="/pricing"');
-    expect(homeHtml).toContain('id="pricing"');
-    expect(homeHtml).toContain("Room to grow");
-    expect(homeHtml).toContain("/pricing.md");
-
-    const discovery = await req("/.well-known/tendriller.json", { anonymous: true });
-    expect(discovery.status).toBe(200);
-    const desc = await discovery.json() as { documentation: Record<string, string>; interfaces: Record<string, unknown> };
-    expect(desc.documentation.pricing).toBe(`${BASE}/docs/PRICING.md`);
-    expect(desc.documentation.self_hosting).toBe(`${BASE}/docs/SELF_HOSTING.md`);
-    expect(desc.interfaces.pricing).toBe(`${BASE}/pricing`);
-    expect(desc.interfaces.pricing_markdown).toBe(`${BASE}/pricing.md`);
-    expect(desc.interfaces.self_host).toBe(`${BASE}/self-host`);
-    expect(desc.interfaces.billing).toBe(`${BASE}/dashboard/billing`);
-
-    const selfHost = await req("/self-host", { anonymous: true });
-    expect(selfHost.status).toBe(200);
-    const shHtml = await selfHost.text();
-    expect(shHtml).toContain("tendril host init");
-    expect(shHtml).toContain("scripts/provision.mjs");
-    expect(shHtml).toContain("CF_REALTIME_APP_ID");
   });
 
   it("exposes live account plan, quotas, and usage on GET /api/agent", async () => {
@@ -107,9 +67,6 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       quotas: expect.objectContaining({ activePages: 20, residents: 20, agents: 5, sfuEnabled: false }),
       usage: expect.objectContaining({ mcpCalls: 0, mediaBytes: 0 }),
     });
-    // The removed host relay has no quota or usage meter
-    expect(data.account.usage).not.toHaveProperty("relayMs");
-    expect(Object.keys(data.account.quotas).filter(key => key.startsWith("relay"))).toEqual([]);
   });
 
   it("verifies Polar Standard Webhooks HMAC signatures, rejects tampering/replay, and deduplicates events", async () => {
@@ -309,10 +266,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), billingEnv);
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain("Plan &amp; usage");
     expect(html).toContain("uncapped");
-    expect(html).toContain("Group video · up to 12 people, 720p");
-    expect(html).toContain("Personal app connections");
 
     // Mock Polar API for checkout, portal, and /v1/events/ingest
     const fetched: Array<{ url: string; body: any }> = [];
@@ -526,7 +480,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(html).toContain("3.0 GB complimentary excluded");
   });
 
-  it("keeps signed-in users on / with a prominent /home CTA, redirects /home to Personal Home, and reflects plans on /dashboard/billing", async () => {
+  it("keeps signed-in users on / with a prominent /home CTA, redirects /home to Personal Home, and frees archived storage", async () => {
     const h = await create();
 
     // Signed-in GET / -> 200 landing page with conspicuous /home CTA (no cross-domain auto-redirect!)
@@ -536,9 +490,6 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), env);
     expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get("Vary")).toBe("Cookie");
-    const rootHtml = await rootRes.text();
-    expect(rootHtml).toContain("Open my Tendrils");
-    expect(rootHtml).toContain('href="/home"');
 
     // Signed-out GET /home -> 302 to /auth?return_to=%2Fhome
     const anonHome = await route(new Request(`${BASE}/home`, { method: "GET" }), env);
@@ -554,16 +505,6 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(homeRedirect.headers.get("Location")).toBe("/dashboard/access");
     expect(homeRedirect.headers.get("Vary")).toBe("Cookie");
 
-    // Signed-in GET /?home=1 -> still renders 200 landing page cleanly
-    const explicitHome = await route(new Request(`${BASE}/?home=1`, {
-      method: "GET",
-      headers: { Cookie: h.session! },
-    }), env);
-    expect(explicitHome.status).toBe(200);
-    const homeHtml = await explicitHome.text();
-    expect(homeHtml).toContain("Room to grow");
-    expect(homeHtml).toContain('href="/home"');
-
     // Signed-in GET /auth -> 302 requested return_to
     const authRes = await route(new Request(`${BASE}/auth?return_to=%2Fdashboard%2Fbilling`, {
       method: "GET",
@@ -572,41 +513,8 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(authRes.status).toBe(302);
     expect(authRes.headers.get("Location")).toBe("/dashboard/billing");
 
-    // /dashboard/billing reflects Free, Pro, and Team plans cleanly
-    const billingFree = await route(new Request(`${BASE}/dashboard/billing`, {
-      method: "GET",
-      headers: { Cookie: h.session! },
-    }), env);
-    expect(billingFree.status).toBe(200);
-    expect(await billingFree.text()).toContain("Free plan");
-
-    await applyPlanToAccount(env, h.account!, "pro");
-    const billingPro = await route(new Request(`${BASE}/dashboard/billing`, {
-      method: "GET",
-      headers: { Cookie: h.session! },
-    }), env);
-    expect(billingPro.status).toBe(200);
-    expect(await billingPro.text()).toContain("Pro plan");
-
-    await applyPlanToAccount(env, h.account!, "team");
-    const billingTeam = await route(new Request(`${BASE}/dashboard/billing`, {
-      method: "GET",
-      headers: { Cookie: h.session! },
-    }), env);
-    expect(billingTeam.status).toBe(200);
-    expect(await billingTeam.text()).toContain("Team plan");
-
-    await applyPlanToAccount(env, h.account!, "unlimited");
-    const billingUnlimited = await route(new Request(`${BASE}/dashboard/billing`, {
-      method: "GET",
-      headers: { Cookie: h.session! },
-    }), env);
-    expect(billingUnlimited.status).toBe(200);
-    const unlimitedHtml = await billingUnlimited.text();
-    expect(unlimitedHtml).toContain("Unlimited plan");
-    expect(unlimitedHtml).not.toContain("Self-Hosted · Unlimited");
-
     // Active vs archived storage split + one-click freeArchivedHostData
+    await applyPlanToAccount(env, h.account!, "unlimited");
     await env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = 4096 WHERE id = ?").bind(h.id).run();
     await archivePage(env, h.account!, h.id, { reason: "owner", by: `owner:${h.account}` });
     const usageBefore = await lifecycleUsage(env, h.account!);

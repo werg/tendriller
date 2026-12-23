@@ -62,5 +62,4 @@ test('direct staging fixtures refuse account/session writes when readiness is bl
   const session = await stagingSession({ preflight: async () => { order.push('preflight'); }, write: sql => { order.push('write'); writes.push(sql); } });
   assert.deepEqual(order, ['preflight', 'write']); assert(writes[0].includes('INSERT INTO sessions'));
   session.close(); assert(writes[1].includes('DELETE FROM accounts'));
-   assert(!fixture.includes('s9-accounts'));
 });

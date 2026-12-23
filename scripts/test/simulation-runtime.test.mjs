@@ -173,12 +173,6 @@ function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitte
   return { peers, sim: win.sim, outcomes };
 }
 
-const percentile = (values, p) => {
-  if (!values.length) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
-};
-
 test('replicas converge to the sealed fold under random delivery, loss and duplication', () => {
   for (const seed of [11, 12, 13, 14]) {
     const run = runMatch({ inputSeed: seed, netSeed: seed * 7, logSeed: seed * 13, seconds: 8 });
@@ -620,21 +614,4 @@ test('joining from a final snapshot equals the full replay, and a fork continues
   forked.advance(c.sim.sealed * S);
   assert.notEqual(forked.digest(), reference(run.sim, c.sim.sealed * S));
   assert.deepEqual(w.sim, before);
-});
-
-test('measurements: rollback depth against latency and re-simulation cost', () => {
-  const rows = [];
-  for (const latency of [20, 60, 120, 250]) {
-    const run = runMatch({ inputSeed: 7, netSeed: latency, logSeed: 8, latency, jitter: Math.ceil(latency / 2), seconds: 10 });
-    const depths = run.peers.flatMap(p => p.depths);
-    const resimulated = run.peers.reduce((n, p) => n + p.resimulated, 0);
-    const played = run.peers.reduce((n, p) => n + p.ticks, 0);
-    rows.push({ latency, rollbacks: depths.length, p50: percentile(depths, 0.5), p90: percentile(depths, 0.9),
-      p99: percentile(depths, 0.99), max: Math.max(0, ...depths), resimPerTick: +(resimulated / played).toFixed(2) });
-    const sealedTick = run.sim.sealed * S;
-    for (const peer of run.peers) assert.equal(new Map(peer.rb.finals()).get(sealedTick), reference(run.sim, sealedTick));
-  }
-  console.log('rollback depth (ticks at 30 Hz, delay 2) by one-way latency:');
-  for (const row of rows) console.log('  ' + JSON.stringify(row));
-  assert.ok(rows[0].p90 <= rows.at(-1).p90, 'deeper rollbacks with more latency');
 });

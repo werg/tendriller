@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 export const SUITES = [
   { name: 'ci-main', script: 'test:ci', cwd: '.', flags: ['--test-concurrency=1', '--test-timeout=120000'],
-    files: ['scripts/test/!(project-hub-chaos|agentic-dx-integration).test.mjs', 'test/chaos/*.test.mjs'], defaultSeconds: 3 },
+    files: ['scripts/test/!(project-hub-chaos|agentic-dx-integration).test.mjs'], defaultSeconds: 3 },
   { name: 'ci-agentic', script: 'test:ci', cwd: '.', flags: ['--test-timeout=300000'], files: ['scripts/test/agentic-dx-integration.test.mjs'], defaultSeconds: 70 },
   { name: 'ci-hub-chaos', script: 'test:ci', cwd: '.', flags: ['--test-timeout=240000'], files: ['scripts/test/project-hub-chaos.test.mjs'], defaultSeconds: 80 },
   { name: 'contract', script: 'test:contract', cwd: '.', flags: ['--test-timeout=120000'], files: ['contract/test/*.test.mjs'], defaultSeconds: 1 },

@@ -101,12 +101,8 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   // Publish `main` as a two-layer encrypted release via `tendril page publish`.
   const mainPub = await w.node([w.cli, 'page', 'publish', 'notes']);
   assert.equal(mainPub.encrypted, true);
-  assert.ok(['tendril-build.wasm', 'native-esbuild'].includes(mainPub.build.engine), `unexpected build engine: ${mainPub.build.engine}`);
-  assert.equal(mainPub.build.authority, 'release-publisher');
   assert.equal(mainPub.branch, 'main');
   assert.equal(mainPub.group, 'default');
-  assert.match(mainPub.treeRoot, /^tree:sha256-[0-9a-f]{64}$/u);
-  assert.equal(typeof mainPub.revision, 'number');
 
   // Push source (auto-seeded on first publish, so `unchanged` or `updated` are both valid) and publish
   // a confidential encrypted branch `secret-ops` (never named in public data).

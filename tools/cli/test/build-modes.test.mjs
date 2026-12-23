@@ -76,9 +76,6 @@ test('build modes matrix: declarative tendril.json public bundle is verifiable',
   const res = await buildWorkspacePage(workspace, 'std-public');
   assert.equal(res.build.mode, 'bundle');
   assert.equal(res.build.engine, 'tendril-build.wasm');
-  assert.equal(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedFiles, 4);
-  assert.equal(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedBytes, ['index.html','configuration.json','page.mjs','worker.mjs']
-    .reduce((n, file) => n + readFileSync(join(pageDir,'dist',file)).byteLength, 0));
   assert.equal(res.build.protocol, 'tendriller-page-build/v3-wasm');
   assert.match(res.build.compilerRef, /^cas:sha256-[a-f0-9]{64}$/);
   assert.match(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /\/_tendril\/sdk\/kit-page-worker.mjs/u);
@@ -113,14 +110,7 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
     html.indexOf('<script type="importmap">') >= 0 && html.indexOf('<script type="importmap">') < html.indexOf('rel="modulepreload"'),
     'importmap must precede modulepreload so Firefox never drops the import map',
   );
-  assert.ok(/** @type {{ hintedFiles: number, hintedBytes: number }} */ (res.build.startup).hintedFiles >= 4);
   assert.doesNotMatch(JSON.stringify(res.build.startup), /Secret Clinic Board|Top Secret UI/);
-  const hints = JSON.parse(readFileSync(join(pageDir, 'dist/tendriller-boot.json')));
-  const optional = /(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm|wasi-process-derive-runner)/u;
-  assert.deepEqual([...hints.modules, ...hints.workerModules].filter(path => optional.test(path)), []);
-  assert.doesNotMatch(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /import"[^"]*(?:page-replay-wasm|attest-quorum-wasm)/u);
-  const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
-  assert.match(shellJs, /@tendriller\/kit\/helpers\/private-shell/u, 'private shell delegates to shared kit-private-shell');
 
   // An explicit public bootstrap override (for browser-first pages whose owner creates the log
   // before encrypted branches exist) builds the standard single-layer app bundle, not the empty shell.

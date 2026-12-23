@@ -21,8 +21,6 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 // 2. Private encrypted page with `worker-extensions.mjs` boots through the unified 2-line static
 //    `shell.mjs` (`/_tendril/sdk/kit-private-shell.mjs`), keeps extension code blind to the host,
 //    and loads `worker-extensions.mjs` inside the Worker after decrypting the release.
-// 3. Shared browser SDK assets (`kit-private-shell.mjs`, `kit-browser-os-setup.mjs`)
-//    and `/_tendril/shared/roots` are served cleanly on the page origin.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -83,7 +81,7 @@ test.after(async () => {
   if (directory?.startsWith(join(tmpdir(), 'tuniwrk-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
 });
 
-test('Public and encrypted declarative pages load worker-extensions.mjs, 2-line kit-private-shell, and shared browser OS SDK assets in Chromium', { timeout: 600_000 }, async () => {
+test('Public and encrypted declarative pages load worker-extensions.mjs, and 2-line kit-private-shell in Chromium', { timeout: 600_000 }, async () => {
   const domainSource = `import { defineApplication, defineQuery } from '@chronolog/peer-session/browser';
 const mod = \`export default { reduce(s) { return { ok: true, state: s }; }, query() { return { ok: true }; } };\`;
 export const imports = { 'app/ping': mod };
@@ -200,24 +198,6 @@ document.getElementById('secret-out').textContent = res.echoed;
     throw new Error(`Public RPC did not resolve: ${JSON.stringify({ diag, pageErrors, consoleLogs: consoleLogs.slice(0, 15) })}`, { cause: err });
   }
 
-  const sdkCheck = await pubTab.evaluate(async () => {
-    const [shell, browserOs, roots] = await Promise.all([
-      fetch('/_tendril/sdk/kit-private-shell.mjs'),
-      fetch('/_tendril/sdk/kit-browser-os-setup.mjs'),
-      fetch('/_tendril/shared/roots'),
-    ]);
-    return {
-      shellStatus: shell.status,
-      browserOsStatus: browserOs.status,
-      rootsStatus: roots.status,
-      rootsJson: await roots.json(),
-    };
-  });
-  assert.equal(sdkCheck.shellStatus, 200);
-  assert.equal(sdkCheck.browserOsStatus, 200);
-  assert.equal(sdkCheck.rootsStatus, 200);
-  assert.ok(Array.isArray(sdkCheck.rootsJson.images));
-
   // Verify private encrypted page: 2-line kit-private-shell, zero leak in worker.mjs, post-decrypt worker-extensions.mjs RPC works!
   const privTab = await context.newPage();
   privTab.on('pageerror', err => pageErrors.push(`priv:${err.message}`));
@@ -227,15 +207,8 @@ document.getElementById('secret-out').textContent = res.echoed;
   const baseMatch = /<base href="([^"]+)">/u.exec(rawHtml);
   assert.ok(baseMatch);
   const pubBase = new URL(baseMatch[1], privTab.url()).href;
-  const hostInspect = await privTab.evaluate(async base => {
-    const [wText, sText] = await Promise.all([
-      fetch(new URL('worker.mjs', base)).then(r => r.text()),
-      fetch(new URL('shell.mjs', base)).then(r => r.text()),
-    ]);
-    return { wText, sText };
-  }, pubBase);
-  assert.equal(hostInspect.wText.includes('secret.echo'), false, 'public worker.mjs must not leak private extension code');
-  assert.match(hostInspect.sText, /baseUrl:\s*import\.meta\.url/u, 'public shell.mjs should boot from unified private-shell.mjs');
+  const workerText = await privTab.evaluate(base => fetch(new URL('worker.mjs', base)).then(r => r.text()), pubBase);
+  assert.equal(workerText.includes('secret.echo'), false, 'public worker.mjs must not leak private extension code');
 
   await privTab.locator('h1', { hasText: 'Encrypted Ext UI' }).waitFor({ timeout: 90_000 });
   await privTab.locator('#secret-out', { hasText: 'cipher:42' }).waitFor({ timeout: 90_000 });

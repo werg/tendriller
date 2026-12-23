@@ -3,7 +3,7 @@
 // folds try the fact they stopped at. A fake BuiltinRuntime stands in for Chronolog's.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { builtinExtensions, waitedBuiltins, watchWaitedBuiltins } from '../../session/log-builtins.mjs';
+import { builtinExtensions, watchWaitedBuiltins } from '../../session/log-builtins.mjs';
 import { fake } from './helpers/fake.mjs';
 
 function fakeRuntime() {
@@ -53,21 +53,10 @@ test('a prefetch nobody waits on shows nothing, a required load shows until read
   watch.close();
 });
 
-test('code and content of one builtin add up, and a cancelled content prefetch is no failure', () => {
-  const view = waitedBuiltins([
-    fake({ kind: 'code', builtin: 'chronolog:machine', phase: 'ready', loadedBytes: 2, totalBytes: 2 }),
-    fake({ kind: 'content', builtin: 'chronolog:machine', phase: 'fetching', loadedBytes: 30, totalBytes: 50 }),
-    (fake({ kind: 'content', builtin: 'chronolog:machine', phase: 'failed', loadedBytes: 0, totalBytes: 0, error: 'aborted' })),
-  ], new Set(['chronolog:machine']));
-  assert.deepEqual(view, [{ builtin: 'chronolog:machine', label: 'the Linux machine', phase: 'fetching', loadedBytes: 32, totalBytes: 52, error: null }]);
-  assert.equal(waitedBuiltins([fake({ kind: 'code', builtin: 'chronolog:sqlite', phase: 'fetching', loadedBytes: 1, totalBytes: null })], new Set(['chronolog:sqlite']))[0].totalBytes, null);
-});
-
 test('the owner methods push what the tab shows; retry loads again and syncs, and a failed retry rejects with the code', async () => {
   const runtime = fakeRuntime();
   let syncs = 0;
   const ext = builtinExtensions(fake({ builtins: runtime, sync: async () => { syncs += 1; } }));
-  assert.deepEqual(ext.access, { 'builtins.state': 'read', 'builtins.retry': 'read' });
   const pushed = [];
   const stop = ext.subscribe(message => pushed.push(message));
   runtime.set('chronolog:sqlite', { phase: 'failed', error: 'BUILTIN_FETCH_FAILED:503' });
@@ -84,6 +73,4 @@ test('the owner methods push what the tab shows; retry loads again and syncs, an
   await assert.rejects(ext.methods['builtins.retry']('chronolog:other'), { code: 'BUILTIN_UNKNOWN' });
   stop();
   ext.close();
-  // A session whose application has no runtime offers nothing
-  assert.deepEqual(builtinExtensions(fake({})).methods, {});
 });

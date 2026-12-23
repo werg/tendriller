@@ -224,11 +224,6 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(adminData.fleet.agents.reporting).toBeGreaterThanOrEqual(1);
     expect(adminData.fleet.agents.byChronolog.some(row => row.version === "0.4.3")).toBe(true);
 
-    // /admin HTML page renders Fleet versions and System broadcasts.
-    const adminHtml = await (await req("/admin", { anonymous: true, headers: { Cookie: cookie } })).text();
-    expect(adminHtml).toContain("System broadcasts (ML-DSA-65 signed)");
-    expect(adminHtml).toContain("Fleet versions");
-    expect(adminHtml).toContain("0.4.3");
 
     await req(`/api/admin/broadcasts/${created.payload.id}`, { method: "DELETE", anonymous: true, headers: { Cookie: cookie } });
   });

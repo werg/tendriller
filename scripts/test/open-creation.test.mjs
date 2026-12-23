@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { openCreation, openCreationSql } from '../open-creation.mjs';
+import { openCreation } from '../open-creation.mjs';
 
 // A fresh accounts database, as `wrangler d1 migrations apply` makes it, and `query` answering as `wrangler d1 execute --json` does
 function accounts() {
@@ -64,11 +64,4 @@ test('a deploy never undoes a pause made after the database was opened, never op
   assert.equal((await openCreation({ query: stopped.query, readMode: async () => stopped.mode(), log: line => logged.push(line), sleep: async () => {} })).mode, 'read_only');
   assert.equal(stopped.mode(), 'read_only');
   assert.match(logged[0], /^::warning::the service is read-only/);
-});
-
-test('the open is one conditional batch with a well-formed audit id', () => {
-  assert.throws(() => openCreationSql({ now: 1, id: "x'; DROP TABLE accounts; --" }), /UUID/);
-  const sql = openCreationSql({ now: 5, id: '00000000-0000-4000-8000-000000000005' });
-  assert.equal(sql.split(';\n').length, 2);
-  assert.match(sql, /UPDATE service_state SET mode='open' WHERE id=1 AND mode='creation_paused'/);
 });

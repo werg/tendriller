@@ -39,10 +39,10 @@ jobs:
       manifest_sha256: ${{ steps.composition.outputs.manifest_sha256 }}
       seeds: ${{ steps.seeds.outputs.seeds }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -72,7 +72,7 @@ jobs:
           node -e 'for (const a of require("./dist/manifest.json").artifacts) console.log(a.file)' |
             while read -r file; do cp "dist/$file" release-assets/; done
           cp dist/manifest.json dist/SHA256SUMS release-assets/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: chaos-public-packages
           if-no-files-found: error
@@ -97,17 +97,17 @@ jobs:
           - profile: sql
             preset: chaos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - uses: ./.github/actions/external-artifacts
       - run: npm ci
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: chaos-public-packages
           path: dist
@@ -126,7 +126,7 @@ jobs:
           npm run test:chaos -- --profile "$PROFILE" --preset "$PRESET" --seed "$SEED" --steps "$STEPS" --transport "$TRANSPORT" \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
             --report ".results/chaos/chaos-$PROFILE-$PRESET-$SEED.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: chaos-report-${{ matrix.profile }}-${{ matrix.preset }}-${{ matrix.seed }}

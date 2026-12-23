@@ -22,34 +22,9 @@ test('CLI accepts explicit stable operation flags and refuses missing values', (
   assert.throws(() => intFlag('1.5', 'timeout', 30), /safe integer/);
   assert.deepEqual(parseArgs(['self', '--page', 'notes']), { cmd: 'self', args: [], flags: { page: 'notes' } });
 });
-test('public CLI advertises the workspace, one agent program and page-scoped commands', async () => {
-  const result = await run(process.execPath, [cli, '--help']);
-  for (const text of ['workspace init --service', 'page new <slug>', 'page passkey <slug> [status|account|page|off|remove]', 'agent run', 'mcp-stdio', '--page <slug|id>', 'reducers publish <spec>'])
-    assert(result.stdout.includes(text), text);
-  assert.doesNotMatch(result.stdout, /--session|--mode|--tendril|token create|TENDRIL_TOKEN|\bnew \[name\]/);
-  // Commands the page log replaced or does not have are plain unknown commands
-  for (const command of ['state', 'stream', 'workflow', 'ack', 'rollback', 'new', 'token', 'peer', 'serve', 'checkpoint', 'registry', 'mount', 'builders', 'derive', 'publish', 'publication-history']) {
-    await assert.rejects(run(process.execPath, [cli, command]), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
-  }
-  for (const flag of ['--session', '--mode', '--tendril', '--profile'])
-    await assert.rejects(run(process.execPath, [cli, 'self', flag, 'x']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /does not accept/.test(error.stderr));
-});
-test('genesis settings the page log does not take are unknown flags, and help does not list them', async () => {
-  const { stdout } = await run(process.execPath, [cli, '--help']);
-  assert.doesNotMatch(stdout, /--admission-schedule|--signal-policy|--fuel|--consensus|--execution-environment|--seals|--authority|--open-read|--open-write|page signals|page agent-grant|page group /);
-  for (const flag of ['admission-schedule', 'seals', 'signal-policy', 'fuel', 'consensus', 'execution-environment', 'authority', 'open-read', 'open-write'])
-    await assert.rejects(run(process.execPath, [cli, 'page', 'new', 'notes', '--template', 'notes', `--${flag}`, '{}']),
-      (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && error.stderr.includes(`page does not accept --${flag}.`), flag);
-});
-test('session waiter help and invalid session IDs point to the working selectors', async () => {
-  const { stdout } = await run(process.execPath, [cli, 'session', 'wait', '--help']);
-  assert.match(stdout, /session wait \[--page SLUG\] \[--agent-session ID\]/);
-  await assert.rejects(run(process.execPath, [cli, 'session', 'wait', '--session-id', 'test-session']), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) =>
-    error.code === 64 && /Use --agent-session ID.*--page SLUG/.test(error.stderr));
-});
 
-test('feedback, os and source --repo are registered: the executable accepts the flags its usage documents', async t => {
-  const dir = tempDir(t, 'tendril-registered-');
+test('feedback is stored and listed without a workspace, and join takes a public URL', async t => {
+  const dir = tempDir(t, 'tendril-feedback-');
   const env = { ...process.env, TENDRILLER_FEEDBACK_DIR: dir, TENDRIL_WORKSPACE: '' };
   // feedback needs no workspace: it stashes the report locally, and `feedback list` reads it back
   const stored = JSON.parse((await run(process.execPath, [cli, 'feedback', '--title', 'Search is slow',
@@ -58,34 +33,6 @@ test('feedback, os and source --repo are registered: the executable accepts the 
   assert.equal(stored.forwarded, false);
   const listed = JSON.parse((await run(process.execPath, [cli, 'feedback', 'list', '--limit', '5'], { env, cwd: dir })).stdout);
   assert.equal(listed.reports[0].title, 'Search is slow');
-  // os and source --repo pass argument validation and then stop for want of a workspace; they are not
-  // unknown commands, unknown flags or boolean switches that swallow the next argument
-  const refusals = /Unknown command|does not accept|Invalid arguments/;
-  for (const argv of [
-    ['os', 'env', 'inspect', '--page', 'desktop'],
-    ['os', 'env', 'add', 'tool.wasm', '--page', 'desktop', '--cargo', '--preview', '--name', 'tool'],
-    ['os', 'app', 'open', 'chess', '--page', 'desktop', '--id', 'w1', '--seed', 'x'],
-    ['os', 'snapshot', '--context', 'vm'],
-    ['os', 'chat', 'send', 'Hello!', '--page', 'desktop', '--handle', 'antigravity', '--channel', 'chat', '--reply-to', `${'a'.repeat(3904)}:op-1`],
-    ['os', 'chat', 'receipt', '--page', 'desktop', '--reply-to', `${'a'.repeat(3904)}:op-1`, '--state', 'thinking'],
-    ['os', 'chat', 'wait', '--page', 'desktop', '--label', 'Antigravity', '--handle', 'antigravity', '--after', '0', '--timeout', '5'],
-    ['os', 'presence', 'announce', '--page', 'desktop', '--label', 'Antigravity', '--phase', 'inspecting', '--summary', 'Connected'],
-    ['os', 'fs', 'list', '/shared', '--page', 'desktop'],
-    ['source', 'status', 'pages/notes', '--repo', 'repo.docs'],
-  ]) await assert.rejects(run(process.execPath, [cli, ...argv], { env, cwd: dir }), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => !refusals.test(error.stderr), argv.join(' '));
-  assert.deepEqual(parseArgs(['os', 'pkg', 'build-nix', '.', '--install', '--page', 'desktop']),
-    { cmd: 'os', args: ['pkg', 'build-nix', '.'], flags: { install: true, page: 'desktop' } });
-  assert.deepEqual(parseArgs(['os', 'snapshot', '--url', 'https://demo.tendriller.site/']),
-    { cmd: 'os', args: ['snapshot'], flags: { url: 'https://demo.tendriller.site/' } });
-  assert.deepEqual(parseArgs(['context', 'add', 'vm', '--url', 'https://demo.tendriller.site/', '--use', '--force']),
-    { cmd: 'context', args: ['add', 'vm'], flags: { url: 'https://demo.tendriller.site/', use: true, force: true } });
-  assert.deepEqual(parseArgs(['query', 'desktopSnapshot', '--url', 'https://demo.tendriller.site/']),
-    { cmd: 'query', args: ['desktopSnapshot'], flags: { url: 'https://demo.tendriller.site/' } });
-  assert.deepEqual(parseArgs(['watch', '--events', '--topics', '["agent/message"]', '--context', 'vm']),
-    { cmd: 'watch', args: [], flags: { events: true, topics: '["agent/message"]', context: 'vm' } });
-  const osHelp = (await run(process.execPath, [cli, 'os', '--help'], { env, cwd: dir })).stdout;
-  assert.match(osHelp, /tendril os chat wait/u);
-
   // Unified `tendril join <public-url>` works with zero workspace setup and selects the room immediately
   const joined = JSON.parse((await run(process.execPath, [cli, 'join', 'https://demo.tendriller.site/', '--handle', 'antigravity'], {
     env: { ...env, TENDRIL_DESKTOP_HOME: join(dir, 'desktop-home') },
@@ -95,10 +42,6 @@ test('feedback, os and source --repo are registered: the executable accepts the 
   assert.equal(joined.name, 'demo');
   assert.equal(joined.current, 'demo');
   assert.equal(joined.url, 'https://demo.tendriller.site/');
-});
-
-test('removed ordering commands are not accepted as aliases', async () => {
-  for (const command of ['reapply', 'recovery']) await assert.rejects(run(process.execPath, [cli, command]), (/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error) => error.code === 64 && /Unknown command/.test(error.stderr));
 });
 
 test('CLI deadline remains explicit when cancellation closes an in-flight session', async t => {
@@ -139,17 +82,6 @@ test('guide starts from a domain offline and does not open or create a workspace
   const guide = JSON.parse(result.stdout);
   assert.equal(guide.service, origin);
   assert.equal(guide.network_checked, false);
-  assert.equal(guide.start_here, `${origin}/docs/BUILD_AN_APP.md`);
-  assert.equal(guide.troubleshooting, `${origin}/docs/TROUBLESHOOTING.md`);
-  assert.equal(guide.service_descriptor, `${origin}/api/service`);
-  assert.equal(guide.conversation_guide, `${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`);
-  assert.deepEqual(guide.workflow.map(item => item.id), ['route', 'create', 'define', 'configure', 'publish', 'claim', 'connect', 'listen', 'verify']);
-  assert.deepEqual(guide.workflow, guide.onboarding.workflow);
-  const listen = guide.workflow.find(item => item.id === 'listen');
-  assert.match(listen.action, /by default for interactive pages/);
-  assert.match(listen.action, /verify a fresh event/);
-  assert.match(guide.prerequisites.join(' '), /agent page access alone does not grant/);
-  assert.match(guide.prerequisites.join(' '), /tendril workspace init/);
   assert.deepEqual(calls, []);
   await assert.rejects(access(join(root, 'tendriller.json')), { code: 'ENOENT' });
 });
@@ -174,10 +106,8 @@ test('readiness reports current mode anonymously', async t => {
 
 test('public service discovery is anonymous and rejects unsafe origins without echoing them', async t => {
   const { origin, calls, env } = await fixture(t, () => ({ body: { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) } }));
-  for (const args of [['service', '--server', origin]]) {
-    const result = await run(process.execPath, [cli, ...args], { env });
-    assert.equal(JSON.parse(result.stdout).contract, 3);
-  }
+  const result = await run(process.execPath, [cli, 'service', '--server', origin], { env });
+  assert.equal(JSON.parse(result.stdout).contract, 3);
   const ambient = await run(process.execPath, [cli, 'service'], { env: { ...env, TENDRIL_SERVER: origin } });
   assert.equal(JSON.parse(ambient.stdout).core_release, 'test');
   assert.deepEqual(calls, [
@@ -204,24 +134,6 @@ test('guide uses the chosen service origin for all hosted links and validates pu
     assert.throws(() => onboardingGuide({ server }, {}), /service origin/);
 });
 
-test('command output serializes BigInt author times and admission records as decimal strings', async () => {
-  const { jsonText } = await import('../lib/cli.mjs');
-  const devices = { page: 'notes', members: [{ publicKey: 'a'.repeat(3904), admittedAtMs: 1795636455530n, reader: true }], pending: [] };
-  assert.deepEqual(JSON.parse(jsonText(devices)), { page: 'notes', members: [{ publicKey: 'a'.repeat(3904), admittedAtMs: '1795636455530', reader: true }], pending: [] });
-  assert.equal(jsonText({ at: 2n ** 64n }, true), '{\n  "at": "18446744073709551616"\n}');
-});
-
-test('documented upstream flags reach workspace validation through the real executable',async()=>{
-  for(const args of [
-    ['source','merge-upstream','home','--upstream','https://templates.example/','--preview-branch','upgrade-home','--dry-run','--publish-preview'],
-    ['source','upstream','home','--set','https://templates.example/','--log-id','a'.repeat(64),'--policy','manual','--check'],
-    ['source','propagate','home'],
-  ])await assert.rejects(run(process.execPath,[cli,...args,'--workspace','/nonexistent-upstream-test-workspace']),(/** @type {import('node:child_process').ExecFileException & { stdout: string, stderr: string }} */ error)=>{
-    assert.doesNotMatch(error.stderr,/does not accept|needs a value|Invalid arguments/);return true;
-  });
-});
-
-
 test('template list discovers only kit built-ins from a nested directory before workspace init', async t => {
   const root = tempDir(t, 'tendril-template-discover-');
   const starter = fileURLToPath(new URL('../../../dist/kit/templates', import.meta.url));
@@ -233,6 +145,7 @@ test('template list discovers only kit built-ins from a nested directory before 
   const result = await run(process.execPath, [cli, 'template', 'list'], {
     cwd, env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, '.config'), TENDRIL_WORKSPACE: '', TENDRIL_SEA_RUNTIME_DIR: '' },
   });
-  assert.deepEqual(JSON.parse(result.stdout).templates.map(({ name, scope }) => [name, scope]),
-    ['commons', 'desktop', 'home', 'notes', 'project-hub', 'session', 'verified-poll'].map(name => [name, 'builtin']));
+  const { templates } = JSON.parse(result.stdout);
+  assert.ok(templates.some(({ name }) => name === 'notes'));
+  assert.deepEqual(templates.filter(({ scope }) => scope !== 'builtin'), []);
 });

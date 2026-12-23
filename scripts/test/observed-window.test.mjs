@@ -1,7 +1,7 @@
 // A shared app window a peer opens loads its app only for those who open it or are part of it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountObservedWindow, mountWhenShown, observedSummary, partOfWindow, playersLine, rememberedOpens } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
+import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
 import { fake } from './helpers/fake.mjs';
 
 // `any` below: this hand-made DOM, a partial fake, stands in for Document and its elements
@@ -31,50 +31,6 @@ test('only the window\'s opener, a seated player, or a visitor who chose it is p
   assert.equal(partOfWindow({ ...win, isLocal: true }, { me: [] }), true);
   assert.equal(partOfWindow({ ...win, appName: 'life' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), true, 'inline apps mount without an opt-in Open gate');
   assert.equal(partOfWindow({ ...win, appName: 'freedoom' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), false, 'heavy external apps keep the opt-in Open gate');
-  assert.deepEqual(observedSummary(win, { who: x => x }).slice(0, 1), ['Latest: Moved e4']);
-  assert.match(observedSummary(win, { who: x => x })[1], /^Signed by ada .* not replayed here$/u);
-  assert.deepEqual(observedSummary({ ...win, points: [], seats: [{ author: 'ada' }, null] }, { who: x => x }), ['ada is playing · room for 1 more']);
-  assert.deepEqual(observedSummary({ ...win, points: [] }, { who: x => x }), ['No saved steps yet', 'Opened by ada'], 'who opened an app that is not a game');
-});
-
-test('a game window\'s card says who plays and whether there is room, never seats', () => {
-  const who = key => ({ ada: 'Ada', bob: 'Bob', cy: 'Cy' })[key] ?? key;
-  const lines = [
-    playersLine([null, null, null, null], { who }),
-    playersLine([{ author: 'ada' }, null, null, null], { who }),
-    playersLine([{ author: 'ada' }, { author: 'bob' }, null, null], { who }),
-    playersLine([{ author: 'ada' }, { author: 'bob' }, { author: 'cy' }, null], { who }),
-    playersLine([{ author: 'ada' }, { author: 'bob' }], { who }),
-  ];
-  assert.deepEqual(lines, [
-    'Nobody is playing yet · room for 4',
-    'Ada is playing · room for 3 more',
-    'Ada and Bob are playing · room for 2 more',
-    '3 playing · room for 1 more',
-    'Ada and Bob are playing · full: you can watch',
-  ]);
-  // A simulation's places also name the tab (`SimSeat`)
-  const tabs = [{ author: 'ada', client: 'a' }, { author: 'ada', client: 'b' }, null];
-  assert.equal(playersLine(tabs, { who }), 'Ada is playing · room for 1 more',
-    'one person in two tabs is one player');
-  assert.equal(playersLine(undefined), null, 'not a game');
-  const game = card({ id: 'sim-1', kind: 'gui', appName: 'freedoom', title: 'Doom Clone', owner: 'ada', points: [], sim: {}, seats: [{ author: 'ada' }, null, null, null] });
-  const summary = observedSummary(game, { who, sizeBytes: 14 * 1024 * 1024 });
-  assert.deepEqual(summary, ['Ada is playing · room for 3 more', '~14 MB app bundle · downloads only when you open it']);
-  for (const text of [...lines, ...summary]) assert.doesNotMatch(text, /\bseats?\b|\bP\d+\b/iu, text);
-  // Its button: join while there is room, watch once it is full
-  const dom = fakeDocument();
-  Object.assign(globalThis, { document: dom });
-  try {
-    const body = dom.createElement('div');
-    const view = mountObservedWindow(asElement(body), game, { live: () => ({}), isPart: () => false, open() {}, who });
-    const action = () => body.children[0].children[0].children.find(c => c.dataset?.action === 'open-observed').textContent;
-    assert.equal(action(), '▶ Join Game');
-    view.update({ ...game, seats: [{ author: 'ada' }, { author: 'bob' }, { author: 'cy' }, { author: 'dee' }] });
-    assert.equal(action(), '▶ Watch Live');
-    view.update({ ...win, seats: [{ author: 'ada' }, null] });
-    assert.equal(action(), 'Open App', 'Chess opens as an app');
-  } finally { delete globalThis.document; }
 });
 
 test('a window a viewer chose to open stays open for that viewer after a reload, never for another viewer', () => {

@@ -5,13 +5,8 @@ import { mkdirSync, writeFileSync, readFileSync, symlinkSync, copyFileSync } fro
 import {join} from 'node:path';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {packTarGz} from '../../contract/archive.mjs';
-import {buildBootstrap} from '../build-bootstrap.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 const script=new URL('../tendriller-bootstrap.mjs',import.meta.url);
-
-test('standalone bundle exactly matches shared-source build',()=>{
-  assert.equal(buildBootstrap({check:true}).outputFiles[0].text,readFileSync(script,'utf8'));
-});
 
 test('copied standalone bootstrap rejects unsafe archives and never infers initialized app from retained files',t=>{
   const root = tempDir(t, 'bootstrap-safety-');

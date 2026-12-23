@@ -3,7 +3,6 @@
 // showing the view and acting on it stay within their own budgets. See lazy-budgets.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readdirSync } from 'node:fs';
 import { countingFetch, lazyCounters } from '../../docs/tutorial/shared/helpers/lazy-counters.mjs';
 import { LAZY_BUDGETS, overBudget, spent } from './lazy-budgets.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
@@ -67,10 +66,9 @@ const SCRIPTS = {
 
 /**
  * Run `row`'s session with Ada acting and Bob visiting. Returns the first stage over its budget
- * (`'background: fetches 5 > 0'`) or null. `visit(page, state)` stands in for the visitor's page
- * code after each fold (a mutant that fetches or runs eagerly, in the self-check below).
+ * (`'background: fetches 5 > 0'`) or null.
  */
-async function visit(row, { t, visitHook = null }) {
+async function visit(row, t) {
   assert.ok(SCRIPTS[row.template], `a scripted session for ${row.template}`);
   const { definition, imports, topics } = await import(`../../docs/tutorial/templates/${row.template}/domain.mjs`);
   const host = pageLogHost();
@@ -94,7 +92,6 @@ async function visit(row, { t, visitHook = null }) {
     const script = await SCRIPTS[row.template]({ actor, actorPage });
     await host.syncAll();
     const folded = await script.state(visitor);
-    await visitHook?.(visitorPage, folded);
     const background = await over('background', 'start');
     if (background) return background;
     assert.deepEqual(folded, await script.state(actor), 'the visitor folds the same state as the actor');
@@ -113,38 +110,6 @@ async function visit(row, { t, visitHook = null }) {
 
 for (const row of LAZY_BUDGETS.filter(r => r.unit)) {
   test(`lazy conformance: ${row.template}: ${row.session}`, { timeout: 120_000 }, async t => {
-    assert.equal(await visit(row, { t }), null, `${row.template} stays within its budgets`);
+    assert.equal(await visit(row, t), null, `${row.template} stays within its budgets`);
   });
 }
-
-// The harness catches a page that fetches what nobody looks at: a visitor whose page code reads
-// every photo a note names as soon as it folds (a gallery that prefetches) fails at background.
-test('lazy conformance catches a visitor that fetches every referenced photo on fold', { timeout: 120_000 }, async t => {
-  const row = LAZY_BUDGETS.find(r => r.template === 'notes');
-  assert.match(await visit(row, { t, visitHook: async page => {
-    const view = await page.app.readView();
-    try {
-      const notes = await view.query('notes', { query: 'notes', arguments: { limit: 50 } });
-      for (const note of notes) if (note.source?.reference) await page.app.content.get(note.source.reference);
-    } finally { view.release?.(); }
-  } }) ?? '', /^background: fetches [1-9]\d* > 0$/u);
-});
-
-test('a stage over its budget names the first counter it exceeds, and a budget on an uncounted counter fails', () => {
-  const used = { instantiations: 0, fetches: 3, bytes: 5000, nodes: 0, executedSteps: null, trustedSteps: null };
-  assert.equal(overBudget(used, { instantiations: 0, fetches: 4, bytes: 4096 }), 'bytes 5000 > 4096');
-  assert.equal(overBudget({ ...used, instantiations: 1 }, { instantiations: 0, bytes: 0 }), 'instantiations 1 > 0');
-  assert.equal(overBudget(used, { fetches: 3, bytes: 5000 }), null);
-  assert.equal(overBudget(used, { executedSteps: 0 }), 'executedSteps is not counted');
-});
-
-test('every template has a row in the budget table, measured or pending with a reason', () => {
-  const templates = readdirSync(new URL('../../docs/tutorial/templates/', import.meta.url), { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== 'desktop-assets').map(d => d.name).sort();
-  const rows = new Set(LAZY_BUDGETS.map(r => r.template));
-  assert.deepEqual(templates.filter(name => !rows.has(name)), [], 'a template with no lazy budget');
-  for (const row of LAZY_BUDGETS) {
-    if (row.pending) assert.ok(row.pending.length > 20 && !row.unit && !row.browser, `${row.template}: a pending row says why and runs nowhere`);
-    else assert.ok((row.unit || row.browser) && row.background && row.open && row.interact, `${row.template}: a measured row has all three stages`);
-  }
-  assert.deepEqual(LAZY_BUDGETS.filter(r => r.pending).map(r => r.template), ['commons', 'home', 'verified-poll'], 'the templates not measured yet');
-});

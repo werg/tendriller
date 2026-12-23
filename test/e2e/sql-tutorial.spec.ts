@@ -47,7 +47,7 @@ async function proposalOf(page: Page) {
   return /^Op ID ([a-f0-9]{64})$/m.exec(text)?.[1];
 }
 
-test('actual SQL inventory page: signed publication, browser-first initialization, automatic agent admission, replication and exact retained retry', async ({ page, context }, testInfo) => {
+test('actual SQL inventory page: signed publication, browser-first initialization, automatic agent admission, replication and exact retained retry', async ({ page, context }) => {
   test.setTimeout(240_000);
   const consumer = process.env.E2E_CHRONOLOG_CONSUMER;
   let fixture: Awaited<ReturnType<typeof prepareSqlTutorial>> | undefined;
@@ -56,10 +56,6 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       fixture = await prepareSqlTutorial(consumer);
     });
     const app = fixture!, handle = app.handle;
-    await testInfo.attach('sql-tutorial-public-graph', { contentType: 'application/json', body: Buffer.from(JSON.stringify({
-      session: app.sessionProvenance, publication: app.publication, hostVersion: app.publicationVersion,
-      limits: ['Synthetic local owner, not live OAuth or Internet NAT.'],
-    }, null, 2)) });
     await signInFixture(context); await openClaimed(page, handle);
     await expect(page.getByRole('heading', { name: 'Shared inventory', exact: true })).toBeVisible();
     await publishedGraph(page, app);

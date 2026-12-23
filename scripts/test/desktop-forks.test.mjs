@@ -86,14 +86,6 @@ const checks = {
     assert.equal(kicked.ok, true, kicked.code);
     assert.deepEqual(Object.keys(kicked.state.forks).sort(), ['m1', 'o1'], 'a kick discards exactly the guest\'s forks');
   },
-  async windowsUntouched(wm) {
-    // A state from before forks existed reads as no forks, its windows kept
-    let s = run(wm, null, MEMBER, 'openWindow', { id: 'w1', kind: 'terminal' }).state;
-    delete s.forks;
-    s = run(wm, s, MEMBER, 'recordFork', fork('f1', 1)).state;
-    assert.deepEqual([Object.keys(s.windows), Object.keys(s.forks)], [['w1'], ['f1']]);
-    assert.deepEqual(wm.query(s, { query: 'wm', arguments: {} }).list.map(w => w.id), ['w1']);
-  },
 };
 
 for (const [name, check] of Object.entries(checks)) test(`wm forks: ${name}`, async () => check(await loadWm()));

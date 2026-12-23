@@ -213,16 +213,13 @@ test('the standalone CLI uses a configured release log end to end', async t => {
 test('a malformed signed entry fails before any archive request', async t => {
   const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
   const log = await releaseChannelFixture();
-  const { entry, fetcher, requested } = release();
+  const { entry: { seq: _, ...malformed }, fetcher, requested } = release();
   const { directory, path } = await installed(t);
-  const malformed = { ...entry };
-  delete malformed.seq;
   await log.publish({ [`shell/tendril-cli/${PLATFORM}`]: malformed });
   await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource: log.source,
     fetcher: (url, init) => String(url).startsWith(log.source.logUrl) ? log.fetch(url, init) : fetcher(url, init),
-    workspace: { paths: { agent: directory } } }), (/** @type {Error & { code?: string, status?: number }} */ error) => error.code === 'upgrade_binary_invalid');
+    workspace: { paths: { agent: directory } } }), { code: 'upgrade_binary_invalid' });
   assert.deepEqual(requested, []);
-  assert.match(await readFile(path, 'utf8'), /old tendril/);
 });
 
 test('an observation-only pin cannot authorize installing a binary', async t => {

@@ -267,11 +267,6 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     // browser's own `os/commons` Wasm OS via `/pkg/tendril-build` (Oxc Wasm), and verify the
     // freshly compiled bundle boots live in-browser against served `/_tendril/sdk/*`!
     await step('scaffold, build in the browser and preview an app', 280_000, async () => {
-      const valid = await ownerTab.locator('#build-branch').evaluate(input => {
-        const probe = input.cloneNode();
-        return ['preview-v2', 'bad/name'].map(value => { probe.value = value; return probe.checkValidity(); });
-      });
-      assert.deepEqual(valid, [true, false]);
       await ownerTab.locator('#builder-panel').waitFor({ state: 'visible', timeout: 30_000 });
       await ownerTab.locator('#scaffold-app').click();
       await ownerTab.waitForFunction(() => /starter written/u.test(document.getElementById('build-status')?.textContent ?? ''), null, { timeout: 60_000 });
@@ -281,8 +276,6 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
       const previewFrame = ownerTab.frameLocator('#build-preview-frame');
       await previewFrame.locator('#app-title', { hasText: 'Built in-browser by ada (Oxc Wasm)' }).waitFor({ timeout: 60_000 });
       await previewFrame.locator('#app-meta', { hasText: 'liveView=function' }).waitFor({ timeout: 30_000 });
-      // TENDRIL_SCREENSHOTS=<dir> saves how the owner's page looks, for design review.
-      if (process.env.TENDRIL_SCREENSHOTS) await ownerTab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/commons-owner.png`, fullPage: true });
     });
 
     // 3. Signed-in Guest Visitor (`acct:bob@example.test`, non-plain account ID):

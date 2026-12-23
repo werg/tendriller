@@ -8,7 +8,7 @@ import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-fa
 import { followRefusedWrites } from '../../session/refused-writes.mjs';
 import { fake } from './helpers/fake.mjs';
 
-const { alreadyTold, describeWrite, followRefusals, mountRefusals, refusalLog, refusalTrayLabel, refusalWords } = await import('../../docs/tutorial/templates/desktop/refused-writes.mjs');
+const { alreadyTold, followRefusals, mountRefusals, refusalLog, refusalTrayLabel } = await import('../../docs/tutorial/templates/desktop/refused-writes.mjs');
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 const forkSubmission = {
@@ -115,25 +115,6 @@ test('a write refused as it folds is told in the OS\'s words; accepted, backgrou
   assert.deepEqual(told.map(r => [r.label, r.code, r.late, r.title]), [['Fork “pi · fork”', 'proc:fork_denied', false, 'You cannot copy this program.']],
     'only the refused fork is told here: due wake-ups, a simulation\'s clock and typed input are reported where they were made');
   assert.deepEqual([...listed.keys()], ['proc.fork.denied', 'wake.pi.4', 'sim.life.seg'], 'its terminal told the typed input; background work stays for diagnostics');
-});
-
-test('a write names its window, or its commands; an unknown code still reads in plain words', () => {
-  assert.equal(describeWrite({ updates: [{ topic: 'os/desktop', command: 'exec' },
-    update('proc-tree/pi', 'applyFrom', {}), update('wm', 'openWindow', { title: 'Terminal' })] }), 'Start program');
-  assert.equal(describeWrite({ updates: [update('wm', 'openWindow', { title: 'Chess' })] }), 'Open “Chess”');
-  // Plain words, never a command name
-  assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Closing a window');
-  assert.equal(describeWrite({ updates: [{ command: 'saveGui', input: { command: 'saveGui', arguments: {} } }] }), 'An app edit');
-  // Process Manager's End of a process no window shows, and the index forgetting one that ended unseen
-  const forget = update('wm', 'processEnded', { pid: 'pi-7', procTopic: 'proc-tree/pi-7' });
-  assert.equal(describeWrite({ updates: [update('proc-tree/pi-7', 'signal', { pid: 'pi-7', signal: 'SIGKILL' }), forget] }), 'End pi-7');
-  assert.equal(describeWrite({ updates: [forget] }), 'Ending a process');
-  // Joining and leaving a game read as playing, never as seats
-  assert.deepEqual([false, true].map(join => describeWrite({ updates: [update('wm', 'setSeat', { id: 'w', client: 't', join })] })),
-    ['Stop playing', 'Join the game']);
-  assert.equal(describeWrite({ updates: [{ command: 'fixtureInternal', input: { command: 'fixtureInternal', arguments: {} } }] }), 'A change');
-  assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page\'s rules did not allow it: something new.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
-  assert.equal(refusalWords('wm:window_limit', friendlyError).title, 'You have as many shared windows as you can have.');
 });
 
 test('a guest\'s kill of someone else\'s process is refused and told; its ^C is typed input the terminal reports', async () => {

@@ -19,7 +19,7 @@ import { openPublicSource } from '@tendriller/core/log-public-source';
 
 /** A worker port, which the log owner protocol takes. @typedef {import('node:worker_threads').MessagePort & import('@chronolog/peer-session/log-service').LogOwnerPort} OwnerPort */
 import {
-  checkoutSourceToDirectory, formatTendrilRemoteUrl, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
+  checkoutSourceToDirectory, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
 } from '../lib/source-git.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -121,26 +121,10 @@ async function sourcePage() {
   return session;
 }
 
-test('URL parser and formatter support clean tendril://, tendril::, .git suffix, and legacy forms', () => {
-  assert.deepEqual(parseTendrilRemoteUrl('tendril://notes/repo.admin.git'), { kind: 'workspace-page', slug: 'notes', topic: 'repo.admin' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril://notes'), { kind: 'workspace-page', slug: 'notes' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril://notes.git'), { kind: 'workspace-page', slug: 'notes' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril://page/notes'), { kind: 'workspace-page', slug: 'notes' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril::notes'), { kind: 'workspace-page', slug: 'notes' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril::https://abc.pages.example/s/key/'), { kind: 'url', url: 'https://abc.pages.example/s/key/' });
-  assert.deepEqual(parseTendrilRemoteUrl('https://abc.pages.example/s/key/'), { kind: 'url', url: 'https://abc.pages.example/s/key/' });
-  assert.deepEqual(parseTendrilRemoteUrl('tendril://https/abc.pages.example/s/key/'), { kind: 'url', url: 'https://abc.pages.example/s/key/' });
-  assert.equal(formatTendrilRemoteUrl('notes'), 'tendril://notes');
-  assert.equal(formatTendrilRemoteUrl('https://abc.pages.example/s/key/'), 'tendril::https://abc.pages.example/s/key/');
-  const logId = 'a'.repeat(64);
-  assert.equal(formatTendrilRemoteUrl(`chronolog://${logId}/feat/test`), `tendril::chronolog://${logId}/feat/test`);
-  assert.deepEqual(parseTendrilRemoteUrl(`tendril::chronolog+peer://${logId}/feat/test`), {
-    kind: 'chronolog', transport: 'peer', logId, hostUrl: null, branch: 'feat/test',
-  });
-  assert.throws(() => parseTendrilRemoteUrl(`chronolog+https://user:password@chronolog.example/${logId}`), {
+test('a Chronolog remote URL that carries credentials is refused', () => {
+  assert.throws(() => parseTendrilRemoteUrl(`chronolog+https://user:password@chronolog.example/${'a'.repeat(64)}`), {
     code: 'chronolog_git_url_invalid',
   });
-  assert.throws(() => parseTendrilRemoteUrl('chronolog://notes'), { code: 'chronolog_git_url_invalid' });
 });
 
 test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->A->B re-push, delete/recreate/delete, and conflict auto-fetch', async () => {

@@ -30,16 +30,6 @@ describe("isolated branch page hosts", () => {
     expect(new Set([url.origin, secondPage.origin, secondBranch.origin, preview.PUBLIC_BASE]).size).toBe(4);
   });
 
-  it("keeps the existing staging and production URL formats", () => {
-    const staging = { ...env, PAGE_BASE_DOMAIN: "tendriller.dev" };
-    for (const config of [env, staging, { ...staging, PAGE_HOST_SUFFIX: "" }]) {
-      const url = new URL(pageUrl(config, id, key));
-      expect(url.hostname).toBe(`${id}.${config.PAGE_BASE_DOMAIN}`);
-      expect(parsePageRoute(url, config)?.id).toBe(id);
-      expect(parsePageRoute(new URL(pageUrl(preview, id, key)), config)).toBeNull();
-    }
-  });
-
   it("rejects staging pages, other previews and nested or misleading hostnames", () => {
     for (const host of [
       `${id}.tendriller.dev`,

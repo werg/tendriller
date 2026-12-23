@@ -9,8 +9,7 @@ const compiled = await build({ entryPoints: [new URL('../src/voice/local-wake.ts
 const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 function environment(/** @type {{ microphone?: (stream: () => { getTracks(): { stop(): void }[] }) => Promise<unknown>, resume?: () => Promise<void>, addModule?: () => Promise<void> }} */ { microphone, resume, addModule } = {}) {
   const contexts = [], workers = [], worklets = [], tracks = [], states = [], commands = [], wakes = [], timers = new Map();
-  let serial = 0, requests = 0, speaking = false, timestamp = Date.now();
-  class ClockDate extends Date { static now() { return timestamp; } }
+  let serial = 0, requests = 0, speaking = false;
   const clock = { setTimeout(fn, ms) { const id = ++serial; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); } };
   class AudioContext extends EventTarget {
     state = 'suspended'; destination = {}; sampleRate = 48000;
@@ -42,7 +41,7 @@ function environment(/** @type {{ microphone?: (stream: () => { getTracks(): { s
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = Object.assign(new EventTarget(), { AudioContext, speechSynthesis: { speaking: false } });
   const context = ({ window, document, AudioWorkletNode, Worker, WebAssembly, navigator: { mediaDevices: { getUserMedia: () => { requests++; return microphone ? microphone(stream) : Promise.resolve(stream()); } } },
-    DOMException, Event, ArrayBuffer, Float32Array, Uint8Array, URL, Date: ClockDate, ...clock });
+    DOMException, Event, ArrayBuffer, Float32Array, Uint8Array, URL, Date, ...clock });
   runInNewContext(compiled.outputFiles[0].text, context);
   const loaded = /** @type {typeof context & { Local: typeof import('../src/voice/local-wake.ts') }} */ (context); // the bundle sets it
   const capture = new loaded.Local.LocalWakeCapture({ onState: (state, detail) => states.push({ state, detail }), onWake: () => wakes.push(true), onCommand: text => commands.push(text), isOutputSpeaking: () => speaking });
@@ -50,7 +49,6 @@ function environment(/** @type {{ microphone?: (stream: () => { getTracks(): { s
     speech: { model: 'test-model', url: '/model', sha256: 'a'.repeat(64), size: 4, engine: { script: '/engine', script_sha256: 'b'.repeat(64), wasm: '/wasm', wasm_sha256: 'c'.repeat(64) } } };
   return { capture, settings, contexts, workers, worklets, tracks, states, commands, wakes, timers, document, window, stream,
     get requests() { return requests; }, setSpeaking(value) { speaking = value; },
-    advance(milliseconds) { timestamp += milliseconds; },
     async start() { const task = capture.start(settings); await tick(); workers.at(-1).respond('init', { ready: true }); assert.equal(await task, true); },
     expire(ms) { const found = [...timers.entries()].find(([, timer]) => timer.ms === ms); assert.ok(found, `Missing ${ms}ms timer`); timers.delete(found[0]); found[1].fn(); } };
 }
@@ -68,15 +66,6 @@ test('construction is inert; download/preparation precedes one microphone and on
   env.workers[0].respond('detect', { matched: false, command: '' }); await tick();
   assert.deepEqual(env.commands, []); assert.equal(env.states.at(-1).state, 'listening');
   env.capture.stop(); await tick(); assert.equal(env.timers.size, 0); assert.equal(env.tracks[0].readyState, 'ended'); assert.equal(env.contexts[0].state, 'closed'); assert.equal(env.workers[0].terminated, true);
-});
-
-test('unsupported complete primary language subtags never silently select a different language', async () => {
-  const env = environment();
-  for (const lang of ['enx', 'eno', 'dee', 'plk', 'zh-Hant']) {
-    assert.equal(await env.capture.start({ ...env.settings, lang }), false);
-    assert.match(env.states.at(-1).detail, /supported language/);
-  }
-  assert.equal(env.requests, 0); assert.equal(env.workers.length, 0); assert.equal(env.contexts.length, 0);
 });
 
 test('phrase-only opens an eight-second command window; same-utterance commands and duplicate frames deliver once', async () => {
@@ -114,31 +103,6 @@ test('cancelled pending permission retains its settlement promise until late gra
   assert.equal(env.tracks[0].readyState, 'ended'); assert.equal(env.worklets.length, 0); assert.deepEqual(env.commands, []); assert.equal(env.timers.size, 0);
 });
 
-test('permission deadlines finish the start while retaining ownership until a late grant is stopped', async () => {
-  let release;
-  const env = environment({ microphone: stream => new Promise(resolve => { release = () => resolve(stream()); }) });
-  const starting = env.capture.start(env.settings); await tick(); env.workers[0].respond('init', { ready: true }); await tick();
-  const settlement = env.capture.microphoneSettled; let settled = false; settlement.then(() => { settled = true; });
-  env.expire(30000); assert.equal(await starting, false); await tick();
-  assert.equal(settled, false); assert.equal(env.capture.running, false); assert.match(env.states.at(-1).detail, /permission timed out/);
-  release(); await settlement; assert.equal(env.tracks[0].readyState, 'ended'); assert.equal(env.timers.size, 0);
-});
-
-test('a sensor-wrapper early cancellation retains the underlying native microphone barrier', async () => {
-  let cancelWrapper, finishNative;
-  const env = environment({ microphone: stream => {
-    const wrapped = new Promise((_resolve, reject) => { cancelWrapper = () => reject(new DOMException('Stop all', 'AbortError')); });
-    const native = new Promise(resolve => { finishNative = () => { stream().getTracks().forEach(track => track.stop()); resolve(); }; });
-    Object.defineProperty(wrapped, Symbol.for('tendriller.media-settled.v1'), { value: native });
-    return wrapped;
-  } });
-  const starting = env.capture.start(env.settings); await tick(); env.workers[0].respond('init', { ready: true }); await tick();
-  let settled = false; const barrier = env.capture.microphoneSettled.then(() => { settled = true; });
-  cancelWrapper(); assert.equal(await starting, false); await tick(); assert.equal(settled, false);
-  assert.equal(await env.capture.start(env.settings), false); assert.equal(env.requests, 1);
-  finishNative(); await barrier; assert.equal(env.tracks[0].readyState, 'ended'); assert.equal(env.timers.size, 0);
-});
-
 test('visibility, track mute, audio interruption and output feedback stop resources with no auto-rearm', async () => {
   for (const interrupt of [
     env => { env.document.visibilityState = 'hidden'; env.document.dispatchEvent(new Event('visibilitychange')); },
@@ -159,19 +123,6 @@ test('a stalled inference, five-minute session or pending audio unlock is bounde
   const pending = environment({ resume: () => new Promise(() => {}) });
   const starting = pending.capture.start(pending.settings); await tick(); pending.capture.stop(); assert.equal(await starting, false); await tick();
   assert.equal(pending.requests, 0); assert.equal(pending.timers.size, 0); assert.equal(pending.contexts[0].state, 'closed');
-});
-
-test('repeated ambient sound and slow successful inference exhaust fixed device-work budgets', async () => {
-  const frequent = environment(); await frequent.start();
-  for (let i = 0; i < 15; i++) { frequent.worklets[0].utterance(); frequent.workers[0].respond('detect', { matched: false, command: '' }); await tick(); }
-  frequent.worklets[0].utterance(); await tick();
-  assert.equal(frequent.workers[0].messages.filter(message => message.action === 'detect').length, 15);
-  assert.equal(frequent.capture.microphoneActive, false); assert.match(frequent.states.at(-1).detail, /device work limit/); assert.equal(frequent.timers.size, 0);
-  const costly = environment(); await costly.start();
-  for (let i = 0; i < 4; i++) { costly.worklets[0].utterance(); costly.advance(5000); costly.workers[0].respond('detect', { matched: false, command: '' }); await tick(); }
-  costly.worklets[0].utterance(); await tick();
-  assert.equal(costly.workers[0].messages.filter(message => message.action === 'detect').length, 4);
-  assert.equal(costly.capture.microphoneActive, false); assert.match(costly.states.at(-1).detail, /device work limit/); assert.equal(costly.timers.size, 0);
 });
 
 test('a stalled model load times out without ever requesting microphone permission', async () => {

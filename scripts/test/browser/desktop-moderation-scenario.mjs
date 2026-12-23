@@ -5,8 +5,8 @@ import { expect } from '@playwright/test';
 import { withDialog } from './desktop-windows.mjs';
 
 /** A visitor without an account, in a browser context of its own. */
-export async function openGuest(browser, url, { contextOptions = {}, contexts, logs, prepare = async _ctx => {} }) {
-  const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
+export async function openGuest(browser, url, { contexts, logs, prepare = async _ctx => {} }) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   contexts.push(ctx);
   await prepare(ctx);
   ctx.on('page', p => {

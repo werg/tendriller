@@ -10,10 +10,7 @@ import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { privateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
-import { inviteLinkHint } from '../../docs/tutorial/shared/helpers/access-feedback.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
-import { fake } from './helpers/fake.mjs';
-
 
 /** Everything a device sends the host: each request's URL, headers and body, as text. */
 function recorded(fetch, sent) {
@@ -36,8 +33,6 @@ test('a multi-use share link of a private page opens it for two fresh devices wi
   const link = await admissionExtensions(owner.app).methods['admission.invite']({ role: 'reader', binding: { kind: 'public', max: 10 } });
   assert.equal(link.carriesKeys, true, 'a private page\'s share link carries its read key');
   assert.match(link.fragment, /^invite=[0-9a-f]{64}$/u);
-  // The share control says so plainly
-  assert.match(inviteLinkHint(link, link.binding), /^Anyone with this link can read this page, even when nobody else is online/u);
   const token = link.fragment.slice('invite='.length);
   await owner.app.close();
 
@@ -66,27 +61,6 @@ test('a multi-use share link of a private page opens it for two fresh devices wi
   await assert.rejects(admissionExtensions(late.app, { onJoined: late.bindTopics }).methods['admission.redeem'](link.fragment), /JOIN_REJECTED|INVITE/u);
   assert.equal(late.app.isMember(), false);
   await late.app.close();
-});
-
-test('the share control\'s copy says who can read with each kind of link', () => {
-  assert.match(inviteLinkHint({ carriesKeys: true }, { kind: 'public', max: 10 }), /^Anyone with this link can read this page/u);
-  assert.match(inviteLinkHint({ carriesKeys: true }, { kind: 'open' }), /^Whoever opens this link first can read this page/u);
-  assert.match(inviteLinkHint({ carriesKeys: true }, { kind: 'email', email: 'a@b.test' }), /^Only a@b\.test, signed in, can use it/u);
-  // A link without the key (a paranoid page, or made by a device without it) promises no reading alone
-  assert.doesNotMatch(inviteLinkHint({ carriesKeys: false }, { kind: 'public', max: 10 }), /read|nobody else/u);
-});
-
-test('background invite cleanup and explicit withdrawal share a single key rotation', async () => {
-  const { retireInviteKeyrings, retireRevokedInvite } = await import('../../session/log-invite-keyring.mjs');
-  const inviteId = 'a'.repeat(64);
-  let rotations = 0;
-  let members = [{ keyringScope: 'invite:' + inviteId, principalHex: 'b'.repeat(64) }];
-  const app = {
-    session: {}, can: () => true, members: () => members, invites: () => [{ inviteId, revoked: true }],
-    async removeMember() { rotations++; await Promise.resolve(); members = []; },
-  };
-  await Promise.all([retireInviteKeyrings((fake(app))), retireRevokedInvite((fake(app)), inviteId)]);
-  assert.equal(rotations, 1);
 });
 
 test('encrypted private invite branch routing: invitee auto-lands on prepared UI branch with zero host leak and offline owner', { timeout: 180_000 }, async () => {

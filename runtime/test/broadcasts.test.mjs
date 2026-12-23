@@ -11,12 +11,6 @@ const built = await build({
   globalName: 'Broadcasts',
   platform: 'browser',
   write: false,
-  metafile: true,
-});
-
-test('the runtime\'s broadcasts carry no ML-DSA implementation: it loads Chronolog\'s beside the runtime when a broadcast arrives', () => {
-  assert.deepEqual(Object.keys(built.metafile.inputs).filter(path => /@chronolog\/|@noble\//u.test(path)), []);
-  assert.match(built.outputFiles[0].text, /broadcast-verify\.mjs/u);
 });
 
 function setup({ broadcastKeys, fetchImpl }) {

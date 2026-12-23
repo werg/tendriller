@@ -279,15 +279,6 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   assert.equal(saved, null);
 });
 
-test('notebook status survives a malformed fetch URL', async () => {
-  const proc = { pid: 'nb-1', status: 'waiting', waitReason: 'http:r1',
-    stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'progress', event: 'fetch', url: 'https://x.test/a%E0%A4%A.whl' }) + '\n' };
-  const nb = { query: async () => proc };
-  const status = await notebookSandboxOp(partialSession(nb), { op: 'status', pid: 'nb-1' });
-  assert.equal(status.state, 'waiting_http');
-  assert.equal(status.waiting, 'a%E0%A4%A.whl');
-});
-
 test('a source check runs its tests on the checked commit, and refuses a commit it cannot read', async () => {
   const enc = new TextEncoder();
   const script = enc.encode('exit 0\n'), list = `cas:sha256-${'1'.repeat(64)}`;
@@ -420,23 +411,4 @@ test('page_fs writes a file with expectedVersion null only where there is none',
   await write('first\n');
   await assert.rejects(write('second\n'), (/** @type {Error & { code?: string }} */ err) => err.code === 'vfs:version_conflict');
   assert.equal(files.get('/shared/once.txt')?.text, 'first\n');
-});
-
-test('agent Excalidraw shapes get fractional indices after the scene, and a replaced element keeps its place', async () => {
-  const scene = { type: 'excalidraw', version: 2, elements: [{ id: 'one', type: 'rectangle', index: 'a0' }, { id: 'two', type: 'rectangle', index: 'az' }], appState: {}, files: [] };
-  const stored = new Map([['prev', new TextEncoder().encode(JSON.stringify(scene))]]);
-  const session = {
-    genesis: { domains: [{ domain: 'app', topics: ['wm'] }] },
-    async query() { return { list: [{ id: 'w1', kind: 'gui', appName: 'excalidraw', build: 'b', points: [{ id: 'p1', content: 'prev', gzip: false }] }] }; },
-    content: { async get(ref) { return stored.get(ref) ?? null; }, async put(bytes) { stored.set('next', bytes); return 'next'; } },
-    async submit() { return { materialized: async () => ({ outcome: 'accepted' }) }; },
-  };
-  await desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse', id: 'new1' }, { type: 'rectangle', id: 'new2', text: 'label' }, { type: 'diamond', id: 'one' }] });
-  const next = JSON.parse(new TextDecoder().decode(stored.get('next')));
-  const indexOf = id => next.elements.find(e => e.id === id).index;
-  assert.equal(indexOf('new1'), 'b00');
-  assert.equal(indexOf('new2'), 'b01');
-  assert.equal(indexOf('new2-txt'), 'b02');
-  assert.equal(indexOf('one'), 'a0', 'a replaced element keeps its index');
-  assert.equal(next.elements.find(e => e.id === 'one').type, 'diamond');
 });

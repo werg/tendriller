@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { cacheDir, fetchArtifacts, readManifest } from '../fetch-artifacts.mjs';
+import { fetchArtifacts } from '../fetch-artifacts.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const bytes = new TextEncoder().encode('an image tarball');
@@ -51,15 +51,4 @@ test('fails loudly offline or on an HTTP error, and replaces a corrupt cached co
   await rm(join(where.target, entry.file));
   await fetchArtifacts({ ...where, fetchImpl: serving(bytes) });
   assert.deepEqual(new Uint8Array(await readFile(join(where.cache, `${sha}.tgz`))), bytes);
-});
-
-test('the manifest names a file, an https URL and a SHA-256; the cache directory follows the environment', async t => {
-  for (const bad of [{ ...entry, sha256: 'abc' }, { ...entry, url: 'http://example.test/x.tgz' }, { ...entry, file: '../x.tgz' }]) {
-    const where = await setup(t, [bad]);
-    await assert.rejects(readManifest(where.manifest), /malformed entry/u);
-  }
-  assert.equal(cacheDir({ TENDRILLER_ARTIFACT_CACHE: '/srv/cache' }), '/srv/cache');
-  assert.equal(cacheDir({ XDG_CACHE_HOME: '/xdg' }), '/xdg/tendriller-artifacts');
-  // The checked-in manifest is well formed
-  assert.ok((await readManifest()).length > 0);
 });

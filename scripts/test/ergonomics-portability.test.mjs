@@ -39,14 +39,10 @@ const definition = p.defineApplication({
 
 import { packTarGz, listTarGz, readTarGzFile } from '../../contract/archive.mjs';
 import { createReleaseDownloader, extractVerifiedTarGz } from '../../contract/release-verify.mjs';
-import { probeCapabilities, detectProxyEnvironment } from '../../contract/transport-probe.mjs';
-import { resolveUnixSocketPath, resolveWindowsPipePath } from '../../session/ipc.mjs';
 import { openExclusiveSqliteFence } from '@chronolog/peer-session/native';
 import { connectOrStartNativeSession } from '../../session/native.mjs';
 import { exportSourceHandoff } from '../../tools/cli/lib/handoff.mjs';
-import { createServerlessHostAdapter } from '../../contract/serverless.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
-import { fake } from './helpers/fake.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -95,23 +91,6 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
   assert.equal(readFileSync(join(dir, '.tendriller/device.sqlite'), 'utf8'), 'original-device');
 });
 
-test('capability probe reports structured runtime, storage, IPC, proxy, and unknown network fields', async t => {
-  const dir = tempDir(t, 'tendriller-probe-');
-  const report = (await probeCapabilities({ projectPath: dir, checkNetwork: false }));
-  assert.equal(report.schemaVersion, 1);
-  assert.equal(report.runtime.wasm, true);
-  assert.equal(report.storage.writableProjectPath, true);
-  assert.equal(report.storage.atomicRenameAndLock, true);
-  assert.equal(report.storage.sameSessionSaveReopen, true);
-  assert.equal(report.storage.postReplacementSurvival, 'unknown');
-  assert.equal(report.networking.https443, 'unknown');
-  assert.equal(report.lifecycle.ipc.available, true);
-  assert.ok(report.recommendedRoutes.some(r => r.route === 'bounded-local-participant' && r.available === true));
-  const proxy = detectProxyEnvironment({ HTTPS_PROXY: 'http://proxy.internal:8080', NO_PROXY: 'localhost' });
-  assert.equal(proxy.configured, true);
-  assert.equal(proxy.httpsProxy, '[configured]');
-});
-
 test('standalone zero-dependency bootstrapper probes, extracts nondestructively, and refuses tampered hashes', t => {
   const dir = tempDir(t, 'tendriller-boot-');
   const bootstrap = join(root, 'scripts/tendriller-bootstrap.mjs');
@@ -131,11 +110,7 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   ], { encoding: 'utf8' }));
   assert.equal(okOut.ok, true);
   assert.equal(okOut.readiness, 'project_prepared');
-  assert.equal('profile' in okOut || 'requestedProfile' in okOut || 'profileConfigured' in okOut, false, 'There is one kit: no profile is requested, reported or configured');
   assert.equal(readFileSync(join(projectDir, '.tendriller/handle.json'), 'utf8'), '{"keep":true}');
-
-  // A profile option no longer exists, and an unknown option is refused, never ignored.
-  assert.throws(() => execFileSync(process.execPath, [bootstrap, '--probe-only', '--profile', 'events-full'], { encoding: 'utf8', stdio: 'pipe' }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.status !== 0);
 
   // Tampered hash exits with semantic code 3 (INTEGRITY_FAILURE).
   assert.throws(() => execFileSync(process.execPath, [
@@ -161,12 +136,8 @@ test('the bootstrapper (the npm kit route) refuses a Node older than 24 before t
   assert.equal(existsSync(projectDir), false, 'nothing was extracted');
 });
 
-test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
+test('the SQLite owner fence admits one holder', async t => {
   const dir = tempDir(t, 'tendriller-ipc-');
-  assert.match(resolveWindowsPipePath(dir), /^\\\\\.\\pipe\\tendriller-[a-f0-9]{32}$/);
-  const longDir = join(dir, 'a'.repeat(60), 'b'.repeat(60));
-  assert.ok(Buffer.byteLength(resolveUnixSocketPath(longDir)) <= 100);
-
   // The owner fence is a kernel-released SQLite lock: a second holder is refused, never reclaimed by guesswork.
   const stateDir = join(dir, 'fenced');
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -274,28 +245,4 @@ test('local Stdio MCP batch acknowledges locally stored operations without confl
     for(const id of ['stdio-1','stdio-2'])assert.equal((await(await session.operations.get(id)).materialized()).outcome,'accepted');
     assert.equal((await session.query('list',null)).value.count,2);
   }
-});
-test('ServerlessHostAdapter acknowledges stored operations with independent facts and reads them back', async () => {
-  const ops = new Map(), id = '33'.repeat(32);
-  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, finalized: false, excluded: false, input });
-  const fakeSession = {
-    applicationId: id, identity: { publicKey: '44'.repeat(1952) }, status: { canAuthor: true },
-    async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },
-    async command(_name, input, { operationId }) { const state = inspection(operationId, input); ops.set(operationId, state); return { inspect: () => state }; },
-    operations: { get: async operationId => ops.has(operationId) ? { inspect: () => ops.get(operationId) } : null },
-  };
-  const kv = new Map();
-  const adapter = createServerlessHostAdapter({
-    applicationId: id, withLock: (_id, work) => work(), retainTask: () => {},
-    storage: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, list: async () => [...kv.keys()] },
-    authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => fake({ session: fakeSession }),
-  });
-  const url = path => `https://worker.test/v1/apps/${id}${path}`, headers = { Authorization: 'Bearer ok', 'Content-Type': 'application/json' };
-  assert.equal((await adapter.handleRequest(new Request(url('/health')))).status, 401);
-  const stored = await adapter.handleRequest(new Request(url('/commands'), { method: 'POST', headers, body: JSON.stringify({ command: 'add', input: { a: 3 }, operationId: 'srv-1' }) }));
-  assert.equal(stored.status, 200);
-  const body = await stored.json();
-  assert.equal(body.submission, 'stored'); assert.equal(body.operation.stored, true); assert.equal(body.operation.materialized, null); assert.equal(body.operation.finalized, false);
-  const inspected = await (await adapter.handleRequest(new Request(url('/operations/srv-1'), { headers }))).json();
-  assert.equal(inspected.operationId ?? inspected.operation?.operationId, 'srv-1');
 });

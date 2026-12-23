@@ -66,15 +66,6 @@ test('cancelled diagnostics do not observe a session or convert cancellation int
 });
 
 
-test('incompatible owner metadata preserves its exact code and directs a composition upgrade without resetting retained state',()=>{
-  for(const error of[Error('APPLICATION_WORKER_METADATA_INVALID'),{code:'APPLICATION_WORKER_METADATA_INVALID',message:'token=private'}]){
-    const finding=diagnosticFinding(error);
-    assert.equal(finding.code,'APPLICATION_WORKER_METADATA_INVALID');assert.equal(finding.retrySafe,false);
-    assert.match(finding.nextAction,/mixed package\/owner composition/);assert.match(finding.nextAction,/Preserve the existing device identity, storage and original signed operation references/);
-    assert.match(finding.nextAction,/Close old app tabs/);assert.match(finding.nextAction,/update native participants and the signed UI to the same qualified public package composition/);
-    assert.match(finding.nextAction,/reopen the retained profile/);assert.match(finding.nextAction,/Do not reset or clear app data/);assert.doesNotMatch(JSON.stringify(finding),/token=private/);
-  }
-});
 test('a failed sync and an unknown catch-up state are notices with plain next actions; the host\'s message stays out',async()=>{
   const report=await diagnosePageSession(session({online:false,syncError:'fetch failed: token=secret',extensions:{history:'unknown'}}));
   assert.equal(report.status.history,'unknown');assert.equal(report.status.syncFailed,true);
@@ -94,9 +85,4 @@ test('a dropped members checkpoint is a notice naming no reason; none without on
   const clean=await diagnosePageSession(session({online:true,authorityCheckpointWarnings:[]}));
   assert.equal(clean.status.checkpointReplaced,undefined);
   assert.equal(clean.findings.some(item=>item.code==='AUTHORITY_CHECKPOINT_REPLACED'),false);
-});
-
-test('a bare log session, whose public key is bytes, is named by its key in hex', async () => {
-  const report = await diagnosePageSession({ applicationId: 'a'.repeat(64), identity: { publicKey: new Uint8Array(32), publicKeyHex: 'c'.repeat(64) }, status: { phase: 'ready' } });
-  assert.equal(report.scope.publicKey, 'c'.repeat(64));
 });

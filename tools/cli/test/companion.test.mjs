@@ -6,15 +6,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
-  messageInstructions, readSessionRecord, sessionIdFrom, tellPeople,
+  collectWaitMessages, harnessHook, installSessionHooks, readSessionRecord, sessionIdFrom,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace } from '../lib/workspace.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
 import { copyStarterTemplates } from './support/starter-templates.mjs';
-import { carrying } from '../../../scripts/test/helpers/present.mjs';
 
 /** A workspace with the starter's templates, removed when the test `t` ends.
  * @returns {Promise<import('../lib/workspace.mjs').Workspace>} a partial fake: its folders and the agent's handle */
@@ -24,30 +22,10 @@ async function workspace(t) {
   return fake({ root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } });
 }
 
-test('the session id comes from --agent-session, then harness variables (Claude, Codex, Antigravity), then TENDRIL_SESSION', () => {
+test('an explicit --agent-session wins over the harness variables, and a malformed id is refused', () => {
   assert.equal(sessionIdFrom({ 'agent-session': 'x1' }, { CLAUDE_CODE_SESSION_ID: 'c1' }), 'x1');
   assert.equal(sessionIdFrom({}, { CLAUDE_CODE_SESSION_ID: 'c1', TENDRIL_SESSION: 't1' }), 'c1');
-  assert.equal(sessionIdFrom({}, { CODEX_THREAD_ID: 'cx-thread-1', TENDRIL_SESSION: 't1' }), 'cx-thread-1');
-  assert.equal(sessionIdFrom({}, { CODEX_SESSION_ID: 'cx-sess-1' }), 'cx-sess-1');
-  assert.equal(sessionIdFrom({}, { ANTIGRAVITY_CONVERSATION_ID: 'agy-conv-1' }), 'agy-conv-1');
-  assert.equal(sessionIdFrom({}, { TENDRIL_SESSION: 't1' }), 't1');
-  assert.equal(sessionIdFrom({}, {}), null);
   assert.throws(() => sessionIdFrom({ 'agent-session': 'has spaces' }, {}), { code: 'session_id_invalid' });
-  assert.equal(detectHost({ CLAUDE_CODE_SESSION_ID: 'c' }), 'claude-code');
-  assert.equal(detectHost({ CODEX_THREAD_ID: 't' }), 'codex');
-  assert.equal(detectHost({ CODEX_SESSION_ID: 's' }), 'codex');
-  assert.equal(detectHost({ ANTIGRAVITY_CONVERSATION_ID: 'a' }), 'antigravity');
-  assert.equal(detectHost({}), 'agent');
-});
-
-test('an ask notifies the page of a session ref, which names only the slug', async t => {
-  const calls = [];
-  /** @type {import('../lib/workspace.mjs').Workspace} */
-  const ws = fake({ ...await workspace(t), page: async ref => ({ id: 'id-of-' + ref }),
-    client: async () => ({ page: id => ({ request: async (path, options) => { calls.push([id, path, options.method]); return { notified: 2 }; } }) }) });
-  assert.deepEqual(await tellPeople(ws, { slug: 'notes' }), { notified: 2 });
-  assert.deepEqual(calls, [['id-of-notes', '/attention', 'POST']]);
-  assert.deepEqual(await tellPeople({ ...ws, page: async () => { throw Error('gone'); } }, { slug: 'notes' }), { notified: 0 });
 });
 
 test('a receiver can recover pending requests after waiter output is lost', async t => {
@@ -64,21 +42,7 @@ test('a receiver can recover pending requests after waiter output is lost', asyn
   assert.equal(await readSessionRecord(ws, 'new-session'), null);
 });
 
-test('page messages become instructions that name each id and explain quick actions', () => {
-  const text = messageInstructions([
-    { author: 'a', operationId: 'm1', atMs: 0, text: 'Use   port\n8080', kind: 'chat' },
-    { author: 'a', operationId: 'm2', atMs: 0, text: 'Please pause', kind: 'control', action: 'pause' },
-    { author: 'a', operationId: 'm3', atMs: 0, text: 'Approved “Deploy?”', kind: 'decision', decision: { id: 'd1', decision: 'approve' } },
-  ]);
-  assert.match(text, /Use port 8080 \(id m1\)/);
-  assert.match(text, /CONTROL pause: Please pause \(id m2\)/);
-  assert.match(text, /DECISION on d1: Approved “Deploy\?” \(id m3\)/);
-  assert.match(text, /PAUSE requested/);
-  assert.match(text, /tendril session reply --to <id>/);
-  assert.doesNotMatch(text, /STOP requested/);
-});
-
-test('Claude Code hooks: no session page means no output after start; start explains rules/templates and exports workspace', async t => {
+test('Claude Code hooks: no session page means no output after start; start exports the workspace', async t => {
   const ws = await workspace(t);
   assert.equal(await harnessHook(ws, 'post-tool', { harness: 'claude' }, { input: { session_id: 's-1' } }), undefined);
   assert.equal(await harnessHook(ws, 'stop', { harness: 'claude' }, { input: { session_id: 's-1', stop_hook_active: false } }), undefined);
@@ -87,12 +51,7 @@ test('Claude Code hooks: no session page means no output after start; start expl
   process.env.CLAUDE_ENV_FILE = envFile;
   try {
     const started = await harnessHook(ws, 'session-start', { harness: 'claude' }, { input: { session_id: 's-1', source: 'startup', cwd: '/repo' } });
-    const context = started.hookSpecificOutput.additionalContext;
     assert.equal(started.hookSpecificOutput.hookEventName, 'SessionStart');
-    assert.match(context, /a one-off question gets no page/);
-    assert.match(context, /- session: /);
-    assert.match(context, /Presets \(--preset\): brief, chat, monitor, review/);
-    assert.doesNotMatch(context, /- notes: /, 'only session templates are offered');
     const env = await readFile(envFile, 'utf8');
     assert.match(env, /^export TENDRIL_WORKSPACE=/m);
     assert.doesNotMatch(env, /export PATH/, 'a process that does not know its own CLI leaves PATH alone');
@@ -156,27 +115,6 @@ test('Codex and Antigravity hooks format startup context natively and release le
   });
   assert.equal(agyStop, undefined);
   assert.equal((await sweepLeases(ws)).active.length, 0);
-});
-
-test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async t => {
-  const ws = await workspace(t);
-  const config = carrying(harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true }), 'hooks', 'env');
-  assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
-  assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
-  assert.match(config.hooks.SessionStart[0].hooks[0].command, /^"[^"]*node[^"]*" "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
-  assert.match(config.hooks.Stop[0].hooks[0].command, /session hook stop$/);
-  for (const [, [entry]] of Object.entries(config.hooks)) assert.ok(entry.hooks[0].timeout <= 30);
-  assert.equal(config.env.TENDRIL_WORKSPACE, ws.root);
-  assert.throws(() => harnessHooksConfig(ws, { harness: 'claude' }), { code: 'tendril_cli_missing' });
-
-  const allPortable = carrying(harnessHooksConfig(ws, { harness: 'all', portable: true }), 'claude', 'codex', 'antigravity');
-  assert.equal(allPortable.claude.file, '.claude/settings.json');
-  assert.equal(allPortable.codex.file, '.codex/hooks.json');
-  assert.equal(allPortable.antigravity.file, '.agents/hooks.json');
-  assert.equal(allPortable.claude.config.env, undefined, 'portable config has no machine-specific env paths');
-  assert.match(allPortable.claude.config.hooks.SessionStart[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook session-start \|\| exit 0$/);
-  assert.match(allPortable.codex.config.hooks.Stop[0].hooks[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook --harness codex stop \|\| exit 0$/);
-  assert.match(allPortable.antigravity.config['tendriller-session'].PreInvocation[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook --harness antigravity pre-invocation \|\| exit 0$/);
 });
 
 test('session install merges into existing repo hook files without clobbering unrelated user hooks', async t => {

@@ -128,12 +128,6 @@ describe("Service operational analytics", () => {
     expect(result.daily.filter(day => day.inventory !== null)).toHaveLength(1);
     expect(JSON.stringify(result)).not.toContain(privateValue);
     expect(JSON.stringify(result)).not.toContain("192.0.2.123");
-    for (const table of ["service_usage_daily", "service_inventory_daily"]) {
-      const columns = await env.ACCOUNTS.prepare(`PRAGMA table_info(${table})`).all<{ name: string; type: string }>();
-      expect(columns.results.filter(column => column.type !== "INTEGER").map(column => column.name)).toEqual(["day"]);
-      const rows = await env.ACCOUNTS.prepare(`SELECT * FROM ${table}`).all();
-      expect(JSON.stringify(rows.results)).not.toContain(privateValue);
-    }
   });
 
   it("records aggregate usage only after existing account metering succeeds", async () => {

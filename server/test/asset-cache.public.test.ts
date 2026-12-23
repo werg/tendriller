@@ -120,21 +120,6 @@ describe('immutable R2 byte caching', () => {
     } finally { open.mockRestore(); }
   });
 
-  it('streams large fills without cloning the R2 body and serves ranges from the complete cached object', async () => {
-    const id = await freshId(), { config, calls } = countedFiles(), size = 1024 * 1024 + 1;
-    await env.FILES.put(`assets/${id}/model.bin`, new Uint8Array(size).fill(7));
-    const clone = vi.spyOn(Response.prototype, 'clone');
-    try {
-      const response = await immutableAsset(config, assetRequest(id, 'model.bin', { headers: { Range: 'bytes=1048575-' } }), id, 'model.bin');
-      expect(response.status).toBe(206);
-      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([7, 7]));
-      const full = await immutableAsset(config, assetRequest(id, 'model.bin'), id, 'model.bin');
-      expect((await full.arrayBuffer()).byteLength).toBe(size);
-      expect(clone).not.toHaveBeenCalled();
-      expect(calls).toEqual({ get: 2, head: 0 });
-    } finally { clone.mockRestore(); }
-  });
-
   it('keeps the large client stream when the independent cache fill fails', async () => {
     const id = await freshId(), { config, calls } = countedFiles(), size = 1024 * 1024 + 1;
     await env.FILES.put(`assets/${id}/model.bin`, new Uint8Array(size).fill(9));

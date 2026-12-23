@@ -11,6 +11,7 @@ import { sha256Hex } from '../src/ids';
 import { createOwnerPage } from '../src/owner-pages';
 import { accountCanManageTeamPage, registerOfficialTemplate } from '../src/teams';
 import { inDO, req } from './helpers';
+import { createVersion, storeContent } from '../src/files';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
@@ -146,6 +147,20 @@ describe('Teams and Directory-Tree URLs', () => {
 
     // The directory proxies only published files
     expect((await req('/templates/hub-starter/_tendril/upstream/release')).status).toBe(404);
+    // Tenant bytes served from the service origin can neither run nor carry a cookie
+    const version = await inDO(tplPage.id, async t => {
+      const stored = await storeContent(t, new TextEncoder().encode('<script>1</script>').buffer as ArrayBuffer, 'text/html');
+      await createVersion(t, new Map([['index.html', { path: 'index.html', type: 'text/html', ...stored }]]), null, null,
+        { entry: 'index.html', beforeCommit: async () => {}, commit: () => {} });
+      return t.db.get<number>('current', 0);
+    });
+    const file = await req(`/templates/hub-starter/_publications/${version}/index.html`, { anonymous: true });
+    expect(file.status).toBe(200);
+    expect(file.headers.get('Content-Security-Policy')).toMatch(/^sandbox;.*script-src 'none'/);
+    expect(file.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(file.headers.get('Content-Disposition')).toBe('attachment');
+    expect(file.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(file.headers.get('Set-Cookie')).toBeNull();
 
     // 7. P0 Security: private team route MUST return 404 with ZERO wildcard CORS & ZERO internal access header leak!
     const privProxyRes = await req('/@acme-studio/roadmap/_publications/1/index.html', { anonymous: true });

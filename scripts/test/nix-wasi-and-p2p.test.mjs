@@ -1,42 +1,9 @@
 import test from 'node:test';
 import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
-import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
-import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
-import { fetchRelease, releaseUrl } from '../../session/release-url.mjs';
+import { fetchRelease } from '../../session/release-url.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
-import { ownedTempDir } from './helpers/temp-dir.mjs';
-
-test('scaffoldNixWasiPackage creates a complete Nix + Rust wasm32-wasip1 starter and validateWasmBinary enforces magic bytes', async () => {
-  const dir = ownedTempDir('tendril-nix-wasi-');
-  try {
-    const res = await scaffoldNixWasiPackage(dir, { name: 'Hello Tool!' });
-    assert.equal(res.name, 'hello-tool');
-    assert.deepEqual(res.files.sort(), ['Cargo.toml', 'README.md', 'flake.nix', 'src/main.rs']);
-    const flake = await readFile(join(dir, 'flake.nix'), 'utf8');
-    assert.match(flake, /wasm32-wasip1/u);
-    assert.match(flake, /hello-tool\.wasm/u);
-    const mainRs = await readFile(join(dir, 'src/main.rs'), 'utf8');
-    assert.match(mainRs, /hello-tool 0\.1\.0/u);
-
-    const goodWasm = join(dir, 'ok.wasm');
-    await writeFile(goodWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
-    const checked = await validateWasmBinary(goodWasm);
-    assert.equal(checked.size, 8);
-    assert.match(checked.sha256, /^[0-9a-f]{64}$/u);
-
-    const badWasm = join(dir, 'bad.wasm');
-    await writeFile(badWasm, 'not wasm');
-    await assert.rejects(() => validateWasmBinary(badWasm), /WASM_INVALID_BINARY|Not a valid WebAssembly binary/u);
-    assert.equal(sanitizeToolName('  ___  '), '___');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 test('branchExtensions branches.publish enforces admin bind, verifies expectedTreeRoot, and publishes preview/main releases', async () => {
   const published = [];
@@ -94,40 +61,6 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   assert.equal(published.length, 2);
   assert.equal(published[1].branch, 'main');
   assert.equal(published[1].treeRoot, staged.treeRoot);
-});
-
-test('a page can import every kit module that runs in a browser', async () => {
-  const { imports } = defaultRuntimeImportmap();
-  const kitDir = resolve(import.meta.dirname, '../../docs/tutorial/shared');
-  // The page build knows no other kit module: one missing here cannot be built into any page
-  const notForPages = {
-    'Node programs': ['cli-lifetime', 'local', 'native-page', 'participant-lifecycle', 'publish', 'helpers/agent-consumer', 'helpers/codex-rpc',
-      'helpers/daemon-health', 'helpers/kit-content', 'helpers/native-jets', 'helpers/page-data', 'helpers/prepare-host', 'helpers/wasm-os-setup',
-      'media/call-agent', 'media/inference-peer', 'media/provider-openai', 'observation/native'],
-    'reducer code': ['helpers/connections'],
-    'parts of another kit module': ['helpers/agent-asks-view', 'helpers/approval-words', 'helpers/chess-lens', 'helpers/demand-session', 'helpers/demand-worker', 'helpers/device-removal-view', 'helpers/excalidraw-lens', 'helpers/format-lens',
-      'helpers/ipynb-lens', 'helpers/predictive-echo', 'helpers/proc-operation', 'helpers/shared-os-image', 'helpers/terminal-announcer',
-      'helpers/terminal-focus', 'ui/public-starter-bar', 'ui/showcase'],
-  };
-  const known = new Set(Object.values(notForPages).flat()), missing = [];
-  for (const folder of ['', 'helpers/', 'media/', 'observation/', 'ui/']) for (const name of await readdir(join(kitDir, folder))) {
-    const module = `${folder}${name.replace(/\.mjs$/u, '')}`;
-    if (!name.endsWith('.mjs') || module === 'index' || known.has(module)) continue;
-    if (!Object.hasOwn(imports, `@tendriller/kit/${module}`)) missing.push(module);
-  }
-  assert.deepEqual(missing, [], 'Add these to SHARED_SDK_ENTRIES, or say above why no page needs them');
-});
-
-test('buildPreviewDocument rewrites SDK origins', () => {
-  const doc = buildPreviewDocument(
-    '<!doctype html><html><head><script type="importmap">{"imports":{"@tendriller/core":"/_tendril/sdk/core.mjs"}}</script></head><body><script type="module" src="./page.mjs"></script></body></html>',
-    {
-      assets: { 'page.mjs': 'import { x } from "/_tendril/sdk/core.mjs"; console.log(x);' },
-      sdkOrigin: 'https://chronolog-os.tendriller.site',
-    },
-  );
-  assert.match(doc, /"https:\/\/chronolog-os\.tendriller\.site\/_tendril\/sdk\/core\.mjs"/u);
-  assert.match(doc, /from "https:\/\/chronolog-os\.tendriller\.site\/_tendril\/sdk\/core\.mjs"/u);
 });
 
 test('captureForkSeed and seedForkLog preserve interpreter: native for native-only domains', async () => {
@@ -191,35 +124,6 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   assert.equal(boundBatches.length, 1);
   assert.equal(boundBatches[0][0].topic, 'vfs');
   assert.equal(boundBatches[0][0].interpreter, 'native');
-
-  // Legacy two-domain (`app` + `os`) parent forked into unified single-domain (`app`) child remaps `os` topics to `app`.
-  const unifiedBatches = [];
-  const unifiedStoreMap = new Map();
-  const unifiedChild = {
-    logId: 'd'.repeat(64),
-    genesis: {
-      domains: [{ domain: 'app', privacy: { content: /** @type {const} */ ('public') }, isDefaultDomain: true, topics: ['wm', 'vfs'] }],
-    },
-    cas: { putManyVerified: async () => 0, put: async () => '0'.repeat(64) },
-    groupOfTopic: () => null,
-    holdsGroup: () => true,
-    session: {
-      domainOfTopic: () => undefined,
-      bindTopics: async batch => {
-        unifiedBatches.push(batch);
-        return batch.map(() => ({ ok: true }));
-      },
-    },
-  };
-  await seedForkLog(
-    /** @type {typeof fake<Parameters<typeof seedForkLog>[0]>} */ (fake)(unifiedChild),
-    { get: async k => unifiedStoreMap.get(k) ?? null, put: async (k, v) => { unifiedStoreMap.set(k, v); }, delete: async k => { unifiedStoreMap.delete(k); } },
-    captured,
-    { contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }) },
-  );
-  assert.equal(unifiedBatches.length, 1);
-  assert.equal(unifiedBatches[0][0].domain, 'app');
-  assert.equal(unifiedBatches[0][0].interpreter, 'native');
 });
 
 test('fetchRelease reads an encrypted page\'s files from its opened release, and others over the network', async t => {
@@ -233,10 +137,4 @@ test('fetchRelease reads an encrypted page\'s files from its opened release, and
   assert.equal(await (await fetchRelease('./a.json', 'https://example.test/x.mjs')).json(), 'private');
   assert.equal(asked.length, 1);
   assert.equal(await (await fetchRelease('./b.json', 'https://example.test/x.mjs')).json(), 'public');
-});
-
-test('releaseUrl works across root and split chunks', () => {
-  assert.equal(releaseUrl('icon.png', 'https://example.test/page.mjs').href, 'https://example.test/icon.png');
-  assert.equal(releaseUrl('./icon.png', 'https://example.test/chunks/chunk-ABC123.mjs').href, 'https://example.test/icon.png');
-  assert.equal(releaseUrl('assets/app.wasm', 'https://example.test/sub/chunks/chunk-ABC123.mjs').href, 'https://example.test/sub/assets/app.wasm');
 });

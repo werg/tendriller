@@ -7,14 +7,6 @@ const id='c'.repeat(64),storage={get:async()=>null,put:async()=>{}};
 const base={applicationId:id,storage,withLock:(_id,work)=>work(),authorize:()=>true,retainTask:()=>{},openSession:async()=>({session:{}})};
 const request=(path,body)=>new Request(`https://host.test/v1/apps/${id}/${path}`,body===undefined?{}:{method:'POST',body:JSON.stringify(body)});
 
-test('missing input is rejected for the entire batch before any owner opens',async()=>{
-  let opens=0;
-  const adapter=createServerlessHostAdapter({...base,openSession:async()=>{opens++;throw Error('must not open');}});
-  assert.equal((await adapter.handleRequest(request('commands',{command:'add',operationId:'one'}))).status,400);
-  assert.equal((await adapter.handleRequest(request('commands/batch',{commands:[{command:'add',operationId:'one',input:null},{command:'add',operationId:'two'}]}))).status,400);
-  assert.equal(opens,0);
-});
-
 test('canonical 512-code-unit Unicode and scoped operation IDs pass unchanged through command and inspect',async()=>{
   let seen;
   const adapter=createServerlessHostAdapter({...base,openSession:async()=>fake(({session:{

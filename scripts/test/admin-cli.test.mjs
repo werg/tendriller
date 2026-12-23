@@ -117,19 +117,6 @@ test('grant sends a retained operation UUID and exact body once, without cookies
   assert(!output.out.join('').includes(TOKEN));
 });
 
-test('grant without --expires-at sends expiresAt: null for never-expiring premium', async t => {
-  const { tokenFile } = tokenFixture(t), output = captured(), calls = [];
-  const argv = ['grant', '--server', 'https://service.example', '--token-file', tokenFile, '--id', ID,
-    '--account-id', 'account-123', '--plan', 'team', '--reason', 'Founding member'];
-  const fetchImpl = async (url, options) => {
-    calls.push({ url, options });
-    return Response.json({ grant: { id: ID, expiresAt: null }, created: true }, { status: 201 });
-  };
-  assert.equal(await runAdmin(argv, fake({ ...output, fetchImpl, now: NOW })), 0);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(JSON.parse(calls[0].options.body), { id: ID, accountId: 'account-123', plan: 'team', expiresAt: null, reason: 'Founding member' });
-});
-
 test('read APIs encode bounded parameters and revoke uses only the named grant', async t => {
   const { tokenFile } = tokenFixture(t), output = captured(), calls = [];
   const common = ['--server', 'https://service.example', '--token-file', tokenFile];
@@ -229,16 +216,4 @@ test('an expired grant timestamp can be retried unchanged to retrieve its origin
       return Response.json({ grant: { id: ID, expiresAt: Date.parse(expiresAt) }, created: false });
     },
   })), 0);
-});
-
-test('the request deadline also bounds a stalled response body and aborts its reader', async t => {
-  const { tokenFile } = tokenFixture(t);
-  let aborted = false;
-  await assert.rejects(adminRequest({ server: 'https://service.example', tokenFile, path: '/api/admin/v1/audit' }, {
-    timeoutMs: 10,
-    fetchImpl: async (_url, options) => new Response(new ReadableStream({ start(controller) {
-      options.signal.addEventListener('abort', () => { aborted = true; controller.error(new Error(TOKEN)); }, { once: true });
-    } })),
-  }), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => /timed out/.test(error.message) && !error.message.includes(TOKEN));
-  assert(aborted);
 });

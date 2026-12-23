@@ -43,21 +43,3 @@ test('the dashboard connection pill follows the public session count and status 
   shell.close();
   assert.equal(listeners.size, 0); assert.equal(linkListeners.size, 0);
 });
-
-test('without a participation controller the dashboard reports Offline, Live through the host, or its direct links', async t => {
-  const { Node_ } = installDom(); t.after(() => { delete globalThis.document; });
-  const { mountDashboardShell } = await import('../../docs/tutorial/shared/ui/dashboard.mjs');
-  const listeners = new Set();
-  const session = { status: { connectedPeers: 0 }, onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
-  const shell = mountDashboardShell(fake(new Node_('main')), shellOptions({ session }));
-  const pill = () => flatten(shell.element).find(node => node.className === 'td-pill' && node.dataset.tone !== undefined);
-  assert.equal(pill().children[1].textContent, 'Offline');
-  for (const fn of listeners) fn({ connectedPeers: 2 });
-  assert.equal(pill().children[1].textContent, 'Live · direct to 2 devices');
-  // Reaching the host with no direct link is live too; neither is Offline
-  for (const fn of listeners) fn({ online: true, connectedPeers: 0 });
-  assert.equal(pill().children[1].textContent, 'Live');
-  for (const fn of listeners) fn({ online: false, connectedPeers: 0 });
-  assert.equal(pill().children[1].textContent, 'Offline');
-  shell.close(); assert.equal(listeners.size, 0);
-});

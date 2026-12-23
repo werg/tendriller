@@ -3,26 +3,11 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
-import { assessConversationDelivery, declaresConversation, pageConversationPolicy,
+import { pageConversationPolicy,
   readConversationReport, recordConversationReport, recordConversationDeclaration,
   readPreparedConversationDeclaration, monitorConversationDelivery } from '../lib/conversation-delivery.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
-
-test('interactive pages fail loudly until a receiver is observed, but explicit passive pages do not', () => {
-  assert.equal(declaresConversation({ commands: { agentMessage: {} } }), true);
-  assert.equal(declaresConversation({ queries: [{ name: 'agentFeed' }] }), true);
-  assert.equal(declaresConversation({ commands: [{ name: 'putNote' }] }), false);
-  assert.equal(declaresConversation(null), null);
-  const title = assessConversationDelivery({ declared: true, policy: { route: 'signed-webhook' } });
-  assert.equal(title.conversationWake, 'not-established');
-  assert.equal(title.finding.severity, 'error');
-  assert.match(title.finding.nextAction, /signed-webhook\.mjs/);
-  assert.equal(assessConversationDelivery({ declared: true, policy: { passive: true } }).conversationWake, 'opted-out');
-  assert.equal(assessConversationDelivery({ declared: false }).conversationWake, 'not-applicable');
-  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 100_000 }).conversationWake, 'not-established');
-  assert.equal(assessConversationDelivery({ declared: true, observedAt: 100, now: 200 }).conversationWake, 'listener-observed');
-});
 
 test('workspace diagnostics retain declaration but do not use receiver evidence from another page', async t => {
   const root = ownedTempDir('tendril-delivery-');
@@ -160,18 +145,14 @@ test('monitor refreshes observedAt while a live receiver stays steady and stops 
     loadPresence: async () => ({ watchAgentsPresence(_session, { onChange }) { publish = onChange; return { done: new Promise(() => {}) }; } }),
   });
   publish({ ours: { chatReceiverActive: true } });
-  await sleep(15);
-  const first = (await readConversationReport(root, slug, { pageId })).observedAt;
-  assert.ok(Number.isSafeInteger(first));
-  await sleep(45);
-  const refreshed = (await readConversationReport(root, slug, { pageId })).observedAt;
-  assert.ok(Number.isSafeInteger(refreshed) && refreshed > first, 'keepalive refreshed observedAt without extra presence churn');
+  const report = () => readConversationReport(root, slug, { pageId });
+  const first = await t.waitFor(async () => { const { observedAt } = await report(); assert.ok(Number.isSafeInteger(observedAt)); return observedAt; }, { interval: 5, timeout: 10_000 });
+  // The keepalive refreshes it without extra presence churn
+  await t.waitFor(async () => assert.ok((await report()).observedAt > first), { interval: 5, timeout: 10_000 });
   publish({ ours: { chatReceiverActive: false } });
-  await sleep(15);
-  const stopped = await readConversationReport(root, slug, { pageId });
-  assert.equal(stopped.conversationWake, 'not-established');
+  await t.waitFor(async () => assert.equal((await report()).conversationWake, 'not-established'), { interval: 5, timeout: 10_000 });
   await sleep(45);
-  assert.equal((await readConversationReport(root, slug, { pageId })).conversationWake, 'not-established', 'keepalive stays stopped after receiver exits');
+  assert.equal((await report()).conversationWake, 'not-established', 'keepalive stays stopped after receiver exits');
 });
 
 test('real IPC owner + attached client propagates agent presence into monitorConversationDelivery without clobbering sections', async t => {

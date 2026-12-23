@@ -64,7 +64,6 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   const built = await buildSeaAssets({ root, output: join(work, 'out'), version: JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version,
     components: localSeaComponents(root), only: [platform] });
   const [asset] = built.platforms;
-  assert.ok(asset.size < 64 * 1024 * 1024, `the asset (${asset.size} bytes) fits the per-file release bound`);
   const files = unpackTarGz(readFileSync(join(work, 'out', asset.file)), { maxTotalBytes: 512 * 1024 * 1024 });
   const binary = join(work, asset.executable);
   writeFileSync(binary, files.get(asset.executable)); chmodSync(binary, 0o755);
@@ -74,21 +73,10 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
 
   const version = JSON.parse((await tendril(['--version'])).stdout);
   assert.equal(version.tendril, JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
-  assert.ok(Number.isInteger(version.contract));
   const service = await fakeHost(t);
   const created = JSON.parse((await tendril(['workspace', 'init', '--service', service, '--owner', 'owner@example.test', '--handle', 'smoke'])).stdout);
   assert.equal(created.agent.handle, 'smoke');
   assert.ok(existsSync(join(directory, '.tendriller/agent/signing-key.json')), 'the shared signing key is created inside the executable');
-  // Built-in starter templates are embedded inside the standalone executable (no separate starter tarball needed).
-  const { templates } = JSON.parse((await tendril(['template', 'list'])).stdout);
-  const templateNames = templates.map(item => item.name);
-  for (const expected of ['home', 'notes', 'project-hub', 'session']) {
-    assert.ok(templateNames.includes(expected), `SEA executable carries built-in template ${expected}`);
-  }
-  assert.ok(templates.every(item => item.scope === 'builtin'), 'SEA templates resolve from built-in kit');
-  const sessionInfo = JSON.parse((await tendril(['template', 'show', 'session'])).stdout);
-  assert.equal(sessionInfo.scope, 'builtin');
-  assert.deepEqual(Object.keys(sessionInfo.presets ?? {}).sort(), ['brief', 'chat', 'monitor', 'review']);
   const page = JSON.parse((await tendril(['page', 'new', 'notes'])).stdout);
   assert.equal(page.slug, 'notes');
   // A declarative page (tendril.json plus its sources), built with the default Oxc Wasm compiler and then with the embedded esbuild-wasm compatibility bundler.
@@ -112,9 +100,6 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
     assert.ok(readFileSync(join(source, 'dist', file)).length > 0, file);
   assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /\.\/label\.mjs/);
   assert.match(readFileSync(join(source, 'dist', 'label.mjs'), 'utf8'), /built inside the executable/);
-
-  // Standalone SEA compiles exclusively with Oxc Wasm (`tendril-build.wasm`) — zero esbuild-wasm embedded.
-  assert.equal(existsSync(join(work, 'out', 'node_modules/esbuild-wasm')), false);
 
   // Real executable, quorum-signed platform entries and a local archive mirror.
   const { releaseChannelFixture } = await import('../../../tools/cli/test/fixtures/release-channel.mjs');

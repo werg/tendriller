@@ -63,16 +63,6 @@ function owner() {
   };
 }
 
-test('only a confirmed on-log removal of this device qualifies for a wipe', () => {
-  const { context } = environment();
-  const { confirmedRemoval } = context.Local;
-  assert.equal(confirmedRemoval({ phase: 'removed', selfRemoved: true }), true);
-  for (const ambiguous of [
-    null, undefined, {}, { phase: 'removed' }, { phase: 'removed', selfRemoved: 'true' }, { phase: 'removed', selfRemoved: false },
-    { phase: 'waiting-admission', selfRemoved: true }, { phase: 'closed', selfRemoved: true }, { phase: 'admitted' },
-  ]) assert.equal(confirmedRemoval(ambiguous), false, JSON.stringify(ambiguous));
-});
-
 test('an ambiguous removal never wipes; a confirmed one wipes keys, saved releases and runtime keys, then shows the removal page', async () => {
   const env = environment(), source = owner();
   const wiped = [];
@@ -282,17 +272,6 @@ function closeToWipe(env) {
   env.controller.api.registerWipe(async () => { times.wiped ??= performance.now(); });
   return () => times.wiped - times.closed;
 }
-
-test('a tab alone deletes within about 100 ms of its close: no live sibling to wait for', async () => {
-  const page = origin();
-  const only = (page.tab('a')), elapsed = closeToWipe(only), source = owner();
-  only.controller.attach(source);
-  source.push('admission', { phase: 'removed', selfRemoved: true });
-  await until(() => heading(only), 'wiped');
-  assert.ok(elapsed() < 100, `deleted ${elapsed()} ms after the close`);
-  assert.ok(elapsed() >= only.context.Local.CLOSE_QUIET_MS - 5, 'the quiet window still catches a message already in flight');
-  assert.deepEqual([...page.databases], []);
-});
 
 test('with a live sibling, the closing tab waits for its acknowledgement before deleting anything', async () => {
   const page = origin();

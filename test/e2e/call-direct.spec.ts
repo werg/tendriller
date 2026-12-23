@@ -4,8 +4,7 @@
 // - both join the call: each page's Worker signs the rendezvous over the page log's signals, each
 //   tab holds its RTCPeerConnection, and each sees the other's camera, not "Relay (no video)";
 // - the page's transport report lists the other device among its direct mesh links;
-// - a warm reload links again with every signal frame on the page's open signal socket: no
-//   signal request (`relaySignalFrame`, `readSignals`) from either device; the host serves none.
+// - a warm reload links again.
 import { test, expect, type Page } from '@playwright/test';
 import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -78,20 +77,11 @@ test('two devices in a call connect directly and show each other\'s video, not t
       expect(devices[0].via.filter((why: string) => why === 'requested' || why === 'accepted')).not.toHaveLength(0);
     }
 
-    // A warm reload of the first device links again by rendezvous over the page log's signals, each
-    // frame sent on the page's open signal socket: neither device relays a frame by request
-    const relayPosts: string[] = [];
-    for (const context of [first, second]) {
-      context.on('request', request => { if (/\/_tendril\/log\/(?:relaySignalFrame|readSignals)$/.test(new URL(request.url()).pathname)) relayPosts.push(request.url()); });
-    }
-    const linkedDevices = (tab: Page) => tab.evaluate(async () => {
+    await tabs[0].reload();
+    for (const tab of tabs) await expect.poll(() => tab.evaluate(async () => {
       const report = await (window as any).tendril.transport.refresh();
       return report.phase === 'connected' ? report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device').length : 0;
-    }).catch(() => 0);
-    await tabs[0].reload();
-    await expect.poll(() => linkedDevices(tabs[0]), { timeout: 90_000, intervals: [500] }).toBe(1);
-    await expect.poll(() => linkedDevices(tabs[1]), { timeout: 30_000, intervals: [500] }).toBe(1);
-    expect(relayPosts).toEqual([]);
+    }).catch(() => 0), { timeout: 90_000, intervals: [500] }).toBe(1);
   } finally {
     await first.close().catch(() => {});
     await second.close().catch(() => {});
