@@ -75,17 +75,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - uses: ./.github/actions/external-artifacts
       - run: npm ci
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/tendriller-e2e/speech-4.0.0
           key: ${{ runner.os }}-speech-${{ hashFiles('scripts/e2e-speech-assets.mjs', 'runtime/resources.mjs') }}
@@ -103,7 +103,7 @@ jobs:
         run: npm run build && npm run test:tts
       - name: Verify real pinned voice recognition (ASR) and wake word in Chromium and Firefox
         run: npm run test:e2e:speech-real
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: pinned-speech-results
