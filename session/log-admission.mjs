@@ -45,7 +45,7 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
 /** @typedef {string | { readonly administrator?: boolean, readonly writer?: boolean, readonly reader?: boolean, readonly inherit?: boolean }} RoleInput A role by name, or the CLI's approve flags. */
 /** @typedef {{ readonly id: string, readonly kind: 'passkey-added' | 'new-device', readonly subject: string, readonly label: string, readonly publicKey: string }} AdmissionNotice */
 /** @typedef {import('./log-approval.mjs').ApprovalNeeded} ApprovalNeeded */
-/** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device. */
+/** @typedef {{ readonly publicKey: string, readonly scope: string | null, readonly settingUp?: true, readonly admits: boolean, readonly made: ReturnType<typeof keyringOrigin> }} KeyringEntry `made`: by whom, when and on which device; `admits`: it may let devices in, so only its person or an owner takes it back. */
 /** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
 /** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
 /** @typedef {(body: { readonly inviteId: string, readonly email: string }) => Promise<{ readonly link: string }>} InviteEmail Binds a log invite to an email address on the host. */
@@ -383,7 +383,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const labelOf = (/** @type {string} */ key) => members.find(m => m.principalHex === key)?.displayName ?? anonymousLabel(key);
   /** @type {KeyringEntry[]} */
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
+    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const waitingForKeys = member && needsKeys(app);
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in

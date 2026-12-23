@@ -72,7 +72,8 @@ export function ownRecoveryCodes(app) {
  */
 export function keyringOrigin(app, { keyringOwner }, labelOf) {
   if (!keyringOwner) return null;
-  const accountId = keyringOwner.accountId ?? null;
+  // The page names no account for one made on a device that is in by its sign-in only: the device's own then
+  const accountId = keyringOwner.accountId ?? registersOf(app)?.accounts.get(keyringOwner.principalHex) ?? null;
   return { accountId, mine: accountId !== null && accountId === personOf(app, app.publicKeyHex), publicKey: keyringOwner.principalHex,
     device: app.isMember(keyringOwner.principalHex) ? labelOf(keyringOwner.principalHex) : null, deviceGone: !app.isMember(keyringOwner.principalHex), atMs: keyringOwner.atMs };
 }
