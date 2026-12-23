@@ -34,7 +34,7 @@ export { rosterDelegationSource };
 /** @typedef {import('./log-home-guardians.mjs').HomeGuardianRoutes} HomeGuardianRoutes */
 /** @typedef {import('./log-governance.mjs').LogProposalResult} LogProposalResult */
 /** @typedef {ReturnType<LogApplicationSession['members']>[number]} LogMember */
-/** @typedef {{ readonly origin: string, readonly pageId: string, readonly secret: string, readonly linkedAtMs: number }} HomeAccessEntry A page Home links (the `homeAccess` topic of the Home template). */
+/** @typedef {{ readonly origin: string, readonly pageId: string, readonly secret: string, readonly linkedAtMs: number, readonly earlier?: readonly string[] }} HomeAccessEntry A page Home links (the `homeAccess` topic of the Home template); `earlier`: the inbox seeds before the present one, newest first. */
 /** @typedef {Readonly<Record<string, HomeAccessEntry>>} HomeLinks Home's access directory, by page log id. */
 /**
  * @typedef {object} HomeRosterAccount
@@ -207,14 +207,14 @@ export function homeRoster(app, links = {}) {
 }
 /**
  * Home's inbox key is kept as a reserved entry of its access directory (`homeAccess`): its "secret"
- * is the inbox seed. Its log id is SHA-256("tendriller/home-inbox/v1"); no page log has it.
+ * is the inbox seed. Its log id is SHA-256("tendriller/home-inbox/v1"); no page log has it. Home's
+ * program keeps each seed another one replaced (`earlier`): pages may be sealed to any of them, also
+ * to one of two that two devices made at the same moment.
  */
 export const HOME_INBOX_ENTRY = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e';
 export const HOME_INBOX_PAGE = 'home-inbox';
-/** The inbox seed before the present one, for pages whose Home keyring is still sealed to it. SHA-256("tendriller/home-inbox/earlier"). */
-const HOME_EARLIER_INBOX_ENTRY = '26660bfd4876598e2f9baffb55081395261eb5ab29d35fc4952ca5b80414befa';
-/** Access-directory entries that are Home's own keys, not pages: the inbox seeds and the trusted-contact (guardian) secret. */
-const RESERVED_ENTRIES = new Set([HOME_INBOX_ENTRY, HOME_EARLIER_INBOX_ENTRY, HOME_GUARDIAN_ENTRY]);
+/** Access-directory entries that are Home's own keys, not pages: the inbox seed and the trusted-contact (guardian) secret. */
+const RESERVED_ENTRIES = new Set([HOME_INBOX_ENTRY, HOME_GUARDIAN_ENTRY]);
 /**
  * The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`.
  * @param {string} seedHex
@@ -400,7 +400,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
   };
   /** Home's inbox key pair: made once (kept in the access directory), its public half published to the account. */
-  /** @param {{ publish?: boolean, renew?: boolean }} [options] `renew`: a removed device knows the pair (the removal keeps the earlier one until its pages are renewed) */
+  /** @param {{ publish?: boolean, renew?: boolean }} [options] `renew`: a removed device knows the pair */
   function inbox({ publish = false, renew = false } = {}) {
     // One at a time: two that make a new pair at once would each publish its own
     const run = settlingInbox.then(() => inboxNow(publish, renew));
@@ -411,21 +411,16 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   async function inboxNow(/** @type {boolean} */ publish, /** @type {boolean} */ known) {
     accessHolder();
     const published = publish && inboxRoute ? await inboxRoute().catch(() => null) : null;
-    const keep = async (/** @type {string} */ logId, /** @type {string} */ secret) => {
-      const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
-    };
     let entry = links()[HOME_INBOX_ENTRY];
     const before = entry?.secret;
     let pair = entry ? await inboxKeyPair(entry.secret) : null;
-    // The host could read this pair ("Only I hold the key", `leave`): a new one takes its place,
-    // and the earlier stays until every page is sealed to the new one
+    // The host could read this pair ("Only I hold the key", `leave`): a new one takes its place
     const read = pair !== null && published?.renew !== undefined && (published.renew === '' || published.renew === pair.publicKey);
     // Not under keys the host may have: `leave` takes its keyring off Home first
     if (read && app.keyrings({ scope: CENTRAL_KEYRING_SCOPE }).length) throw refused('HOME_KEYS_LEAVING', 'Home is still replacing its keys. Try again in a moment.');
-    if (entry && read) await keep(HOME_EARLIER_INBOX_ENTRY, entry.secret);
     if (!pair || read || known) {
-      await keep(HOME_INBOX_ENTRY, bytesToHex(crypto.getRandomValues(new Uint8Array(32))));
+      const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin, secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
       entry = links()[HOME_INBOX_ENTRY];
       if (!entry || entry.secret === before) throw refused('HOME_INBOX_UNAVAILABLE', 'Home could not keep its inbox key.');
       pair?.privateKey.fill(0);
@@ -435,12 +430,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return pair;
   }
   /**
-   * A page's Home keyring secret from its seal: by Home's inbox key, or by an earlier one while pages
-   * may be sealed to it still (`leave` keeps one, and so does each removal under way). The caller zeroes it.
+   * A page's Home keyring secret from its seal: by Home's inbox key, or by an earlier one the page is
+   * still sealed to. The caller zeroes it.
    */
   async function openSeal(/** @type {string} */ logId, /** @type {HomeSeal} */ seal) {
-    for (const seed of [links()[HOME_EARLIER_INBOX_ENTRY]?.secret, ...Object.values(removals()).map(r => r.inbox)]) {
-      if (!seed) continue;
+    for (const seed of links()[HOME_INBOX_ENTRY]?.earlier ?? []) {
       const pair = await inboxKeyPair(seed);
       try { if (seal.inbox === await homeInboxId(pair.publicKey)) return await openHomeSeal({ logId, seal, inbox: pair }); } finally { pair.privateKey.fill(0); }
     }
@@ -483,7 +477,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const routes = requirePages();
     let open = sessions.get(pageId);
     if (!open) {
-      open = (async () => {
+      const once = async () => {
         const summary = await routes.json(pageId, 'access');
         if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
         if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
@@ -503,11 +497,17 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const close = async () => { await page.close().catch(() => {}); identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
         try {
           await page.sync();
-          if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
         } catch (error) { await close(); throw error; }
+        if (!page.isMember()) { await close(); return null; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), /** @type {typeof fetch} */ (routes.fetch));
         const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.publicKeyHex) ?? null });
         return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, keepKeys, close };
+      };
+      // A device of the page may replace its Home keyring just then: the page has another one now
+      open = (async () => {
+        const opened = await once() ?? await once();
+        if (!opened) throw refused('HOME_PAGE_UNLINKED', 'This page is not linked to your Home yet. Open it once on a device that can manage it.');
+        return opened;
       })();
       open.catch(() => sessions.delete(pageId));
       sessions.set(pageId, open);

@@ -62,7 +62,7 @@ Devices and access also names every device of your account that joined while you
 
 A page that asks for approval of each device now hands you a recovery code before you switch that on. If all your devices are gone, the code lets you back in, and you then get a new one. Without a code or trusted contacts, nobody can open such a page again, not even we.
 
-When you remove a lost device in Home, it asks whether somebody else could have the device or your recovery code. If so, the old code stops working at once and you make a new one. If the device you use is then the only way into your pages, Home says so until you have a new code.
+When you remove a lost device in Home, it asks whether somebody else could have the device or your recovery code. If so, the old code stops working at once and you make a new one. If the device you use is then the only way into your pages, Home says so until you have a new code. Any of your devices with Home open goes on with a removal that isn't finished, also two at once.
 
 While a page changes its keys, your open pages just go on. Until now they said for a moment that they waited for a key, and opened Devices and access by themselves. A page now says that it waits for a key only when that takes longer than a few seconds.
 
