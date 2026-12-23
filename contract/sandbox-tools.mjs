@@ -2,8 +2,10 @@
  * Portable `chronolog-tool/v1` discovery, invocation, and on-sandbox page build helpers shared
  * across hosted Cloud MCP (`server/src/mcp-participant.ts`), local stdio MCP, CLI, and browsers.
  *
- * Zero `@chronolog/*` or `node:*` imports — operates purely against the session contract.
+ * No `node:*` import, and of Chronolog OS only the portable reader of a run's output: operates purely
+ * against the session contract.
  */
+import { readRunOutput } from '@chronolog/wasm-os/run-output';
 
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxBranchResult} SandboxBranchResult */
 /** @typedef {import('./sandbox-tools-types.mjs').SandboxUpdate} SandboxUpdate */
@@ -58,6 +60,9 @@
 /** What the first command of a submission answered: its exit code and output. */
 const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBranchResult, 'outcomes'>} */ { outcomes }) =>
   /** @type {OsRunOutcome | undefined} */ (outcomes?.[0]?.result)?.result ?? null;
+/** A run's result with output kept as a blob (large, or not text) read into it. @param {{ readonly content?: import('./sandbox-tools-types.mjs').SandboxContent }} reader @param {SandboxCommandResult | null | undefined} result @returns {Promise<SandboxCommandResult | null>} */
+const readable = async (reader, result) => result && reader.content
+  ? readRunOutput(/** @type {Parameters<typeof readRunOutput>[0]} */ (/** @type {unknown} */ (reader)), result) : result ?? null;
 
 export const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
 export const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
@@ -92,6 +97,7 @@ export function decodeBase64Bytes(b64) {
   return out;
 }
 
+import { summarizeStops, withStops } from './page-stops.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { DRIVE_FILE_LIST_FORMAT, buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
@@ -401,7 +407,7 @@ export async function invokeLogTool(session, {
     try {
       const res = await branch.submit({ operationId: opId, updates });
       const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null));
-      const latestResult = runResult(res);
+      const latestResult = await readable(session, runResult(res));
       return {
         preview: true,
         ephemeral: true,
@@ -430,7 +436,7 @@ export async function invokeLogTool(session, {
       (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
     );
     if (ephemeral === 'always' || !modified) {
-      const latestResult = runResult(sim);
+      const latestResult = await readable(session, runResult(sim));
       return {
         preview: false,
         ephemeral: true,
@@ -459,7 +465,7 @@ export async function invokeLogTool(session, {
   let result = null;
   if (isOsOrVm && command === 'run') {
     const found = /** @type {{ result?: SandboxCommandResult | null } | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
-    result = found?.result ?? null;
+    result = await readable(session, found?.result);
   }
   return {
     preview: false,
@@ -521,7 +527,7 @@ export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBra
   if (isBranch) {
     const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, updates });
     const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await target.query(topic, null).catch(() => null));
-    const result = runResult(res);
+    const result = await readable(target, runResult(res));
     const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
       accepted: res.accepted,
@@ -541,7 +547,7 @@ export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBra
   return {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
-    result: found?.result ?? null,
+    result: await readable(session, found?.result),
     driveCommands: Array.isArray(topicState?.driveOutput?.commands) ? topicState.driveOutput.commands : [],
   };
 }
@@ -1306,6 +1312,7 @@ export async function execOsSandbox(session, {
     exitCode,
     stdout: typeof res.stdout === 'string' ? res.stdout : '',
     stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    ...(res.binary ? { binary: res.binary } : {}),
     topic: osTopic,
     preview: out.preview,
     ephemeral: out.ephemeral,
@@ -2183,11 +2190,12 @@ export async function desktopSnapshot(session, {
   vfsTopic = 'vfs',
   journalTopic = 'os/journals',
 } = {}) {
-  const [snapRaw, vfsEntries, journalsRaw] = /** @type {[DesktopState | null, DriveStat[] | null, TerminalJournal[] | null]} */ (await Promise.all([
+  const [snapRaw, vfsEntries, journalsRaw, stopped] = /** @type {[DesktopState | null, DriveStat[] | null, TerminalJournal[] | null, import('./page-stops.mjs').StopSummary[]]} */ (await Promise.all([
     session.query(wmTopic, { query: 'desktopSnapshot', arguments: {} })
       .catch(() => session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null)),
     session.query(vfsTopic, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => []),
     session.query(journalTopic, { query: 'list', arguments: {} }).catch(() => null),
+    withStops(session).stopped.list().then(summarizeStops),
   ]));
   const openWindows = Array.isArray(snapRaw?.openWindows)
     ? snapRaw.openWindows
@@ -2229,6 +2237,8 @@ export async function desktopSnapshot(session, {
   return {
     desktopMeta: snapRaw?.desktopMeta ?? null,
     previewStatus: snapRaw?.previewStatus ?? null,
+    // The commands the page stands still at: changes after them wait
+    stopped,
     openWindows,
     installedPackages,
     registeredApps,

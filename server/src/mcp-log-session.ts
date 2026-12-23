@@ -24,6 +24,7 @@ import { sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mc
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
 import { pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
+import { withStops } from '../../contract/page-stops.mjs';
 
 /** The account a hosted MCP connection's device joins the page log as. */
 export const MCP_ACCOUNT_PREFIX = 'mcp:';
@@ -204,7 +205,7 @@ export async function withHostedLogSession<T>(
     }
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
-    const value = await work(app, store);
+    const value = await work(withStops(app), store);
     await app.sync();
     ensureCurrent();
     // Keep the device's state for the next call, sealed
@@ -286,7 +287,7 @@ export async function withPublicGuestLogSession<T>(
   try {
     await app.sync();
     await app.caughtUp();
-    const value = await work(app, material.store);
+    const value = await work(withStops(app), material.store);
     await app.sync();
     return value;
   } finally {

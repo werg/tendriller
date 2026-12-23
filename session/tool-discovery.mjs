@@ -23,6 +23,7 @@ export {
   runSourceCheck,
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
+export { summarizeStops, withStops } from '../contract/page-stops.mjs';
 export { pageEnv } from '../contract/page-env.mjs';
 export { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
 export {

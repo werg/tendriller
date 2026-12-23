@@ -36,6 +36,7 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | notebook | `DESKTOP_NOTEBOOK` | merged cell edits, one shared kernel, a forked kernel |
 | chess | `DESKTOP_CHESS` | shared moves, a refused concurrent move, a verified engine move, a fork |
 | moderation | `DESKTOP_MODERATION` | who can do what, terminals for members, kick, ban with undo, unban |
+| stopped | `DESKTOP_STOPPED` | a page stopped at a command: who sees it, who may take it back |
 | anon | `DESKTOP_ANON` | anonymous collaboration, links, Invite and closing |
 | coop | `DESKTOP_COOP` | co-op, admission, replay and disconnect |
 | a11y | `DESKTOP_A11Y` | keyboard only, axe-core, 200% zoom and forced colours |

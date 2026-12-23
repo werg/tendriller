@@ -52,6 +52,7 @@ import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, window
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
+import { mountStoppedNotice } from './stopped-notice.mjs';
 import { mountNameHome } from './name-prompt.mjs';
 import { hostDock } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
@@ -3019,6 +3020,7 @@ const boot = async () => {
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     directLinks = attachment.rtc ?? null;
     session = /** @type {PageSession} the page session, its writes guarded */ (/** @type {unknown} */ (followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add })));
+    mountStoppedNotice({ stopped: attachment.session.stopped, button: $('sb-stopped'), pop: $('stopped-pop'), explain: friendlyError, toast });
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);

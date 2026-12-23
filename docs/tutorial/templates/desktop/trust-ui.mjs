@@ -21,9 +21,9 @@ import { registerTourStep } from './tour.mjs';
 /** @import { TrustBadge, KeyName, VerifyRun, ProofCheck, CostSnapshot } from '@tendriller/kit/helpers/trust' */
 /** @typedef {NonNullable<Parameters<typeof runVerify>[0]>} VerifyInput the Verify backend `runVerify` takes */
 /** @typedef {Parameters<typeof runCheckProof>[0]} CheckProof */
-/** What made a result: an OS run, a journal line or a file's provenance (provenance.mjs). @typedef {{ command?: string | null, cwd?: string | null, user?: string | null, author?: string | null, atMs?: number | null, exitCode?: number | null, opId?: unknown, factId?: unknown, source?: string | null, path?: string, version?: number | null, reads?: unknown, readsOver?: number | null }} ProvenanceRecord */
+/** What made a result: an OS run, a journal line or a file's provenance (provenance.mjs). @typedef {{ command?: string | null, cwd?: string | null, user?: string | null, author?: string | null, atMs?: number | null, exitCode?: number | null, opId?: unknown, factId?: unknown, source?: string | null, path?: string, version?: number | null, reads?: unknown, readsOver?: number | true | null }} ProvenanceRecord */
 /** One write of a file, as `fileHistory` lists it. @typedef {{ command?: string | null, user?: string | null, atMs?: number | null, exitCode?: number | null }} HistoryRow */
-/** What a command read, from its OS run. @typedef {{ reads: Parameters<typeof describeReads>[0], readsOver: number | null }} RunReads */
+/** What a command read, from its OS run. @typedef {{ reads: Parameters<typeof describeReads>[0], readsOver: number | true | null }} RunReads */
 /** A shared terminal's journal row. @typedef {{ operationId: string, opId?: string | null, factId?: unknown, command?: { cmd?: string, cwd?: string | null } | null, user?: string | null, by?: string | null, at?: number | null, result?: { exitCode?: number | null } | null }} TerminalRow */
 /** An open shared window and what its steps are attested on. @typedef {{ id: string, title: string, target?: import('@chronolog/peer-session').DemandTarget | null }} TrustWindow */
 /** @typedef {(row: TerminalRow, checking?: boolean) => TrustBadge | Promise<TrustBadge>} RowBadge */

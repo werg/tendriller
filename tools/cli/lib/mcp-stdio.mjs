@@ -6,7 +6,7 @@ import { computerTools, isComputerTool, runComputerTool } from './computer-tools
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.mjs';
 import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
-import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
+import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool, summarizeStops } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import {
   WAIT_MESSAGES_TOOL,
@@ -1132,6 +1132,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
           agents: roster.agents,
           mode: 'attach',
           status: session.status,
+          stopped: await summarizeStops(await session.stopped.list()),
           definition: await session.describe().catch(() => null),
           tools,
           ...(jets !== null ? { jets } : {}),
