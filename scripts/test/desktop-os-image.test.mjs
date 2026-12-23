@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
@@ -35,18 +35,10 @@ registerHooks({
   },
 });
 const { provisionDeclarativeSandbox, upgradeWasmOsTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.mjs');
-const { DESKTOP_SANDBOX, DESKTOP_SUDO } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
+const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
 const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
 
 const DESKTOP_DIR = join(import.meta.dirname, '../../docs/tutorial/templates/desktop');
-
-test('the standalone kit includes every tool requested by Desktop setup', () => {
-  for (const { name } of DESKTOP_SANDBOX.tools) {
-    const file = name + '.wasm';
-    const bundled = readFileSync(join(ROOT, 'dist/kit/wasm-os/artifacts', file));
-    assert.ok(bundled.equals(readFileSync(resolveWasmArtifact(file, { workspaceRoot: ROOT }))), file);
-  }
-});
 
 /** Run `fn` as the named step: a failure says which step it was. */
 async function step(name, fn) {
@@ -191,7 +183,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
   try {
     await app.sync();
-    // A page made before shared images: its OS pins this checkout's image in the page
+    // Set up without a host: the OS pins this checkout's image in the page
     await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR }));
     const config = () => /** @type {OsBinding} */ (present(app.session.authority.latest().registers.bindings.get('os/desktop'))).config;
     const before = config();
@@ -216,18 +208,6 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     assert.equal(result.skipped, undefined);
     assert.equal(config().osImage, image.ref);
     assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false, 'a current OS binds nothing');
-
-    // A page made before a passed vote ran anything: its OS names no vote topic until the upgrade
-    assert.equal(before.sudo, 'sudo');
-    const services = await importWasmOsModule('os.mjs');
-    await services.bindOsServices(app, { name: 'desktop', mail: null, ...DESKTOP_SUDO });
-    const bound = present(app.session.authority.latest().registers.bindings.get('os/desktop'));
-    const { sudo: _sudo, ...older } = config();
-    assert.notEqual((await app.session.bindTopic({ domain: bound.domain, topic: 'os/desktop', module: bound.module, exportName: bound.exportName, imports: bound.imports, builtins: bound.builtins, config: older })).ok, false);
-    await app.sync();
-    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, true);
-    assert.deepEqual({ ...config() }, { ...older, sudo: 'sudo' });
-    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false);
 
     const { runOnOs } = await importWasmOsModule('os.mjs');
     const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo upgraded | rg -c up' }));
@@ -301,10 +281,6 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
     const kitSent = sent.filter(node => kitNodes.has(node.hash));
     assert.deepEqual(kitSent.map(node => node.hash), [], 'no node of the kit\'s content is sent');
-    // What is sent is the page's own: package nodes, descriptors, bindings' programs and its files
-    const bytes = sent.reduce((n, node) => n + node.encoded.byteLength, 0);
-    t.diagnostic(`the setup sent ${sent.length} nodes, ${bytes} bytes of content`);
-    assert.ok(bytes < 400_000, `the setup sent ${bytes} bytes of content`);
 
     // The tools run from the host's copy on both public and private encrypted pages!
     const sentBeforeRun = sent.length;

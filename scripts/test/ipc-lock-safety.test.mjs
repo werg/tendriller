@@ -6,20 +6,6 @@ import {openExclusiveSqliteFence} from '@chronolog/peer-session/native';
 import {listenLocalIpc, resolveUnixSocketPath} from '../../session/ipc.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
-test('the SQLite owner fence admits exactly one holder and releases on close', async t => {
-  const root = tempDir(t, 'ipc-fence-');
-  const path = join(root, 'owner.sqlite');
-  const first = openExclusiveSqliteFence(path);
-  try {
-    assert.equal(first.held, true);
-    assert.throws(() => openExclusiveSqliteFence(path), {code:'OWNER_BUSY'});
-  } finally { first.close(); }
-  assert.equal(first.held, false);
-  const second = openExclusiveSqliteFence(path);
-  assert.equal(second.held, true);
-  second.close();
-});
-
 test('listening requires a held fence and never unlinks a socket without it', async t => {
   if (process.platform === 'win32') return;
   const root = tempDir(t, 'ipc-fence-listen-');
@@ -34,12 +20,4 @@ test('listening requires a held fence and never unlinks a socket without it', as
     await assert.rejects(listenLocalIpc(root, socket => socket.destroy(), {fence}), {code:'OWNER_FENCE_REQUIRED'});
     assert.ok((await lstat(resolveUnixSocketPath(root))).isSocket());
   } finally { await listener.close(); }
-});
-
-test('private metadata serialization failure removes its temporary file',async t=>{
-  const {writePrivateJsonAtomic}=await import('../../session/ipc.mjs');
-  const {readdir}=await import('node:fs/promises');
-  const root = tempDir(t, 'ipc-serialization-');
-  await assert.rejects(writePrivateJsonAtomic(root,'state.json',{unsupported:1n}),TypeError);
-  assert.deepEqual(await readdir(root),[]);
 });

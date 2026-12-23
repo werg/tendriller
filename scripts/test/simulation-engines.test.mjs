@@ -67,21 +67,19 @@ function named(profile, vector) {
 test('Life: late paint corrects by rollback and a joiner resumes from a sealed save', async () => {
   const spec = simulations.find(s => s.id === 'life');
   const rand = rng(5);
-  const result = await rollbackMatches(spec, { ticks: 160, late: 9, inputs: () => rand() < 0.2
+  await rollbackMatches(spec, { ticks: 160, late: 9, inputs: () => rand() < 0.2
     ? [1 + Math.floor(rand() * 4), Math.floor(rand() * 96), Math.floor(rand() * 64), Math.floor(rand() * 96), Math.floor(rand() * 64)]
     : [0, 0, 0, 0, 0] });
-  console.log('life', JSON.stringify(result));
 });
 
 test('Freedoom: four marines with late inputs converge, and a joiner resumes from a sealed save', async () => {
   const spec = simulations.find(s => s.id === 'freedoom');
   const rand = rng(9);
   const held = Array.from({ length: spec.seats }, () => [0, 0, 0, 0, 0]);
-  const result = await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (_t, s) => {
+  await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (_t, s) => {
     if (rand() < 0.15) held[s] = [Math.round(rand() * 2 - 1) * 25, 0, Math.round(rand() * 2 - 1) * 820, 0, Number(rand() < 0.3)];
     return held[s];
   } });
-  console.log('freedoom', JSON.stringify(result));
 });
 
 test('Freedoom lobby shows the initialized camera while the first real input still owns tick zero',async t=>{

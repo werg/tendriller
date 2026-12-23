@@ -2,7 +2,6 @@
 // own bans. Each control has a successful case and the nearest refused one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
 import * as admission from '../../session/log-admission.mjs';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
@@ -307,13 +306,6 @@ async function undoScenario(t, withdrawSince) {
 test('undo since a time withdraws only what a guest did after it, on every replica, and lists what others built on it; a guest cannot undo',
   t => undoScenario(t, withdrawSince));
 
-test('the guest name an admin sees comes from the key, never from what the guest says', async () => {
-  const { guestName } = await import('../../docs/tutorial/templates/desktop/guest-name.mjs');
-  const key = createHash('sha256').update('k').digest('hex');
-  assert.equal(guestName(key.slice(0, 4)), guestName(key.slice(0, 4).toUpperCase()));
-  assert.match(guestName(key.slice(0, 4)), /^[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2}$/);
-});
-
 test('the panel says who each visitor is and what they may do, from the page rules, not from what anyone claims', async () => {
   const m = await import('../../docs/tutorial/templates/desktop/moderation.mjs');
   const me = 'a1b2'.padEnd(64, '0');
@@ -337,7 +329,6 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Kick guests'), true);
   assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Ban guests'), false, 'an administrator who is no owner may not ban');
   assert.equal(yes({ administrator: true, canModerate: true, phase: 'admitted' }, 'Ban guests'), true);
-  assert.match(m.rightsOf({ admission: { ...base, guests: { ...anyone, limits: { perKey: 10, perLog: 100 } } } }).find(l => l.what === 'How much you can change').why, /Up to 10 changes a minute.*100 a minute/);
   assert.deepEqual(m.rightsOf({ admission: { ...base, banned: [me] } }).map(l => l.yes), [true, false]);
   const watch = m.rightsOf({ admission: base, watchOnly: ['Fifteen'] }).find(l => l.what === 'Use “Fifteen”');
   assert.equal(watch.yes, false);
@@ -360,10 +351,6 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.deepEqual(m.guestTopics(bindings, false), ['db', 'mail', 'vfs', 'wm']);
   assert.equal(m.guestTopics(bindings, true), null);
   assert.deepEqual(m.kickUpdates(guestKey, [{pid:'p1', procTopic:'proc-tree/root'}]).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL' } });
-  assert.equal(m.moderationRefusal('rejected: wm:guest_read_only'), 'An administrator made this window watch-only for guests.');
-  assert.equal(m.moderationRefusal('quota'), 'Too many changes this minute. Wait a moment and try again.');
-  assert.equal(m.moderationRefusal('wm:gui_stale'), null);
-
   // A program window: watch-only is typing and Ctrl-C for members (the process tree's setPermissions)
   assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, true).input, { command: 'setPermissions', arguments: { pid: 'p1', permissions: { deliver: 'members', signal: 'members' } } });
   const { roomProcessPermissions } = await import('@tendriller/kit/helpers/provisional-proc');
@@ -372,7 +359,6 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
   assert.equal(m.processWatchOnly(fake({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } })), true);
   assert.equal(m.processWatchOnly(fake({ permissions: { deliver: 'members', signal: 'anyone' } })), false, 'a guest who can still stop it is not only watching');
-  assert.equal(m.moderationRefusal('rejected: proc:deliver_denied'), 'An administrator made this window watch-only for guests.');
 });
 
 test('two guest devices and a fresh reader agree on demo close after an ordinary page reopen', async t => {

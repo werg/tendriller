@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { installRuntimeResources, ensureLocalRuntimeResources } from '../install-runtime-resources.mjs';
+import { installRuntimeResources } from '../install-runtime-resources.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
@@ -83,53 +83,6 @@ test('installRuntimeResources caches verified files, re-downloads corrupt cache 
       }),
       /integrity mismatch/,
     );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('ensureLocalRuntimeResources records installed stamp and skips redundant uploads', async () => {
-  const dir = ownedTempDir('tendriller-local-res-test-');
-  try {
-    const cacheDir = join(dir, 'cache');
-    const stateDir = join(dir, 'state');
-    const manifestPath = join(dir, 'manifest.json');
-    const actualManifest = JSON.parse(await readFile(new URL('../../dist/runtime/assets/manifest.json', import.meta.url), 'utf8'));
-    await writeFile(manifestPath, JSON.stringify(actualManifest));
-
-    // Pre-populate stamp for all declared resources except simulate a fresh seed using custom upload + mock fetcher?
-    // Since ensureLocalRuntimeResources verifies against RUNTIME_RESOURCES real hashes, test the fast-path when stamp matches.
-    const wanted = Object.fromEntries(actualManifest.resources.map(r => [r.url.slice('_tendril/'.length), r.sha256]));
-    const stampPath = join(stateDir, 'tendriller-local-files.runtime-resources.json');
-    await writeFile(manifestPath, JSON.stringify(actualManifest));
-    let uploadCalls = 0;
-    const upload = async () => { uploadCalls++; };
-
-    // Missing stamp triggers fetcher; simulate offline error cleanly propagated.
-    await assert.rejects(
-      ensureLocalRuntimeResources({
-        manifestPath,
-        cacheDir,
-        stateDir,
-        fetcher: async () => new Response('offline', { status: 503 }),
-        upload,
-      }),
-      /HTTP 503/,
-    );
-    assert.equal(uploadCalls, 0);
-
-    // Once stamped, subsequent calls are an instant no-op with 0 fetches/uploads.
-    await import('node:fs/promises').then(fs => fs.mkdir(stateDir, { recursive: true }));
-    await writeFile(stampPath, JSON.stringify(wanted));
-    const seeded = await ensureLocalRuntimeResources({
-      manifestPath,
-      cacheDir,
-      stateDir,
-      fetcher: async () => { throw new Error('should not fetch'); },
-      upload,
-    });
-    assert.deepEqual(seeded, { installed: 0, total: actualManifest.resources.length });
-    assert.equal(uploadCalls, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

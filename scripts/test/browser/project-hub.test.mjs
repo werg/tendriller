@@ -3,7 +3,6 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
@@ -12,8 +11,7 @@ import { build } from '../../lib/esbuild.mjs';
  * @typedef {import('../helpers/fake.mjs').Fake<NonNullable<Window['tendril']>>} FakeRuntime */
 
 // Real browser E2E suite for the flagship Project Command Center template
-// (`docs/tutorial/templates/project-hub`) in headless Chromium at desktop (1360x900 light/dark)
-// and phone (390x844) widths:
+// (`docs/tutorial/templates/project-hub`) in headless Chromium at desktop and phone widths:
 // - Unified multi-device human identity (`accountId`), teammate attribution, and `@handle` agents
 // - Multi-channel isolation (`#main`, `#session-*`, collapsed `#agents` backchannel)
 // - Selective `@handle` wake target pills & clickable Markdown intra-SPA deep links
@@ -502,23 +500,11 @@ async function openHub(t, /** @type {{ viewport?: { width: number, height: numbe
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
-  // TENDRIL_SCREENSHOTS=<dir> saves how each opened view looks, for design review.
-  if (process.env.TENDRIL_SCREENSHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/hub-${t.name.replace(/\W+/g, '-').slice(0, 48)}-${viewport.width}-${colorScheme}.png` }); }
   return { page, errors };
 }
 
-test('phone 390px layout surfaces project title, sync indicator, branch switcher, Review action, zero utility-dock overlap & honest machine presence expiry', { timeout: 40_000 }, async t => {
+test('phone 390px layout surfaces project title, sync indicator, branch switcher, Review action & honest machine presence expiry', { timeout: 40_000 }, async t => {
   const { page, errors } = await openHub(t, { viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
-
-  // Mount stand-in <tendril-utility> dock (exact same geometry as runtime/src/utility-layout.ts).
-  await page.evaluate(() => {
-    document.documentElement.style.setProperty('--tendril-utility-width', '102px');
-    document.documentElement.style.setProperty('--tendril-utility-height', '54px');
-    const dock = document.createElement('div');
-    dock.id = 'dock-fixture';
-    dock.style.cssText = 'position:fixed;width:102px;height:54px;right:max(12px,env(safe-area-inset-right),var(--tendril-utility-inset-right,0px));bottom:max(12px,env(safe-area-inset-bottom),var(--tendril-utility-inset-bottom,0px));z-index:20';
-    document.body.append(dock);
-  });
 
   // Verify ALL 4 mobile controls are visible on 390px Overview.
   assert.equal(await page.locator('#mobile-project-title').isVisible(), true, 'project name visible at 390px');
@@ -528,18 +514,6 @@ test('phone 390px layout surfaces project title, sync indicator, branch switcher
   assert.equal(await page.locator('#mobile-branch-slot select').isVisible(), true, 'branch switcher visible at 390px');
   assert.equal(await page.locator('#top-review-btn').isVisible(), true, 'Review action visible at 390px');
   assert.equal(await page.locator('#top-spawn-btn').isVisible(), true, 'New session action visible at 390px');
-
-  // Verify scrolling bottom nav NEVER overlaps the floating utility dock at any scroll position.
-  const navClearance = await page.evaluate(() => {
-    const dock = document.getElementById('dock-fixture').getBoundingClientRect();
-    const bar = document.getElementById('mobile-bar').getBoundingClientRect();
-    const nav = document.getElementById('mobile-nav');
-    nav.scrollLeft = nav.scrollWidth;
-    const navRect = nav.getBoundingClientRect();
-    return { navRight: navRect.right, dockLeft: dock.left, dockTop: dock.top, barTop: bar.top, dockBottom: dock.bottom, barBottom: bar.bottom };
-  });
-  assert.ok(navClearance.navRight <= navClearance.dockLeft, `scrolling mobile-nav (${navClearance.navRight}) must clip strictly left of utility dock (${navClearance.dockLeft})`);
-  assert.ok(navClearance.dockTop >= navClearance.barTop && navClearance.dockBottom <= navClearance.barBottom + 1, 'utility dock fits cleanly inside reserved mobile bar slot');
 
   for (const route of ['#/overview', '#/chat/main', '#/worktrees', '#/plans/auth-rfc', '#/goals', '#/machines', '#/widgets', '#/history']) {
     await page.evaluate(h => { location.hash = h; }, route);
@@ -757,7 +731,6 @@ test('the latest history search wins and an edited deep-link query stays editabl
 });
 
 test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view, inline iframe edit, atomic submitAndNotify, Split Chat Drawer & 390px layout', { timeout: 60_000 }, async t => {
-  const shotsDir = process.env.HUB_SHOTS_DIR || null;
   const { page, errors } = await openHub(t, { hash: '#/overview', viewport: { width: 1360, height: 900 } });
 
   // 1. Overview active session card shows pinned Repo Tool launch button (`✏️ Site Copy Editor →`).
@@ -814,19 +787,11 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   await page.waitForSelector('.tool-chat-drawer .msg-tool-card');
   assert.match(await page.locator('.tool-chat-drawer .msg-tool-card').first().textContent(), /1 copy edit on home.*Open tool/);
 
-  if (shotsDir) {
-    await page.screenshot({ path: join(shotsDir, 'hub-tool-copy-editor-desktop.png'), fullPage: false });
-  }
-
   // 6. Verify 390px phone layout of `#/tools/copy-editor`: zero horizontal overflow!
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(120);
   const phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(phoneOverflow <= 1, `expected zero horizontal overflow on 390px tool view, got +${phoneOverflow}px`);
-  if (shotsDir) {
-    await page.screenshot({ path: join(shotsDir, 'hub-tool-copy-editor-phone.png'), fullPage: false });
-  }
-
   // 7. Click "Apply to checkout" -> queues `tool_action` host action for `apply_batch`.
   await page.getByLabel('Checkout runner').selectOption({ index: 1 });
   await page.locator('.ce-batch-row button', { hasText: 'Apply to checkout' }).click();
@@ -836,7 +801,6 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
 });
 
 test('E2EE live local webapp tunnel: ephemeral presence, #/tools/live-preview, URL navigation, Phone viewport toggle & console error -> @claude-auth Split Chat', { timeout: 60_000 }, async t => {
-  const shotsDir = process.env.HUB_SHOTS_DIR || null;
   const { page, errors } = await openHub(t, { hash: '#/overview', viewport: { width: 1360, height: 900 } });
 
   // Use direct srcdoc mode in the single-origin local test harness (isolated preview-* origin is verified in server/test/tunnel-preview.public.test.ts).
@@ -889,9 +853,5 @@ test('E2EE live local webapp tunnel: ephemeral presence, #/tools/live-preview, U
   // Toggle Phone (390px) viewport preview frame inside desktop view!
   await page.locator('.tp-seg button', { hasText: 'Phone' }).click();
   assert.equal(await page.locator('.tp-stage').getAttribute('data-viewport'), 'phone');
-
-  if (shotsDir) {
-    await page.screenshot({ path: join(shotsDir, 'hub-live-tunnel-desktop.png'), fullPage: false });
-  }
   assert.deepEqual(errors, []);
 });

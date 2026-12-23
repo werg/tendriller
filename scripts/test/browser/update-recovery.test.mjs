@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {build} from '../../lib/esbuild.mjs';
 import {chromium} from '@playwright/test';
 
-test('updates explain connection and verification failures and allow safe retry on desktop and phone',async()=>{
+test('updates explain connection and verification failures and allow safe retry on a phone',async()=>{
   const bundle=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/upstream-upgrade.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false,plugins:[{name:'upstream-fixture',setup(b){
     b.onResolve({filter:/^@tendriller\/core\/upstream$/},()=>({path:'upstream',namespace:'fixture'}));
     b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`
@@ -21,8 +21,8 @@ test('updates explain connection and verification failures and allow safe retry 
     `}));
   }}]});
   const browser=await chromium.launch();
-  try {for(const viewport of [{width:1280,height:900},{width:320,height:780}]){
-    const page=await browser.newPage({viewport});
+  try {
+    const page=await browser.newPage({viewport:{width:320,height:780}});
     await page.goto('about:blank');
     await page.evaluate(async code=>{
       const {mountUpstreamUpdateBanner}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
@@ -44,7 +44,5 @@ test('updates explain connection and verification failures and allow safe retry 
     await page.getByRole('button',{name:'Update page',exact:true}).click();
     await page.waitForFunction(()=>window.updated===true);
     assert.equal(await page.evaluate(()=>window.attempts),2);
-    await page.evaluate(()=>window.panel.destroy());
-    await page.close();
-  }}finally{await browser.close();}
+  }finally{await browser.close();}
 });

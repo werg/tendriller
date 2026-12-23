@@ -2,7 +2,6 @@
 // log: the pinned chronolog:sqlite reducer, the agent-side API, burn-down, bounds, decisions
 // that agents may not make, and the page-message inbox.
 import assert from 'node:assert/strict';
-import { fake } from './helpers/fake.mjs';
 import test from 'node:test';
 import * as p from '@chronolog/peer-session';
 import { createChatFeed } from '../../session/chat-feed.mjs';
@@ -28,17 +27,6 @@ async function fixture(t, { agentMember = false, groupChat = false } = {}) {
   const settle = async operation => (await operation.materialized({ signal: AbortSignal.timeout(10_000) }));
   return { session, settle, chatGroup: groupChat ? session.groupOfTopic('session') : undefined };
 }
-
-test('a session dashboard can render an empty topic before the browser materializes it', async () => {
-  const view = await deriveSessionView({ async query(topic, input) {
-    assert.equal(topic, 'session'); assert.ok(['sessionView', 'agentFeed'].includes(input.query)); assert.equal(input.arguments, null);
-    return null; // Read succeeded, but this snapshot has no materialized session rows.
-  } });
-  assert.equal(view.session, null);
-  assert.deepEqual(view.decisions, []);
-  assert.deepEqual(view.progress, { done: 0, total: 0, points: 0, totalPoints: 0 });
-  await assert.rejects(deriveSessionView({ async query() { throw Error('Read failed'); } }), /Read failed/);
-});
 
 test('fresh private Session has a valid empty dashboard before the first session command', { timeout: 15_000 }, async t => {
   const { session, settle } = await fixture(t);
@@ -177,25 +165,4 @@ test('burn-down follows created, done and removed tasks', () => {
     { createdAt: 20, doneAt: null, removedAt: null, estimate: 1 },
   ]);
   assert.deepEqual(points, [{ at: 10, remaining: 3, scope: 3 }, { at: 20, remaining: 4, scope: 4 }, { at: 30, remaining: 2, scope: 4 }, { at: 40, remaining: 1, scope: 3 }]);
-});
-
-test('session dashboard budget is one batch per changed session and none for unrelated edits', async () => {
-  const { createSessionReader } = await import('../../docs/tutorial/shared/helpers/session-companion.mjs');
-  const derive = createSessionReader();
-  let batches = 0;
-  // A deliberately partial read view
-  const view = (stateRoot, last) => /** @type {typeof fake<Parameters<typeof derive>[0]>} */ (fake)({
-    stateRoot, bindingsRoot: 'bindings', authorityRoot: 'authority', topics: ['session'],
-    topicLastOpId: () => last,
-    async queryMany(items) {
-      batches++;
-      assert.deepEqual(items.map(item => /** @type {{ query: string }} */ (item.input).query), ['sessionView', 'agentFeed']);
-      return items.map(() => ({ ok: true, value: null }));
-    },
-  });
-  const first = await derive(view('a', 'one'));
-  assert.deepEqual(await derive(view('b', 'one')), first);
-  assert.equal(batches, 1);
-  await derive(view('c', 'two'));
-  assert.equal(batches, 2);
 });

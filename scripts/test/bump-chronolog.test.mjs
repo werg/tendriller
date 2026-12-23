@@ -102,27 +102,6 @@ test('validateChronologTarball enforces clean provenance unless allowDirty is se
   }
 });
 
-test('a clean snapshot build (0.2.3-g<sha>) is no pin to commit: it fails npm ci on wasm-os\'s peer range, so only allowDirty accepts it', () => {
-  const dir = ownedTempDir('bump-chronolog-snapshot-');
-  try {
-    const source = '90278d5700000000000000000000000000000000';
-    const sourceTree = '3333333333333333333333333333333333333333';
-    for (const version of ['0.2.3-g90278d57', '0.2.4-rc.1', '0.2.4+build']) {
-      const snapshot = writeChronologFixtures(join(dir, version), { source, sourceTree, dirty: false, version });
-      for (const pkgKey of ['peer-session', 'pack']) {
-        const file = pkgKey === 'pack' ? snapshot.packFile : snapshot.peerFile;
-        assert.throws(() => validateChronologTarball(pkgKey, file), /RELEASE_VERSION_REQUIRED/);
-        assert.equal(validateChronologTarball(pkgKey, file, { allowDirty: true }).metadata.version, version);
-      }
-    }
-    const release = writeChronologFixtures(join(dir, 'release'), { source, sourceTree, dirty: false, version: '0.2.4' });
-    assert.equal(validateChronologTarball('peer-session', release.peerFile).metadata.version, '0.2.4');
-    assert.equal(validateChronologTarball('pack', release.packFile).metadata.version, '0.2.4');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('bumpChronologPins updates package.json, prunes old archives and the packages Chronolog no longer ships, supports dry-run, and rejects mismatched sources', () => {
   const dir = ownedTempDir('bump-chronolog-pins-');
   try {

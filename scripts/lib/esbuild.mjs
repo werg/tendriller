@@ -4,7 +4,6 @@
 // themselves (scripts/build.mjs, scripts/package-engine.mjs, tools/cli/lib); every other bundle a
 // script or test makes (scripts/, test/, runtime/test, server/test) goes through here, which adds
 // it to each build not for Node, so a test bundle cannot drift from what ships.
-// scripts/test/no-compiler.test.mjs refuses a direct import.
 import * as esbuild from 'esbuild';
 import { noContinuationCompiler } from '../../tools/cli/lib/no-compiler.mjs';
 

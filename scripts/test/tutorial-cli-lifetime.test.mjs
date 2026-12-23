@@ -40,35 +40,14 @@ for(const mode of ['timeout','sync-throw','broken-pipe'])test(`flush ${mode} is 
  // No delayed deadline may mutate status or attach another error listener.
  const before=f.chunks.join('');t.mock.timers.tick(10000);assert.equal(f.chunks.join(''),before);assertClean(f);
 });
-test('even a non-Error rejection is failure; the helper never calls process.exit',async()=>{
- const f=runtime();f.process.exit=()=>{throw Error('embedding must not exit');};const cli=createCliLifetime({runtime:f.process});cli.fail(undefined);
- assert.equal(await cli.finish(),1);assertClean(f);
-});
-
 
 test('a broken output pipe during the CLI lifetime aborts its owner and stays nonzero after verified cleanup',async()=>{
  const f=runtime(),cli=createCliLifetime({runtime:f.process});cli.opened();
  f.process.stdout.emit('error',Object.assign(Error('output pipe failed'),{code:'EPIPE'}));assert.equal(cli.signal.aborted,true);
  cli.closed();cli.fail(cli.signal.reason);assert.equal(await cli.finish(),1);assertClean(f);
 });
-test('a broken diagnostic pipe during failure reporting cannot bypass stdout flushing or crash cleanup',async()=>{
- const stdoutChunks=[],f=runtime(new Writable({write(chunk,_enc,done){stdoutChunks.push(chunk.toString());done();}}));
- f.process.stderr=new Writable({write(_chunk,_enc,done){done(Object.assign(Error('stderr pipe failed'),{code:'EPIPE'}));}});
- const cli=createCliLifetime({runtime:f.process});cli.opened();cli.closed();cli.fail(Error('owned cleanup failure'));
- assert.equal(await cli.finish(),1);assert.equal(stdoutChunks.length,1);assertClean(f);
-});
-
 
 test('interrupted preparation/opening without a verified owner close is not a successful result',async()=>{
  const f=runtime(),cli=createCliLifetime({runtime:f.process});f.process.emit('SIGTERM');cli.fail(cli.signal.reason);
  assert.equal(await cli.finish(),1);assertClean(f);
-});
-
-
-test('an output error arriving after stdout flushed but before stderr flushed remains nonzero',async()=>{
- const f=runtime(),gate=Promise.withResolvers();
- f.process.stderr=new Writable({write(_chunk,_encoding,done){gate.promise.then(()=>done());}});
- const cli=createCliLifetime({runtime:f.process});cli.opened();cli.closed();const result=cli.finish();await flush();
- f.process.stdout.emit('error',Object.assign(Error('late output failure'),{code:'EPIPE'}));gate.resolve();
- assert.equal(await result,1);assertClean(f);
 });

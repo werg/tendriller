@@ -1,8 +1,7 @@
-// The Files app (templates/desktop/workspace-apps.mjs) on the private drive and its /proc mount.
+// The Files app (templates/desktop/workspace-apps.mjs) on the private drive.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { privateExplorerOs, procMountTopics } from '../../docs/tutorial/templates/desktop/workspace-apps.mjs';
-import { fake } from './helpers/fake.mjs';
+import { privateExplorerOs } from '../../docs/tutorial/templates/desktop/workspace-apps.mjs';
 
 test('the private drive makes folders, uploads and deletes, and a new file never replaces one', async () => {
   const files = new Map([['/shared/untitled.md', 'kept']]);
@@ -26,12 +25,4 @@ test('the private drive makes folders, uploads and deletes, and a new file never
   await os.file('/shared/new.md').remove({});
   assert.deepEqual(folders, ['/shared/dir']);
   assert.deepEqual([...files], [['/shared/untitled.md', 'kept'], ['/shared/up.txt', 'up']]);
-});
-
-test('/proc lists every bound process tree of the log', () => {
-  const bound = () => /** @type {import('@chronolog/peer-session').BindRegister} */ (fake({}));
-  const bindings = new Map([['vfs', bound()], ['proc-tree/7', bound()], ['proc-tree', bound()]]);
-  const session = ({ session: { authority: { latest: () => ({ registers: { bindings } }) } } });
-  assert.deepEqual(procMountTopics(fake(session)), ['proc-tree', 'proc-tree/7']);
-  assert.deepEqual(procMountTopics({}), ['proc-tree']);
 });

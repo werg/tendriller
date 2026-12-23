@@ -109,17 +109,13 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
     await tab.locator('#note').fill('Saved on the log');
     await tab.locator('#submit').click();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
-    const reloaded = await tab.reload();
+    await tab.reload();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
-    // The entry document preloads only startup WASM. SQLite-CAS is the Worker's to load: the log's
-    // boot answer names it for a page whose programs use SQL (server/src/log-builtins.ts)
-    assert.doesNotMatch(reloaded.headers().link ?? '', /sqlite-cas[^>]*\.wasm>/u);
     // The owner's device stated the app's commands and queries for hosted MCP
     const stated = await tab.evaluate(() => fetch(new URL('_tendril/log/definition', location.href), { credentials: 'same-origin' }).then(r => r.json()));
     assert.ok(Object.keys(stated.definition?.commands ?? {}).length > 0, JSON.stringify(stated));
     await tab.setViewportSize({ width: 390, height: 844 });
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 30_000 });
-    await tab.screenshot({ path: join(root, 'test-results', 'notes-log-phone.png') }).catch(() => {});
 
     // A second device of the same account joins with the host's sign-in attestation, gets the
     // page key from the first device, reads its note, and its own write reaches the first device

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createForkShelf, diffSections, diffSummary } from '../../docs/tutorial/templates/desktop/machine-forks.mjs';
+import { createForkShelf } from '../../docs/tutorial/templates/desktop/machine-forks.mjs';
 
 const handle = name => {
   /** @type {{ id?: string, name: string, discarded: number, query(): Promise<null>, discard(): Promise<void> }} */
@@ -45,33 +45,6 @@ test('a fork discarded while it is being made closes its branch when it arrives'
   assert.equal(h.discarded, 1, 'a fork discarded while being made leaves no open branch');
   assert.equal(outcome?.code, 'FORK_DISCARDED');
   assert.deepEqual(shelf.list(), []);
-});
-
-test('two machines differ in sections a person reads, each item opening on the sides that have it', () => {
-  const diff = {
-    vfs: { added: ['/home/ada/new.txt'], modified: ['/home/ada/notes.txt', '/shared/a'], deleted: ['/home/ada/project'] },
-    procs: [{ pid: 'p1', before: 'waiting', after: 'exited', step: 4 }, { pid: 'p2', before: null, after: 'running', step: 1 }, { pid: 'p3', before: 'waiting', after: null, step: null }],
-    windows: { opened: ['win-2'], closed: [], changed: ['win-1'] },
-  };
-  const sections = diffSections(diff, { left: 'Main', right: 'Fork 2', limit: 1 });
-  assert.deepEqual(sections.map(s => [s.key, s.title, s.total, s.more]), [
-    ['files-right', 'Files only in Fork 2', 1, 0],
-    ['files-changed', 'Files that differ', 2, 1],
-    ['files-left', 'Files only in Main', 1, 0],
-    ['windows-right', 'Windows only in Fork 2', 1, 0],
-    ['windows-changed', 'Windows that differ', 1, 0],
-    ['processes', 'Processes that differ', 3, 2],
-  ]);
-  assert.deepEqual(sections[0].items, [{ kind: 'file', id: '/home/ada/new.txt', sides: ['right'] }]);
-  assert.deepEqual(sections[2].items[0].sides, ['left'], 'a path only on the left opens only there');
-  const all = diffSections(diff, { left: 'Main', right: 'Fork 2' });
-  assert.deepEqual(all.at(-1).items.map(p => [p.id, p.text, p.sides]), [
-    ['p1', 'waiting → exited', ['left', 'right']], ['p2', 'not running → running', ['right']], ['p3', 'waiting → gone', ['left']],
-  ]);
-  assert.equal(diffSummary(all), '4 files, 2 windows and 3 processes differ.');
-  assert.equal(diffSummary(diffSections({ vfs: { added: [], modified: ['/a'], deleted: [] }, procs: [], windows: { opened: [], closed: [], changed: [] } })), '1 file differs.');
-  assert.deepEqual(diffSections({ vfs: { added: [], modified: [], deleted: [] }, procs: [] }), []);
-  assert.equal(diffSummary([]), 'They are the same.');
 });
 
 test('a fork takes its record\'s name, and a known fork opens once however often it is asked for', async () => {

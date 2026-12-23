@@ -269,14 +269,8 @@ visitor fetches no program until something runs it. Images below the fold use
 `loading="lazy"`, and media from the log uses `whenNearScreen` with `createMediaUrlCache`
 (`@tendriller/kit/helpers/lazy-media`).
 
-Three tests check this:
-
-- `scripts/test/lazy-budgets.mjs` gives each template a budget for each stage (background,
-  open, interact). `lazy-conformance.test.mjs` replays a second device against that table.
-- `lazy-static.test.mjs` reads the templates for eager patterns: warm-ups at start, prefetch
-  under trust, eager images, or a second copy of these helpers.
-- The same file turns each guard eager, one at a time, and requires the assertion for that
-  guard to fail.
+`scripts/test/lazy-budgets.mjs` gives a template a budget for each stage (background, open,
+interact), and `lazy-conformance.test.mjs` replays a second device against that table.
 
 The Chronolog OS audit (`docs/notes/lazy-everywhere-audit.md` in Chronolog OS) lists every
 remaining eager path, with its reason and size bound.
@@ -562,7 +556,6 @@ existing submission instance and callback with this small multi-control pattern;
 do not add a second coordinator alongside it:
 
 ```js
-// submission-controls-example
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 
 export function createWriteControls(root) {

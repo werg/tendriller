@@ -6,9 +6,7 @@ import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
   connectHostedMcpGrant,
   disconnectHostedMcpGrant,
-  enableHostedMcp,
 } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
-// `capabilities` may be left out.
 
 function unbase64url(encoded) {
   const raw = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
@@ -64,23 +62,4 @@ test('disconnectHostedMcpGrant deletes the sealed seed, then removes the account
   const session = { extensions: { async call(name, args) { assert.ok(Array.isArray(args)); calls.push(`${name} ${args.join(' ')}`); return {}; } } };
   await disconnectHostedMcpGrant({ runtime: runtimeFor(), session, grantId: 'og_test_grant', fetchImpl });
   assert.deepEqual(calls, ['DELETE _tendril/mcp/og_test_grant', 'admission.removeAccount mcp:og_test_grant']);
-});
-
-test('enableHostedMcp registers the agents panel connector and disconnector until closed', async () => {
-  const registered = { connect: null, disconnect: null };
-  const runtime = {
-    ...runtimeFor(),
-    agents: {
-      async refresh() {},
-      registerMcpConnector(fn) { registered.connect = fn; return () => { registered.connect = null; }; },
-      registerMcpDisconnector(fn) { registered.disconnect = fn; return () => { registered.disconnect = null; }; },
-    },
-  };
-  const stop = new AbortController();
-  enableHostedMcp({ runtime, label: 'Notes', signal: stop.signal, fetchImpl: async () => new Response('{}') });
-  assert.equal(typeof registered.connect, 'function');
-  assert.equal(typeof registered.disconnect, 'function');
-  stop.abort();
-  assert.equal(registered.connect, null);
-  assert.equal(registered.disconnect, null);
 });

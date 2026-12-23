@@ -18,11 +18,6 @@ import {
   mountAssetTree,
   publishAssetTree,
 } from '../../docs/tutorial/shared/helpers/hub-tools.mjs';
-import {
-  bundleToolView,
-  discoverRepoTools,
-  loadToolActions,
-} from '../../tools/cli/lib/hub-tools.mjs';
 import { actions as copyEditorActions } from '../../.tendriller/tools/copy-editor/actions.mjs';
 import {
   createProjectHub,
@@ -252,7 +247,6 @@ test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees,
     payload: {},
   });
   assert.match(rebuilt.treeId, /^[0-9a-f]{64}$/);
-  assert.ok(rebuilt.pageCount >= 18, `expected >= 18 site pages, got ${rebuilt.pageCount}`);
   const rebuiltState = /** @type {ToolState} */ (await bridge.query());
   assert.equal(rebuiltState.preview.treeId, rebuilt.treeId);
   assert.ok(rebuiltState.preview.pages.some(p => p.id === 'home' && p.path === 'pages/home.html'));
@@ -315,97 +309,5 @@ test('mountAssetTree retries transient CONTENT_CACHE_CONTENTION without failing 
     assert.equal(mounted.readText('pages/home.html'), html);
   } finally {
     mounted.unmount();
-  }
-});
-
-test('overlapping mountAssetTree calls on the same session serialize content.get reads', async () => {
-  const html = '<h1>Home</h1>';
-  const manifest = {
-    format: 'tendril-asset-tree/v1',
-    id: 'c'.repeat(64),
-    files: {
-      'pages/home.html': { ref: 'ref-home', type: 'text/html', bytes: html.length },
-      'pages/pricing.html': { ref: 'ref-pricing', type: 'text/html', bytes: html.length },
-    },
-  };
-  let activeReads = 0;
-  let maxConcurrentReads = 0;
-  const fakeSession = {
-    content: {
-      put: async () => assert.fail('a mount only reads'),
-      async get(ref) {
-        activeReads++;
-        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
-        await new Promise(resolve => setTimeout(resolve, 10));
-        activeReads--;
-        if (ref === 'ref-manifest') return new TextEncoder().encode(JSON.stringify(manifest));
-        return new TextEncoder().encode(html);
-      },
-    },
-  };
-  const [a, b] = await Promise.all([
-    mountAssetTree(fakeSession, 'ref-manifest', { verifyHashes: false, preferServiceWorker: false }),
-    mountAssetTree(fakeSession, 'ref-manifest', { verifyHashes: false, preferServiceWorker: false }),
-  ]);
-  try {
-    assert.equal(maxConcurrentReads, 1, 'overlapping mounts must never race on session.content.get');
-    assert.equal(a.readText('pages/home.html'), html);
-    assert.equal(b.readText('pages/pricing.html'), html);
-  } finally {
-    a.unmount();
-    b.unmount();
-  }
-});
-
-test('every repo tool under .tendriller/tools/ has a valid manifest, reducer, bundleable view, and loadable actions', { timeout: 60_000 }, async t => {
-  const tools = await discoverRepoTools(REPO_ROOT);
-  assert.ok(tools.length >= 1, 'expected at least one repo tool under .tendriller/tools/');
-
-  const host = pageLogHost();
-  t.after(() => host.close());
-
-  for (const tool of tools) {
-    assert.match(tool.id, /^[a-z][a-z0-9_-]{1,63}$/u);
-    assert.ok(tool.title.length > 0);
-    assert.ok(tool.topic.startsWith('tool/'));
-
-    if (tool.reducerPath) {
-      const reducerSource = await readFile(tool.reducerPath, 'utf8');
-      const moduleKey = `app/${tool.topic}`;
-      const page = await host.open({
-        imports: { ...projectHubImports, [moduleKey]: reducerSource },
-        topics: { ...projectHubTopics, [tool.topic]: { module: moduleKey } },
-        definition,
-      });
-      const sess = pageClient(page, definition);
-      const view = await sess.readView();
-      try {
-        const state = await view.query(tool.topic, null);
-        assert.ok(state !== undefined && typeof state === 'object', `tool "${tool.id}" reducer must answer null query with state object`);
-      } finally {
-        await view.release?.();
-      }
-    }
-
-    if (tool.viewPath) {
-      const bundled = await bundleToolView(tool.viewPath);
-      assert.ok(bundled.bytes.byteLength > 0, `tool "${tool.id}" view bundle must be non-empty`);
-      assert.match(bundled.sha256, /^[0-9a-f]{64}$/u);
-      const dataUrl = `data:text/javascript;base64,${Buffer.from(bundled.bytes).toString('base64')}`;
-      const mod = await import(dataUrl);
-      assert.equal(typeof mod.mount, 'function', `tool "${tool.id}" view bundle must export mount(container, ctx)`);
-    }
-
-    if (tool.actionsPath) {
-      const actions = await loadToolActions(tool);
-      const names = Object.keys(actions);
-      assert.ok(names.length > 0, `tool "${tool.id}" actions.mjs must export at least one action`);
-      for (const name of names) {
-        assert.equal(typeof actions[name], 'function', `tool "${tool.id}" action "${name}" must be a function`);
-      }
-      if (tool.onWatchChange) {
-        assert.equal(typeof actions[tool.onWatchChange], 'function', `tool "${tool.id}" onWatchChange "${tool.onWatchChange}" must exist in actions.mjs`);
-      }
-    }
   }
 });

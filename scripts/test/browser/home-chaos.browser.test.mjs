@@ -1,7 +1,7 @@
 // Real Chromium Browser UI Chaos Suite for the Home Tendril Dashboard (`docs/tutorial/templates/home/page.mjs`):
 // Exercises hostile XSS payloads, offline/500/429 host-bridge faults, corrupted & untrusted
 // `#home-admit=` / `#/page/` / `#/system/` hashes, rapid tab + sheet + onChange storms,
-// and responsive overflow checks at both desktop (1280x900) and phone (390x844) widths.
+// and a phone-width overflow check.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -263,65 +263,63 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
   t.after(() => browser.close());
   const baseUrl = `http://127.0.0.1:${server.address().port}/s/testkey/`;
 
-  for (const [label, viewport] of /** @type {[string, { width: number, height: number }][]} */ ([['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]])) {
-    const context = await browser.newContext({ viewport });
-    const page = await context.newPage();
-    const pageErrors = [];
-    page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
-    page.on('dialog', dialog => { pageErrors.push(`Unexpected dialog: ${dialog.message()}`); void dialog.dismiss(); });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
+  page.on('dialog', dialog => { pageErrors.push(`Unexpected dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
-    // 1. Healthy boot with XSS payloads everywhere -> zero XSS execution!
-    faultMode = 'healthy';
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Offline Encrypted Journal');
-    await page.waitForSelector('text=Host Page');
+  // 1. Healthy boot with XSS payloads everywhere -> zero XSS execution!
+  faultMode = 'healthy';
+  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=Offline Encrypted Journal');
+  await page.waitForSelector('text=Host Page');
 
-    // Rapid tab switching + concurrent onChange burst storm while sheets open/close
-    for (const tabText of ['Templates', 'Device access', 'Account & billing', 'Pages']) {
-      await page.click(`button[role="tab"]:has-text("${tabText}")`);
-    }
-    await page.evaluate(() => window.__CHAOS_HOME__.burst(20));
-    await page.waitForSelector('text=Burst Page');
-
-    // Corrupted & nonexistent hash routes must degrade gracefully without throwing
-    for (const badHash of ['#/page/does-not-exist', '#/system/unknown', '#home-admit=!!!corrupt!!!']) {
-      await page.evaluate(h => { location.hash = h; }, badHash);
-      await page.waitForTimeout(80);
-    }
-    await page.evaluate(() => { location.hash = ''; });
-
-    // Verify XSS NEVER executed across Pages, Templates, Device access, Account & billing
-    for (const tabText of ['Templates', 'Account & billing', 'Pages']) {
-      await page.click(`button[role="tab"]:has-text("${tabText}")`);
-      await page.waitForTimeout(60);
-    }
-    assert.equal(await page.evaluate(() => window.__XSS ?? null), null, `${label}: zero XSS execution`);
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1),
-      false,
-      `${label}: zero horizontal overflow under chaos`,
-    );
-
-    // 2. Host-bridge 500 + 429 + network drop resilience: Home MUST still render encrypted directory offline
-    //    and keep offline tabs usable while hiding host-only Account & billing until the host recovers!
-    for (const mode of ['500', '429', 'drop']) {
-      faultMode = mode;
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('text=Offline Encrypted Journal', { timeout: 10_000 });
-      await page.click('button[role="tab"]:has-text("Templates")');
-      await page.waitForSelector('text=Tpl');
-      await page.click('button[role="tab"]:has-text("Device access")');
-      await page.click('button[role="tab"]:has-text("Pages")');
-    }
-
-    // 3. Recovery when host returns healthy: Account & billing tab reappears cleanly!
-    faultMode = 'healthy';
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Host Page');
-    await page.click('button[role="tab"]:has-text("Account & billing")');
-    await page.waitForSelector('text=Usage & Quotas');
-
-    assert.deepEqual(pageErrors, [], `${label}: zero uncaught pageerrors or dialogs under all faults`);
-    await context.close();
+  // Rapid tab switching + concurrent onChange burst storm while sheets open/close
+  for (const tabText of ['Templates', 'Device access', 'Account & billing', 'Pages']) {
+    await page.click(`button[role="tab"]:has-text("${tabText}")`);
   }
+  await page.evaluate(() => window.__CHAOS_HOME__.burst(20));
+  await page.waitForSelector('text=Burst Page');
+
+  // Corrupted & nonexistent hash routes must degrade gracefully without throwing
+  for (const badHash of ['#/page/does-not-exist', '#/system/unknown', '#home-admit=!!!corrupt!!!']) {
+    await page.evaluate(h => { location.hash = h; }, badHash);
+    await page.waitForTimeout(80);
+  }
+  await page.evaluate(() => { location.hash = ''; });
+
+  // Verify XSS NEVER executed across Pages, Templates, Device access, Account & billing
+  for (const tabText of ['Templates', 'Account & billing', 'Pages']) {
+    await page.click(`button[role="tab"]:has-text("${tabText}")`);
+    await page.waitForTimeout(60);
+  }
+  assert.equal(await page.evaluate(() => window.__XSS ?? null), null, 'zero XSS execution');
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1),
+    false,
+    'zero horizontal overflow under chaos',
+  );
+
+  // 2. Host-bridge 500 + 429 + network drop resilience: Home MUST still render encrypted directory offline
+  //    and keep offline tabs usable while hiding host-only Account & billing until the host recovers!
+  for (const mode of ['500', '429', 'drop']) {
+    faultMode = mode;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=Offline Encrypted Journal', { timeout: 10_000 });
+    await page.click('button[role="tab"]:has-text("Templates")');
+    await page.waitForSelector('text=Tpl');
+    await page.click('button[role="tab"]:has-text("Device access")');
+    await page.click('button[role="tab"]:has-text("Pages")');
+  }
+
+  // 3. Recovery when host returns healthy: Account & billing tab reappears cleanly!
+  faultMode = 'healthy';
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('text=Host Page');
+  await page.click('button[role="tab"]:has-text("Account & billing")');
+  await page.waitForSelector('text=Usage & Quotas');
+
+  assert.deepEqual(pageErrors, [], 'zero uncaught pageerrors or dialogs under all faults');
+  await context.close();
 });

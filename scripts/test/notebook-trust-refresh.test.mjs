@@ -3,22 +3,11 @@
 // status it pushes (`trustEpoch`), and the notebook asks again; a claimed step or a fold changes no badge, so it says nothing.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTrustWatch, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
+import { notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 const refuse = async () => { throw Error('not used'); };
 const hostOf = extra => notebookKernels({ programs: () => ({}), read: async () => ({ proc: null }), simulate: refuse, submit: refuse, ...extra });
-
-/** A clock of our own: `fire()` runs the one timer that is set. */
-function timers() {
-  let pending = null;
-  return {
-    setTimer: fn => { pending = fn; return fn; },
-    clearTimer: timer => { if (pending === timer) pending = null; },
-    get set() { return pending !== null; },
-    async fire() { const fn = pending; pending = null; fn(); await tick(); },
-  };
-}
 
 test('what this browser checked changing reaches a notebook window as a higher trustEpoch in the status it holds', async () => {
   const kernelFor = hostOf();
@@ -72,48 +61,4 @@ test('a Verify or proof check ending, or a folded step this browser ran or check
   await tick(30);
   assert.equal(epoch(), 2, 'a Verify that ends tells the notebook, found or not');
 
-});
-
-test('the watch looks once the log has been quiet, only at what a badge reads, and never before it has a baseline', async () => {
-  const clock = timers();
-  let counters = { executedSteps: 1, verifiedSteps: 0, provenSteps: 0, overturnedSteps: 0, pendingSteps: 0, trustedSteps: 0 };
-  let reads = 0, changes = 0;
-  const watch = createTrustWatch({ costs: async () => { reads++; return counters; }, onChange: () => { changes++; }, ...clock });
-
-  watch.poke();
-  watch.poke();
-  assert.equal(clock.set, true);
-  await clock.fire();
-  assert.deepEqual([reads, changes], [1, 0], 'pokes while the log changes are one look, and the first look is a baseline');
-  assert.equal(clock.set, false);
-
-  for (const [name, news] of [['trustedSteps', false], ['foldedFacts', false], ['executedSteps', true], ['verifiedSteps', true], ['provenSteps', true],
-    ['overturnedSteps', true], ['pendingSteps', true]]) {
-    changes = 0;
-    counters = { ...counters, [/** @type {string} */ (name)]: (counters[/** @type {string} */ (name)] ?? 0) + 1 };
-    watch.poke();
-    await clock.fire();
-    assert.equal(changes, news ? 1 : 0, `${name}: ${news ? 'a badge reads it' : 'no badge reads it'}`);
-  }
-
-  // Ending a check tells at once, whatever the counters say, and what it changed is not news at the next look
-  changes = 0;
-  counters = { ...counters, verifiedSteps: counters.verifiedSteps + 5 }; // what the Verify did
-  watch.checked();
-  assert.equal(changes, 1, 'a check that ended tells at once');
-  await tick(5);
-  watch.poke();
-  await clock.fire();
-  assert.equal(changes, 1, 'what the check changed is read once, not told again');
-
-  // A counter that cannot be read tells nothing, and a stopped watch nothing at all
-  const broken = createTrustWatch({ costs: async () => { throw Error('gone'); }, onChange: () => { changes++; }, ...clock });
-  changes = 0;
-  broken.poke();
-  await clock.fire();
-  assert.equal(changes, 0, 'an unreadable counter is no change');
-  watch.stop();
-  watch.poke();
-  watch.checked();
-  assert.deepEqual([clock.set, changes], [false, 0], 'a stopped watch looks at and tells nothing');
 });

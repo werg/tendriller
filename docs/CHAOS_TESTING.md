@@ -256,8 +256,7 @@ panel (the shared devices view).
 
 These presets weigh actions that are 0 everywhere else, so the other presets plan what they planned
 before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.mjs`, their
-executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`, with unit tests
-in `features.test.mjs`.
+executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`.
 
 Parts of these presets still drive commands the page log has replaced or does not have yet, so they are
 not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
@@ -371,9 +370,7 @@ invariant as the original. The minimal sequence is written as its own replayable
    feature that leaves state heal must undo (an active fault, a pending decision) clears or
    completes it there, and its `effect` on `heal` (in `ACTIONS.heal.effect`) updates the model.
    Heal never reverses a membership or policy decision.
-5. **Tests** (`test/chaos/chaos.test.mjs`, run by `npm run test:ci`): preconditions, effects,
-   `paramsStillValid`, the pure invariant function, and determinism of a preset-planned run.
-   Then run a real seed with the preset that favours the action, from a clean artifact build
+5. **Run** a real seed with the preset that favours the action, from a clean artifact build
    (`npm run artifacts:snapshot`).
 
 ## Packet faults in the Docker lab
