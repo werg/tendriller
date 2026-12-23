@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import { agentReq, BASE, create, inDO, req } from './helpers';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { generateConnectionKey, sealHostConfigSecret } from '../src/oauth-outbound/crypto';
+import { resolveProvider } from '../src/oauth-outbound/providers';
+import type { Env } from '../src/env';
 import { unsealAgentTokens, consumeConnectionCallbackFragment } from '../../contract/connections.mjs';
 import { sha256Hex } from '../src/ids';
 import { applyPlanToAccount } from '../src/billing/entitlements';
@@ -30,6 +32,15 @@ async function signInGuestOnPage(pageUrl: string, pageId: string, linkId: string
 
 it('refuses to store a host config secret without a Worker sealing key', async () => {
   await expect(sealHostConfigSecret({}, 'secret', 'context')).rejects.toMatchObject({ code: 'config_key_missing' });
+});
+
+it('refuses a plaintext OAuth client secret instead of using it', async () => {
+  const account = crypto.randomUUID(), slug = `raw${crypto.randomUUID().slice(0, 8)}`;
+  await env.ACCOUNTS!.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(account, Date.now(), `${account}@example.test`).run();
+  await env.ACCOUNTS!.prepare(`INSERT INTO oauth_custom_providers (id, account_id, slug, name, authorize_url, token_url, client_id, client_secret, allowed_hosts, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(`cp_${slug}`, account, slug, slug, 'https://auth.example.org/authorize', 'https://auth.example.org/token',
+    'client', 'plaintext-secret', '["api.example.org"]', Date.now()).run();
+  await expect(resolveProvider(env as Env, account, `custom:${slug}`)).rejects.toMatchObject({ code: 'config_secret_unsealed' });
 });
 
 it('lists built-in providers and supports BYO custom OAuth 2.1 providers with SSRF guards', async () => {
