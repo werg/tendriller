@@ -59,8 +59,8 @@ async function ensureKernelCasAdapter(session) {
   if (!session?.cas) return;
   try {
     kernelCasPromise ??= import('@chronolog/peer-session/kernel');
-    const { putBlobDag, readBlobDag } = await kernelCasPromise;
-    registerVfsCasAdapter({ putBlobDag, readBlobDag });
+    const { putBlobDag, readBlobDag, contentListNodes } = await kernelCasPromise;
+    registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
   } catch {}
 }
 
@@ -353,15 +353,15 @@ export function createOsBridge(page, {
     // CAS-ref `writeFile` updates for oversized flat dirs / existing dirs / large single files.
     if (typeof session.submit === 'function') {
       await ensureKernelCasAdapter(session);
-      const putBlob = await resolveVfsBlobUploader(session, { domain });
-      if (putBlob) {
+      const uploader = await resolveVfsBlobUploader(session, { domain });
+      if (uploader) {
         try {
           const checkDirExists = async (/** @type {string} */ dirPath) => {
             const st = await session.query(vfsTopic, { query: 'stat', arguments: { path: dirPath } }).catch(() => null);
             return Boolean(st);
           };
           const { facts, inlineEntries } = await buildVfsCasWriteFacts(normalized, {
-            putBlob,
+            ...uploader,
             vfsTopic,
             checkDirExists,
             signal,

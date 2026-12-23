@@ -23,8 +23,7 @@ import { buildVfsCasWriteFacts, resolveVfsBlobUploader } from './vfs-write-tree.
  * @property {string} name
  * @property {string} version
  * @property {string} integrity
- * @property {string} treeRef
- * @property {string[]} hashes the blobs of its files
+ * @property {string} treeRef the content list its files are written from: it links them all
  * @property {number} fileCount
  * @property {number} totalBytes
  * @property {string | null} main
@@ -85,9 +84,6 @@ export function normalizePkgStoreEntry(value) {
   const version = String(raw.version || '').trim();
   const treeRef = typeof raw.treeRef === 'string' && CAS_REF_RE.test(raw.treeRef) ? raw.treeRef : null;
   if (!name || !version || !treeRef) return null;
-  const hashes = Array.isArray(raw.hashes)
-    ? raw.hashes.filter(h => typeof h === 'string' && /^[0-9a-f]{64}$/iu.test(h)).map(h => h.toLowerCase())
-    : [];
   return {
     format: PKG_STORE_FORMAT,
     ecosystem,
@@ -95,7 +91,6 @@ export function normalizePkgStoreEntry(value) {
     version,
     integrity: typeof raw.integrity === 'string' ? raw.integrity : '',
     treeRef,
-    hashes,
     fileCount: typeof raw.fileCount === 'number' && Number.isSafeInteger(raw.fileCount) ? raw.fileCount : 0,
     totalBytes: typeof raw.totalBytes === 'number' && Number.isSafeInteger(raw.totalBytes) ? raw.totalBytes : 0,
     main: typeof raw.main === 'string' ? raw.main : null,
@@ -252,10 +247,10 @@ export function createSharedPkgStore({
     async recordFromFiles(meta, fileEntries, { persistVfs = false, signal = null } = {}) {
       if (!session || !Array.isArray(fileEntries) || fileEntries.length === 0) return null;
       const targetDomain = domain ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-      const putBlob = await resolveVfsBlobUploader(session, { domain: targetDomain });
-      if (!putBlob) return null;
+      const uploader = await resolveVfsBlobUploader(session, { domain: targetDomain });
+      if (!uploader) return null;
       const { facts } = await buildVfsCasWriteFacts(fileEntries, {
-        putBlob,
+        ...uploader,
         vfsTopic,
         checkDirExists: async () => false,
         signal,
@@ -265,12 +260,9 @@ export function createSharedPkgStore({
         return null;
       }
       const treeRef = facts[0].updates[0].input.arguments.tree;
-      const treeHash = treeRef.slice('cas:sha256-'.length);
-      const hashes = facts[0].hashes.filter(h => h !== treeHash);
       return this.record({
         ...meta,
         treeRef,
-        hashes,
         fileCount: fileEntries.length,
       }, { persistVfs });
     },
@@ -295,15 +287,10 @@ export function createSharedPkgStore({
       const treeHash = norm.treeRef.slice('cas:sha256-'.length);
       if (!(await checkCasHeld(treeHash))) return { linked: false };
 
-      // Respect Chronolog's MAX_FACT_CONTENT <= 256 limit; if a cached tree has <= 240 blobs
-      // (or native host `spliceTree` is available), link in 1 single `writeTree` fact!
-      const hashes = [...new Set([...norm.hashes, treeHash])];
-      if (hashes.length > 240) return { linked: false };
-
       const op = await session.submit({
         domain: targetDomain,
         operationId: `pkg.link.${globalThis.crypto.randomUUID()}`,
-        content: hashes,
+        content: [treeHash],
         updates: [{
           topic: vfsTopic,
           command: 'writeTree',

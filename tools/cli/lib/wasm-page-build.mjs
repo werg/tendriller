@@ -211,7 +211,7 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       }
     }
     if (writeTrees.length > 0 || casRefFiles.length > 0) {
-      const { ContentAddressedStore, MemoryBytesStore, readBlobDag } = await import('@chronolog/peer-session/kernel');
+      const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { readDriveFileList }] = await Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/sandbox-tools')]);
       const mem = new ContentAddressedStore({ store: new MemoryBytesStore() });
       const exportBatch = async (/** @type {string[]} */ hashes) => {
         for (let i = 0; i < hashes.length; i += 32) {
@@ -223,8 +223,9 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
       /** @type {{ path: string, hash: string }[]} */
       const treeFiles = [];
       for (const { prefix, hash } of writeTrees) {
-        const list = JSON.parse(dec.decode(/** @type {Uint8Array} the tree was just exported */ (await readBlobDag(mem, hash, 'public'))));
-        for (const [rel, ref] of list.files ?? []) {
+        const list = await readDriveFileList(`cas:sha256-${hash}`, { cas: mem });
+        if (!list) throw error('Missing compiler output list ' + hash);
+        for (const { path: rel, ref } of list) {
           treeFiles.push({ path: prefix ? `${prefix}/${rel}` : rel, hash: ref.slice(11) });
         }
       }

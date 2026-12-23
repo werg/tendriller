@@ -158,6 +158,8 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
   const session = /** @type {typeof fake<Parameters<typeof createIncrementalHmrSession>[0]>} */ (fake)({
     genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] },
     content: { async get(hash) { reads.push(hash); return blobs.get(hash) ?? null; } },
+    // The owner reads a drive write's content list (`list.read`)
+    extensions: { async call(_name, [tree]) { const hash = tree.slice('cas:sha256-'.length); reads.push(hash); return blobs.get(hash) ?? null; } },
     async query(topic, input) {
       const request = /** @type {{ query?: string, arguments: { path: string } } | null} */ (input);
       if (topic === 'os/dev') return request === null ? state() : request.query === 'result' ? state().results[0] : null;

@@ -10,7 +10,7 @@
 // - Moving a pin asks the upstream's log itself, opened from its newest checkpoint and verified against
 //   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
 import { composeLayers, changedRules, normalizeUpstreamAddress, parseManifest, planLayerUpdate, layersUnder, upstreamLayers, INHERITABLE_FIELDS, UPSTREAM_LIMITS } from './source-layers.mjs';
-import { PAGE_MANIFEST_FILE, PAGE_MANIFEST_FORMAT, SOURCE_BINDING, SOURCE_TOPIC, SOURCE_TREE_FORMAT, base64ToBytes, bytesToBase64, createSourceRepo, encodeGitTree, gitObjectSha,
+import { readDirectoryText, PAGE_MANIFEST_FILE, PAGE_MANIFEST_FORMAT, SOURCE_BINDING, SOURCE_TOPIC, base64ToBytes, bytesToBase64, createSourceRepo, encodeGitTree, gitObjectSha,
   parseGitCommit, sourcePathPolicy } from './source.mjs';
 
 export { composeLayers, hasConflictMarkers, mergeText, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.mjs';
@@ -320,18 +320,24 @@ export async function fetchPinnedSource({ from, log, pin, tree }, { raw: givenRa
     const leaves = [];
     for (const { prefix, sha, hash, depth } of level) {
       if (depth > sourcePathPolicy.maxDepth) throw failure('upstream_limit', 'The upstream\'s folders nest too deep.');
-      /** @type {{ format?: unknown, entries?: unknown } | null} */
       let parsed;
-      try { parsed = JSON.parse(decoder.decode(await read(hash))); } catch { throw failure('upstream_tree_invalid', `${prefix || 'The root'} is not a source tree.`); }
-      if (parsed?.format !== SOURCE_TREE_FORMAT || !Array.isArray(parsed.entries)) throw failure('upstream_tree_invalid', `${prefix || 'The root'} is not a source tree.`);
-      const entries = parsed.entries.map(item => {
+      try {
+        ({ parsed } = await readDirectoryText(`cas:sha256-${hash}`, {
+          // `pull` stored the directory's content list with everything it links
+          nodes: hashes => Promise.all(hashes.map(async node => /** @type {NonNullable<Awaited<ReturnType<typeof cas.get>>>} */ (await cas.get(node, 'public')))),
+          text: async ref => read(/** @type {{ hash: string }} */ (ref).hash),
+        }));
+      } catch (cause) { throw failure('upstream_tree_invalid', `${prefix || 'The root'} is not a source tree.`, { cause }); }
+      const entries = /** @type {unknown[]} */ (parsed.entries).map(item => {
         // As the upstream wrote them: each is checked below (`validSegment` refuses a name that is no string)
-        const [name, mode, entrySha, ref] = /** @type {[string, string, string, { visibility?: unknown, hash?: string } | null | undefined]} */ (Array.isArray(item) ? item : []);
+        const [name, mode, entrySha, ref] = /** @type {[string, string, string, any]} */ (Array.isArray(item) ? item : []);
         if (!sourcePathPolicy.validSegment(name)) throw failure('upstream_path_invalid', `The upstream has an unsafe path: ${JSON.stringify(`${prefix}${name}`).slice(0, 200)}`);
         if (!HEX40.test(entrySha ?? '') || (mode !== TREE_MODE && mode !== GITLINK_MODE && !FILE_MODES.has(mode))) throw failure('upstream_tree_invalid', `${prefix}${name} is not a valid tree entry.`);
-        if (mode !== GITLINK_MODE && (ref?.visibility !== 'public' || !HEX64.test(ref?.hash ?? ''))) throw failure('upstream_private', `${prefix}${name} is not public content.`);
+        // A folder is its content list; a file's content is public here or the upstream is not
+        const hash = mode === TREE_MODE ? (typeof ref === 'string' ? ref.replace(/^cas:sha256-/u, '') : '') : ref?.visibility === 'public' ? ref.hash : '';
+        if (mode !== GITLINK_MODE && !HEX64.test(hash ?? '')) throw failure('upstream_private', `${prefix}${name} is not public content.`);
         // A submodule has no content; every other entry's hash was checked above
-        return { name, mode, sha: entrySha, hash: /** @type {string} */ (ref?.hash) };
+        return { name, mode, sha: entrySha, hash: /** @type {string} */ (hash) };
       });
       if (new Set(entries.map(e => e.name)).size !== entries.length) throw failure('upstream_tree_invalid', `${prefix || 'The root'} names a file twice.`);
       if (gitObjectSha('tree', encodeGitTree(entries)) !== sha) throw failure('upstream_tree_mismatch', `${prefix || 'The source tree'} does not match the pinned commit.`, { pin });
@@ -486,7 +492,7 @@ async function relation(repo, pin, next) {
 async function upstreamVersion(repo, commit) {
   const found = await repo.getCommit(commit);
   if (!found) throw commit ? failure('upstream_commit_missing', `The upstream has no commit ${short(commit)}.`) : failure('upstream_empty', 'The upstream page has no source commits.');
-  if (!(found.treeRef && 'visibility' in found.treeRef && found.treeRef.visibility === 'public')) throw failure('upstream_private', 'The upstream\'s source is not public.');
+  if (await repo.isPrivateLog()) throw failure('upstream_private', 'The upstream\'s source is not public.');
   checkCommit(found.raw, found.sha);
   return { sha: found.sha, tree: found.treeHash, raw: found.raw, message: found.message.split('\n')[0].slice(0, 120), at: found.committer?.timestampSec ?? null };
 }
