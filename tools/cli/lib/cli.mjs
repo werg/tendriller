@@ -196,7 +196,7 @@ Workspace (one agent credential and signing key for many pages):
   page guests <slug> [--topics a,b|all] [--per-key N] [--per-account N] [--per-log N] [--window-ms N] [--max-fact-bytes N]
                                         Where guests write and how much per window; no flags prints it
   page ban <slug> [<key-hex>|account:<id>] [--lift]   Stop a guest key or account writing as a guest and joining; no subject lists bans
-  page withdraw <slug> <fact-id>[,<fact-id>…] | --by <key>|account:<id>   Withdraw facts (or all of an author's): they never happened, their content is deleted
+  page withdraw <slug> <fact-id>[,<fact-id>…] | --by <key>|account:<id>   Withdraw facts (or all of an author's): they never happened. Files they named stay stored until the page is deleted
   page retention <slug> [all|auto] [--min-age-days N] [--min-entries N]   How much history the page's service keeps (auto: old bodies a checkpoint covers may go)
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
