@@ -965,15 +965,8 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       cssPreloads++;
     }
   }
-  // Firefox (Gecko) separates classic-script and ES-module preload caches, so `rel=preload;
-  // as=script; crossorigin` double-fetches module scripts and warns "not used within a few
-  // seconds". Send `rel=modulepreload` to Firefox; keep `as=script; crossorigin` for Chromium/
-  // Safari and Cloudflare 103 Early Hints (which drops `modulepreload`).
-  const isFirefox = /\bFirefox\//i.test(req.headers.get("User-Agent") ?? "");
-  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, { modulePreload: isFirefox }));
-  if (boot?.modules.includes("shell.mjs")) {
-    preloadLinks.push(`</_tendril/sdk/kit-private-shell.mjs>; ${isFirefox ? "rel=modulepreload" : "rel=preload; as=script; crossorigin"}`);
-  }
+  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
+  if (boot?.modules.includes("shell.mjs")) preloadLinks.push("</_tendril/sdk/kit-private-shell.mjs>; rel=preload; as=script; crossorigin");
   if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0) {
     preloadLinks.push(`<${sharedQuickJsWasm}>; rel=preload; as=fetch; crossorigin`);
   }
