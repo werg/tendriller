@@ -973,7 +973,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
   if (boot?.modules.includes("shell.mjs")) preloadLinks.push("</_tendril/sdk/kit-private-shell.mjs>; rel=preload; as=script; crossorigin");
   if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0) {
-    preloadLinks.push(...sharedRuntimeWasm.map(path => `<${path}>; rel=preload; as=fetch; crossorigin`));
+    preloadLinks.push(...sharedRuntimeWasm.map(path => `<${path}>; rel=preload; as=fetch`));
   }
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });

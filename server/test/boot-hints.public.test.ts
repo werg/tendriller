@@ -50,10 +50,10 @@ describe('boot hints', () => {
     expect(links[0]).toMatch(/^<\/_tendril\/runtime\/[0-9a-f]{64}\/tendril\.js>; rel=preload; as=script$/);
     expect(links.slice(1)).toEqual([
       `<${pinned}assets/style.css>; rel=preload; as=style`,
-      `<${pinned}configuration.json>; rel=preload; as=fetch; crossorigin`,
+      `<${pinned}configuration.json>; rel=preload; as=fetch`,
       `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
       `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
-      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch; crossorigin`,
+      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch`,
     ]);
     // The runtime starts this Worker and compiles this WASM from the document.
     expect(config(html).boot).toEqual({ worker: 'worker.mjs', wasm: ['assets/engine.wasm'] });

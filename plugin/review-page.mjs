@@ -8,7 +8,7 @@ import { deriveChecklist } from './review-domain.mjs';
 /** An element review-index.html holds. @param {string} selector */
 const $ = selector => /** @type {HTMLElement} */ (document.querySelector(selector));
 const errorText = (/** @type {unknown} */ error) => /** @type {{ message?: string } | null | undefined} */ (error)?.message ?? String(error);
-const response = await fetch(new URL('./configuration.json', import.meta.url));
+const response = await fetch(new URL('./configuration.json', import.meta.url), { mode: 'no-cors', credentials: 'include' }); // As index.html preloads it: loaded once
 if (!response.ok) throw Error('Public application configuration is unavailable');
 const configuration = await response.json(), profileId = browserProfileId(configuration.applicationId);
 /** @type {Storage} */

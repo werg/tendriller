@@ -26,7 +26,7 @@ const MAX_WASM = 4;
 export interface BootHints {
   /** The entry document the hints are for. */
   document: string;
-  /** Public configuration the document fetches (`as=fetch`, `crossorigin`). */
+  /** Public configuration the document fetches (`as=fetch`). */
   configuration?: string;
   /** The document's entry module and its first-level static imports. */
   modules: string[];
@@ -110,9 +110,10 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
 /**
  * `Link` header values announcing what the hinted document fetches first, as absolute paths under
  * the pinned publication base. Request modes match the document's own fetches, so each preload is
- * consumed: `fetch()` and `<link rel=preload as=fetch crossorigin>` (same-origin credentials) for
- * configuration and WASM; `as=script; crossorigin` (CORS, same-origin credentials) for module
- * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry.
+ * consumed: `as=fetch` without `crossorigin` for configuration and WASM, which the document fetches
+ * with `mode: 'no-cors', credentials: 'include'` (the only pair that Chromium, Firefox and WebKit all
+ * load once); `as=script; crossorigin` (CORS, same-origin credentials) for module scripts, which a
+ * `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry.
  * Never `modulepreload`: in a header it starts a module before the document's import map is read,
  * and Firefox then refuses the map, so that no bare specifier on the page resolves.
  */
@@ -122,9 +123,9 @@ export function bootLinks(
 ): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
   return [
-    ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
+    ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch`] : []),
     ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
-    ...startupWasm(hints).map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
+    ...startupWasm(hints).map(path => `${url(path)}; rel=preload; as=fetch`),
   ];
 }
 

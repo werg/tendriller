@@ -544,7 +544,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   const boot = pageBootHints(['page.mjs', 'home-session.mjs', ...homeStaticChunks]);
   writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
-  <link rel="preload" href="./configuration.json" as="fetch" crossorigin>
+  <link rel="preload" href="./configuration.json" as="fetch">
   ${boot.modules.map(path => `<link rel="modulepreload" href="./${path}">`).join('\n  ')}
   <meta name="home-dashboard-module" content="./dashboard.mjs">
 </head>`);
