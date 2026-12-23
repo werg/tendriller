@@ -9,6 +9,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: a new device shows every write.** When the page's saved state for its access rules was newer
+  than the one for its content (Chronolog 0.2.5 to 0.3.4), a device that opened the page for the first
+  time left out the writes made between the two, and an administrator's device could then save that
+  incomplete state for others. With Chronolog 0.3.5 devices judge those writes by the rights of their
+  time, and an owner's or administrator's device that holds the page's history replaces a wrong saved
+  state by itself when it opens the page. Nothing was removed from any page's log. Opening a page also
+  costs the same however long it has been written to.
+
 - **Fix: a hosted page becomes final while people keep writing to it.** Nothing on a page turned
   final as long as writes came less than 5 minutes apart, so it published no checkpoint either. No
   data was lost. With Chronolog 0.3.4 the host signs behind each write, and the page's object wakes
