@@ -67,7 +67,7 @@ try {
     assert.equal((await get('app.example.org', '/_tendril/self-host/certificate?domain=app.example.org')).status, 404, 'visitors cannot ask');
   });
   // Addresses as people use them, on port 443; only the connection goes to the test's port
-  const connect = buildConnector({ ca, lookup }), dispatcher = new Agent({ connect: (options, done) => connect({ ...options, port: String(httpsPort) }, done) });
+  const connect = buildConnector({ ca, lookup, allowH2: false }), dispatcher = new Agent({ connect: (options, done) => connect({ ...options, port: String(httpsPort) }, done) });
   await step('an agent\'s live connection, and the host closing it', async () => {
     class Socket extends WebSocket { constructor(/** @type {string | URL} */ url, /** @type {import('undici').WebSocketInit | string | string[]} */ options) { super(url, { ...(Array.isArray(options) || typeof options === 'string' ? { protocols: options } : options), dispatcher }); } }
     const connected = () => {
