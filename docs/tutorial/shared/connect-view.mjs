@@ -42,6 +42,8 @@ export function mountConnectionView(container, { hideWhenConnected = true } = {}
       card.dataset.phase = state.phase; card.hidden = hideWhenConnected && state.phase === 'connected' && state.syncing !== true && state.waitingForOlderKey !== true && state.membershipEnded !== true;
       titleText.textContent = state.title; detail.textContent = state.detail ?? '';
       action.hidden = !state.action; if (state.action) action.textContent = state.action.label;
+      // It waits for the person, not for the page
+      spinner.hidden = state.membershipEnded === true;
       technical.hidden = !state.technical; technical.textContent = state.technical ?? '';
     },
   });
