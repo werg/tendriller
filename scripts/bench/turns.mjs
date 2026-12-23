@@ -52,6 +52,6 @@ export async function takeTurns({ directory, side, start = 0, pollMs = 50 }) {
       }
     },
     /** This side takes no more turns, in `scenario` or (without one) at all. */
-    leave: (/** @type {string | undefined} */ scenario) => post(scenario ? `left-${scenario}` : 'left'),
+    leave: (/** @type {string=} */ scenario) => post(scenario ? `left-${scenario}` : 'left'),
   };
 }
