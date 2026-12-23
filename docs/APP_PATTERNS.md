@@ -599,7 +599,7 @@ A late earlier DDL transaction can revise an already displayed SQL outcome. Do n
 
 ## 5. Access posture, providers and reviewed media
 
-History admission (closing author time behind a signed frontier or quorum) is not on the page log yet, so the kit has no history panel. `shared/helpers/governance.mjs` (`mountGovernanceBanner({ root, session })`) reads the page's `admission.state` and stays hidden on a private, end-to-end encrypted page; it says so when the page has no key groups (members only, not encrypted) or the owner's Hosted MCP is active. It is never a write gate.
+History admission (closing author time behind a signed frontier or quorum) is not on the page log yet, so the kit has no history panel. `shared/helpers/governance.mjs` (`mountGovernanceBanner({ root, session })`) reads the page's `admission.state` and stays hidden on a private, encrypted page; it says so when the page has no key groups (members only, not encrypted) or the owner's Hosted MCP is active. It is never a write gate.
 
 Camera/file preview and analysis are separate stages. Keep explicit consent before sharing content with a named inference provider, permit cancellation, and let the person edit suggestions before a declared domain command. Missing agents disable only their tools/analysis. Session signals are disposable previews/progress; they do not persist domain state or establish exclusivity. Provisional claims are not authority for irreversible effects. See [reviewed input](AI_INPUT.md), [sensors](SENSORS.md), [signals](APPLICATION_SIGNALS.md), and optional `shared/ui/`/`shared/media/` modules.
 
