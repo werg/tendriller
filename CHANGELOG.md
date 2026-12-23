@@ -117,6 +117,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   don't save its files yet; they now say so.
   `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
+- **Chronolog OS 0.12.0: packages are built inside the sandbox.** `pkg build` makes a package from its
+  Nix recipe on the page itself. Commands have processes as POSIX programs expect them, `node` has the
+  modules a build uses, `npm` follows a lock file, Python has `sqlite3`, `asyncio` and `subprocess`,
+  and `make` is GNU make. A member's run may use ten times as much fuel as a visitor's.
+- **Fix: a program goes on after a step that was lost or refused.** In a browser it stood still until
+  the page was loaded again.
+- **Fix: an administrator's confirmation of an owner's new device is no longer lost.** Until an owner has
+  confirmed it, the administrator reads that; a confirmation that fails says why and can be repeated.
 - **Chronolog 0.3.8: a command that writes many files keeps them, and what a closed tab had not sent is
   sent by another open tab.** Programs whose calls nest deeply can run, and a program run again starts
   from memory.
