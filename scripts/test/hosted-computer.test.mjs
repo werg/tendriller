@@ -11,7 +11,6 @@ const { computerRoute, hostedComputerTools, validComputerInput, validProcessInpu
 
 const definition = {
   queries: {
-    env: { topic: 'os/dev', query: 'environment' },
     list: { topic: 'procs', query: 'tree' },
     vfsRead: { topic: 'vfs', query: 'readRange' },
     vfsList: { topic: 'vfs', query: 'readdir' },
@@ -28,9 +27,8 @@ const resolve = (name, input = {}, caps = {}) => computerRoute(hostedComputerToo
   definition, { queries: null, commands: null, ...caps }, input);
 
 test('hosted sandbox routes enforce declared topic, operation and grant together', () => {
-  assert.equal(resolve('page_env_inspect'), 'env');
-  assert.equal(resolve('page_env_inspect', {}, { queries: ['list'] }), null);
   assert.equal(resolve('page_proc_list'), 'list');
+  assert.equal(resolve('page_proc_list', {}, { queries: ['vfsRead'] }), null);
   assert.equal(resolve('page_proc_spawn'), null);
   assert.equal(resolve('page_proc_spawn', { route: 'another' }), 'another');
   assert.equal(resolve('page_proc_spawn', {}, { commands: ['spawnDaemon'] }), 'spawnDaemon');

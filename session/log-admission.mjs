@@ -4,6 +4,7 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
+import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from './log-primitives.mjs';
@@ -16,9 +17,11 @@ import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
+import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
 import { observationExtensions } from './log-observations.mjs';
+import { refusalExtensions } from './log-refusals.mjs';
 import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -44,6 +47,13 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
 /** @typedef {Awaited<ReturnType<typeof admissionState>>} AdmissionState What the devices view renders (`admission.state`). */
 /** @typedef {{ kind: string, email?: string, max?: number }} InviteBinding `open` (one use), `public` (`max` uses) or `email` (one address). */
 /** @typedef {(body: { readonly inviteId: string, readonly email: string }) => Promise<{ readonly link: string }>} InviteEmail Binds a log invite to an email address on the host. */
+/**
+ * A member whose membership of an organization or team the page names has ended, as the host tells it
+ * (`left`: GitHub said so; `ran-out`: no sign-in confirmed it in time). `held` and `holds`: what the
+ * account had on the page, and what the host still serves it.
+ * @typedef {{ readonly accountId: string, readonly group: string, readonly groupName: string, readonly reason: 'left' | 'ran-out', readonly since: number, readonly groups: readonly string[], readonly held: number, readonly holds: number }} Departure
+ */
+/** @typedef {() => Promise<{ readonly departures: readonly Departure[] }>} FetchDepartures */
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -170,7 +180,8 @@ export function accessOf(app) {
   const guests = guestWritesOf(registersOf(app));
   if (guests?.who === 'anyone') return 'write-anonymous';
   if (guests?.who === 'signed-in') return 'write';
-  return openRolesOf(registersOf(app)).includes('reader') ? 'read' : 'private';
+  const open = openRolesOf(registersOf(app));
+  return open.some(role => ['owner', 'admin', 'writer'].includes(role)) ? 'write-anonymous' : open.includes('reader') ? 'read' : 'private';
 }
 
 /**
@@ -388,6 +399,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     subject: members.find(m => m.principalHex === self)?.accountId?.startsWith('agent:') ? 'agent' : 'device',
     administrator,
     canAdmit: app.can('admit'),
+    /** Whether this device may ban guests and take back what somebody wrote (an owner's may). */
+    canModerate: mayBan(app),
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role ?? ''] ?? null,
     ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))],
     paranoid,
@@ -399,6 +412,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     guests: guestsOf(app),
     /** Banned guest keys and accounts. */
     banned: [...app.banned()].sort(),
+    /** For administrators: people removed from the page, who stay out until one lets them back in (`admission.letBackIn`). */
+    removed: administrator ? removedAccounts(app).map(accountId => ({ accountId, throughHome: homeListsAccount(app, accountId), needsOwner: needsOwner(app, accountId), label: registersOf(app)?.displayNames.get(`account:${accountId}`) ?? null })) : [],
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
@@ -453,6 +468,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** Agents waiting to be let into a private area of the page, and those declined (`groups.asks` lists them). */
     agentAsks: agentAskCounts(app),
     notices: /** @type {AdmissionNotice[]} */ ([]),
+    /** For administrators: members whose membership of an organization the page names has ended (`admission.removeDeparted`). */
+    departures: /** @type {(Departure & { readonly label: string, readonly can: ViewRole | null, readonly named: boolean })[]} */ ([]),
     keyrings: allKeyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
@@ -505,18 +522,45 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * @param {{
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   departures?: FetchDepartures | null,
  *   joinName?: () => Promise<string | undefined>,
  *   groups?: DeclaredGroups,
+ *   self?: string | null,
  * }} [options]
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, joinName = async () => undefined, groups = null } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let /** @type {Set<string> | null} */ known = null;
   /** @type {AdmissionNotice[]} */
   const notices = [];
+  // Whose membership of an organization ended: the host knows, the log does not. Asked once this
+  // device administers a page with members an organization let in, on a refresh, and before a removal
+  /** @type {readonly Departure[]} */
+  let departed = [];
+  let asked = false;
+  /** @type {Set<() => void>} */
+  const pushes = new Set();
+  const askDepartures = async () => {
+    if (!fetchDepartures) return;
+    asked = true;
+    departed = (await fetchDepartures()).departures;
+    for (const push of pushes) push();
+  };
+  const orgMembers = () => fetchDepartures !== null && app.can('admit') && [...registersOf(app)?.joinGroups.values() ?? []].some(of => of.length > 0);
+  const orgState = (/** @type {AdmissionState} */ value) => {
+    if (!value.administrator || !orgMembers()) return value.departures;
+    if (!asked) void askDepartures().catch(() => {}); // Offline: the next refresh or open asks again
+    return departed.flatMap(d => {
+      const devices = value.members.filter(m => m.accountId === d.accountId);
+      // An owner of the page stays one, whatever organization it leaves
+      const own = accountRoleOf(registersOf(app), d.accountId);
+      return devices.length === 0 || devices.some(m => m.self) || own === 'owner' ? []
+        : [{ ...d, named: own !== null, label: devices.find(m => m.displayName)?.displayName ?? devices[0].label, can: /** @type {const} */ ([null, 'reader', 'writer', 'administrator'])[d.holds] ?? null }];
+    });
+  };
   /** @returns {Promise<AdmissionState>} */
   const state = async () => {
-    const value = await admissionState(app);
+    const read = await admissionState(app), value = { ...read, departures: orgState(read) };
     const keys = new Set(value.members.map(m => m.publicKey));
     // The first list this device reads as a member is the baseline: only later joins are news
     if (value.phase !== 'admitted') return { ...value, notices: [] };
@@ -537,7 +581,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   };
   const methods = {
     'admission.state': state,
-    'admission.refresh': async () => { await app.sync().catch(() => {}); return state(); },
+    'admission.refresh': async () => {
+      await app.sync().catch(() => {});
+      if (orgMembers()) await askDepartures().catch(() => {});
+      return state();
+    },
     'admission.invite': async (/** @type {{ role?: RoleInput, expiresInMs?: number, binding?: InviteBinding }} */ { role, expiresInMs = 7 * 86_400_000, binding = { kind: 'open' } } = {}) => {
       const email = binding.kind === 'email' ? String(binding.email ?? '').trim().toLowerCase() : null;
       if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
@@ -589,16 +637,17 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     'admission.approve': async (/** @type {string} */ publicKey, /** @type {RoleInput | null | undefined} */ role = undefined) => {
       const flagless = role === undefined || role === null || (role && typeof role === 'object' && Object.keys(role).length === 0);
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
+      await letDeviceBackIn(app, publicKey);
       const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
       if (request) await app.approveJoin(publicKey, inherit ? 'inherit' : flagless ? approvalRole(app, request) : roleOf(role));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
       else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
       return state();
     },
-    // Removing a device that only asked to join declines its request
+    // Removing a device that only asked to join declines its request; somebody's last device removes the person
     'admission.remove': async (/** @type {string} */ publicKey) => {
       if (!app.isMember(publicKey) && (app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.declineJoin(publicKey);
-      else await app.removeMember(publicKey);
+      else await removeDevice(app, publicKey, self);
       return { removed: true, state: await state() };
     },
     /**
@@ -668,6 +717,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (input === undefined || input === null) return { banned: [...app.banned()].sort() };
       const { subject, banned = true } = typeof input === 'string' ? { subject: input } : input;
       if (typeof subject !== 'string' || subject.length === 0) throw refused('BAN_INPUT_INVALID', 'A ban names a key (hex) or an account (account:<id>).');
+      if (banned !== false) requireOutranks(app, subject);
       await app.ban(subject, banned !== false);
       return { banned: [...app.banned()].sort(), state: await state() };
     },
@@ -705,8 +755,28 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (ownerGrantOf(registersOf(app)) !== role) await setOwnerGrant(app, role);
       return { ownerGrant: GRANT_OF_ROLE[role], state: await state() };
     },
+    /** Let a removed person back in, with a role by name (`writer` unless `role` says otherwise). */
+    'admission.letBackIn': async (/** @type {string} */ accountId, /** @type {RoleInput | null | undefined} */ role = undefined) => {
+      if (!removedAccounts(app).includes(accountId)) throw refused('ACCOUNT_NOT_REMOVED', 'Nobody removed this person from the page.');
+      await letBackIn(app, accountId, roleOf(role ?? 'writer'));
+      return state();
+    },
+    /** Remove a person: every device of the account, which stays out until `admission.letBackIn` (session/log-removal.mjs). */
     'admission.removeAccount': async (/** @type {string} */ accountId) => {
-      for (const m of await app.members()) if (m.accountId === accountId) await app.removeMember(m.principalHex);
+      await removeAccount(app, accountId, self);
+      return state();
+    },
+    /**
+     * Remove every device of an account whose membership of an organization ended (`state.departures`),
+     * as `admission.removeAccount` does. The host is asked again first: without its answer, or when the
+     * membership is back, nothing is removed.
+     */
+    'admission.removeDeparted': async (/** @type {string} */ accountId) => {
+      try { await askDepartures(); } catch (error) {
+        throw Object.assign(refused('DEPARTURE_UNCONFIRMED', 'The host could not confirm that this membership ended, so nobody was removed. Try again.'), { cause: error });
+      }
+      if (!departed.some(d => d.accountId === accountId)) throw refused('DEPARTURE_OVER', 'This membership is valid again, so nobody was removed.');
+      await removeAccount(app, accountId, self);
       return state();
     },
     'admission.keyring.status': async () => {
@@ -765,7 +835,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse:
   // they then answer `{ proposed, state }`
   const byName = /** @type {Record<string, (...args: never[]) => unknown>} */ (methods);
-  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
+  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
     const direct = byName[name];
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
@@ -775,7 +845,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   /** @type {OwnerAccess} */
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
-    'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
+    'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.keyring.enroll': 'write', 'admission.keyring.remove': 'write',
@@ -800,14 +870,15 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const stopStatus = app.onStatus(push);
       // A keyring this device set up is confirmed (or failed) without a change on the log
       const stopSetup = onKeyringSetup(app, push);
-      return () => { stopChange(); stopStatus(); stopSetup(); };
+      pushes.add(push);
+      return () => { stopChange(); stopStatus(); stopSetup(); pushes.delete(push); };
     },
   };
 }
 
 /**
  * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
- * `recovery.*`, `observations.*` and `outbox.*` methods and, when the
+ * `recovery.*`, `observations.*`, `outbox.*`, `refusals.*` and `page.*` (a command the page stopped at) methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  * `observations` is the page's declaration of verified observations (exports, connections,
@@ -818,6 +889,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   definition?: unknown,
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   departures?: FetchDepartures | null,
  *   signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never,
  *   names?: PageNames | null,
  *   observations?: import('./log-observations.mjs').ObservationsDeclaration | null,
@@ -827,8 +899,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, departures, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
@@ -838,6 +910,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const observed = observationExtensions(app, { declared: observations, store, verifier });
+  const refusals = refusalExtensions(app);
+  const stops = stopExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
     async 'log.checkpoint'(/** @type {string | undefined} */ domain) {
@@ -878,12 +952,12 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
-    subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...refusals.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, ...refusals.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    subscribe: (/** @type {(message: unknown) => void} */ emit) => { const ends = [admission, observed, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
     /** The observation declaration applied (exports defined, connections followed). */
     observationsReady: observed.ready,
-    close: () => observed.close(),
+    close: () => { refusals.close(); return observed.close(); },
   };
 }
 

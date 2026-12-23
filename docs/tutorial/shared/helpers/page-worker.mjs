@@ -31,6 +31,7 @@ import { pageApiBase } from './page-api.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
 import { demandExtensions } from './demand-worker.mjs';
 import { savesData } from './demand.mjs';
+import { MONEY_ACCESS } from './namlu-money.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
 /** @typedef {import('./boot-fetch.mjs').PageConfiguration} PageConfiguration */
@@ -173,7 +174,7 @@ const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
 const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
   'sandbox.previewProvisional', 'sandbox.resolveConflict', 'sandbox.query',
-  'sandbox.topicState', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
+  'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
 ]);
 
 // Inline copy of `@chronolog/wasm-os/browser` `osSettlement` so cold-booting a Worker with
@@ -257,6 +258,23 @@ function lazyLocalSandbox({ app, names }) {
     async close() {
       if (instance) await instance.close();
     },
+  };
+}
+
+/**
+ * Money on a ledger (`namlu.money`): its keys and copy of the ledger stay in this Worker. Loaded when it is first used.
+ * @param {import('../vendor/namlu-money/worker.js').MoneyWorkerOptions} options
+ */
+function lazyMoney(options) {
+  /** @type {Promise<import('../vendor/namlu-money/worker.js').MoneyWorker> | null} */
+  let instance = null;
+  const open = () => instance ??= /** @type {Promise<typeof import('./namlu-money-worker.mjs')>} */ (importOptionalHelper('kit-namlu-money-worker.mjs', './namlu-money-worker.mjs'))
+    .then(({ moneyWorker }) => moneyWorker(options))
+    .catch(error => { instance = null; throw error; });
+  return {
+    methods: Object.fromEntries(Object.keys(MONEY_ACCESS).map(name => [name, async (/** @type {any[]} */ ...args) => /** @type {Record<string, (...args: any[]) => unknown>} */ ((await open()).methods)[name](...args)])),
+    access: MONEY_ACCESS,
+    async close() { await (await instance)?.close(); },
   };
 }
 
@@ -464,7 +482,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, departures: opened.departures, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);
@@ -520,6 +538,7 @@ export function servePageWorker({
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
             };
+            attachRegistered(lazyMoney({ sandbox, builtins }));
             // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
             if (effHome) {
               const {

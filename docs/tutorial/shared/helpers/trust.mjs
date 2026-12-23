@@ -442,17 +442,18 @@ const KIND_WORDS = Object.freeze({ file: 'file', dir: 'folder', symlink: 'link' 
 /**
  * What a run read, for its provenance: `reads` is the OS run's `result.reads` (each `/mnt/…` path it
  * looked up: `{ kind, contentRef, size, target? }`, or null for a path that was not there), and
- * `readsOver` how many paths it read when there were too many to keep. Returns `{ summary, rows }`,
+ * `readsOver` how many paths it read when there were too many to keep, or true when they were too many to count. Returns `{ summary, rows }`,
  * rows `{ path, found, text }` sorted by path.
  * @typedef {{ readonly kind?: string, readonly size?: number, readonly target?: string }} ReadEntry
  * @param {Readonly<Record<string, ReadEntry | null>> | null | undefined} reads
- * @param {{ readsOver?: number | null }} [options]
+ * @param {{ readsOver?: number | true | null }} [options]
  * @returns {{ readonly summary: string, readonly rows: readonly { readonly path: string, readonly found: boolean, readonly text: string }[] }}
  */
 export function describeReads(reads, { readsOver = null } = {}) {
   if (!reads || typeof reads !== 'object') {
     const summary = typeof readsOver === 'number' && Number.isSafeInteger(readsOver) && readsOver > 0
       ? `It read ${plural(readsOver, 'drive path')}, more than the OS keeps a list of.`
+      : readsOver === true ? 'It read more drive paths than the OS counts or keeps a list of.'
       : 'This run kept no list of what it read.';
     return Object.freeze({ summary, rows: Object.freeze([]) });
   }

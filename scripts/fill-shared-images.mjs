@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fill a host's shared OS image store (docs/design/SHARED_OS_IMAGE.md): for each root the host's
-// release admits (its OS images and its kit content) and it does not hold whole, send the nodes it
+// release admits (its OS images, its kit content and its nixpkgs catalogue) and it does not hold whole, send the nodes it
 // still lacks, parent before child, from this checkout's installed image, tools and apps. Idempotent and cheap when nothing is lacking: it asks
 // the host first and hashes the image only when a root is missing. Runs after each deploy, and on
 // local hosts (dev, dev:host, the bench and the Desktop e2e), so no Desktop finds its host empty.
@@ -15,7 +15,7 @@
 //
 // Each run reports how long it took, and adds it to the GitHub step summary when there is one.
 import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
-import { OS_IMAGE_PROFILES, kitContent, osImage } from './lib/os-images.mjs';
+import { OS_IMAGE_PROFILES, kitContent, nixCatalogue, osImage } from './lib/os-images.mjs';
 
 /** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node body (server/src/shared-content-http.ts). */
 export function encodeSharedFrames(nodes) {
@@ -162,8 +162,21 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     log(`${kitRoot} (kit content): filling`);
     filled.push({ root: kitRoot, sent: await fillSharedImage(base, kit.cas, kitRoot, { fetch: fetcher, log }) });
   }
-  for (const exceptions of filled.length < lacking.length ? OS_IMAGE_PROFILES : []) {
-    if (filled.length === lacking.length) break;
+  // The catalogue: its packages come from the release its index names, once, only when the host lacks it
+  const catalogue = lacking.length > 0 ? await nixCatalogue() : null;
+  const catalogueRoot = catalogue?.ref.slice('cas:sha256-'.length);
+  if (catalogue !== null && lacking.includes(catalogueRoot)) {
+    log(`${catalogueRoot} (nixpkgs catalogue): filling`);
+    try {
+      filled.push({ root: catalogueRoot, sent: await fillSharedImage(base, await catalogue.store(), catalogueRoot, { fetch: fetcher, log }) });
+    } catch (error) {
+      // The images below do not need it: a host without it refuses catalogue installs, by name
+      log(`${catalogueRoot}: the nixpkgs catalogue failed: ${/** @type {Error} */ (error).message}`);
+      failed.push({ root: catalogueRoot, error: /** @type {Error} */ (error).message });
+    }
+  }
+  for (const exceptions of filled.length + failed.length < lacking.length ? OS_IMAGE_PROFILES : []) {
+    if (filled.length + failed.length === lacking.length) break;
     const hashing = Date.now();
     log(`Hashing this checkout's ${exceptions ?? 'base'} OS image…`);
     const image = await imageOf({ exceptions });
@@ -296,7 +309,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const sent = result.filled.reduce((n, f) => n + f.sent, 0);
     await reportDuration(`Shared OS images: filled ${result.filled.length} image roots of ${service} (${sent} nodes), ${result.complete.length} already whole, in ${seconds()} s`);
     const unprovided = result.missing.filter(root => !result.failed.some(f => f.root === root));
-    for (const { root, error } of result.failed) console.error(`${root}: a pinned build failed to fill: ${error}`);
+    for (const { root, error } of result.failed) console.error(`${root}: failed to fill: ${error}`);
     if (unprovided.length > 0) console.error(`This checkout cannot provide the host's image roots ${unprovided.join(', ')} (another release's image?)`);
     if (result.missing.length > 0) {
       if (!flags.includes('--best-effort')) process.exitCode = 1;

@@ -54,9 +54,10 @@ import { handleGuardianInternal } from "./home-guardians";
 import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
-import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
+import { endOrgVisit, endedVisit, endedVisitError, accountVerifiedGroups, invitedAccounts, matchingPageGroupRule, namedOrgGroups, noteLetIn } from './groups/org-groups';
+import { membershipEndsAt, noteInvited } from './groups/org-members';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, requireNotRemoved, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
@@ -484,17 +485,9 @@ export class Tendril extends DurableObject<Env> {
       if (kind === 'mcp' && req.method === 'POST') { const response = await mcpRequest(this, req); noteActivity(this); return response; }
       if (kind === 'agent-grant') return await handleAgentGrants(this, req, url);
       if (kind === 'org-departure' && req.method === 'POST') {
-        const b = await readJson(req, 8192);
-        if (typeof b.account_id !== "string" || !Array.isArray(b.departed_groups)) {
-          throw new HttpError(400, "bad_request", "account_id and departed_groups are required");
-        }
-        const result = await enforceOrgDepartureOnPage(this, {
-          accountId: b.account_id,
-          departedGroups: b.departed_groups.filter((g: unknown): g is string => typeof g === "string"),
-          joinedGroups: Array.isArray(b.joined_groups) ? b.joined_groups.filter((g: unknown): g is string => typeof g === "string") : [],
-          observedAbsentAt: typeof b.observed_absent_at === "number" ? b.observed_absent_at : this.now(),
-        });
-        return json(result);
+        const b = await readJson(req, 1024);
+        if (typeof b.account_id !== "string") throw new HttpError(400, "bad_request", "account_id is required");
+        return json({ ended: await endOrgVisit(this, b.account_id) });
       }
       if (kind === 'agent-summary') {
         const agentId = req.headers.get(AGENT_HEADER) ?? '';
@@ -1426,9 +1419,13 @@ export class Tendril extends DurableObject<Env> {
       if (b.role === "guest") {
         const linkApproved = link.role === "guest" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", b.account_id, link.id);
         if (!publicGuest && !orgApproved && !linkApproved) throw new HttpError(403, "forbidden");
+        if (!publicGuest) requireNotRemoved(this, b.account_id);
       }
       if (b.role !== "owner" && b.role !== "guest") throw new HttpError(403, "forbidden");
-      this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)", b.hash, b.account_id, b.role, this.now() + 30 * DAY);
+      // A sign-in an organization's rule let in lasts as long as the membership is confirmed
+      const ends = b.role === "guest" && !publicGuest && namedOrgGroups(this).length ? await membershipEndsAt(this.env.ACCOUNTS, this.tid, b.account_id, this.now()) : null;
+      if (ends !== null && ends <= this.now()) throw new HttpError(403, "org_membership_ended", "The membership that gave you access to this page has ended");
+      this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)", b.hash, b.account_id, b.role, Math.min(this.now() + 30 * DAY, ends ?? Infinity));
       return json({ ok: true });
     }
     if (url.pathname === "/claim/team" && req.method === "POST") {
@@ -1444,6 +1441,7 @@ export class Tendril extends DurableObject<Env> {
       if (!row || (row.expires_at !== null && row.expires_at <= this.now())) {
         throw new HttpError(403, "team_membership_required", "Your account is not an active member of this team.");
       }
+      requireNotRemoved(this, b.account_id);
       this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, '__org__', 1, ?)",
         b.account_id, this.now());
       await this.recordVisitorSignal("guest", b.account_id);
@@ -1467,6 +1465,9 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (link.role !== "owner" || !this.db.get<string | null>("owner_account", null) || typeof b.account_id !== "string") throw new HttpError(403, "forbidden");
+      requireNotRemoved(this, b.account_id);
+      const ended = await endedVisit(this, b.account_id);
+      if (ended) throw endedVisitError(ended);
       // An account already a member on the log (any of its devices) opens the page by its plain URL;
       // its new device then joins at the account's role through ordinary attested admission.
       if (accountIsPageMember(this, b.account_id)) {
@@ -1478,13 +1479,7 @@ export class Tendril extends DurableObject<Env> {
       if (!rule) throw new HttpError(403, "org_membership_required", "Your account does not belong to an authorized organization or team for this page");
       this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, '__org__', 1, ?)",
         b.account_id, this.now());
-      this.db.set(`org_member:${b.account_id}`, {
-        accountId: b.account_id,
-        group: rule.group.toLowerCase(),
-        ruleId: rule.ruleId,
-        role: rule.role,
-        joinedAt: this.now(),
-      });
+      await noteLetIn(this, b.account_id, await accountVerifiedGroups(this.env, b.account_id, this.now()));
       await this.recordVisitorSignal("guest", b.account_id);
       if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
       return json({ approved: true, group: rule.group, rule_id: rule.ruleId, role: rule.role });
@@ -1497,11 +1492,13 @@ export class Tendril extends DurableObject<Env> {
           throw new HttpError(403, "wrong_guest_email", "This invitation is for a different email address");
         }
       }
+      requireNotRemoved(this, b.account_id);
       const existingGuest = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
       if (!existingGuest) await this.requireGuestRoom(b.account_id);
       this.db.run("INSERT OR IGNORE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?)",
         b.account_id, link.id, this.now());
       const row = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
+      if (row?.approved === 1 && namedOrgGroups(this).length) await noteInvited(this.env.ACCOUNTS, this.tid, invitedAccounts(this, b.account_id));
       await this.recordVisitorSignal("guest", b.account_id);
       if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
       if (row?.approved === -1) throw new HttpError(403, "declined", "This invitation was revoked");
@@ -1743,6 +1740,7 @@ export class Tendril extends DurableObject<Env> {
     // The invite as the page log holds it (and its email binding); the device redeems it on the log
     const linkKey = `invite_link:${inviteId}`;
     let link = await this.inviteLink(linkKey);
+    requireNotRemoved(this, accountId);
     const redeemed = link !== null && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", accountId, link.id) !== null;
     const invite = await checkLogInvite(this, inviteId, secret, await this.accountEmails(accountId), redeemed);
     // The owner's own account (a new device of theirs) opens through the owner link.
@@ -1767,6 +1765,7 @@ export class Tendril extends DurableObject<Env> {
         accountId, linkId, this.now(),
       );
     });
+    if (namedOrgGroups(this).length) await noteInvited(this.env.ACCOUNTS, this.tid, [accountId]);
     await this.recordVisitorSignal("guest", accountId);
     addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed${inviteBranch ? ` [~${inviteBranch}]` : ""}`, by: `account:${accountId}` });
     return json({ key: link.key, role: "guest", ...(inviteBranch ? { branch: inviteBranch } : {}) });

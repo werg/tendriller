@@ -174,7 +174,7 @@ await session.command('setPageConnectionKey', {
 ```
 Any admitted page member (including org-admitted guests) reads `K_conn` via `session.query('pageConnectionKeys', null)` and calls `conns.invoke(connectionId, kConn, ...)`.
 
-4. **Org admission rules** (Team plan or self-hosted) are the page log's grants to organization groups, which an administrator sets (`org:github-team:acme/eng` as `writer`, `org:google-domain:acme.com` as `reader`). No CLI command sets them; the host reads the rules on the log (`GET _tendril/groups` lists them with pending departures).
+4. **Org admission rules** (Team plan or self-hosted) are the page log's grants to organization groups, which an administrator sets (`org:github-team:acme/eng` as `writer`, `org:google-domain:acme.com` as `reader`). No CLI command sets them; the host reads the rules on the log (`GET _tendril/groups` lists them). Someone who leaves loses access at once if the organization's webhook is set up, otherwise at the latest after 30 days ([section 4](#4-orgteam-access--offboarding)).
 
 ---
 
@@ -204,15 +204,17 @@ Point the third-party provider's webhook URL at the returned `webhook_url` (`/ap
 
 ---
 
-## 4. Org/Team Access & Seamless Zero-Trust Offboarding
+## 4. Org/Team Access & Offboarding
 
 - **Google Workspace (`google-domain:<domain>`):** Recorded automatically on Google sign-in from the verified `hd` claim whenever `email_verified === true` (consumer `gmail.com` / `googlemail.com` are rejected).
-- **GitHub Organizations & Teams (`github-org:<org>`, `github-team:<org>/<slug>`):** Incremental `read:org` scope is requested only when needed (`/auth/github?org_sync=1`, also linked as **Sync GitHub Orgs & Teams** on `/connections`). Sync follows paginated `/user/orgs` & `/user/teams` (up to 5 pages) with a 30-minute cache TTL.
+- **GitHub Organizations & Teams (`github-org:<org>`, `github-team:<org>/<slug>`):** Incremental `read:org` scope is requested only when needed (`/auth/github?org_sync=1`, also linked as **Sync GitHub Orgs & Teams** on `/connections`). Sync follows paginated `/user/orgs` & `/user/teams` (up to 5 pages).
 - **On-log group rules (grants to `org:<group>`):** Org/team rules live only on the page's log. A current administrator writes them, so the host can never forge or widen rules; it only mirrors the rules it has seen on the log (`onlog_group_rules`) to decide whom to attest. Group rules require the Team plan.
 - **Seamless admission:** When a verified group member opens the page's normal URL, the host automatically opens a guest session and signs their device attestation with `groups`: the account's verified groups that this page's signed policies name (group rules, branch `read.groups`), lowercase and sorted. The first online administrator browser or `tendril agent run` verifies it against the pinned genesis host key, admits the device with the role of the best matching rule, and wraps epoch keys automatically. The recorded attestation is also the only source of groups for branch `read.groups` ([Self-hosted source](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
-- **Seamless zero-trust offboarding:** When a user leaves a GitHub org/team (via `POST /api/webhooks/github-org` or re-sync) or Google Workspace domain:
-  1. **Immediate host gate:** Revokes org-derived `page_sessions` and closes live WebSockets (`4001 Organization membership ended`).
-  2. **Automatic cryptographic revocation & key rotation:** Signs `tendriller-org-departure-v1` with the pinned host key. The first online administrator browser or `tendril agent run` verifies the signature, enforces guardrails (never touches the page owner or individually invited guests), removes the device from Chronolog membership, rotates the epoch key to all remaining members, triggers `onEpochRotated` (rotating `page`-custody `K_conn`), and acknowledges the departure.
+- **How long a membership counts:** 30 days from the last sign-in that confirmed it, for GitHub and Google alike. Every sign-in renews it; an ordinary GitHub sign-in of someone with memberships asks GitHub for them on the way.
+- **What ends a membership:** GitHub's webhook (`POST /api/webhooks/github-org`: at once), GitHub's plain "not a member" at a sign-in, or those 30 days. An error, an empty list, a missing permission or a renamed organization ends nothing.
+- **What happens then:** the host stops serving the page to that account, reads and writes, unless the account is let in another way: a role by name, another group it is still in, an invitation of its own, the page's team. Other members notice nothing. What the person writes meanwhile stays on their device. The page tells them why and offers to sign in again; once the membership is confirmed, access is back with nothing to undo.
+- **Removing them:** administrators find a notice in *Devices and access*: who, which organization, since when, and what the person can still do there. **Remove access** asks the host once more, then removes the person as **Remove** does ([Security scenarios](SECURITY_SCENARIOS.md)): their devices and roles by name go, the page key is rotated, and they stay out, back in the organization too, until an administrator lets them back in (`admission.removeDeparted`, `admission.letBackIn`).
+- **What the host's refusal is not:** a rule of the page's log. Until an administrator removes the account, its devices are members there: they keep what they read before and the current page key, and another device that connects to them directly still serves them. Remove the account where that matters.
 
 ---
 

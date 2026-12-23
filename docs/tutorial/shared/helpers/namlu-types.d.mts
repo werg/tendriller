@@ -1,18 +1,22 @@
 /** The shapes of the Namlu page client (namlu.mjs). */
 import type { NamluError } from './namlu.mjs';
+import type { Hold, Money, Offer, Offered, Payment } from '../vendor/namlu-money/page.js';
 
+/** What the client uses of a page's session. */
+export interface NamluSession { readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown> } }
 export interface NamluOptions {
   /** The Namlu service, e.g. `https://namlu.example`. */
   readonly url: string;
   /** The app package name: offered Spaces, and the `app` of `extras` entries. */
   readonly app?: string;
+  /** The page's session, or a function that answers it: money needs its Worker, which holds the keys. */
+  readonly session?: NamluSession | (() => NamluSession | Promise<NamluSession>);
   /** Force (or forbid) a full-page redirect instead of a window. Phones redirect by default. */
   readonly redirect?: boolean;
   /** Replaces browser facilities in tests. */
   readonly platform?: Record<string, unknown>;
 }
 
-export interface NamluPaymentRef { readonly id: string; readonly approveUrl: string }
 export interface NamluSpaceRef { readonly id: string; readonly name: string }
 export type NamluStatus = 'online' | 'offline' | 'disconnected';
 export type NamluRows<T> = T[] & { readonly rowCount: number };
@@ -53,16 +57,23 @@ export interface NamluSpace {
   readonly extras: NamluExtras;
 }
 
-export interface NamluPayment { readonly id: string; readonly status: 'pending' | 'paid' | 'declined' | 'expired'; readonly entryId?: string }
-export interface NamluPayRequest {
-  readonly to: { space: string; person: string; account?: undefined } | { account: string; space?: undefined; person?: undefined };
-  /** Whole ku. */
-  readonly amount: number;
-  readonly memo?: string;
-  readonly kind?: 'transfer' | 'tip';
-  /** Repeating it returns the same payment. Random when omitted. */
-  readonly idempotencyKey?: string;
+/**
+ * Money of the person in one Space. Amounts are whole numbers. `pay`, `hold` and `offer`, and `capture`,
+ * `release` and `revoke` on what the others answer, are called from a click: Namlu's window opens when the page may not do it by itself. They answer once the person has
+ * decided; `approval` means that they closed the window, and may still decide.
+ */
+export interface NamluMoney extends Money {
+  /** `to`: an account, or someone in the Space (`@ben`, their name there, or the id its rows carry). */
+  pay(request: { to: string; amount: number; id?: string }): Promise<Payment>;
+  /** `for`: what it is for (the `id` when left out). It goes on the ledger as a digest, `hold.reference`. */
+  hold(request: { to: string; amount: number; until: number | Date; for?: string; id?: string }): Promise<Hold>;
+  /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are answered once; `again: true` asks anew, for a click on that very button. */
+  offer(terms: Offer): Promise<Offered>;
 }
+/** An allowance to ask for on connecting. `space`: the first connected one when left out. */
+export type NamluAllow = Offer & { space?: string; unit?: string };
+/** What became of it. `failed`: the page is connected and nothing was allowed. */
+export interface NamluAllowance { readonly status: Offered['status'] | 'failed'; readonly error?: Error & { code?: string } }
 
 export interface NamluRules {
   readonly pending: { readonly app?: string; readonly rule: string; readonly text: string; readonly required: boolean }[];
@@ -74,14 +85,18 @@ export interface NamluRules {
 /** What a full-page redirect was for, once it has returned. */
 export type NamluReturned =
   | { type: 'connect'; status: 'connected'; spaces: NamluSpaceRef[] }
-  | ({ type: 'payment' } & NamluPayment)
+  /** `id`: look it up with `namlu.money(space).payment(id)` or `.findHold(id)`. */
+  | { type: 'payment' | 'hold' | 'capture' | 'allowance'; status: string | null; space: string; id?: string }
   | { type: 'rules'; status: string | null }
-  | { type: 'connect' | 'payment' | 'rules'; status: 'failed'; error: NamluError };
+  | { type: 'connect' | 'payment' | 'hold' | 'capture' | 'allowance' | 'rules'; status: 'failed'; error: NamluError };
 
 export interface Namlu {
   readonly ready: Promise<NamluReturned | null>;
-  /** Call from a click: opens Namlu's window and resolves once connected. `choose` shows the Space picker even when already connected. */
-  connect(request?: { app?: string; spaces?: string[]; choose?: boolean }): Promise<{ spaces: NamluSpaceRef[] }>;
+  /**
+   * Call from a click: opens Namlu's window and resolves once connected. `choose` shows the Space picker even when already
+   * connected; `allow` goes on in the same window to ask whether this page may spend by itself.
+   */
+  connect(request?: { app?: string; spaces?: string[]; choose?: boolean; allow?: NamluAllow }): Promise<{ spaces: NamluSpaceRef[]; allowance?: NamluAllowance }>;
   disconnect(): Promise<void>;
   readonly connected: boolean;
   readonly spaces: NamluSpaceRef[];
@@ -89,9 +104,8 @@ export interface Namlu {
   onStatus(listener: (status: NamluStatus) => void): () => void;
   /** By name or id. */
   space(nameOrId: string): NamluSpace;
-  /** Call from a click: Namlu's window opens only when the amount is not within the page's allowance. */
-  pay(request: NamluPayRequest): Promise<NamluPayment>;
-  payment(id: string): Promise<NamluPayment>;
+  /** The person's money in a connected Space. `unit` by name, else the service's first. */
+  money(space: string, unit?: string): NamluMoney;
   rules(space: string | NamluSpaceRef | NamluSpace): Promise<NamluRules>;
   close(): void;
 }

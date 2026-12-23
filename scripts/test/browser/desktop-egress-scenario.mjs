@@ -10,44 +10,9 @@
 // checkEgress(owner, visitor, {launch}). checkNotebookPip is the notebook's %pip step for DESKTOP_NOTEBOOK.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { crc32 } from 'node:zlib';
 import { expect } from '@playwright/test';
+import { wheel } from '../helpers/python-wheel.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
-
-// A stored zip with a RECORD, as a build backend writes a pure wheel.
-function zip(entries) {
-  const local = [], central = [];
-  let offset = 0;
-  for (const [name, data] of entries) {
-    const path = Buffer.from(name), crc = crc32(data);
-    const head = Buffer.alloc(30);
-    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0x21, 12);
-    head.writeUInt32LE(crc, 14); head.writeUInt32LE(data.length, 18); head.writeUInt32LE(data.length, 22); head.writeUInt16LE(path.length, 26);
-    local.push(head, path, data);
-    const entry = Buffer.alloc(46);
-    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(20, 4); entry.writeUInt16LE(20, 6); entry.writeUInt16LE(0x21, 14);
-    entry.writeUInt32LE(crc, 16); entry.writeUInt32LE(data.length, 20); entry.writeUInt32LE(data.length, 24); entry.writeUInt16LE(path.length, 28);
-    entry.writeUInt32LE(offset, 42);
-    central.push(entry, path);
-    offset += 30 + path.length + data.length;
-  }
-  const size = central.reduce((n, b) => n + b.length, 0);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(size, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, ...central, end]);
-}
-function wheel(name, version) {
-  const info = `${name}-${version}.dist-info`;
-  const files = [
-    [`${name}/__init__.py`, Buffer.from(`def hello():\n    return "hello from ${name}"\n`)],
-    [`${info}/METADATA`, Buffer.from(`Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n`)],
-    [`${info}/WHEEL`, Buffer.from('Wheel-Version: 1.0\nGenerator: chronolog-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n')],
-  ];
-  const hash = data => 'sha256=' + createHash('sha256').update(data).digest('base64url');
-  const record = files.map(([path, data]) => `${path},${hash(data)},${data.length}\n`).join('') + `${info}/RECORD,,\n`;
-  return [`${name}-${version}-py3-none-any.whl`, zip([...files, [`${info}/RECORD`, Buffer.from(record)]])];
-}
 
 const [WHEEL_NAME, WHEEL] = wheel('tinyhello', '1.0');
 const INDEX_URL = 'https://pypi.org/simple/tinyhello/';

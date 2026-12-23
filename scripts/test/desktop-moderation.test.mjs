@@ -333,8 +333,10 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.equal(yes({}, 'Type in shared terminals'), true);
   assert.equal(yes({ guests: { who: 'anyone', topics: ['vfs', 'wm'] } }, 'Type in shared terminals'), false, 'guest topics without programs: guests watch terminals');
   assert.equal(yes({}, 'Run a command as root'), false, 'guests never ask for root');
-  assert.equal(yes({}, 'Kick, ban'), false);
-  assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Kick, ban'), true);
+  assert.equal(yes({}, 'Kick guests'), false);
+  assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Kick guests'), true);
+  assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Ban guests'), false, 'an administrator who is no owner may not ban');
+  assert.equal(yes({ administrator: true, canModerate: true, phase: 'admitted' }, 'Ban guests'), true);
   assert.match(m.rightsOf({ admission: { ...base, guests: { ...anyone, limits: { perKey: 10, perLog: 100 } } } }).find(l => l.what === 'How much you can change').why, /Up to 10 changes a minute.*100 a minute/);
   assert.deepEqual(m.rightsOf({ admission: { ...base, banned: [me] } }).map(l => l.yes), [true, false]);
   const watch = m.rightsOf({ admission: base, watchOnly: ['Fifteen'] }).find(l => l.what === 'Use “Fifteen”');

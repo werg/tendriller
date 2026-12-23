@@ -10,7 +10,7 @@ import { publicBase } from "../urls";
 import { isOAuthProvider, LOGIN_PROVIDERS, type ProviderProfile, type ProviderToken } from "./providers";
 import { routeTestAccess, testAccountEnabled } from './test-access';
 import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
-import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
+import { hasGitHubMemberships, recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
 export interface AccountSession { accessMode: AccessMode | null; accountId: string; email: string | null; createdAt: number; suspendedAt: number | null; deletingAt?: number | null }
@@ -263,16 +263,21 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(provider, profile.subject),
       ...profile.emails.map((email) => db.prepare("INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)").bind(provider, profile.subject, email.toLowerCase())),
     ]);
+    const readsOrgs = provider === "github" && typeof token.scope === "string" && /\bread:org\b/.test(token.scope);
     if (provider === "google") {
       await recordGoogleWorkspaceDomain(env, profile.subject, accountId, profile.hostedDomain).catch(() => {});
-    } else if (provider === "github" && token.access_token && typeof token.scope === "string" && /\bread:org\b/.test(token.scope)) {
-      await syncGitHubOrgGroups(env, profile.subject, accountId, token.access_token).catch(() => {});
+    } else if (readsOrgs && token.access_token) {
+      await syncGitHubOrgGroups(env, profile.subject, accountId, profile.login, token.access_token).catch(() => {});
     }
     const session = randomUrlToken();
     await db.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
       .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
     mark("account");
-    const response = redirect(account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : await afterSignIn(env, accountId, account?.access_mode ?? null, pending.return_to), sessionCookieHeader(session, 2592000, env));
+    const next = account?.suspended_at ? "/dashboard" : pending.link_account ? safeReturn(pending.return_to) : await afterSignIn(env, accountId, account?.access_mode ?? null, pending.return_to);
+    // Someone pages know by their GitHub organizations: each sign-in confirms those too. GitHub answers
+    // at once, having asked for this permission before; without it again, the sign-in stands as it is
+    const confirm = provider === "github" && existing && !pending.link_account && !account?.suspended_at && !readsOrgs && await hasGitHubMemberships(env, profile.subject).catch(() => false);
+    const response = redirect(confirm ? `/auth/link/github?org_sync=1&return_to=${encodeURIComponent(next)}` : next, sessionCookieHeader(session, 2592000, env));
     response.headers.append("Set-Cookie", oauthStateCookieHeader(remainingStates));
     if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));

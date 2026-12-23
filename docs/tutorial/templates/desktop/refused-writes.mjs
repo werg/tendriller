@@ -1,28 +1,20 @@
-// Every shared write the Desktop makes is followed until the log decides it, so a refused write
-// never just vanishes. `materialized()` is this device's own fold, which can accept a write the
-// page's service refuses later (its verdict then folds the write away: a fork's window opens and
-// goes again). Following costs nothing on the normal path: nothing waits on the verdict, a
-// listener only notes it when it comes.
+// The Desktop's own words and place for refused writes: a toast as one comes and the tray, which
+// keeps it until it is dismissed, over reloads and in every tab. What was refused comes from the
+// page session (`session.refusedWrites`, @tendriller/core/page-session), the source of the notice
+// other pages show; that notice stays quiet here.
 //
-//   followRefusals(session, { onRefused, explain })  the session, with each write it returns followed
+//   followRefusals(session, { onRefused, onGone, explain })  the session; each refused write is told
 //   describeWrite(submission)                        what a person calls the write ("Fork “pi”")
 //   refusalWords(code, explain)                      { title, next, code } for a refusal code
-//   refusalLog({ limit })                            the refusals this tab saw, newest first
-//   alreadyTold(error)                               whether this tab told the refusal `error` came from
+//   refusalLog({ limit })                            the refusals the tray lists, newest first
+//   alreadyTold(error)                               whether the Desktop tells the refusal `error` came from
 
 import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
-import { backgroundWrite } from './machine-timeline.mjs';
-
-// The page service's own codes for a write it refuses for good (Chronolog's log service), which
-// the OS words (friendly-failures.mjs) do not cover.
-const SERVICE_REFUSALS = Object.freeze({
-  UNAUTHORIZED: ['This page did not let you make that change.', 'Ask an administrator of this page for access, then try again.'],
-  late: ['This change reached the page too late to count.', 'It was made while offline for too long. Make it again.'],
-  quota: ['Too many changes this minute.', 'Wait a moment and try again.'],
-});
+import { backgroundWrite, refusalWords as pageWords, writtenText } from '@tendriller/core/refused-writes';
 
 /**
- * Plain words for refusal `code`: the OS's (`explain`, friendlyError), the service's, or a plain fallback.
+ * Plain words for refusal `code`: the OS's (`explain`, friendlyError), else the page's
+ * (@tendriller/core/refused-writes).
  * @param {unknown} code
  * @param {(code: string) => { title: string, next?: string } | null | undefined} [explain]
  */
@@ -30,9 +22,8 @@ export function refusalWords(code, explain = () => null) {
   const text = String(code ?? 'refused');
   const os = explain(text);
   if (os) return { title: os.title, next: os.next ?? '', code: text };
-  const service = /** @type {Readonly<Record<string, string[]>>} */ (SERVICE_REFUSALS)[text];
-  if (service) return { title: service[0], next: service[1], code: text };
-  return { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: text };
+  const { title, next } = pageWords(text);
+  return { title, next, code: text };
 }
 
 /** A write's update, named directly or by a routed command. @typedef {{ topic?: string, command?: string, arguments?: Args, input?: { command?: string, arguments?: Args } }} Update */
@@ -85,68 +76,81 @@ const typedInput = (/** @type {Update} */ u) => isProcessTreeTopic(u?.topic ?? '
 const typedOnly = (/** @type {Submission | null | undefined} */ submission) => Boolean(submission?.updates?.length) && /** @type {readonly Update[]} */ (submission?.updates).every(typedInput);
 
 /** @typedef {{ outcome?: string, rejectionCode?: string | null }} Verdict */
-/** A write's handle. @typedef {{ id?: unknown, materialized?: () => Promise<Verdict>, finalized?: () => Promise<Verdict> }} Write */
+/** A write's handle. @typedef {{ operationId?: string, materialized?: () => Promise<Verdict> }} Write */
 
-// The writes followRefusals follows: each one's submission and the refusals its caller expects
+// The writes the Desktop made here: each one's submission and the refusals its caller expects
 /** @typedef {((code: string | null) => unknown) | null} Expected */
 /** @type {WeakMap<object, { submission: Submission, expected: Expected }>} */
-const followed = new WeakMap();
-// Whether followRefusals tells `verdict`, the `materialized()` outcome of `submission`, as it comes:
-// a refusal, unless background work (told where it was made), typed input (its terminal tells it)
-// or a refusal the caller expected and handles itself
-const tellsAtOnce = (/** @type {Submission} */ submission, /** @type {Verdict | null | undefined} */ verdict, /** @type {Expected} */ expected) => verdict?.outcome === 'rejected'
-  && !backgroundWrite(submission) && !typedOnly(submission) && !expected?.(verdict.rejectionCode ?? null);
+const made = new WeakMap();
+// Refused at once, a write is told by its caller, not here, when it is typed input (its terminal
+// shows it) or the caller expected the refusal and handles it
+const callersOwn = (/** @type {Submission} */ submission, /** @type {string | null} */ code, /** @type {Expected} */ expected) => typedOnly(submission) || Boolean(expected?.(code));
 
 /**
- * Whether the person was told of the refusal `error` comes from, so the caller's own error report
+ * Whether the Desktop tells the refusal `error` comes from, so the caller's own error report
  * stays quiet instead of telling it twice. `error` is a refused write's (proc-operation.mjs
  * writeRefusal: its `operation` and `verdict`); false for any other failure.
  */
 export function alreadyTold(/** @type {unknown} */ error) {
   const refusal = /** @type {{ operation?: object, verdict?: Verdict } | null | undefined} */ (error);
-  const write = refusal?.operation ? followed.get(refusal.operation) : undefined;
-  return write !== undefined && tellsAtOnce(write.submission, refusal?.verdict, write.expected);
+  const write = refusal?.operation ? made.get(refusal.operation) : undefined;
+  return write !== undefined && refusal?.verdict?.outcome === 'rejected' && !backgroundWrite(write.submission) &&
+    !callersOwn(write.submission, refusal.verdict.rejectionCode ?? null, write.expected);
 }
 
-/** A refused write as the tray lists it. @typedef {{ id: unknown, label: string, late: boolean, title: string, next: string, code: string }} Refusal */
-/** @typedef {Refusal & { atMs: number }} LoggedRefusal */
+/**
+ * A refused write as the tray lists it: `late` when this device had shown it, `again` when the same
+ * change can go through now, `earlier` when it was refused before this page opened.
+ * @typedef {{ id: string, label: string, late: boolean, title: string, next: string, code: string, text: string, again: boolean, earlier: boolean }} Refusal
+ */
 
 /**
- * `session` with every write it returns (`submit`, `command`, `write`) followed: a write
- * refused when this device folds it, or accepted here and refused later by the page's service,
- * calls `onRefused({ id, label, code, title, next, late })` once. `late` is true when this
- * device had shown the write. A caller that handles some refusals itself (it tries something
- * else) says which, `submit(submission, { expected: code => … })`, and those are not told. Reads
- * and everything else pass through.
+ * `session`, its refused writes told here: `onRefused(refusal)` once for each, `onGone(id)` when one is over
+ * (dismissed in another tab, sent again, or accepted after all). A caller that handles some refusals
+ * itself (it tries something else) says which, `submit(submission, { expected: code => … })`, and
+ * those are not told.
  * @template {object} S
  * @param {S} session
- * @param {{ onRefused?: (refusal: Refusal) => unknown, explain?: Parameters<typeof refusalWords>[1] }} [options]
+ * @param {{ onRefused?: (refusal: Refusal) => unknown, onGone?: (id: string) => unknown, explain?: Parameters<typeof refusalWords>[1] }} [options]
  * @returns {S}
  */
-export function followRefusals(session, { onRefused, explain } = {}) {
-  const report = (/** @type {Write} */ op, /** @type {Submission} */ submission, /** @type {Verdict | undefined} */ outcome, /** @type {boolean} */ late) => {
-    if (outcome?.outcome !== 'rejected') return;
-    onRefused?.({ id: op.id, label: describeWrite(submission), late, ...refusalWords(outcome.rejectionCode, explain) });
+export function followRefusals(session, { onRefused, onGone, explain } = {}) {
+  const { refusedWrites } = /** @type {import('@tendriller/core/page-session').PageSession} */ (/** @type {unknown} */ (session));
+  /** Writes made here, by operation: what their callers expect. @type {Map<string, Expected>} */
+  const expects = new Map();
+  /** Writes on their way: a refusal may be listed before `submit` answers. @type {Set<Promise<unknown>>} */
+  const sending = new Set();
+  const follow = async (/** @type {Promise<Write>} */ sent, /** @type {Submission} */ submission, /** @type {Expected} */ expected = null) => {
+    const settled = sent.then(op => {
+      if (!op || typeof op.materialized !== 'function') return op;
+      made.set(op, { submission, expected });
+      if (typeof op.operationId === 'string') expects.set(op.operationId, expected);
+      return op;
+    });
+    sending.add(settled);
+    try { return await settled; } finally { sending.delete(settled); }
   };
-  const follow = (/** @type {Write} */ op, /** @type {Submission} */ submission, /** @type {Expected} */ expected = null) => {
-    if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;
-    followed.set(op, { submission, expected });
-    const materialized = /** @type {() => Promise<Verdict>} */ (op.materialized.bind(op));
-    void Promise.resolve().then(materialized).then(done => {
-      if (done?.outcome === 'rejected') return tellsAtOnce(submission, done, expected) ? report(op, submission, done, false) : undefined;
-      // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)
-      if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));
-    }).catch(() => {});
-    return op;
-  };
+  refusedWrites.tell({
+    claims: id => sending.size > 0 || expects.has(id),
+    async show(refusal, { earlier }) {
+      await Promise.allSettled([...sending]);
+      const { operationId: id, code, late, updates } = refusal;
+      if (!late && callersOwn(/** @type {Submission} */ (refusal), code, expects.get(id) ?? null)) return refusedWrites.dismiss(id);
+      return onRefused?.({ id, label: describeWrite(/** @type {Submission} */ (refusal)), late, earlier, ...refusalWords(code, explain),
+        text: writtenText(refusal),
+        // A process has moved on since: its input and steps mean something else now
+        again: pageWords(code).again && !updates.some(u => isProcessTreeTopic(u.topic)) });
+    },
+    hide: id => onGone?.(id),
+  });
   const asSubmission = (/** @type {string} */ name, /** @type {Args} */ args, /** @type {object} */ options = {}) => ({ ...options, updates: [{ command: name, input: { command: name, arguments: args } }] });
   return new Proxy(session, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
-      if (property === 'submit') return async (/** @type {Submission} */ submission, /** @type {{ expected?: Expected }} */ { expected = null } = {}) => follow(await value.call(target, submission), submission, expected);
-      if (property === 'command') return async (/** @type {string} */ name, /** @type {Args} */ args, /** @type {object} */ options) => follow(await value.call(target, name, args, options), asSubmission(name, args, options));
-      if (property === 'write') return async (/** @type {string} */ topic, /** @type {string} */ name, /** @type {Args} */ args, /** @type {object} */ options) => follow(await value.call(target, topic, name, args, options),
+      if (property === 'submit') return (/** @type {Submission} */ submission, /** @type {{ expected?: Expected }} */ { expected = null } = {}) => follow(value.call(target, submission), submission, expected);
+      if (property === 'command') return (/** @type {string} */ name, /** @type {Args} */ args, /** @type {object} */ options) => follow(value.call(target, name, args, options), asSubmission(name, args, options));
+      if (property === 'write') return (/** @type {string} */ topic, /** @type {string} */ name, /** @type {Args} */ args, /** @type {object} */ options) => follow(value.call(target, topic, name, args, options),
         { ...options, updates: [{ topic, command: name, input: { command: name, arguments: args } }] });
       return value.bind(target);
     },
@@ -154,27 +158,26 @@ export function followRefusals(session, { onRefused, explain } = {}) {
 }
 
 /**
- * The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one.
- * @param {{ limit?: number, now?: () => number }} [options]
+ * The refusals the tray lists, newest first, at most `limit`; `subscribe(fn)` hears each new one,
+ * and `null` when one went.
+ * @param {{ limit?: number }} [options]
  */
-export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {
-  /** @type {LoggedRefusal[]} */
-  const entries = [];
-  /** @type {Set<(entry: LoggedRefusal | null) => unknown>} */
+export function refusalLog({ limit = 20 } = {}) {
+  /** @type {Refusal[]} */
+  let entries = [];
+  /** @type {Set<(entry: Refusal | null) => unknown>} */
   const listeners = new Set();
   return {
     add(/** @type {Refusal} */ refusal) {
-      entries.unshift({ ...refusal, atMs: now() });
-      entries.length = Math.min(entries.length, limit);
-      for (const fn of listeners) fn(entries[0]);
+      entries = [refusal, ...entries].slice(0, limit);
+      for (const fn of listeners) fn(refusal);
     },
-    list: () => entries.slice(),
-    /** Forget them (the tray's Clear): `subscribe` listeners hear `null`. */
-    clear() {
-      entries.length = 0;
+    remove(/** @type {string} */ id) {
+      entries = entries.filter(entry => entry.id !== id);
       for (const fn of listeners) fn(null);
     },
-    subscribe(/** @type {(entry: LoggedRefusal | null) => unknown} */ fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    list: () => entries.slice(),
+    subscribe(/** @type {(entry: Refusal | null) => unknown} */ fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
 
@@ -187,19 +190,22 @@ export function refusalTrayLabel(/** @type {number} */ n) {
 /**
  * Shows each refusal as it comes (`toast`, the Desktop's notice) and keeps it in the tray:
  * `button` (hidden until the first refusal) counts them in `count` and says what it counts, and
- * `list` names each with its reason, so a write refused while its window was off screen or after it
- * closed still leaves a trace. `clear` (a button in the list's popover) empties it.
+ * `list` names each with its reason and what to do with it, so a write refused while its window was
+ * off screen or after it closed still leaves a trace. `clear` (a button in the list's popover)
+ * dismisses them all.
  * @param {object} options
- * @param {Pick<ReturnType<typeof refusalLog>, 'list' | 'subscribe'> & Partial<Pick<ReturnType<typeof refusalLog>, 'clear'>>} options.log
+ * @param {Pick<ReturnType<typeof refusalLog>, 'list' | 'subscribe'>} options.log
  * @param {HTMLButtonElement} options.button
  * @param {HTMLElement | null} [options.count]
  * @param {HTMLElement} options.list
+ * @param {(id: string) => unknown} options.dismiss
+ * @param {(id: string) => unknown} options.sendAgain
  * @param {typeof import('./desktop-design.mjs').toast} [options.toast]
  * @param {HTMLElement | null} [options.clear]
  * @param {Document} [options.doc]
  */
-export function mountRefusals({ log, button, count, list, toast, clear = null, doc = globalThis.document }) {
-  const item = (/** @type {LoggedRefusal} */ r) => {
+export function mountRefusals({ log, button, count, list, dismiss, sendAgain, toast, clear = null, doc = globalThis.document }) {
+  const item = (/** @type {Refusal} */ r) => {
     const li = doc.createElement('li');
     const what = doc.createElement('strong');
     what.textContent = r.label;
@@ -207,7 +213,23 @@ export function mountRefusals({ log, button, count, list, toast, clear = null, d
     why.textContent = `${r.title} ${r.next}`.trim();
     const code = doc.createElement('small');
     code.textContent = r.code;
-    li.append(what, why, code);
+    const acts = doc.createElement('div');
+    acts.className = 'pop-actions';
+    const act = (/** @type {string} */ label, /** @type {() => unknown} */ run) => {
+      const made = doc.createElement('button');
+      made.type = 'button';
+      made.textContent = label;
+      made.onclick = async () => {
+        made.disabled = true;
+        try { await run(); } catch (error) { why.textContent = /** @type {{ message?: string } | null} */ (error)?.message ?? 'That did not work.'; }
+        made.disabled = false;
+      };
+      acts.append(made);
+    };
+    if (r.again) act('Send again', () => sendAgain(r.id));
+    if (r.text) act('Copy', () => navigator.clipboard.writeText(r.text));
+    act('Dismiss', () => dismiss(r.id));
+    li.append(what, why, code, acts);
     return li;
   };
   const render = () => {
@@ -218,16 +240,14 @@ export function mountRefusals({ log, button, count, list, toast, clear = null, d
     button.title = title;
     button.setAttribute?.('aria-label', label);
     list.replaceChildren(...entries.map(item));
+    // Nothing left to list: the popover the tray button opens (its popovertarget) closes with it
+    const pop = /** @type {HTMLElement | null | undefined} */ (button.popoverTargetElement);
+    if (!entries.length && pop?.matches(':popover-open')) pop.hidePopover();
   };
-  // Clearing empties the list: the popover the tray button opens (its popovertarget) closes with it
-  if (clear) clear.onclick = () => {
-    log.clear?.();
-    const pop = /** @type {HTMLElement | null} */ (button.popoverTargetElement);
-    if (pop?.matches(':popover-open')) pop.hidePopover();
-  };
+  if (clear) clear.onclick = () => { for (const { id } of log.list()) void dismiss(id); };
   render();
   return log.subscribe(r => {
     render();
-    if (r) toast?.(`${r.label} was refused. ${r.title}`, { tone: 'danger', duration: 12_000 });
+    if (r && !r.earlier) toast?.(`${r.label} was refused. ${r.title}`, { tone: 'danger', duration: 12_000 });
   });
 }

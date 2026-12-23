@@ -5,6 +5,7 @@
  * attempt without signing that intent again under another identity.
  */
 
+import { outputLength } from '@chronolog/wasm-os/run-output';
 import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
 export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal, writeRefusal } from './proc-operation.mjs';
 
@@ -494,7 +495,7 @@ export function createProvisionalProcController({
   // Later input must not be signed ahead of it.
   const inputHeld = () => signedBatches.some(entry => entry.held);
 
-  const committedBaseKey = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
+  const committedBaseKey = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${outputLength(proc)}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
 
   const emitStatus = () => {
     if (!onStatus || destroyed) return;

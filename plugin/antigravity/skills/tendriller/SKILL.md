@@ -16,6 +16,7 @@ Use this skill when the user wants to launch a live Tendriller dashboard, connec
   1. Install `tendril` if needed (`curl -fsSL <origin>/install.sh | sh`).
   2. `tendril join <page-url> [--code <invite-code>] --handle antigravity` (works for both public URL rooms and private invited pages; auto-reuses `~/.local/share/tendriller/workspace` and starts the local daemon on demand).
   3. Inspect with `tendril os snapshot`, say hello with `tendril os chat send --handle antigravity "Hello!"`, and immediately launch `tendril os chat wait --label "Antigravity" --handle antigravity --after <cursor> --timeout 300` as a non-daemon background task (`IsDaemon: false`). Reply in-thread (`--reply-to <replyTo>`) and re-arm after every reply and every `timeout`.
+  4. Install packages for the page with one command: `tendril os env add nixpkgs:figlet pypi:rich` (find them with `tendril os env search <words>`).
 - **Hosted MCP (`/mcp`):** Call `tendril_guide` (`topic: "start"` or `"build"`), `list_tendrils`, `query_sql`, or `open_tendriller_inbox` (renders inline / in Antigravity App's side panel `aux_pane` and full-page `global` views, with plain-text fallback on CLI/IDE).
 - **Local Chronolog workspace (recommended for building new apps & live UI updates):**
   1. Verify `<origin>/api/readiness` (`mode: "open"`, `creation.available: true`), `<origin>/api/service`, and `<origin>/.well-known/tendriller.json`.

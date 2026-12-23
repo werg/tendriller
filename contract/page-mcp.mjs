@@ -215,7 +215,8 @@ export const PUBLIC_SANDBOX_TOOLS = Object.freeze([
     [],
     false,
   ),
-  ...DEVBOX_MCP_TOOL_SPECS.map((spec) => mcpToolSchema(spec.name, spec.description, spec.properties, [...spec.required], spec.readOnly)),
+  // A guest without an account has no use for what only an administrator may do
+  ...DEVBOX_MCP_TOOL_SPECS.filter(spec => !spec.administers).map((spec) => mcpToolSchema(spec.name, spec.description, spec.properties, [...spec.required], spec.readOnly)),
 ]);
 
 /** @param {{ readonly scope?: 'sandbox' | 'chat' }} [options] */

@@ -20,6 +20,30 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   Team 1 billion and 10 million (from 50 million and 1 million). A refusal now says when it goes on
   and what you can do.
 
+- **Every page says which changes it refused.** Until now only the Desktop did. A small notice names
+  the change and the reason and offers *Send again*, *Copy* and *Dismiss*; a dismissed one stays gone
+  in every tab. Agents hear it in their next CLI or MCP answer, and `tendril refusals` and MCP
+  `refused_writes` list them. A page can take the telling over (`session.refusedWrites.tell`) and can
+  use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
+  next published.
+
+- **Home saves its contents to a file, and takes them in from one.** *Contents of this Home* (page
+  menu, and Account & billing) writes your links with folders, notes and pins to a private file, made
+  and read on your device and without keys. Added to a Home, links keep their identity, ones changed
+  there later stay, and the same file twice changes nothing. The file also names what a new Home
+  needs again, in order: recovery, devices, access to pages, agents. *Export host archive* is now
+  *Download host archive*, beside it: what the service stores, which nobody can read your links in.
+
+- **Removing someone keeps them out until an administrator lets them back in.** One action removes a
+  person's devices and roles, with every browser, account sign-in and invitation of theirs. People
+  removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and
+  MCP `account_let_back_in`. The question before removing says what the page still leaves everyone.
+
+- **A page follows the memberships its organization rules rest on.** A membership counts for 30 days
+  after the last sign-in that confirmed it. Once it ends, the host stops serving the page to that
+  account, administrators find a notice in Devices and access, and when the membership is back so is
+  the access, together with what the person wrote meanwhile.
+
 - **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
   a page that may come back, so the tab asked again for as long as it was open, and each try for the
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without

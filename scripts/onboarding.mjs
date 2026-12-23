@@ -38,6 +38,8 @@ export const TUTORIAL_FILES = Object.freeze([
   'templates/home/release-report.mjs',
   'templates/home/domain.mjs',
   'templates/home/first-run.mjs',
+  'templates/home/home-contents-view.mjs',
+  'templates/home/home-contents.mjs',
   'templates/home/home-session.mjs',
   'templates/home/index.html',
   'templates/home/page.mjs',
