@@ -840,6 +840,7 @@ export function createOsBridge(page, {
   /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
   const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined, prepared = false } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
+    let savedFiles = false;
     const done = await track(id, async () => {
       const submission = {
         ...(signal ? { signal } : {}),
@@ -854,6 +855,7 @@ export function createOsBridge(page, {
       const sent = operationId === null ? null : await session.operations?.get(operationId);
       if (sent) return sent;
       const checked = await preparedProcessWrites(submission, session);
+      savedFiles = checked.updates.length > updates.length;
       return session.submit({ ...checked, attest });
     });
     if (done.outcome !== 'accepted') {
@@ -865,7 +867,7 @@ export function createOsBridge(page, {
       }
       throw Object.assign(new Error(code), { code, reason: code, outcome: done.outcome, operationId: id });
     }
-    return done;
+    return { ...done, savedFiles };
   };
 
   const job = {

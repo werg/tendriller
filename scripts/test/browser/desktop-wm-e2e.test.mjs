@@ -38,6 +38,7 @@ import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkEgress } from './desktop-egress-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
+import { checkPrograms, SILENT_STEPS_KEY } from './desktop-programs-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
@@ -83,7 +84,8 @@ const a11yTest = process.env.DESKTOP_A11Y === '1';
 const mobileTest = process.env.DESKTOP_MOBILE === '1';
 // pip asks its starter's browser before using the network; Revoke; a refusal fetches nothing (desktop-egress-scenario.mjs)
 const egressTest = process.env.DESKTOP_EGRESS === '1';
-// Files a program writes over several steps, whoever steps it (desktop-files-scenario.mjs)
+// Long pastes and silent programs (desktop-programs-scenario.mjs), then files a program writes
+// over several steps, whoever steps it (desktop-files-scenario.mjs)
 const filesTest = process.env.DESKTOP_FILES === '1';
 if (mobileTest && DESKTOP_BROWSER !== 'chromium') throw Error('DESKTOP_MOBILE runs in Chromium (touch input through CDP).');
 // Options every browser context gets (desktop-browsers.mjs: DESKTOP_BROWSER=firefox|webkit)
@@ -279,6 +281,11 @@ async function world(directory) {
           } finally { view.release?.(); }
         };
       `);
+      if (filesTest) {
+        const watch = 'createSilenceWatch({';
+        assert.ok(fixture.includes(watch));
+        fixture = fixture.replace(watch, `${watch}\n    limit: Number(localStorage.getItem('${SILENT_STEPS_KEY}')) || undefined,`);
+      }
       if (controlsFile) {
         const catalog = join(app,'templates/desktop/gui-catalog.mjs');
         await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
@@ -390,7 +397,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [egressTest, 'Desktop network access: pip asks the browser of who started it, Revoke, and a refusal fetches nothing'],
-  [filesTest, 'Desktop files: what a program writes from a terminal is saved, watched, left or private'],
+  [filesTest, 'Desktop programs: a long paste arrives, a silent program asks, and the files one writes are saved, watched, left or private'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -1145,7 +1152,10 @@ async function exercisePeers(owner,visitor) {
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
   if(mobileTest)return await checkMobile(owner,visitor,{launch});
   if(egressTest)return await checkEgress(owner,visitor,{launch});
-  if(filesTest)return await checkFiles(owner,visitor,{launch,launchPrivately});
+  if(filesTest){
+    await checkPrograms(owner,{launch,launchPrivately});
+    return await checkFiles(owner,visitor,{launch,launchPrivately});
+  }
   if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(timeTravelTest)return await checkTimeTravel(owner,visitor,{launch});

@@ -11,6 +11,7 @@ import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
+import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
 import { withProcessWrites } from '@tendriller/core/process-writes';
 import { stepUpdate, submitPrivate } from './process-submit.mjs';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
@@ -541,11 +542,17 @@ const boot = async () => {
     kill: (pid, topic) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic),
   };
 
+  // A program that only computes pauses here after many steps: its window asks (process-views.mjs)
+  const silence = createSilenceWatch({
+    unseen: () => toast('A program with no open window has been computing for a while without any output, and is paused. Open its window to keep it running or stop it.', { tone: 'warn' }),
+  });
+  silence.onChange(() => { queueMicrotask(scheduleProcesses); });
   async function dispatchWake(/** @type {Record<string, unknown>} */ args,/** @type {boolean} */ isLocal,/** @type {string} */ topic){
     const updates=[stepUpdate(topic,args)], options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
-    if(isLocal)await submitLocalProcBatch(updates,options);
+    const key=silenceKey({isLocal,procTopic:topic},String(args.pid));
+    if(isLocal)silence.stepped(key,await submitLocalProcBatch(updates,options));
     else {
-      await os.job.submitBatch(updates,options);
+      silence.stepped(key,await os.job.submitBatch(updates,options));
       await live.refresh();
     }
   }
@@ -571,19 +578,20 @@ const boot = async () => {
   }
   function scheduleProcesses(){
     const visible=document.visibilityState==='visible';
-    localClock.update(visible ? Object.fromEntries(localProcesses().map(p => [p.procTopic + '/' + p.pid, p])) : {});
+    localClock.update(visible ? Object.fromEntries(localProcesses().filter(p => silence.mayStep(silenceKey({ isLocal: true, procTopic: p.procTopic }, String(p.pid)), p)).map(p => [p.procTopic + '/' + p.pid, p])) : {});
     // Lazy by default: a shared process steps on the device that shows it or started it. Others'
     // background processes are folded from their signed steps and never run here.
     /** @type {Record<string, ListedProc>} */
     const mine = Object.create(null);
     for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
       const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
-      for (const proc of Object.values(active)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
+      for (const proc of Object.values(active)) if (silence.mayStep(silenceKey({ procTopic }, String(proc.pid)), proc)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
     }
     sharedClock.update(visible && canWrite()?mine:{});
   }
   // A window with no process or no tree names none
-  const procOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'pid'> | null | undefined} */ win) => (win?.isLocal ? localTrees.get(win.procTopic ?? '')?.[win.pid ?? ''] : snapshot.trees?.[win?.procTopic ?? '']?.[win?.pid ?? '']);
+  const treeOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic'> | null | undefined} */ win) => (win?.isLocal ? localTrees.get(win.procTopic ?? '') : snapshot.trees?.[win?.procTopic ?? '']);
+  const procOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'pid'> | null | undefined} */ win) => treeOf(win)?.[win?.pid ?? ''];
   const jobFor = (/** @type {PageWindow} */ win) => (win?.isLocal ? /** @type {DesktopOs['job']} the private sandbox takes what the process views ask of a job */ (/** @type {unknown} */ (localJob)) : os.job);
   async function refreshProc(/** @type {PageWindow} */ win) {
     if (!win || win.isLocal) return;
@@ -3101,10 +3109,10 @@ const boot = async () => {
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
       allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => /** @type {import('@chronolog/wasm-os/proc-interactions').DriveReads | null | undefined} */ (snapshot.processReads),
       session, pageId: /** @type {string} a page's configuration.json names it */ (configuration.pageId), tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
-      procOf, jobFor, refreshFor, scrubberFor,
+      procOf, treeOf, jobFor, refreshFor, scrubberFor,
       previewProvisional: /** @type {ProcessViewOptions['previewProvisional']} the Worker's answer */ (previewProvisional),
       resolveConflict: /** @type {ProcessViewOptions['resolveConflict']} */ (resolveConflict),
-      simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity, onStepping,
+      simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity, onStepping, silence,
     }));
     const kernelTopics = new Map();
     const kernelTopic = (/** @type {'private' | 'shared'} */ mode, /** @type {string} */ pid) => mode === 'private' ? localTopicFor(pid) :
