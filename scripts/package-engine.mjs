@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../contract/index.mjs';
-import { fileURLToPath } from 'node:url';
 import { build } from './lib/esbuild.mjs';
 import { deploymentConfig } from './provision.mjs';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
