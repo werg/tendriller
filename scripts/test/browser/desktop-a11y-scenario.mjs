@@ -207,6 +207,9 @@ export async function checkA11y(a) {
   await dark.focus();
   await a.keyboard.press('Space');
   await expect(a.locator('html')).toHaveAttribute('data-theme', 'dark');
+  // The device's own settings are on the other tab
+  await a.getByRole('tab', { name: 'Settings' }).focus();
+  await a.keyboard.press('Enter');
   await expect(a.getByRole('button', { name: /^Sounds/u })).toHaveAttribute('aria-pressed', 'false');
   await a.keyboard.press('Escape');
   console.log('DESKTOP_A11Y focus', JSON.stringify(await focusOf(a)));
