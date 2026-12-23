@@ -345,11 +345,12 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
     simulate: async ({ updates }) => {
       simCalls.push(updates);
       return {
-        outcomes: [{ outcome: /** @type {const} */ ('accepted'), result: { result: { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' } } }],
+        outcomes: [{ outcome: /** @type {const} */ ('accepted'), result: { result: ran } }],
         states: { 'os/desktop': {} },
       };
     },
   };
+  let ran = { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' };
   const session = /** @type {typeof fake<Parameters<typeof pageFsOp>[0]>} */ (fake)(fakeSession);
   await assert.rejects(
     pageFsOp(session, { op: 'edit', path: '/src/a.mjs', oldText: '', newText: 'x', topic: 'os/desktop' }),
@@ -366,6 +367,14 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
   await pageFsOp(session, { op: 'search', path: '/src', pattern: '-flag', topic: 'os/desktop' });
   const rgArgv = simCalls.at(-1)[0].input.command.argv;
   assert.equal(rgArgv.indexOf('--') + 1, rgArgv.indexOf('-flag'), 'rg must separate flags from pattern with --');
+  // No match is an answer; a search that could not run is an error, and one that ran in part says so
+  ran = { exitCode: 1, stdout: '', stderr: '' };
+  assert.equal((await pageFsOp(session, { op: 'search', path: '/src', pattern: 'none', topic: 'os/desktop' })).stdout, '');
+  ran = { exitCode: 2, stdout: '', stderr: 'rg: /src/gone: No such file or directory (os error 2)\n' };
+  await assert.rejects(pageFsOp(session, { op: 'search', path: '/src/gone', pattern: 'x', topic: 'os/desktop' }), { code: 'search_failed', message: /No such file/u });
+  ran = { exitCode: 2, stdout: '/src/a.mjs:1:x\n', stderr: 'rg: /src/b: unreadable\n' };
+  const part = await pageFsOp(session, { op: 'search', path: '/src', pattern: 'x', topic: 'os/desktop' });
+  assert.deepEqual([part.stdout, part.stderr], ['/src/a.mjs:1:x\n', 'rg: /src/b: unreadable']);
   // buildPreviewDocument supports href before rel on stylesheet <link>
   const doc = buildPreviewDocument('<html><head><link href="./a.css" rel="stylesheet"></head><body></body></html>', {
     assets: { 'a.css': 'body{color:red}' },
