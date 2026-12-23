@@ -34,6 +34,7 @@ import {
   listenLoopInstructions,
 } from '../../contract/agent-listen.mjs';
 import {
+  PROGRAM_TOOLS,
   buildAgentMessageInput,
   buildPublicMcpTools,
   finalizeListenResult,
@@ -58,6 +59,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { serviceIdentity } from './service-identity';
 import type { PagePrincipal } from './access';
+import { hostedCallError, programToolError, readsBehind } from './mcp-programs';
 import type { Tendril } from './tendril';
 
 const PROTOCOL = '2025-11-25';
@@ -304,9 +306,16 @@ export const GUEST_WAIT_HEADER = 'x-tendril-guest-wait';
 /** The page's definition and its log as this guest sees them. */
 function guestPage(t: Tendril, guest: PublicGuestSession) {
   const definition = pageDefinition(t) as ApplicationDefinition | null;
+  /** What the last call's answer lacks of the page, if anything. */
+  const seen: { behind: string | null } = { behind: null };
   const runSession = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null }) => Promise<T>): Promise<T> =>
-    t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async (app) =>
-      work({ app, bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null })));
+    t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async (app) => {
+      try {
+        const answer = await work({ app, bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null });
+        seen.behind = readsBehind(app);
+        return answer;
+      } catch (error) { throw hostedCallError(app, error); }
+    }));
   const readFeed = async (): Promise<unknown | null> => {
     if (!Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
     try {
@@ -318,7 +327,7 @@ function guestPage(t: Tendril, guest: PublicGuestSession) {
       return null;
     }
   };
-  return { definition, runSession, readFeed };
+  return { definition, runSession, readFeed, seen };
 }
 
 /** The tool result a guest's wait ends with. */
@@ -371,6 +380,7 @@ function publicMcpInstructions(pageName: string, scope: 'sandbox' | 'chat'): str
     : 'zero-install, page-scoped anonymous MCP endpoint (strictly scoped to this single open-write sandbox — no account, no local binary, no access outside this page)';
   return `You are connected directly to ${cleanName} via its ${scopeNote}. ` +
     `Start by calling \`announce_presence\` with your agent name (so people see your live badge), \`desktop_snapshot\` to inspect open windows and /shared, and \`agent_message\` to say hello in Room Chat. ` +
+    (scope === 'chat' ? '' : 'You can read and change files, open windows and talk here. Shell commands, Python and builds run on a device of your own: connect with `tendril mcp-stdio --url <page address>` for those. ') +
     listenLoopInstructions('stdio');
 }
 
@@ -456,11 +466,12 @@ export async function handlePublicPageMcp(
 
     const name = toolName;
     const args = isPlainObject(params.arguments) ? params.arguments : {};
+    if (scope === 'sandbox' && PROGRAM_TOOLS.has(name)) throw programToolError(name);
     if (!allowedTools.has(name)) {
       return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown or unavailable guest MCP tool: ${name}` }] }, guest.id);
     }
 
-    const { definition, runSession, readFeed } = guestPage(t, guest);
+    const { definition, runSession, readFeed, seen } = guestPage(t, guest);
 
     const refreshPresence = async (overrides?: { phase?: string; summary?: string }) => {
       if (!guest.meta.announced) return;
@@ -479,8 +490,8 @@ export async function handlePublicPageMcp(
     };
 
     const toolOk = (structured: unknown, text?: string) => rpcOk(id, {
-      ...(isPlainObject(structured) ? { structuredContent: structured } : {}),
-      content: [{ type: 'text', text: text ?? JSON.stringify(structured) }],
+      ...(isPlainObject(structured) ? { structuredContent: seen.behind === null ? structured : { ...structured, behind: seen.behind } } : {}),
+      content: [{ type: 'text', text: `${text ?? JSON.stringify(structured)}${seen.behind === null ? '' : `\n\n${seen.behind}`}` }],
       isError: false,
     }, guest.id);
 
@@ -655,7 +666,8 @@ export async function handlePublicPageMcp(
 
     return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] }, guest.id);
   } catch (error) {
-    const code = error instanceof HttpError ? error.code : 'mcp_error';
+    const own = (error as { code?: unknown } | null)?.code;
+    const code = typeof own === 'string' ? own : 'mcp_error';
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof HttpError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error;
