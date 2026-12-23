@@ -21,15 +21,30 @@ async function signIn(page: Page, email: string, url = `${SERVICE}/home`): Promi
   await page.getByLabel('Local dev email (no password)').fill(email);
   await page.getByRole('button', { name: 'Continue locally' }).click();
 }
-/** A new account's Home with a saved recovery code; answers the code. */
-async function newHome(page: Page, email: string): Promise<string> {
-  await signIn(page, email);
-  await page.getByRole('button', { name: 'Only I hold the key' }).click();
+/** A new account chooses to keep its recovery code itself. */
+async function chooseCode(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Only I hold the key' }).click({ timeout: 40_000 });
   const card = page.locator('main.home-first-run');
   await card.getByRole('button', { name: 'Use a recovery code' }).click({ timeout: 40_000 });
-  const code = await card.getByLabel('Home recovery code').inputValue();
   await card.getByRole('button', { name: 'I saved my code' }).click();
+}
+async function newHome(page: Page, email: string): Promise<void> {
+  await signIn(page, email);
+  await chooseCode(page);
   await expect(page.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 45_000 });
+}
+/** The approval switch took the first code back, and Home says so: its owner makes the next one there. */
+async function nextCode(page: Page): Promise<string> {
+  await openDevices(page);
+  const ended = sheet(page).locator('[data-kind="recovery-code-ended"]');
+  await expect(ended).toContainText('Your recovery code no longer works', { timeout: 30_000 });
+  await ended.getByRole('button', { name: 'Make a new recovery code' }).click();
+  const dialog = page.locator('dialog.home-access-setup');
+  await dialog.getByRole('button', { name: 'Use a recovery code' }).click({ timeout: 30_000 });
+  const code = await dialog.getByLabel('Home recovery code').inputValue();
+  await shoot(page, `next-code-${page.viewportSize()!.width}`);
+  await dialog.getByRole('button', { name: 'I saved my code' }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 45_000 });
   return code;
 }
 const sheet = (page: Page) => page.locator('dialog[open]').filter({ has: page.locator('#public-key') });
@@ -82,8 +97,9 @@ async function useCode(page: Page, code: string): Promise<void> {
 test('a sole owner approves a second device, and comes back with the recovery code while no device is open', async ({ browser }) => {
   test.setTimeout(300_000);
   const email = 'approve-alone@example.test', laptop = await device(browser), phone = await device(browser, 390);
-  const code = await newHome(laptop, email);
+  await newHome(laptop, email);
   await approveEveryDevice(laptop);
+  const code = await nextCode(laptop);
   await signIn(phone, email);
   const shown = await waits(phone);
   await shoot(phone, 'alone-waiting');
@@ -106,15 +122,17 @@ test('where two people confirm, a second device and a return with the recovery c
   test.setTimeout(420_000);
   const mine = 'approve-both@example.test', theirs = 'approve-other@example.test';
   const laptop = await device(browser), other = await device(browser), phone = await device(browser, 390);
-  const code = await newHome(laptop, mine);
+  await newHome(laptop, mine);
   await openDevices(laptop);
   await sheet(laptop).getByText('One-time link', { exact: true }).click();
   await sheet(laptop).getByRole('radiogroup', { name: 'Invite role' }).getByText('Administrator', { exact: true }).click();
   await sheet(laptop).getByRole('button', { name: 'Create invite' }).click();
   await signIn(other, theirs, await sheet(laptop).getByLabel('Invite link').inputValue({ timeout: 30_000 }));
+  await chooseCode(other);
   await other.locator('.admission-banner').getByRole('button', { name: 'Join this page' }).click({ timeout: 60_000 });
   await isIn(other);
   await approveEveryDevice(laptop);
+  const code = await nextCode(laptop);
   await laptop.evaluate(() => { location.hash = '#/system/governance'; });
   const panel = laptop.locator('[data-panel="governance"]');
   await panel.getByText('Require approval from several managers').click({ timeout: 30_000 });
