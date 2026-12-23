@@ -121,6 +121,9 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   opens never takes the place of one you opened. What you type while a command runs is kept and runs
   after it, and several pasted lines run together. Ctrl+click on a path in a terminal opens it. A member
   can close the windows they opened, on every device.
+- **Chronolog 0.3.9: two devices that renew a page's keys or remove somebody at the same moment both
+  succeed.** Everyone gets the right key, and everybody who was removed is out.
+- **Chronolog OS 0.13.0: `node` nests calls thousands deep,** then ends with a `RangeError`, as Node does.
 - **Chronolog OS 0.12.0: packages are built inside the sandbox.** `pkg build` makes a package from its
   Nix recipe on the page itself. Commands have processes as POSIX programs expect them, `node` has the
   modules a build uses, `npm` follows a lock file, Python has `sqlite3`, `asyncio` and `subprocess`,

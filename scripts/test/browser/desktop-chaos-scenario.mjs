@@ -83,8 +83,12 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     const ids = () => page.locator(TERMINALS).evaluateAll(list => list.map(el => el.dataset.winId));
     const before = await ids();
     await launch(page, '#open-local-shell', { modifiers: [] });
-    await expect.poll(async () => (await ids()).filter(id => !before.includes(id)).length, { timeout: 60_000, message: 'a new Shared Terminal opens' }).toBeGreaterThan(0);
-    who.terminal = (await ids()).find(id => !before.includes(id));
+    // The other person's new terminal may arrive meanwhile; the one opened here has the focus
+    const opened = async () => {
+      const id = await page.locator('.wm-window.focused').first().getAttribute('data-win-id', { timeout: 1000 }).catch(() => null);
+      return id && !before.includes(id) && (await ids()).includes(id) ? id : null;
+    };
+    await expect.poll(async () => who.terminal = await opened(), { timeout: 60_000, message: 'a new Shared Terminal opens' }).not.toBeNull();
     return page.locator(`.wm-window[data-win-id="${who.terminal}"]`);
   };
   const type = async (who, command) => { const win = await terminalOf(who); await typeCommand(who.page, win.locator('.xterm:visible').first(), command); return win; };
@@ -146,7 +150,11 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     },
     async palette(who, _n, { text }) { await calm(who.page); await who.page.keyboard.press('Control+KeyK'); await expect(who.page.locator('#cmd-palette')).toBeVisible(); await who.page.keyboard.type(text); },
     async theme(who, _n, { theme }) { await calm(who.page); await who.page.locator('#sb-settings').click(); await who.page.locator('#tab-customize').click(); await who.page.getByRole('radio', { name: theme }).check(); },
-    async resize(who, _n, { size }) { await who.page.setViewportSize(VIEWPORTS[size]); },
+    async resize(who, _n, { size }) {
+      await who.page.setViewportSize(VIEWPORTS[size]);
+      // The windows are laid out again in the frame after the resize; one that no longer fits is hidden then
+      await who.page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    },
     async offline(who) { await who.page.context().setOffline(true); who.online = false; },
     async online(who) { await who.page.context().setOffline(false); who.online = true; },
     async reload(who) { await who.page.reload(); await ready(who.page); },
