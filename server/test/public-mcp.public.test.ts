@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { create, inDO, ownerHeaders, req } from './helpers';
 import { openLogPage } from '../../session/log-page.mjs';
+import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { setAccess } from '../../session/log-admission.mjs';
 import {
   MemoryBytesStore as LogMemoryStore,
@@ -10,7 +11,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { ANYONE, PAGE, defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import { ANYONE, PAGE, defineApplication, defineQuery } from '@chronolog/peer-session';
 
 const CHAT_REDUCER = `export default {
   reduce(state, tx) {
@@ -55,12 +56,8 @@ async function createChatPage({ openWrite = false, openRead = false } = {}) {
       id: handle.application.id,
       version: '1',
       commands: {
-        agentMessage: defineCommand({
-          description: 'Post a Room Chat message',
-          topic: 'agent/message',
-          command: 'agentMessage',
-          input: { type: 'object', properties: { text: { type: 'string' }, channel: { type: 'string' }, fromHandle: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, expectReply: { type: 'boolean' } }, required: ['text'] },
-        }),
+        // The input Room Chat declares on every page that has it
+        agentMessage: agentRequestCommands.agentMessage,
       },
       queries: {
         agentFeed: defineQuery({ description: 'Read Room Chat', input: { type: 'null' }, topic: 'agent/message', query: 'agentFeed' }),
@@ -130,9 +127,14 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   // 2. Tool list exposes guest sandbox + chat + listen tools and ZERO admin tools
   const listed = await callPublicMcp(origin, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, { sessionId: sid1 });
   const names = (listed.body.result.tools as Array<{ name: string }>).map(t => t.name);
-  for (const expected of ['announce_presence', 'agent_feed', 'agent_message', 'wait_for_messages', 'desktop_snapshot', 'page_fs', 'page_os_exec']) {
+  for (const expected of ['announce_presence', 'agent_feed', 'agent_message', 'wait_for_messages', 'desktop_snapshot', 'page_fs']) {
     expect(names).toContain(expected);
   }
+  // A server runs none of a page's programs: such a tool is not offered, and a call says what does run it
+  expect(names).not.toContain('page_os_exec');
+  const command = await callPublicMcp(origin, { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'page_os_exec', arguments: { cmd: 'uname -s' } } }, { sessionId: sid1 });
+  expect(command.body.result).toMatchObject({ isError: true, structuredContent: { code: 'needs_own_device' } });
+  expect(command.body.result.structuredContent.message).toContain('tendril mcp-stdio --url');
   for (const forbidden of ['page_env', 'desktop_install_app', 'page_devices', 'account_action', 'device_remove']) {
     expect(names).not.toContain(forbidden);
   }

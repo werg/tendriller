@@ -37,31 +37,45 @@ const notesProg = {
   reduce: (state, _cmd, input) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
 };
 
+/**
+ * The host's answer to a read, asked again as every client does while the run shapes the network
+ * (`net.shape` fails up to a third of the requests with a 503, or cuts a body short). A host that
+ * keeps failing, or a whole answer with the wrong content, is returned as it is.
+ * @param {string} url @param {RequestInit} [init]
+ * @returns {Promise<{ status: number, body: any }>}
+ */
+async function fetchAnswer(url, init) {
+  for (let left = 11; ; left--) {
+    try {
+      const response = await fetch(url, init);
+      if (response.status !== 503 || left === 0) return { status: response.status, body: response.ok ? await response.json() : null };
+      await response.body?.cancel();
+    } catch (error) { if (left === 0) throw error; }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
 export const UNIFIED_EXECUTORS = {
   async 'log.reconcile'(world, runtime, params) {
     const started = Date.now();
     try {
       const origin = pageOrigin(world, params.slug);
-      const res = await fetch(`${origin}/_tendril/log/capabilities`);
-      const cap = res.ok ? await res.json() : null;
-      const capOk = res.status === 200 && cap?.tier === 'worker' && cap?.hosting === 'persistent' && Array.isArray(cap?.methods);
+      const { status, body: cap } = await fetchAnswer(`${origin}/_tendril/log/capabilities`);
+      const capOk = status === 200 && cap?.tier === 'worker' && cap?.hosting === 'persistent' && Array.isArray(cap?.methods);
       // Verify live LogService info RPC responds with a valid notary key and clock.
       let infoOk = false;
       if (capOk) {
-        const infoRes = await fetch(`${origin}/_tendril/log/info`, {
+        const { body: info } = await fetchAnswer(`${origin}/_tendril/log/info`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', origin },
           body: '[]',
         });
-        if (infoRes.ok) {
-          const parsed = await infoRes.json().catch(() => null);
-          const notaryKey = parsed?.result?.anchorKeyHex;
-          infoOk = typeof notaryKey === 'string' && /^[0-9a-f]{3904}$/u.test(notaryKey) && Number.isFinite(parsed?.result?.nowMs);
-        }
+        const notaryKey = info?.result?.anchorKeyHex;
+        infoOk = typeof notaryKey === 'string' && /^[0-9a-f]{3904}$/u.test(notaryKey) && Number.isFinite(info?.result?.nowMs);
       }
       sample(runtime, 'log.reconcile', Date.now() - started);
       return {
-        status: res.status,
+        status,
         tier: cap?.tier ?? null,
         infoOk,
         violations: checkLogProof({ slug: params.slug, capOk: capOk && infoOk }),

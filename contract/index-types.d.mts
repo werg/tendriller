@@ -694,6 +694,12 @@ export interface RuntimeServices {
     hold(reason?: string): () => void;
     /** Load the latest selected release now. */
     update(): void;
+    /**
+     * For a private page's loader: whether the page's log names a newer private release than the one
+     * this document runs, with its files on this device. The host cannot tell, since its release is
+     * only the public shell. The switch then follows the same rules as for a release the host selected.
+     */
+    privateRelease?(newer: boolean): void;
     /** Register a peer-to-peer asset recovery callback invoked by the Service Worker when the host returns 404/410 for a pruned publication asset. */
     registerP2pAssetProvider?(provider: (req: { url: string; sha256: string; type?: string; path?: string; publicationId?: string }) => Promise<{ bytes: Uint8Array; type?: string } | null>): () => void;
   };
