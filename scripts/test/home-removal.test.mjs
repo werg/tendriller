@@ -137,6 +137,8 @@ test('a removed device is out of Home and every page: it writes and reads nothin
   const oldKeyrings = ids.filter(id => world.pages.get(id).seal.seal).map(id => world.pages.get(id).seal.seal);
   assert.equal(oldKeyrings.length, 2, 'both private pages are linked to Home');
 
+  const signedBefore = await laptop.app.publishDelegationView([{ accountId: 'acct:friend', role: 'admin' }], { viewName: 'delegation' }).then(() => true, () => false);
+
   // One page does not answer when the phone removes the laptop
   world.state.down.add('privatebbbbb');
   const first = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Old laptop');
@@ -150,6 +152,13 @@ test('a removed device is out of Home and every page: it writes and reads nothin
   // By itself: nobody has to press anything
   await until(async () => (await again.methods['homeRemoval.state']()).removals.length === 0, 'Home to finish');
   t.diagnostic(`${world.state.calls} requests for Home and three pages, one of them not done before`);
+
+  // Home's list takes nothing from it any more either
+  const listed = async () => JSON.stringify(await again.methods['homeDelegation.status']());
+  const list = await listed();
+  await assert.rejects(async () => laptop.app.publishDelegationView([{ accountId: 'acct:thief', role: 'admin' }], { viewName: 'delegation' }));
+  assert.equal(await listed(), list);
+  t.diagnostic(`the laptop could sign Home’s list before: ${signedBefore}`);
 
   for (const id of ids) {
     const regs = await world.pages.get(id).service.authorityRegisters(world.pages.get(id).logId);
