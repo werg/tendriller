@@ -474,6 +474,15 @@ jobs:
       source: ${{ github.event.pull_request.head.sha || github.sha }}
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
 
+  # Page loads against the release production runs, both on one runner. Red fails the run; a
+  # deployment does not wait for it.
+  load-comparison:
+    name: Page loads against the live release
+    needs: [artifacts]
+    uses: ./.github/workflows/load-comparison.yml
+    with:
+      packages: public-packages
+
   # Chronolog boot-work counter budgets (enforced) and user-facing times (reported). A miss fails the
   # run and is fixed forward: a deployment does not wait for it.
   performance:
@@ -519,7 +528,7 @@ jobs:
         id: bench
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
-          npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent,solo-join,large
+          npm run bench -- --runs 5 --scenarios cold,warm,private,fresh-large,cold-agent,solo-join,large
           --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object
           --out .results/performance/bench.json
       - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
