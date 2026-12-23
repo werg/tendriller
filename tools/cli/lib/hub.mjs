@@ -1273,10 +1273,11 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
       const selfHandle = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
       const rooms = flags.rooms ? String(flags.rooms).split(',').map(s => s.trim()).filter(Boolean) : null;
       const timeoutMs = Math.min(Math.max(Number(flags.timeout ?? 1800), 1), 86_400) * 1000;
-      const lifetime = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
       const leaseId = `hub-wait:${selfHandle ?? 'agent'}:${process.pid}`;
       await acquireLease(workspace, { sessionId: leaseId, host: detectHost(), slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
-      const owned = await attachPage(workspace, slug, { signal: lifetime });
+      const owned = await attachPage(workspace, slug, { signal });
+      // The timeout ends the waiting, not the connection: a read it falls into still answers
+      const lifetime = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
       const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
       const hub = /** @type {ProjectHub} */ (createProjectHub(owned.session));
       try {
