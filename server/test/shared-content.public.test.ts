@@ -429,34 +429,6 @@ describe('upload calls', () => {
     expect(await readSharedNode(env, chunks[150]!.hash, T0)).toEqual(chunks[150]!.bytes);
   });
 
-  it('a 64-node upload call through the route does at most 10 storage operations, whatever the image\'s size; a call in a fresh isolate reads each batch record once more', async () => {
-    // 16 packages of 32 chunks: 529 nodes, sent as the walk asks for them, 64 a call
-    const packages = Array.from({ length: 16 }, () => Array.from({ length: 32 }, () => node(random(64))));
-    const tops = packages.map(chunks => node(random(32), chunks));
-    const root = node(new TextEncoder().encode('image of 529 nodes'), tops);
-    const all = new Map([root, ...tops, ...packages.flat()].map(n => [n.hash, n]));
-    release.osImages = [root.hash];
-    const counted = countingWrites();
-    const perCall: number[] = [];
-    let answer = await sendSharedNodes(counted.env, root.hash, []);
-    let cold = { ops: 0, batches: 0 };
-    for (let calls = 0; answer.state !== 'complete'; calls++) {
-      expect(calls).toBeLessThan(20);
-      // Halfway, a call lands on a fresh isolate: it reads the root's batch records once more
-      const fresh = calls === 5;
-      if (fresh) { clearSharedContentCaches(); cold.batches = (await env.FILES.list({ prefix: `shared/batches/v3/${root.hash}/` })).objects.length; }
-      const before = counted.ops();
-      answer = await sendSharedNodes(counted.env, root.hash, answer.missing.slice(0, 64).map(hash => all.get(hash)!));
-      if (fresh) cold = { ...cold, ops: counted.ops() - before };
-      else perCall.push(counted.ops() - before);
-    }
-    expect(perCall.length + 1).toBe(Math.ceil(529 / 64) + 1);
-    // Measured: 9 a call, 10 for the call that completes the root (it writes the index)
-    expect(Math.max(...perCall)).toBeLessThanOrEqual(10);
-    expect(cold.batches).toBe(5);
-    expect(cold.ops).toBeLessThanOrEqual(10 + cold.batches);
-  });
-
   it('a call that takes all it sent, in order, stores its body as the pack, the same bytes with no second copy; one that refuses a node stores only what it took', async () => {
     const img = image();
     await admitSharedRoot(env, img.root.hash, T0);

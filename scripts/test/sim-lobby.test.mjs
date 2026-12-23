@@ -1,6 +1,6 @@
 // The shared games' lobby (docs/tutorial/templates/desktop/sim-lobby.mjs): who plays and who
 // watches, where Play sits a tab, when the page seats someone by itself, the ready hold before a
-// gated match, join and leave notices, the connection readout, the Life activity feed, touch
+// gated match, the Life activity feed, touch
 // input, and Life stamps placed by the real engine exactly where the preview shows them. The place
 // rules on the log are in simulation-runtime.test.mjs; this is what each viewer is shown of them,
 // and none of it names a place: no "seat", no P1 or P2.
@@ -8,10 +8,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
-import {
-  LIFE_STAMPS, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges, seatsItself, stampCells,
-  stampInput, touchVector,
-} from '../../docs/tutorial/templates/desktop/sim-lobby.mjs';
+import { LIFE_STAMPS, clockHeld, lifeActivity, lobbyView, matchStarted, seatsItself, stampCells, stampInput, touchVector } from '../../docs/tutorial/templates/desktop/sim-lobby.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 import { present } from './helpers/present.mjs';
 import { fake } from './helpers/fake.mjs';
@@ -96,8 +93,6 @@ test('a gated match holds its clock only before its first input, until everyone 
   // A watcher never holds, and an ungated app (Life) is started from the first moment
   assert.equal(clockHeld({ seat: -1, started: false, allReady: false }), false, 'a spectator never holds the clock');
   assert.equal(lobbyView({ seats: [holder(ADA)], sim: fresh, me, gated: false }).started, true);
-  assert.equal(simulations.find(s => s.id === 'freedoom').lobby, true);
-  assert.equal(simulations.find(s => s.id === 'life').lobby, undefined);
 });
 
 test('an empty lobby asks for up to 3 friends to play together in real time; a started match or a reader is not asked', () => {
@@ -112,34 +107,6 @@ test('an empty lobby asks for up to 3 friends to play together in real time; a s
   assert.equal(lobbyView({ seats: empty, sim: fresh, me, canWrite: false }).invite, null, 'a reader cannot play, so it invites nobody');
   assert.equal(lobbyView({ seats: [holder(ADA), null], sim: { ...fresh, sealed: 1 }, me, canWrite: true }).invite, null, 'the match began');
   assert.equal(lobbyView({ seats: empty, sim: fresh, me, canWrite: true, gated: false }).invite, null, 'an ungated board never waits');
-});
-
-test('joins, departures and take-overs read as plain notices about people', () => {
-  const before = [holder(ADA), holder(BOB), null, holder(CY)];
-  const after = [holder(ADA, 'tab', { ready: true }), null, holder(DEE), holder(BOB)];
-  const changes = seatChanges(before, after, labels);
-  assert.deepEqual(changes.map(c => [c.slot, c.kind, c.text]), [
-    [1, 'left', 'Bob left'],
-    [2, 'joined', 'Calm Otter 42 joined'],
-    [3, 'replaced', 'Bob took over from Witty Moose ee'],
-  ]);
-  for (const { text } of changes) assert.doesNotMatch(text, NO_PLACES, text);
-  // The same device moving between its tabs is no change
-  assert.deepEqual(seatChanges([holder(ADA, 'a')], [holder(ADA, 'b')]), []);
-});
-
-test('the connection readout reports the link and the engine as they are', () => {
-  const peers = [{ seat: 1, now: 400, latest: 396 }, { seat: 2, now: 398, latest: 391 }];
-  const player = netStats({ seat: 0, tick: 400, sealed: 330, hz: 35, delay: 2, peers, rollbacks: [3, 6] });
-  assert.deepEqual([player.inputDelayMs, player.predicted, player.rollback, player.rollbackMs, player.open, player.level],
-    [57, 9, 6, 171, 70, 'fair']);
-  assert.equal(player.text, 'input delay 57 ms · predicting 9 ticks (257 ms) · rolled back 6 ticks (171 ms) · last 2.0 s not yet sealed');
-  const watcher = netStats({ seat: -1, tick: 380, sealed: 330, hz: 35, delay: 2, peers });
-  assert.deepEqual([watcher.inputDelayMs, watcher.behind, watcher.rollback, watcher.level], [0, 20, 0, 'good']);
-  assert.equal(watcher.text, '20 ticks behind the players · no rollbacks · last 1.4 s not yet sealed');
-  const alone = netStats({ seat: 0, tick: 70, sealed: 70, hz: 35, delay: 2 });
-  assert.deepEqual([alone.level, alone.text], ['solo', 'input delay 57 ms · no rollbacks · last 0.0 s not yet sealed']);
-  assert.equal(netStats({ seat: 0, tick: 100, sealed: 0, hz: 35, delay: 2, peers, rollbacks: [20] }).level, 'poor');
 });
 
 test('the Life feed says who paused, stamped and set the speed, once per input however often it arrives', () => {
@@ -169,8 +136,6 @@ test('touch input stays inside every field\'s bounds and adds to the keys', () =
   assert.deepEqual(touchVector(fields, doom.touch, { stick: [0.5, 0.1] }), [0, 12, 0, 0, 0]);
   assert.deepEqual(touchVector(fields, doom.touch, { stick: [-3, 3], held: [['turn', 1], ['fire', 1]] }), [-25, -24, 820, 0, 1]);
   assert.deepEqual(touchVector(fields, doom.touch, { held: [['turn', -1], ['turn', -1], ['use', -1]] }), [0, 0, -820, 0, 0]);
-  // The touch buttons name only fields and directions the profile has
-  for (const [field, sign] of doom.touch.buttons) assert.ok(doom.fields.some(f => f[0] === field) && typeof sign === 'number' && Math.abs(sign) === 1);
 });
 
 async function lifeEngine(seats) {

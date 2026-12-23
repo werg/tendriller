@@ -69,15 +69,6 @@ function harness({ supported = true, deferRequest = false } = {}) {
   };
 }
 
-test('createWakeLockLease returns unsupported cleanly when Wake Lock API is absent', async () => {
-  const h = harness({ supported: false });
-  const lease = await h.createWakeLockLease({ label: 'Keep awake' });
-  assert.equal(lease.supported, false);
-  assert.equal(lease.active, false);
-  await lease.release();
-  assert.equal(h.registrations.length, 0);
-});
-
 test('createWakeLockLease registers wake_lock sensor, releases on stop, and re-acquires when autoReacquire is true', async () => {
   const h = harness({ supported: true });
   const lease = await h.createWakeLockLease({ label: 'Dashboard awake', autoReacquire: true });

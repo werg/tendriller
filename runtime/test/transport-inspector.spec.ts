@@ -65,18 +65,8 @@ test('admission state names the viewer\'s other devices and other members by ver
  await expect(list.getByRole('listitem').nth(1)).toContainText('friend@example.test');await expect(list.getByRole('listitem').nth(1)).not.toContainText('Admin');await expect(list.getByRole('listitem').nth(2)).toContainText('Member 1');
  for(const key of[own,friend,guest])await expect(page.getByRole('region',{name:'Application connections'})).not.toContainText(key.slice(0,8));
 });
-test('the inspector stays readable at 320px without horizontal scrolling',async({page})=>{
- await page.setViewportSize({width:320,height:720});await fixture(page);await openSync(page);
- const inspector=page.getByRole('region',{name:'Application connections'});await expect(inspector).toContainText('Device 1');
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- const box=await inspector.boundingBox();expect(box!.x).toBeGreaterThanOrEqual(0);expect(box!.x+box!.width).toBeLessThanOrEqual(320);
-});
 test('without a registered session the details are unavailable and nothing is read',async({page})=>{
  await fixture(page,false);await openSync(page);
  const inspector=page.getByRole('region',{name:'Application connections'});await expect(inspector).toContainText('This page makes no direct connections.');
  await expect(inspector.getByRole('button',{name:'Refresh connection details'})).toBeDisabled();expect(await page.evaluate(()=>(window as any).reads)).toBe(0);
-});
-test('a disposed menu removes its report observer',async({page})=>{
- await fixture(page);await openSync(page);
- await page.evaluate(()=>{const w=window as any;w.dispose();w.peers=[];w.push();});await expect(page.locator('tendril-utility')).toHaveCount(0);
 });

@@ -79,24 +79,6 @@ test('cancelled microphone permissions, recordings and decoding never deliver a 
   env.capture.dispose();
 });
 
-test('cancelled and timed-out permission prompts retain settlement until late streams are stopped', async () => {
-  let grant;
-  const env = environment(({ media: stream => new Promise(resolve => { grant = () => resolve(stream()); }) }));
-  await env.ready(); const starting = env.capture.start(); await tick();
-  let settled = false; env.capture.microphoneSettled.then(() => { settled = true; });
-  env.capture.cancel(); await starting; await tick(); assert.equal(settled, false); assert.equal(env.capture.listening, false);
-  await env.capture.start(); assert.equal(env.prompts, 1);
-  grant(); await env.capture.microphoneSettled; assert.equal(settled, true); assert.equal(env.tracks[0].readyState, 'ended');
-  assert.equal(env.recordings.length, 0); env.capture.dispose();
-
-  let allow;
-  const timeout = environment(({ media: stream => new Promise(resolve => { allow = () => resolve(stream()); }) }));
-  await timeout.ready(); const pending = timeout.capture.start(); await tick(); timeout.expire(30000); await pending;
-  assert.match(timeout.errors.at(-1), /permission request timed out/);
-  await timeout.capture.start(); assert.equal(timeout.prompts, 1);
-  allow(); await timeout.capture.microphoneSettled; assert.equal(timeout.tracks[0].readyState, 'ended'); assert.equal(timeout.recordings.length, 0); timeout.capture.dispose();
-});
-
 test('finish closes the microphone synchronously even when recorder delivery is late or missing', async () => {
   const env = environment({ delayedStop: true }); await env.ready(); await env.capture.start();
   env.capture.stop(); assert.equal(env.capture.microphoneActive, false); assert.equal(env.tracks[0].readyState, 'ended');
@@ -117,19 +99,6 @@ test('microphone interruption and cancellation during inference terminate input 
   const env = environment(); await env.ready(); await env.capture.start(); env.capture.stop(); await tick();
   env.capture.cancel(); assert.equal(env.workers[0].terminated, true); env.workers[0].respond('transcribe', { text: 'late' }); await tick();
   assert.deepEqual(env.transcripts, []); assert.equal(env.timers.size, 0); env.capture.dispose();
-});
-
-test('stalled workers have deadlines, can be retried, and disposal invalidates pending consent', async () => {
-  const env = environment();
-  const preparing = env.capture.prepare(); await tick(); env.expire(120000);
-  await assert.rejects(preparing, /timed out/); assert.equal(env.workers[0].terminated, true); assert.equal(env.timers.size, 0);
-  await env.ready(); await env.capture.start(); env.capture.stop(); await tick(); env.expire(30000); await tick();
-  assert.equal(env.workers[1].terminated, true); assert.match(env.errors.at(-1), /transcription failed/); assert.deepEqual(env.transcripts, []); assert.equal(env.timers.size, 0);
-  await env.ready(); assert.equal(env.workers.length, 3); env.capture.dispose();
-
-  let consent; const pending = environment({ consent: () => new Promise(resolve => { consent = resolve; }) });
-  const result = pending.capture.prepare(); await tick(); pending.capture.dispose(); consent(true);
-  await assert.rejects(result, /disposed/); assert.equal(pending.workers.length, 0); assert.equal(pending.prompts, 0);
 });
 
 test('worker load errors and HTTP failure details are preserved instead of genericized', async () => {

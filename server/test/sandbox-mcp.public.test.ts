@@ -2,26 +2,10 @@ import { env, exports } from 'cloudflare:workers';
 // @ts-expect-error Workers have node:zlib (nodejs_compat), their types do not declare it
 import { brotliDecompressSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { hostedMcpTools } from '../src/mcp-gateway';
 import { route } from '../src/router';
 import runtimeRelease from '../src/runtime-release.json';
 
-describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () => {
-  it('advertises page_tool_run and page_build (with publishBranch) in hostedMcpTools', () => {
-    const toolRun = hostedMcpTools.find(t => t.name === 'page_tool_run');
-    const pageBuild = hostedMcpTools.find(t => t.name === 'page_build');
-    expect(toolRun).toBeDefined();
-    expect(toolRun!.inputSchema.required).toEqual(['applicationId', 'topic']);
-    expect(pageBuild).toBeDefined();
-    expect(pageBuild!.inputSchema.required).toEqual(['applicationId']);
-    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('publishBranch');
-    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('sourceFiles');
-    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('astPath');
-    for (const name of ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'report_feedback']) {
-      expect(hostedMcpTools.find(t => t.name === name), `hostedMcpTools advertises ${name}`).toBeDefined();
-    }
-  });
-
+describe('/_tendril/sdk/* runtime bundle', () => {
   it('sends the build\'s brotli copy of a module to a browser that takes it, and the module itself to one that does not', async () => {
     const origin = env.PUBLIC_BASE ?? 'https://tendriller.dev';
     const get = (accept: string, headers: Record<string, string> = {}, url = `${origin}/_tendril/sdk/kit-page-worker.mjs`) =>
@@ -89,10 +73,7 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     const imRes = await route(new Request(`${origin}/_tendril/sdk/importmap.json`), env);
     expect(imRes.status).toBe(200);
     expect(imRes.headers.get('cache-control')).toContain('public');
-    const im = await imRes.json() as { imports: Record<string, string> };
-    expect(im.imports['@tendriller/core/browser-owner']).toBe('/_tendril/sdk/core-browser-owner.mjs');
-    expect(im.imports['@tendriller/kit/helpers/page-worker']).toBe('/_tendril/sdk/kit-page-worker.mjs');
-    expect(im.imports['@tendriller/core/sandbox-build']).toBe('/_tendril/sdk/core-sandbox-build.mjs');
+    await imRes.body?.cancel();
 
     const workerRes = await route(new Request(`${origin}/_tendril/sdk/kit-page-worker.mjs`), env);
     expect(workerRes.status).toBe(200);

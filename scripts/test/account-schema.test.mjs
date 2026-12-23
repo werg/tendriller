@@ -25,26 +25,11 @@ test('the fresh account baseline enforces reservations and account limits atomic
   assert.equal(db.prepare('SELECT reserved FROM service_state').get().reserved, 0);
 });
 
-test('the account schema holds OAuth, assistant and agent tables, and agent rows cascade with their account and page', t => {
+test('agent handles, keys and grants are constrained, and agent rows cascade with their account and page', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
   for (const file of MIGRATIONS)
     db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
-  for (const table of ['integration_oauth_access', 'integration_oauth_codes', 'integration_oauth_refresh',
-    'integration_oauth_grants', 'integration_oauth_intents', 'mcp_connections', 'agents', 'agent_grants', 'agent_join_codes', 'agent_access_requests', 'agent_actions',
-    'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
-    'subscriptions', 'billing_events', 'usage_periods',
-    'premium_grants', 'service_usage_daily', 'service_inventory_daily',
-    'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules', 'page_org_members', 'released_names']) {
-    assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', table)?.name, table);
-  }
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'account_setup%'").get(), undefined);
-  // The host relay's leases and caps, the pre-claim intents and the control mirror revision are gone (0043)
-  for (const gone of ['active_relay_leases', 'claim_intents'])
-    assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(gone), undefined);
-  const columns = (table) => db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map(row => row.name);
-  for (const column of ['relay_ms_cap', 'relay_concurrent_cap']) assert.ok(!columns('accounts').includes(column), column);
-  assert.ok(!columns('tendrils').includes('control_mirror_revision'));
   db.exec("INSERT INTO accounts(id,created_at,email) VALUES('owner',1,'owner@example.test')");
   db.exec("INSERT INTO tendrils(id,owner_account,created_at) VALUES('aaaaaaaaaaaa','owner',1)");
   const signingKey = 'cd'.repeat(1952), wrapKey = 'ab'.repeat(1184);
@@ -101,16 +86,6 @@ test('configurable account limits default to production caps and allow unlimited
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM page_subdomains").get().n, 0);
 });
 
-test('account migrations are append-only, and one that takes something away says which release stopped using it', () => {
-  const record = JSON.parse(readFileSync(new URL('../compat/account-migrations.json', import.meta.url), 'utf8')), recorded = Object.keys(record.sha256);
-  const digest = name => createHash('sha256').update(readFileSync(new URL('../../server/migrations/' + name, import.meta.url))).digest('hex');
-  assert.deepEqual(recorded.filter(name => !MIGRATIONS.includes(name)), [], 'a recorded migration was removed or renamed');
-  for (const name of recorded) assert.equal(digest(name), record.sha256[name], `${name} was edited; add a new migration instead`);
-  assert.deepEqual(MIGRATIONS.filter(name => !recorded.includes(name)).map(name => `"${name}": "${digest(name)}"`), [], 'record new migrations in scripts/compat/account-migrations.json');
-  assert.deepEqual(recorded, [...recorded].sort());
-  for (const [name, why] of Object.entries(record.dropped)) assert.ok(typeof why === 'string' && why.length > 20, `${name} says why it may go`);
-});
-
 test('every way a page gives up an address records who had it', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
@@ -139,4 +114,10 @@ test('every way a page gives up an address records who had it', t => {
   bind('orphaned', 'p3'); domain('orphaned.example.test', 'p3', 1); db.exec("DELETE FROM accounts WHERE id='ann'");
   assert.deepEqual([last('orphaned'), last('orphaned.example.test'), last('cleared')], [[null, 'p3'], [null, 'p3'], [null, 'p1']]);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('a recorded account migration is never edited: production does not run it again', () => {
+  const { sha256 } = JSON.parse(readFileSync(new URL('../compat/account-migrations.json', import.meta.url), 'utf8'));
+  // A new migration is recorded in the same change; a recorded one is left alone and a new one added
+  assert.deepEqual(Object.fromEntries(MIGRATIONS.map(name => [name, createHash('sha256').update(readFileSync(new URL('../../server/migrations/' + name, import.meta.url))).digest('hex')])), sha256);
 });

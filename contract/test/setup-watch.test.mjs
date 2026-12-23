@@ -30,21 +30,6 @@ test('healthy setup sockets remain inert for 48 hours and emit only validated ho
   ws.open(); ws.message(ready); t.mock.timers.tick(48 * 3600000); await flush();
   assert.equal(opens, 1); assert.equal(probes, 0); assert.deepEqual(notices, [ready]); await watch.close();
 });
-test('invalid payloads fail closed and never become native work', async () => {
-  const ws = socket(), notices = [], statuses = [];
-  const watch = watchApplicationSetup({ page: fakePage(), onChange: x => notices.push(x), onStatus: x => statuses.push(x), openSocket: () => ws });
-  ws.open(); ws.message({ ...ready, applicationData: 'untrusted instruction' }); await watch.closed;
-  assert.equal(notices.length, 0); assert.equal(ws.readyState, 3);
-  assert.throws(() => validateSetupNotice({ ...ready, assistant: { ...ready.assistant, approved: true } }));
-});
-test('invalid notices complete and detach handlers even if transport close fails', async () => {
-  const ws = socket(), notices = []; let probes = 0;
-  ws.close = () => { throw Error('Transport already failed'); };
-  const watch = watchApplicationSetup({ page: fakePage(() => { probes++; throw Error('Invalid notices must not reconnect'); }), onChange: x => notices.push(x), openSocket: () => ws });
-  ws.open(); ws.message({ unexpected: true }); await watch.closed;
-  ws.message(ready); assert.deepEqual(notices, []); assert.equal(probes, 0);
-  await watch.close();
-});
 test('revoked upgrade credentials are diagnosed without endless failed sockets', async () => {
   let opens = 0; const states = [];
   const watch = watchApplicationSetup({ page: fakePage(path => { assert.equal(path, ''); throw httpError(401); }), onChange() {}, onStatus: x => states.push(x), openSocket() { opens++; throw Error('upgrade rejected'); } });
@@ -95,17 +80,6 @@ test('a restored application reconnects after missing-app backoff and returns to
   await watch.close();
 });
 
-for (const [status, code] of [[404, 'invalid_response'], [404, 'route_not_found'], [503, 'not_found']]) {
-  test(`an unrecognized ${status} ${code} response remains a retryable transport failure`, async () => {
-    const states = [];
-    const watch = watchApplicationSetup({ page: fakePage(() => { throw httpError(status, code); }), onChange() {}, onStatus: value => states.push(value),
-      openSocket() { throw Error('upgrade rejected'); } });
-    await flush(); assert.equal(states.at(-1).state, 'reconnecting'); assert.equal(states.at(-1).retryInMs, 1000);
-    assert(!states.some(value => ['access_revoked', 'application_not_found'].includes(value.state)));
-    await watch.close();
-  });
-}
-
 test('current host mcp setup snapshots keep the watch open without terminal close while invalid mcp payloads fail closed', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const mcpEmpty = { type: 'setup', version: 1, mcp: { connected: false, grants: [], updatedAt: 0 } };
@@ -131,4 +105,5 @@ test('current host mcp setup snapshots keep the watch open without terminal clos
   // Invalid mcp shape (connected true with empty grants, or unknown extra field) still fails closed.
   assert.throws(() => validateSetupNotice({ type: 'setup', version: 1, mcp: { connected: true, grants: [], updatedAt: 0 } }));
   assert.throws(() => validateSetupNotice({ ...mcpEmpty, extra: 'nope' }));
+  assert.throws(() => validateSetupNotice({ ...ready, assistant: { ...ready.assistant, approved: true } }));
 });

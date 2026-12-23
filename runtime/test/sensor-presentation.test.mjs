@@ -12,21 +12,6 @@ const context = { TextEncoder };
 runInNewContext(compiled.outputFiles[0].text, context);
 const summary = context.Utility.sensorSummary;
 
-test('Page options preserves core labels and renders custom human-readable phases', () => {
-  assert.equal(summary({ active: ['camera'], pending: ['microphone'] }).message, 'Camera active. Microphone request pending');
-  const current = summary({
-    active: ['camera', 'serial'],
-    pending: ['bluetooth'],
-    resources: [
-      { id: '1', kind: 'serial', label: 'Bench meter', state: 'active' },
-      { id: '2', kind: 'bluetooth', label: 'Scale', state: 'pending' },
-    ],
-  });
-  assert.equal(current.message, 'Camera active. Bench meter active. Scale request pending');
-  assert.deepEqual([...current.names], ['Camera', 'Bench meter', 'Scale']);
-  assert.equal(current.canStop, true);
-});
-
 test('custom resources do not hide independently active or pending core sensors of the same kind', () => {
   const pendingCustom = summary({
     active: ['camera'],

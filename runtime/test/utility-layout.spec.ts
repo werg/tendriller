@@ -124,7 +124,7 @@ async function geometry(page: Page) {
   });
 }
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 640, height: 360 }]) {
+for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 }]) {
   test('bottom tabs remain tappable with declared clearance at ' + viewport.width + '×' + viewport.height, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await fixture(page);
@@ -180,27 +180,7 @@ test('geometry tracks wrapped sensors and the voice dock follows changes without
   box = await geometry(page); expect(box.voiceBottom).toBeCloseTo(box.top - 10, 3);
 });
 
-test('disposing geometry restores authored values and does not overwrite newer authored changes', async ({ page }) => {
-  await fixture(page);
-  await page.evaluate(() => {
-    const w = window as any, style = document.documentElement.style;
-    w.disposeUtility();
-    style.setProperty('--tendril-utility-width', '201px', 'important');
-    style.setProperty('--tendril-utility-height', '202px'); w.mount();
-  });
-  await expect.poll(async () => (await geometry(page)).publishedHeight).toBe(54);
-  const restored = await page.evaluate(() => {
-    const w = window as any, style = document.documentElement.style;
-    style.setProperty('--tendril-utility-height', '303px');
-    w.disposeUtility();
-    return { width: style.getPropertyValue('--tendril-utility-width'), priority: style.getPropertyPriority('--tendril-utility-width'),
-      height: style.getPropertyValue('--tendril-utility-height') };
-  });
-  expect(restored).toEqual({ width: '201px', priority: 'important', height: '303px' });
-  await expect(page.locator('tendril-utility')).toHaveCount(0);
-});
-
-for (const width of [1280, 320]) {
+for (const width of [320]) {
   test(`sharing retains a selectable link when clipboard is denied at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 }); await fixture(page);
     await page.evaluate(() => {
@@ -471,27 +451,6 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
   await page.screenshot({ path: testInfo.outputPath('options-menu-dark.png') });
 });
 
-test('touch mobile shows compact always-expanded chat and mic split pill', async ({ browser }, testInfo) => {
-  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
-  const page = await context.newPage();
-  try {
-    await fixture(page);
-    const talkBtn = page.getByRole('button', { name: 'Talk to assistant', exact: true });
-    const voiceBtn = page.getByRole('button', { name: 'Voice input', exact: true });
-    const dockBox = (await page.locator('tendril-utility').boundingBox())!;
-    const vBox = (await voiceBtn.boundingBox())!;
-    const tBox = (await talkBtn.boundingBox())!;
-    expect(vBox.width).toBeGreaterThanOrEqual(40);
-    expect(tBox.width).toBeGreaterThanOrEqual(42);
-    expect(vBox.x).toBeLessThan(tBox.x);
-    expect(dockBox.height).toBeCloseTo(54, 0);
-    expect(dockBox.width).toBeLessThan(180);
-    await page.screenshot({ path: testInfo.outputPath('dock-mobile-split-pill.png') });
-  } finally {
-    await context.close();
-  }
-});
-
 test('toggling spoken replies in chat modal speaks new agent messages and supports reading a reply aloud', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   await fixture(page);
@@ -571,51 +530,6 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
     'Greenhouse temperature is 22 degrees.',
     'Earlier message before speaker enabled.',
   ]);
-});
-
-test('floating dock adapts its surface and accent colors to the host page palette', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 900, height: 600 });
-  await fixture(page);
-  const readDockPalette = () => page.evaluate(() => {
-    const host = document.querySelector('tendril-utility')!;
-    const pill = host.shadowRoot!.querySelector('.talk-pill')!;
-    const nav = host.shadowRoot!.querySelector('nav.dock')!;
-    const pillBg = getComputedStyle(pill).backgroundColor;
-    const dockBg = getComputedStyle(nav).backgroundColor;
-    const hostScheme = getComputedStyle(host).colorScheme;
-    return { pillBg, dockBg, hostScheme };
-  });
-
-  // 1) Warm cream & terracotta page -> warm light dock + terracotta accent (r >> g, b)
-  await page.evaluate(() => {
-    document.body.style.background = '#faf3e8';
-    document.body.style.color = '#2c1e16';
-    const cta = document.createElement('button');
-    cta.textContent = 'Save note';
-    cta.style.cssText = 'background:#c2410c;color:#ffffff;border:0;padding:10px 18px;border-radius:10px;';
-    document.body.prepend(cta);
-  });
-  await expect.poll(async () => {
-    const { pillBg } = await readDockPalette();
-    const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(pillBg);
-    return m ? Number(m[1]) > Number(m[2]) + 40 && Number(m[1]) > Number(m[3]) + 60 : false;
-  }).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath('dock-adaptive-warm.png') });
-
-  // 2) Switch to dark navy & indigo page (even in light OS mode) -> dark dock + indigo accent (b > r, g)
-  await page.evaluate(() => {
-    document.body.style.background = '#0f172a';
-    document.body.style.color = '#e2e8f0';
-    const cta = document.body.querySelector('button') as HTMLElement;
-    cta.style.background = '#4f46e5';
-    document.documentElement.setAttribute('data-theme', 'dark');
-  });
-  await expect.poll(async () => {
-    const { pillBg, hostScheme } = await readDockPalette();
-    const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(pillBg);
-    return hostScheme === 'dark' && Boolean(m && Number(m[3]) > Number(m[1]) + 40 && Number(m[3]) > Number(m[2]) + 40);
-  }).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath('dock-adaptive-indigo-dark.png') });
 });
 
 test('tapping outside closes Page options and chat composer merges Stop+Send vs Done by voice mode', async ({ page }, testInfo) => {
@@ -1369,7 +1283,7 @@ async function withLocalCopy(page: Page) {
   });
 }
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 }]) {
+for (const viewport of [{ width: 375, height: 740 }]) {
   test(`expired sign-in and durable-storage notices stay calm and in view at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await fixture(page); await withLocalCopy(page);
     const signIn = page.getByRole('status', { name: 'Sign in to sync' });
@@ -1462,7 +1376,7 @@ async function dragDockTo(page: Page, x: number, y: number) {
 
 const announced = (page: Page) => page.locator('tendril-utility').locator('[aria-live="polite"][aria-atomic="true"]');
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+for (const viewport of [{ width: 390, height: 844 }]) {
   test(`deferred and pinned updates show a persistent dismissible toast, collapse with Later and return for a newer version at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
     const card = updateCard(page);

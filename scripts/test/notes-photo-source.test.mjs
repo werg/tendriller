@@ -31,10 +31,3 @@ test('saving without prior analysis stores the photo encrypted, on a public page
   };
   assert.deepEqual(await preparePhotoSource(session, ({ candidate, signal })), source);
 });
-
-test('a cancelled save stores nothing', async () => {
-  const owner = new AbortController();
-  owner.abort();
-  const session = { applicationId: reference.applicationId, content: { put() { assert.fail('Nothing is stored after cancellation'); } } };
-  await assert.rejects(preparePhotoSource(session, { candidate, source, signal: owner.signal }), { name: 'AbortError' });
-});

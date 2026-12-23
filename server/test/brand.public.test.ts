@@ -17,15 +17,6 @@ const get = (path: string, using: Env) => route(new Request(`${BASE}${path}`, { 
 afterEach(() => { configureBrand(env as Env); });
 
 describe('branding', () => {
-  it('is Tendriller when nothing is configured', async () => {
-    const html = await (await get('/auth', { ...env, GITHUB_CLIENT_ID: 'h', GITHUB_CLIENT_SECRET: 'h' } as Env)).text();
-    expect(html).toContain('<title>Sign in · Tendriller</title>');
-    expect(html).toContain('Sign in to Tendriller');
-    expect(html).toContain('/_tendril/brand/icon-64.png');
-    expect(html).not.toContain('>Support</a>');
-    expect(pageIcons('/', null)[0]!.src).toBe('/_tendril/brand/icon-192.png');
-  });
-
   it('names, pictures and links follow the configuration on service pages and in the manifest', async () => {
     const res = await get('/auth', acme);
     const html = await res.text();

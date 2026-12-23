@@ -11,7 +11,6 @@ import { join } from 'node:path';
 const SHIPPED = /^(?:tools\/cli\/lib|tools\/sea|contract|server\/src|runtime\/src|session)\//;
 const ALLOWED = new Map([
   ['scripts/lib/owned-temp-dir.mjs', 'the primitive itself'],
-  ['scripts/test/private-tmp.test.mjs', 'its commands make raw directories, as third-party tools do, to show the run removes them'],
 ]);
 const SOURCE = /\.(?:mjs|cjs|js|mts|ts)$/;
 

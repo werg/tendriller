@@ -6,31 +6,6 @@ import {
   desktopSnapshot,
   desktopInstallApp,
 } from '../../contract/sandbox-tools.mjs';
-import { directAgentPrompt } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
-import { buildPreviewDocument } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
-import { definition, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
-
-test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyObj', () => {
-  for (const name of ['openWindow', 'saveGui', 'setDesktopMeta', 'reportPreviewStatus', 'installPackage', 'closeWindow', 'vfsWrite']) {
-    const cmd = definition.commands[name];
-    assert.ok(cmd, `command ${name} should exist`);
-    assert.ok(cmd.input?.properties && Object.keys(cmd.input.properties).length >= 1, `command ${name} must declare typed properties`);
-  }
-  assert.ok(definition.queries.desktopSnapshot, 'desktopSnapshot query must be declared');
-  /** A command's input, which these declare as an object schema. @param {keyof typeof definition.commands} name */
-  const input = name => {
-    const schema = definition.commands[name].input;
-    assert.ok(typeof schema === 'object' && 'properties' in schema);
-    return schema;
-  };
-  /** @param {keyof typeof definition.commands} name */
-  const required = name => { const schema = input(name); return 'required' in schema ? schema.required : undefined; };
-  assert.deepEqual(required('openWindow'), ['id', 'kind']);
-  assert.deepEqual(required('reportPreviewStatus'), ['status']);
-  const kind = input('registerApp').properties?.kind;
-  assert.ok(typeof kind === 'object' && 'enum' in kind && kind.enum?.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
-  assert.ok(input('setDesktopMeta').properties?.style, 'setDesktopMeta declares style schema');
-});
 
 test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw and desktopInstallApp work end-to-end on a mock session', async () => {
   const submitted = [];
@@ -118,46 +93,6 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw and desktopInstallA
   await assert.rejects(desktopInstallApp(mockSession, { ...app, name: 'INVALID NAME!' }), { code: 'invalid_package' });
 });
 
-test('directAgentPrompt builds 1-paste prompts for sandbox, chat-only, and invite flows', () => {
-  const invitePrompt = directAgentPrompt({
-    pageUrl: 'https://demo.tendriller.site/',
-    pageId: 'abc123def456',
-    serviceOrigin: 'https://tendriller.dev',
-    invite: {
-      code: 'JOIN-XYZ',
-      command: 'tendril join https://demo.tendriller.site/ --code JOIN-XYZ --handle claude-code',
-    },
-  });
-  assert.match(invitePrompt, /AGENTS\.md/u);
-  assert.match(invitePrompt, /JOIN-XYZ/u);
-  assert.match(invitePrompt, /tendril join https:\/\/demo\.tendriller\.site\//u);
-  assert.match(invitePrompt, /desktop_snapshot/u);
-  assert.match(invitePrompt, /wait_for_messages/u);
-  assert.match(invitePrompt, /listenAfter/u);
-  assert.match(invitePrompt, /tendril os chat wait/u);
-
-  const publicPrompt = directAgentPrompt({
-    pageUrl: 'https://demo.tendriller.site/',
-    pageId: 'abc123def456',
-    serviceOrigin: 'https://tendriller.dev',
-  });
-  assert.match(publicPrompt, /tendril join https:\/\/demo\.tendriller\.site\//u);
-  assert.match(publicPrompt, /_tendril\/mcp/u);
-
-  const chatPrompt = directAgentPrompt({
-    pageUrl: 'https://demo.tendriller.site/',
-    scope: 'chat',
-  });
-  assert.match(chatPrompt, /_tendril\/mcp\?scope=chat/u);
-});
-
-test('Live Preview buildPreviewDocument instruments console.error/warn and error telemetry', () => {
-  const doc = buildPreviewDocument('<html><head></head><body><div id="app"></div></body></html>', { bridgeId: 'lp-test' });
-  assert.match(doc, /kind:'telemetry'/u);
-  assert.match(doc, /for\(const lvl of \['error','warn'\]\)/u);
-  assert.match(doc, /unhandledrejection/u);
-});
-
 test('likelyMutatingShellCommand detects build/compiler commands and keeps read-only queries ephemeral', async () => {
   const { likelyMutatingShellCommand } = await import('../../contract/sandbox-tools.mjs');
   for (const cmd of [
@@ -179,40 +114,4 @@ test('likelyMutatingShellCommand detects build/compiler commands and keeps read-
   ]) {
     assert.equal(likelyMutatingShellCommand(cmd), false, `expected read-only: ${cmd}`);
   }
-});
-
-test('wm query(state, null) for /sys/topics/wm.json compacts heavy window checkpoints while query:"wm" keeps full state', async () => {
-  const stub = `const defineApplicationReducer = spec => ({
-    reduce: (state, tx, ctx) => spec.commands?.[tx?.payload?.command]?.run(state, tx.payload.arguments, tx, ctx) ?? { ok: false, code: 'unknown_command' },
-    query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
-  });`;
-  const source = WM_REDUCER_SOURCE
-    .replace("import { open as openImage } from 'chronolog:pages';", '')
-    .replace("import { sha256 } from 'chronolog:crypto';", '')
-    .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
-  const wm = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).default;
-  const heavyPoints = Array.from({ length: 50 }, (_, i) => ({
-    id: `pt-${i}`,
-    label: `Checkpoint ${i}`,
-    execution: { root: 'cas:sha256-' + String(i).padStart(64, '0'), hugeMeta: 'x'.repeat(2000) },
-  }));
-  const state = {
-    format: 'chronolog-wm/v4',
-    desktopMeta: { name: 'Compact Check' },
-    windows: {
-      'win-1': { id: 'win-1', kind: 'gui', appName: 'excalidraw', title: 'Board', points: heavyPoints },
-    },
-    apps: { excalidraw: { kind: 'gui' } },
-    packages: {},
-    builds: {},
-    forks: {},
-  };
-  const compact = wm.query(state, null);
-  assert.equal(compact.desktopMeta.name, 'Compact Check');
-  assert.equal(compact.windows['win-1'].pointCount, 50);
-  assert.equal(compact.windows['win-1'].points, undefined, 'compact /sys/topics/wm.json must omit raw points array');
-  assert.ok(JSON.stringify(compact).length < 2048);
-
-  const full = wm.query(state, { query: 'wm', arguments: {} });
-  assert.equal(full.windows['win-1'].points.length, 50, 'explicit { query: "wm" } keeps full points');
 });

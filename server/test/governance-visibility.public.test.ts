@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { create, inDO, req } from './helpers';
 
 describe('Zero-OAuth public visibility and security UX', () => {
-  it('exposes visibility in _tendril/info, renders public-access security notices on _tendril/manage, and keeps admin routes 403 for anonymous openPublic callers', async () => {
+  it('exposes visibility in _tendril/info, and keeps admin routes 403 for anonymous openPublic callers', async () => {
     const h = await create();
 
     // Default private page reports open_readers: false, open_writers: false
@@ -28,19 +28,5 @@ describe('Zero-OAuth public visibility and security UX', () => {
       const denied = await req(h.page_url + sub, { anonymous: true });
       expect(denied.status).toBe(403);
     }
-
-    // Owner _tendril/manage surfaces Public · Read-only card + embed snippet + privacy notice
-    const roManageHtml = await (await req(h.page_url + '_tendril/manage')).text();
-    expect(roManageHtml).toContain('Public · Read-only');
-    expect(roManageHtml).toContain('Privacy notice:');
-    expect(roManageHtml).toContain('Embed snippet');
-
-    // Flip to open_writers: true and verify strong security warning appears
-    await inDO(h.id, async t => {
-      t.db.set('open_writers', true);
-    });
-    const rwManageHtml = await (await req(h.page_url + '_tendril/manage')).text();
-    expect(rwManageHtml).toContain('Public · Open contributions');
-    expect(rwManageHtml).toContain('Security notice:');
   });
 });

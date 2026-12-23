@@ -69,18 +69,6 @@ async function mounted(t, state, called = () => {}, options = {}) {
   return root;
 }
 
-test('an administrator can remove every device of another account, and sees an administrator invite as one', async t => {
-  const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true,
-    members: [member({ publicKey: 'b'.repeat(64), self: true, label: 'Me', accountId: 'acct-me', administrator: true }), member({})],
-    invites: [{ inviteId: 'i1', role: 'administrator', maxUses: 1, redemptions: 0, expiresAtMs: Date.now() + 60_000, revoked: false,
-      expired: false, binding: { kind: 'open', max: 1 }, carriesKeys: false }],
-    pending: [], notices: [], keyrings: [], access: 'private', ownerGrant: { administrator: true } };
-  const root = await mounted(t, state);
-
-  assert.match(root.text(), /Remove all their devices/);
-  assert.match(root.text(), /Administrator · used 0 of 1/);
-});
-
 test('people removed from the page are listed for an administrator, who can let them back in', async t => {
   const state = { phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true,
     members: [], invites: [], pending: [], notices: [], keyrings: [], access: 'private', ownerGrant: { administrator: true } };

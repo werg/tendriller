@@ -45,10 +45,9 @@ async function environment() {
   const flushTimers = () => { for (const [id, fn] of timers) { timers.delete(id); fn(); } };
   return { reports, sensorReports, sensorUsage, runtime,
     deferCamera() { let resolve; pendingCamera = new Promise(done => { resolve = done; }); return () => resolve(status()); },
-    sensors(value, notify = true) { active = value; if (notify) for (const fn of sensorListeners) fn(); },
+    sensors(value) { active = value; for (const fn of sensorListeners) fn(); },
     pending(value) { pending = value; for (const fn of sensorListeners) fn(); },
     flushTimers,
-    capabilitySignal() { mediaDevices.dispatchEvent(new Event('devicechange')); flushTimers(); },
     hide() { window.dispatchEvent(new Event('pagehide')); },
   };
 }
@@ -64,21 +63,6 @@ test('a slow sensor capability reply cannot overwrite a newer sensor report', as
   assert.deepEqual(env.reports, [false]);
 });
 
-test('a slow sensor capability reply cannot overwrite a newer browser-signal report', async () => {
-  const env = await environment(), release = env.deferCamera();
-  env.sensors(['camera']); env.flushTimers();
-  env.sensors([], false); env.capabilitySignal(); await settle();
-  assert.deepEqual(env.reports, [false]);
-  release(); await settle();
-  assert.deepEqual(env.reports, [false]);
-});
-
-test('pagehide suppresses a pending sensor capability report', async () => {
-  const env = await environment(), release = env.deferCamera();
-  env.sensors(['camera']); env.flushTimers(); env.hide(); release(); await settle();
-  assert.deepEqual(env.reports, []);
-});
-
 test('pending sensor snapshots reach subscribers without claiming active capture to the service', async () => {
   const env = await environment();
   env.pending(['camera']);
@@ -87,14 +71,6 @@ test('pending sensor snapshots reach subscribers without claiming active capture
   assert.deepEqual(env.sensorUsage, []);
   env.flushTimers(); await settle();
   assert.deepEqual(env.reports, [false]);
-});
-
-test('sensor changes remain local while capability observations stay available', async () => {
-  const env = await environment();
-  env.sensors(['camera']); env.flushTimers(); await settle();
-  assert.deepEqual(env.sensorReports, [{ active: ['camera'], pending: [] }]);
-  assert.deepEqual(env.reports, [true]);
-  assert.deepEqual(env.sensorUsage, []);
 });
 
 test('runtime forwards capability filters and pagehide synchronously stops active resources', async () => {

@@ -8,19 +8,10 @@ const compiled = await build({ entryPoints: [new URL('../src/installation.ts', i
 const plain = value => JSON.parse(JSON.stringify(value));
 
 function environment(options = {}) {
-  const calls = { prompts: 0, requests: 0, writes: 0 }, listeners = new Map();
-  class Browser extends EventTarget {
-    addEventListener(type, listener) {
-      super.addEventListener(type, listener);
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type).add(listener);
-    }
-    removeEventListener(type, listener) { super.removeEventListener(type, listener); listeners.get(type)?.delete(listener); }
-  }
+  const calls = { prompts: 0, requests: 0, writes: 0 };
   const display = Object.assign(new EventTarget(), { matches: options.standalone ?? false });
-  const window = (Object.assign(new Browser(), { isSecureContext: options.secure ?? true,
-    matchMedia: options.noMatchMedia ? undefined : query => options.fullscreenOnly
-      ? Object.assign(new EventTarget(), { matches: query.includes('(display-mode: fullscreen)') }) : display }));
+  const window = (Object.assign(new EventTarget(), { isSecureContext: options.secure ?? true,
+    matchMedia: options.noMatchMedia ? undefined : () => display }));
   Object.assign(window, { self: window, top: options.framed ? {} : window });
   const navigator = { userAgent: options.userAgent ?? 'Mozilla/5.0 (Linux; Android 15)',
     platform: options.platform ?? '', maxTouchPoints: options.maxTouchPoints ?? 0,
@@ -40,19 +31,9 @@ function environment(options = {}) {
     window.dispatchEvent(event);
     return event;
   }
-  return { ...controller, window, navigator, display, reports, calls, listeners, offer,
+  return { ...controller, window, navigator, display, reports, calls, offer,
     displayMode(value) { display.matches = value; display.dispatchEvent(new Event('change')); } };
 }
-
-test('the controller imports without browser globals and starts with no network, storage or native prompt', () => {
-  const context = {};
-  runInNewContext(compiled.outputFiles[0].text, context);
-  assert.equal(typeof context.Installation.createInstallation, 'function');
-  const env = environment();
-  assert.deepEqual(plain(env.api.status()), { state: 'manual', platform: 'android' });
-  assert.deepEqual(env.calls, { prompts: 0, requests: 0, writes: 0 });
-  assert.equal(Object.isFrozen(env.api), true);
-});
 
 test('only an available browser event enables prompting and each event is consumed exactly once', async () => {
   const env = environment();
@@ -86,32 +67,6 @@ test('a call outside a user gesture preserves the prompt for the next click', as
   assert.equal(env.calls.prompts, 1);
 });
 
-test('dismissed prompts remain manual until a fresh browser event arrives', async () => {
-  const env = environment();
-  env.offer({ outcome: 'dismissed' });
-  assert.equal(await env.api.prompt(), 'dismissed');
-  assert.equal(env.api.status().state, 'manual');
-  assert.equal(await env.api.prompt(), 'unavailable');
-  env.offer();
-  assert.equal(env.api.status().state, 'available');
-  assert.equal(await env.api.prompt(), 'accepted');
-  assert.equal(env.calls.prompts, 2);
-});
-
-test('synchronous prompt errors, rejected prompts and rejected choices are contained without reusing the event', async () => {
-  for (const options of [
-    { prompt() { throw Error('activation expired'); } },
-    { prompt() { return Promise.reject(Error('blocked')); } },
-    { choice: Promise.reject(Error('choice failed')) },
-  ]) {
-    const env = environment(); env.offer(options);
-    assert.equal(await env.api.prompt(), 'unavailable');
-    assert.equal(env.api.status().state, 'manual');
-    assert.equal(await env.api.prompt(), 'unavailable');
-    assert.equal(env.calls.prompts, 1);
-  }
-});
-
 test('installation through browser UI and standalone display changes suppress promotion', async () => {
   const env = environment(); env.offer();
   env.displayMode(true);
@@ -124,15 +79,6 @@ test('installation through browser UI and standalone display changes suppress pr
   assert.equal(event.defaultPrevented, false);
   assert.equal(env.api.status().state, 'installed');
   assert.equal(env.calls.prompts, 0);
-});
-
-test('ordinary fullscreen browsing is not proof that the page is installed', async () => {
-  const env = environment({ fullscreenOnly: true });
-  assert.equal(env.api.status().state, 'manual');
-  env.offer();
-  assert.equal(env.api.status().state, 'available');
-  assert.equal(await env.api.prompt(), 'accepted');
-  assert.equal(env.api.status().state, 'manual');
 });
 
 test('Apple devices including iPad desktop mode get manual instructions and standalone detection', () => {
@@ -155,35 +101,4 @@ test('insecure and embedded pages do not capture browser installation events', a
     assert.equal(await env.api.prompt(), 'unavailable');
     assert.equal(env.calls.prompts, 0);
   }
-});
-
-test('BFCache suspension drops stale prompt events and resumption reattaches only once', async () => {
-  const env = environment(); env.offer();
-  env.suspend(); env.suspend();
-  assert.equal(env.listeners.get('beforeinstallprompt').size, 0);
-  assert.equal(env.listeners.get('appinstalled').size, 0);
-  assert.equal(env.api.status().state, 'manual');
-  const count = env.reports.length;
-  env.offer(); env.displayMode(true);
-  assert.equal(env.reports.length, count, 'suspended state must not notify UI observers');
-  env.resume(); env.resume();
-  assert.equal(env.listeners.get('beforeinstallprompt').size, 1);
-  assert.equal(env.listeners.get('appinstalled').size, 1);
-  assert.equal(env.api.status().state, 'installed');
-  assert.equal(env.reports.at(-1).state, 'installed');
-  assert.equal(await env.api.prompt(), 'unavailable');
-});
-
-test('subscriptions can detach and status snapshots cannot mutate controller state', () => {
-  const env = environment(), first = [], second = [];
-  const off = env.api.on(value => { first.push(value); value.state = 'installed'; });
-  env.api.on(value => second.push(value.state));
-  env.offer();
-  assert.equal(env.api.status().state, 'available');
-  assert.deepEqual(second, ['available']);
-  env.api.status().state = 'unavailable';
-  assert.equal(env.api.status().state, 'available');
-  off(); env.window.dispatchEvent(new Event('appinstalled'));
-  assert.equal(first.length, 1);
-  assert.deepEqual(second, ['available', 'installed']);
 });

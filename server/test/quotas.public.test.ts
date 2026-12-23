@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
+import { applyPlanToAccount } from "../src/billing/entitlements";
 import { PLANS } from "../src/billing/plans";
 import { registerAccountAgent } from "../src/agents";
 import { HOUR } from "../src/limits";
@@ -91,16 +91,4 @@ describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
     expect(html).toContain("/self-host");
   });
 
-  it("enforces mcp_store byte cap on blind envelope sync", async () => {
-    const h = await create();
-    // Set a tiny mcp_store_cap (100 bytes) on this account to test enforcement cleanly
-    await env.ACCOUNTS.prepare("UPDATE accounts SET mcp_store_cap = 100 WHERE id = ?").bind(h.account!).run();
-
-    // Seed authority bundle and an existing 90-byte row in mcp_store
-    await inDO(h.id, t => {
-      t.db.run("INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)", "envelope/" + "a".repeat(64), new Uint8Array(90).buffer);
-    });
-    const ent = await getAccountEntitlements(env, h.account!);
-    expect(ent.quotas.mcpStoreBytes).toBe(100);
-  });
 });

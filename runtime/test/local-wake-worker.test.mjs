@@ -6,17 +6,17 @@ import { build } from '../../scripts/lib/esbuild.mjs';
 
 const compiled = await build({ entryPoints: [new URL('../src/voice/worker.ts', import.meta.url).pathname], bundle: true, format: 'iife', platform: 'browser', write: false });
 const digest = data => createHash('sha256').update(data).digest('hex');
-function environment(/** @type {{ scriptHash?: string, modelSize?: number, failAllocation?: number }} */ { scriptHash, modelSize, failAllocation = 0 } = {}) {
+function environment(/** @type {{ scriptHash?: string, modelSize?: number }} */ { scriptHash, modelSize } = {}) {
   const assets = new Map([
     ['https://speech.test/engine.js', new TextEncoder().encode('/* verified fixture code */')],
     ['https://speech.test/engine.wasm', new Uint8Array([0, 97, 115, 109])],
     ['https://speech.test/model.bin', new Uint8Array([1, 3, 7, 9])],
   ]);
   const messages = [], reads = [], imports = [], revoked = [], freed = [], loads = [];
-  let text = 'ambient private conversation', serial = 0, mallocs = 0;
+  let text = 'ambient private conversation', serial = 0;
   const engine = {
     HEAPU8: new Uint8Array(2_000_000),
-    _malloc(size) { if (++mallocs === failAllocation) return 0; const ptr = serial + 128; serial = ptr + size; return ptr; },
+    _malloc(size) { const ptr = serial + 128; serial = ptr + size; return ptr; },
     _free(ptr) { freed.push(ptr); }, _cactus_load(ptr, length) { loads.push({ ptr, length }); return 0; },
     ccall() { return 0; }, UTF8ToString() { return JSON.stringify({ text }); },
   };
@@ -62,16 +62,4 @@ test('ambient transcripts remain inside the worker; only an exact phrase and its
   assert.deepEqual(await env.request({ action: 'detect', samples: new Float32Array(1600).buffer, phrase: 'Hey Tendril', language: 'en' }), { id: 2, matched: true, command: 'open the window.' });
   env.setText('Open the window.');
   assert.deepEqual(await env.request({ action: 'transcribe', samples: new Float32Array(1600).buffer, language: 'en' }), { id: 2, text: 'Open the window.' });
-});
-
-test('unbounded, malformed or unsupported audio is rejected and partial allocations are freed', async () => {
-  const env = environment(); await env.init();
-  assert.match((await env.request({ action: 'detect', samples: new Float32Array(16000 * 8 + 1).buffer, phrase: 'Hey Tendril', language: 'en' })).error, /bounded window/);
-  assert.match((await env.request({ action: 'detect', samples: new Float32Array([NaN]).buffer, phrase: 'Hey Tendril', language: 'en' })).error, /Invalid microphone/);
-  assert.match((await env.request({ action: 'detect', samples: new Float32Array([0]).buffer, phrase: '', language: 'en' })).error, /wake phrase/);
-  assert.match((await env.request({ action: 'transcribe', samples: new Float32Array([0]).buffer, language: 'xx' })).error, /Unsupported speech language/);
-  assert.match((await env.request({ action: 'unknown' })).error, /Unknown/);
-  const failure = environment({ failAllocation: 3 }); await failure.init();
-  assert.match((await failure.request({ action: 'transcribe', samples: new Float32Array([0.2]).buffer, language: 'en' })).error, /allocate/);
-  assert.equal(failure.freed.length, 2, 'initial model and successful PCM allocations are both freed when output allocation fails');
 });

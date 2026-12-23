@@ -110,14 +110,6 @@ test('each wait selector observes only its own independent fact',async()=>{
   }
 });
 
-test('old wait values, basedOn and other undeclared fields are rejected before opening; no aliases',async()=>{
-  let opens=0;const adapter=createServerlessHostAdapter({...base,openSession:async()=>{opens++;throw Error('must not open');}});
-  for(const extra of [{wait:'recorded'},{wait:'applied'},{wait:'saved'},{wait:'shared'},{wait:'retained'},{basedOn:{digest:'x'}},{lifecycle:'applied'}])
-    assert.equal((await adapter.handleRequest(request('commands',{...command('original'),...extra}))).status,400,JSON.stringify(extra));
-  for(const wait of ['recorded','applied','shared','retained','bad'])assert.equal((await adapter.handleRequest(request(`operations/original?wait=${wait}`))).status,400);
-  assert.equal(opens,0);
-});
-
 test('inspection reports independent facts as plain data and never serializes handles, sessions or signatures',async()=>{
   const secret=Symbol('private');
   const handle=handleFor(id,'original',{

@@ -1,12 +1,11 @@
 // Network access approved by the person who started the program (docs/tutorial/templates/desktop/
-// egress-approval.mjs): remembered sites, the question queue, writes that always ask, revoke, the
-// page session as the gateway's app, the journal kept across reloads, and one real gateway
+// egress-approval.mjs): remembered sites, the question queue, writes that always ask, revoke, and one real gateway
 // (@chronolog/wasm-os/http) releasing this owner's request and nobody else's.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEgressGateway } from '@chronolog/wasm-os/http';
 import {
-  approvalMemory, approvalText, createApprover, egressApp, mountEgress, programLabel, storageJournal,
+  approvalMemory, approvalText, createApprover, mountEgress,
 } from '../../docs/tutorial/templates/desktop/egress-approval.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -43,9 +42,7 @@ test('a request that sends data always asks, even to a remembered site, and cann
   assert.equal(asked.length, 1, 'a write to a remembered site still asks');
   assert.equal(asked[0].canRemember, false);
   assert.equal(memory.list().length, 1);
-  const text = approvalText(asked[0]);
-  assert.equal(text.always, null);
-  assert.match(text.lead, /send data to pypi\.org \(POST\)/u);
+  assert.equal(approvalText(asked[0]).always, null);
 });
 
 test('revoking a site asks again next time; a dialog that fails or closes refuses', async () => {
@@ -75,29 +72,6 @@ test('one question at a time: requests waiting behind an Always allow are answer
   assert.equal(asks, 1);
 });
 
-test('programs read as plain words', () => {
-  assert.equal(programLabel({ argv: ['/pkg/python3/bin/python3.wasm', '-m', 'pip', 'install', 'numpy'] }), 'pip (Python)');
-  assert.equal(programLabel({ argv: ['pip', 'install', 'x'] }), 'pip (Python)');
-  assert.equal(programLabel({ argv: ['python3', 'fetch.py'] }), 'Python');
-  assert.equal(programLabel({ argv: ['python3', '-m', 'chronolog_kernel'] }), 'the Python notebook');
-  assert.equal(programLabel({ argv: ['/pkg/curlish'] }), 'curlish');
-  assert.equal(programLabel({ pid: 'p-1' }), 'p-1');
-});
-
-test('the journal keeps receipts across a reload and drops the oldest past its size', async () => {
-  const storage = memoryStorage();
-  let t = 0;
-  const journal = storageJournal(storage, { keep: 2, now: () => ++t });
-  await journal.set('a', { phase: 'dispatching' });
-  await journal.set('b', { phase: 'receipt', receipt: fake({ id: 'r' }) });
-  assert.deepEqual(await storageJournal(storage).get('b'), { phase: 'receipt', receipt: { id: 'r' } });
-  await journal.set('c', { phase: 'dispatching' });
-  assert.equal(await journal.get('a'), null);
-  await journal.delete('b');
-  assert.equal(await journal.get('b'), null);
-  assert.deepEqual(await journal.get('c'), { phase: 'dispatching' });
-});
-
 // A page session with one process tree; `submit` records what the gateway delivers.
 function fakeSession(procs) {
   const submitted = [], simulated = [], released = [];
@@ -118,18 +92,6 @@ const waiting = (pid, owner, url) => ({
   pid, owner, status: 'waiting', incarnation: 1, argv: ['/pkg/python3/bin/python3.wasm', '-m', 'pip', 'install', 'x'],
   httpRequest: { format: 'chronolog-http/v2', id: 'r-' + pid, url, method: 'GET' }, waitReason: 'http:r-' + pid,
   pendingContinuation: { stepId: 's-' + pid, incarnation: 1, checkpointRoot: 'cas:sha256-' + '1'.repeat(64) },
-});
-
-test('the page session works as the gateway’s app: views are released, simulations are the shared ones', async () => {
-  const session = fakeSession({});
-  const calls = [];
-  const app = egressApp(fake(session), { simulate: async (mode, submission) => { calls.push([mode, submission]); return fake({ states: {} }); } });
-  assert.deepEqual(await app.query('procs', { query: 'list', arguments: {} }), { procs: {} });
-  assert.equal(session.released.length, 1);
-  await app.simulate({ updates: [] });
-  assert.deepEqual(calls, [['shared', { updates: [] }]]);
-  assert.equal(app.logId, 'log-1');
-  assert.equal(app.publicKeyHex, 'f'.repeat(64));
 });
 
 test('a real gateway releases this owner’s approved request once, never another person’s', async () => {

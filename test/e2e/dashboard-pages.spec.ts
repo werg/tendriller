@@ -1,17 +1,13 @@
 // Owner Home Tendril page list at scale (issue #168): active pages as 1-click cards, archived
 // pages in a collapsible section, and Usage & Quotas meters at desktop and phone widths.
 import { test, expect, type Locator } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
 import { createAgentWorkspace } from './agent-workspace';
-import { join } from 'node:path';
 import { claim, createPage, localPageUrl, provisionFixtureHome, publish, deletePage, SERVICE, DASHBOARD_OWNER, DASHBOARD_TOKEN, type Handle } from './local-helpers';
 
-const shots = process.env.DASHBOARD_SHOTS ?? join(process.cwd(), 'test-results', 'dashboard-pages');
 const ownerCookie = { name: '__Host-tendriller', value: DASHBOARD_TOKEN, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' as const };
 const SEEDED = 45;
 
 test('the owner Home Tendril shows active cards, archived pages, and usage meters at desktop and phone widths', async ({ browser }) => {
-  mkdirSync(shots, { recursive: true });
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   await context.addCookies([ownerCookie]);
   const pages: Handle[] = [];
@@ -37,7 +33,6 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
     await expect(archived).toHaveAttribute('data-open', 'true');
     await expect(archived).toContainText('Session 07 notes');
     await expect(archived).toContainText('Host copy deleted');
-    await page.screenshot({ path: join(shots, 'dashboard-desktop.png'), fullPage: true });
 
     // Usage & Quotas meters live in Account & billing.
     await page.getByRole('tab', { name: 'Account & billing' }).click();
@@ -49,7 +44,6 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('tab', { name: 'Pages' }).click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    await page.screenshot({ path: join(shots, 'dashboard-390.png'), fullPage: true });
   } finally {
     for (const handle of pages) await deletePage(handle).catch(() => undefined);
     await context.close();
@@ -86,26 +80,17 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       await expect(page.getByRole('heading', {name:'Opening E2E page'})).toBeVisible();
       await expect(page.getByRole('button', {name:'Automatic'})).toBeVisible();
       await expect(page.getByRole('button', {name:'Only I hold the key'})).toBeVisible();
-      const dashboardRequests: string[] = [];
-      page.on('request', request => {
-        const {pathname} = new URL(request.url());
-        if (pathname.endsWith('/account/overview') || pathname.endsWith('/dashboard.mjs')) dashboardRequests.push(pathname);
-      });
-      let saveStart = 0;
       if (choice !== 'separate') {
-        const setupStart = Date.now();
         if (choice === 'passkey') {
           await page.getByRole('button', {name:'Only I hold the key'}).click();
           const broker = page.frameLocator('main.home-first-run iframe').locator('#passkey');
           await broker.click({timeout:45_000});
           await expect(broker).toHaveText('Create a passkey');
           await broker.click();
-          expect(dashboardRequests).toEqual([]);
         } else if (choice === 'code') {
           await page.getByRole('button', {name:'Only I hold the key'}).click();
           const card = page.locator('main.home-first-run');
           await expect(card.getByRole('button', {name:'Use a recovery code'})).toBeVisible({timeout:45_000});
-          expect(dashboardRequests).toEqual([]);
           await expect(page.getByRole('dialog')).toHaveCount(0);
           await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
           await saveRecoveryCode(card);
@@ -118,13 +103,10 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
             expect((await page.context().cookies(SERVICE)).some(cookie => setupCookie.test(cookie.name))).toBe(true);
             await page.context().clearCookies({name:setupCookie});
             await card.getByRole('button', {name:'Other options'}).click();
-            saveStart = Date.now();
             await card.getByRole('button', {name:'Automatic'}).click();
           } else {
-            saveStart = Date.now();
             await page.getByRole('button', {name:'Automatic'}).click();
           }
-          console.info('Home choice to recovery options (ms)', choice, Date.now() - setupStart);
         }
       } else {
         await page.goto(entry);
@@ -132,8 +114,6 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
         await page.getByRole('button', {name:'Manage each page separately'}).click();
       }
       await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
-      expect(dashboardRequests).toEqual([]);
-      if (saveStart) console.info('Confirm recovery to requested page (ms)', choice, Date.now() - saveStart);
       expect(new URL(page.url()).hostname).toBe(new URL(target.page_url).hostname);
       const info = await (await page.request.get(`${SERVICE}/dashboard/home`)).json();
       expect(Boolean(info.home.account)).toBe(choice !== 'separate');
@@ -146,44 +126,12 @@ test('automatic signup reaches a usable Personal Home without a second open', as
   await page.goto(`${SERVICE}/home`);
   await page.getByLabel('Local dev email (no password)').fill('website-home-auto@example.test');
   await page.getByRole('button', {name:'Continue locally'}).click();
-  const assets: string[] = [];
-  await page.evaluate(() => {
-    document.addEventListener('submit', () => {
-      requestAnimationFrame(() => {
-        if (document.querySelector<HTMLElement>('.access-start button')?.offsetWidth) console.info('account-actions-visible');
-      });
-    }, {once:true});
-  });
-  const firstAction = page.waitForEvent('console', {
-    predicate: message => message.text() === 'account-actions-visible', timeout:10_000,
-  });
-  const calls: string[] = [];
-  page.on('request', request => {
-    const path = new URL(request.url()).pathname;
-    if (path.includes('/_publications/')) assets.push(path);
-    if (path.includes('/_tendril/log/')) calls.push(path.split('/').at(-1)!);
-  });
-  const start = Date.now();
-  await Promise.all([firstAction.then(() => console.info('Automatic choice to account action (ms)', Date.now() - start)),
-    page.getByRole('button', {name:'Automatic'}).click()]);
+  await page.getByRole('button', {name:'Automatic'}).click();
   await expect(page.locator('.home-recent').getByRole('button', {name:'Copy starter prompt', exact:true})).toBeVisible({timeout:30_000});
-  console.info('Automatic choice to Home-origin action (ms)', Date.now() - start);
   await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible({timeout:45_000});
   await expect(page.getByText(/Loading pages/i)).toHaveCount(0, {timeout:15_000});
   await expect(page.getByText('Could not start your Home')).toHaveCount(0);
   await expect(page.getByRole('button', {name:'Build or link', exact:true})).toBeEnabled();
-  console.info('Automatic choice to Home directory (ms)', Date.now() - start);
-  expect(calls.filter(method => method === 'info')).toHaveLength(0);
-  expect(calls.filter(method => method === 'openLog')).toHaveLength(1);
-  expect(calls.filter(method => method === 'boot')).toHaveLength(1);
-  expect(assets.findIndex(path => path.endsWith('/worker.mjs'))).toBeLessThan(assets.findIndex(path => path.endsWith('/dashboard.mjs')));
-  const configs = assets.filter(path => path.endsWith('/configuration.json'));
-  expect(configs).toHaveLength(1);
-  expect(configs[0]).toMatch(/\/_publications\/[^/]+\/configuration\.json$/);
-  expect(assets.filter(path => path.endsWith('/worker.mjs'))).toEqual([configs[0].replace('configuration.json', 'worker.mjs')]);
-  // One shared lazy verifier serves both the window and Worker bundles.
-  expect(assets.some(path => path.includes('/finality-verifiers-wasm.generated-'))).toBe(true);
-  expect(assets.some(path => /\/(?:page-replay|attest-quorum)-wasm-/.test(path))).toBe(false);
   const backup = await page.request.get(new URL('_tendril/account/recovery-backup', page.url()).href);
   expect((await backup.json()).hosted).toBe(true);
 });

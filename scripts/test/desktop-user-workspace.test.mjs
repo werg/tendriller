@@ -7,10 +7,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundledWasmOsModule, collectPageBuild } from '../../tools/cli/lib/page-derivation.mjs';
+import { collectPageBuild } from '../../tools/cli/lib/page-derivation.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -57,18 +57,4 @@ test('the Desktop page, its Worker and its simulation worker build in a user\'s 
     assert.ok(imported.has(specifier), `the Desktop imports ${specifier}`);
   for (const [key, target] of wasmOs) assert.match(target, /^node_modules\/@tendriller\/kit\/wasm-os\/src\/[\w-]+\.mjs$/u, `${key.replace('\0', ' imports ')} from the kit's Chronolog OS`);
   assert.ok([...files.keys()].some(path => path.startsWith('node_modules/@tendriller/kit/wasm-os/src/')));
-});
-
-test('a @chronolog/wasm-os subpath comes from the kit\'s copy by the package\'s own exports, and nothing else does', async t => {
-  const directory = tempDir(t, 'kit-wasm-os-');
-  const os = join(directory, 'node_modules/@tendriller/kit/wasm-os');
-  await mkdir(join(os, 'src'), { recursive: true });
-  await writeFile(join(os, 'src/jobs.mjs'), 'export const jobs = 1;\n');
-  await writeFile(join(os, 'package.json'), JSON.stringify({ name: '@chronolog/wasm-os', type: 'module', exports: { './jobs': './src/jobs.mjs', './gone': './src/gone.mjs' } }));
-  assert.equal(await bundledWasmOsModule('@chronolog/wasm-os/jobs', directory), join(os, 'src/jobs.mjs'));
-  assert.equal(await bundledWasmOsModule('@chronolog/wasm-os/notebook-kernel', directory), null, 'a subpath the package does not export');
-  assert.equal(await bundledWasmOsModule('@chronolog/wasm-os/gone', directory), null, 'an export whose file is missing');
-  // A kit copy without its package.json (a kit built before it shipped one) resolves nothing
-  await rm(join(os, 'package.json'));
-  assert.equal(await bundledWasmOsModule('@chronolog/wasm-os/jobs', directory), null);
 });

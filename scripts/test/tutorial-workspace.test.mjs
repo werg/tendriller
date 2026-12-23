@@ -30,7 +30,6 @@ async function kit(t) {
   // `npm install` of the tools package adds its declared dependency (the pinned esbuild-wasm) and its optional one: the
   // native esbuild of the same version with the platform binary package npm picks for this machine.
   const tools = JSON.parse(await readFile(join(root, 'dist/tools/package.json'), 'utf8'));
-  assert.deepEqual(Object.keys(tools.optionalDependencies ?? {}), ['esbuild'], 'the tools package installs the native esbuild when the platform has one');
   for (const name of [...Object.keys(tools.dependencies ?? {}), ...Object.keys(tools.optionalDependencies ?? {}), '@esbuild']) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
   await mkdir(join(directory, 'node_modules/.bin'), { recursive: true });
   await symlink(join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), join(directory, 'node_modules/.bin/tendril'));

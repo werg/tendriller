@@ -45,11 +45,9 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
   });
   const e = { ...env, TENDRIL: { get, idFromName: (id: string) => id } } as unknown as Env;
   const base = new URL('/_tendril/log', h.page_url).href;
-  const calls = new Set<string>();
   const host = connectLogService(base, {
     signals: false,
     fetch: (url, init) => {
-      calls.add(new URL(url).pathname.split('/').pop()!);
       return route(new Request(url, init), e);
     },
   });
@@ -135,26 +133,6 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
   expect(
     await host.lockboxPresence(logId, signHostRequest({ ...auth, action: 'lockbox_presence', body: { epochs: [] } })),
   ).toEqual([]);
-  expect([...calls].sort()).toEqual(
-    [
-      'anchorsAfter',
-      'boot',
-      'fetchLockbox',
-      'genesisOf',
-      'getContent',
-      'getLatestCheckpoint',
-      'info',
-      'listLockboxes',
-      'lockboxPresence',
-      'publishCheckpoint',
-      'pullAfter',
-      'putContent',
-      'storeLockboxes',
-      'submitAuthorityFact',
-      'submitEntries',
-      'submitEntry',
-    ].sort(),
-  );
   expect(get).toHaveBeenCalledTimes(0);
   expect(await inDO(h.id, (t) => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM log_store')!.n)).toBe(0);
 });

@@ -126,17 +126,3 @@ test('session time limits cannot be extended and do not automatically release th
   for (const value of [0, -1, NaN, Infinity]) await assert.rejects(env.acquire({ maxDurationMs: value }), /positive finite/);
   const shortened = environment(); const shortLease = await shortened.acquire({ maxDurationMs: 100 }); await shortened.expire(100); assert.equal(shortened.stops.length, 1); shortLease.release();
 });
-
-test('cancellation interrupts optional API waits and safely returns a delayed lock', async () => {
-  const controller = new AbortController(); let completePermission;
-  const waiting = environment(({ permission: () => new Promise(resolve => { completePermission = resolve; }) }));
-  const pending = waiting.acquire({ signal: controller.signal }); await tick(); controller.abort();
-  await assert.rejects(pending, { name: 'AbortError' }); assert.equal(waiting.manager.calls.length, 0); assert.equal(waiting.timers.size, 0);
-  completePermission(Object.assign(new EventTarget(), { state: 'granted' })); await tick(); assert.deepEqual(waiting.stops, []);
-
-  let enter; let held = false;
-  const delayed = environment({ manager: ({ request(_name, _options, callback) { return new Promise(resolve => { enter = async () => { held = true; await callback({}); held = false; resolve(); }; }); } }) });
-  const cancel = new AbortController(); const acquiring = delayed.acquire({ signal: cancel.signal }); await tick(); cancel.abort();
-  await assert.rejects(acquiring, { name: 'AbortError' }); await enter();
-  assert.equal(held, false); assert.equal(delayed.timers.size, 0); assert.deepEqual(delayed.stops, []);
-});

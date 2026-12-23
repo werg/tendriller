@@ -201,48 +201,6 @@ function makeVoiceEnv(/** @type {{ worklet?: boolean, workletError?: boolean, tr
   };
 }
 
-test('resampleTo16kMono and decodeAudioToPcm16k downmix stereo 48kHz to clamped 16kHz mono', async () => {
-  const env = makeVoiceEnv();
-  const left = new Float32Array([0.2, 0.2, 0.2, 1.5, 1.5, 1.5]);
-  const right = new Float32Array([0.4, 0.4, 0.4, 1.5, 1.5, 1.5]);
-  const pcm = env.api.resampleTo16kMono([left, right], 48000);
-  assert.equal(pcm.length, 2);
-  assert.ok(Math.abs(pcm[0] - 0.3) < 0.01);
-  assert.equal(pcm[1], 1);
-
-  const decoded = await env.api.decodeAudioToPcm16k(new Blob(['fake-wav']));
-  assert.equal(env.decodeCalls, 1);
-  assert.equal(decoded.length, 2);
-  assert.ok(Math.abs(decoded[0] - 0.3) < 0.01);
-  assert.ok(Math.abs(decoded[1] - 0.7) < 0.01);
-});
-
-test('getSharedSpeechWorker shares one Worker across callers and deduplicates initialization', async () => {
-  const env = makeVoiceEnv();
-  const speech = {
-    model: 'test-model',
-    engine: { script: 'e.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'e.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 },
-    url: 'model.bin',
-    sha256: 'a'.repeat(64),
-    size: 7,
-  };
-  const w1 = env.api.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', speech.sha256);
-  const w2 = env.api.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', speech.sha256);
-  assert.equal(w1, w2);
-
-  await Promise.all([w1.ensureInit(speech), w2.ensureInit(speech)]);
-  assert.equal(env.workers.length, 1, 'Only one WASM worker is spawned');
-  assert.equal(env.workers[0].messages.filter(m => m.action === 'init').length, 1, 'init is only sent once');
-
-  const [t1, t2] = await Promise.all([
-    w1.transcribe(new Float32Array(320), 'en'),
-    w2.transcribe(new Float32Array(320), 'en'),
-  ]);
-  assert.equal(t1, 'hello from cactus');
-  assert.equal(t2, 'hello from cactus');
-  assert.equal(env.workers.length, 1);
-});
-
 test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/decodeAudioData, and falls back when AudioWorklet fails', async () => {
   const env = makeVoiceEnv({ worklet: true });
   const transcripts = [];

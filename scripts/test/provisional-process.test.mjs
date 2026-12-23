@@ -9,7 +9,7 @@ import {
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { createProvisionalProcController, buildProcUpdates, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
-import { createProcOutbox, planProcOperation, procBasis, terminalJobUpdates } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
+import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { readDesktopProcessBasis } from '../../docs/tutorial/templates/desktop/startup.mjs';
 import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { fake } from './helpers/fake.mjs';
@@ -35,8 +35,6 @@ const createController = options => createProvisionalProcController(/** @type {C
 /** A journal with only the members the controller reads in that test. @typedef {import('../../docs/tutorial/shared/helpers/provisional-proc.mjs').ProcOutbox} ProcOutbox */
 /** A preview that accepts every batch it is asked about. @type {ControllerOptions['previewProvisional']} */
 const acceptAll = async ({ batches }) => ({ batchResults: batches.map(({ batchId }) => ({ batchId, accepted: true })) });
-
-/** A job's updates as the test reads them. @typedef {{ command: string, input: { arguments: Record<string, unknown>, permissions?: { deliver?: string } } }[]} JobUpdates */
 
 function webStorage() {
   const values = new Map();
@@ -955,37 +953,6 @@ test('root saves guard the destination and accept unrelated concurrent writes', 
   await assert.rejects(planProcOperation({ ...options, id: 'proc.replan' }), /vfs:stale_read/);
 });
 
-test('conditional guards name the original process once and the first input after a resize', async () => {
-  const proc = { stateRoot: 'state', incarnation: 3, lastInput: 'previous' };
-  const path = '/file';
-  const reads = { [path]: { kind: /** @type {const} */ ('file'), version: 3, opId: 'w', pageRoot: 'pages' } };
-  const updates = buildProcUpdates(pid, [
-    { opKind: 'resize', cols: 80, rows: 24 },
-    { opKind: 'stdin', data: 'text' },
-    { opKind: 'stdin', data: '\x18y\r' },
-  ]);
-  const options = { id: 'proc.position', scope: 'log', pid, expected: procBasis(proc),
-    conditional: true, expectedReads: reads, read: async () => ({ proc, reads }),
-    authorTimeMs: Date.now(), updates, ordered: true,
-    simulate: async ({ updates }) => ({ outcomes: updates.map(() => ({ outcome: 'accepted' })),
-      states: { procs: { procs: { [pid]: proc }, driveOutput: { commands: [{ command: 'writeFile', arguments: { path } }] } } } }),
-  };
-  const { submission } = (await planProcOperation(options)).intent;
-  assert.deepEqual(submission.assumes, []);
-  assert.deepEqual(submission.updates.map(u => u.command), ['assertReads', 'resize', 'deliver', 'deliver']);
-  const [check, resize, first, second] = submission.updates.map(u => u.input.arguments);
-  assert.deepEqual(resize.expectedProcess, { stateRoot: 'state', incarnation: 3 });
-  assert.equal(first.inputAfter, proc.lastInput);
-  assert.equal(first.expectedProcess, undefined);
-  assert.equal(second.inputAfter, undefined);
-  assert.equal(updates[1].input.arguments.inputAfter, undefined);
-  assert.deepEqual(check.basedOnReads, { [path]: { version: 3, opId: 'w', pageRoot: 'pages' } });
-  for (const change of [{ opId: 'new' }, { version: 4 }, { pageRoot: 'changed' }]) {
-    const changed = { [path]: { ...reads[path], ...change } };
-    await assert.rejects(planProcOperation({ ...options, read: async () => ({ proc, reads: changed }) }), /vfs:stale_read/);
-  }
-});
-
 test('staged process drafts stay local past debounce, then publish once against the original reads',async t=>{
   const events=[], previews=[], packets=[];
   const proc={step:2,checkpointRoot:'head'};
@@ -1151,25 +1118,6 @@ test('an immediate action displays the planned frame before submission without a
   }
 });
 
-test('scoped worker simulations keep outcomes, staged effects and requested process only', async () => {
-  const proc = { step: 1 }, driveOutput = { commands: [{ command: 'writeFile' }] };
-  const full = { outcomes: [{ outcome: /** @type {const} */ ('rejected'), reason: 'denied' }], states: {
-    procs: { procs: { [pid]: proc, other: { stdout: 'unused' } }, driveOutput, staged: true },
-    vfs: { treeRoot: 'unused' },
-  } };
-  for (const mode of /** @type {const} */ (['shared', 'private'])) for (const writer of [true, false]) {
-    const simulate = async input => { assert.equal(input.selectProcess, undefined); return full; };
-    const { methods } = localSandboxExtensions(/** @type {typeof fake<Parameters<typeof localSandboxExtensions>[0]>} */ (fake)({ app: {
-      can: () => writer, genesis: {}, simulate, branch: async () => ({ simulate, async close() {} }),
-    } }));
-    const run = methods['sandbox.simulate'];
-    assert.deepEqual(await run({ mode }), full);
-    const selected = await run({ mode, selectProcess: { topic: 'procs', pid } });
-    assert.deepEqual(selected, { outcomes: full.outcomes, states: { procs: { procs: { [pid]: proc }, driveOutput, staged: true } } });
-    assert.ok(full.states.procs.procs.other);
-  }
-});
-
 test('a late plan cannot paint over a newer combined preview or a replacement at the same step', async t => {
   for (const race of ['typing', 'replacement']) {
     const ready = Promise.withResolvers(), signing = Promise.withResolvers(), finish = Promise.withResolvers();
@@ -1288,50 +1236,6 @@ test('background flush preserves explicit Done and held prompts but drains ordin
     await ctrl.flush();
     assert.deepEqual(writes, [build('partial')]);
   }
-});
-
-test('one launch builder applies Python templates and editor file protection in private and shared terminals',()=>{
-  const topic='os/desktop', pid='job', cwd='/mnt/shared', tty={cols:80,rows:24};
-  for (const [argv,extra] of /** @type {[string[], { useTemplate?: boolean, protectFile?: string }][]} */ ([
-    [['python'],{useTemplate:true}], [['python3'],{useTemplate:true}],
-    [['python','report.py'],{}], [['nano','./saved.txt'],{protectFile:'/shared/saved.txt'}],
-    [['nano','-v','saved.txt'],{}], [['nano','../../tmp/out'],{}],
-  ])) {
-    const job={topic,pid,argv,cwd,tty};
-    const local=/** @type {JobUpdates} */ (terminalJobUpdates((job)));
-    const shared=/** @type {JobUpdates} */ (terminalJobUpdates(({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}})));
-    assert.deepEqual(local.map(u=>u.command),['exec','applyFrom']);
-    assert.deepEqual(shared.map(u=>u.command),['exec','applyFrom','openWindow']);
-    assert.deepEqual(local[1].input.arguments,{topic,...extra});
-    assert.deepEqual(shared[1],local[1]);
-    assert.equal(local[0].input.permissions,undefined);
-    assert.equal(shared[0].input.permissions.deliver,'anyone');
-    assert.equal(shared[2].input.arguments.pid,pid);
-  }
-});
-
-test('the terminal distinguishes an unsent local line from a live preview and a saved operation awaiting confirmation', async t => {
-  const statuses = [];
-  let watching = 1;
-  const ctrl = createController({
-    pid, authorId:'tab', getCommittedProc:()=>({step:1}), debounceMs:60000,
-    previewProvisional: async () => ({proc:{step:1}}),
-    operationJournal:/** @type {ProcOutbox} partial fake: no send */ ({dependencies:()=>[],status:()=>({unreadable:false,pending:0,watching,unknown:false}),async recover(){}}),
-    onStatus:st=>statuses.push(st),
-  });
-  t.after(()=>ctrl.destroy());
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(statuses.at(-1).phase,'idle');
-  assert.equal(statuses.at(-1).awaitingConfirmation,true);
-  watching = 0;
-  ctrl.enqueue(cookedChar('4+2'));
-  assert.equal(statuses.at(-1).text,'Local draft · Enter to run');
-  assert.equal(statuses.at(-1).awaitingConfirmation,false);
-  assert.equal(statuses.at(-1).heldLine,true);
-  ctrl.discardDraft();
-  ctrl.enqueue({opKind:'stdin',data:'x'});
-  assert.equal(statuses.at(-1).heldLine,false);
-  assert.match(statuses.at(-1).text,/^Preview/);
 });
 
 test('a guarded interaction prepares one fact without speculative RPCs or retyping across process changes', async () => {

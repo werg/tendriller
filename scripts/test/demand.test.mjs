@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
 import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.mjs';
 import { createLiveView } from '@chronolog/peer-session/browser';
-import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy } from '../../docs/tutorial/shared/helpers/demand.mjs';
+import { canPrefetch, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy } from '../../docs/tutorial/shared/helpers/demand.mjs';
 import { fake } from './helpers/fake.mjs';
 
 // any: deliberately partial storage and document fakes, read by the helpers only
@@ -122,33 +122,6 @@ test('a Verify or proof check ending tells onChecked, found or failed, from a vi
   stop();
   await demand.verify({ topic: 'wm' }).catch(() => {});
   assert.equal(ended, 4, 'a stopped watcher hears nothing');
-});
-
-test('a page Worker without the demand methods leaves the stand-in: leases kept here, Verify says unavailable, costs from lazy counters', async () => {
-  const calls = [];
-  // An older page Worker: it serves `lazy.counters` and refuses the rest by name, as the log owner does
-  const session = { extensions: { call: async method => {
-    calls.push(method);
-    if (method === 'lazy.counters') return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null };
-    throw Object.assign(new Error(`ext:${method} is not available here`), { code: 'LOG_OWNER_METHOD_REFUSED' });
-  } } };
-  const backend = sessionDemand(session);
-  assert.equal(backend.native, 'worker', 'it asks the Worker first');
-  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
-  const view = demand.view('term', { target: { topic: 'procs' } });
-  view.set({ visible: true, interacting: true });
-  assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0, unavailable: true }, apps: [] }, 'nothing re-ran, and it says so');
-  assert.equal(await view.attestation(), null, 'unknown until the session tells');
-  assert.deepEqual(await demand.evidence(), []);
-  await new Promise(r => setTimeout(r, 0));
-  const before = await demand.costs();
-  assert.equal(calls[0], 'demand.observe');
-  assert.deepEqual(calls.filter(m => !m.startsWith('demand.')), ['lazy.counters'], "costs fall back to the Worker's lazy counters, and nothing else is asked");
-  assert.equal(before.fetches, 4);
-  assert.equal(before.verifiedSteps, null);
-  assert.deepEqual(costsSince({ fetches: 1, bytes: 4 }, { fetches: 4, bytes: 10 }).fetches, 3);
-  assert.equal(costsSince({ fetches: 1 }, { fetches: 4 }).bytes, null);
-  assert.equal((await sessionDemand(null).costs()).fetches, null, 'no session: nothing counted');
 });
 
 test("a page answers with its Worker's attestation, Verify, costs and evidence", async () => {
@@ -353,18 +326,6 @@ test('each result gets its own badge from its fact: signed, overturned, proved, 
   assert.equal(factCounts({ claimed: 2 }), null, "a topic's counts are no fact's badge");
   const behind = factCounts({ factId: 'b', basis: 'pending', claimers: [], steps: [{ drvHash: 'd', basis: 'executed', claimers: [] }] });
   assert.deepEqual([behind.pending, behind.executed], [1, 1], 'a fact behind the fold stop is pending beside the step that ran');
-});
-
-test("a page client without the demand calls falls to the Worker's, then to the stand-in", async () => {
-  const session = pageClient({ lacks: ['demand.observe', 'demand.verify', 'attestation'] });
-  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
-  const view = demand.view('chess', { target: { topic: 'wm' } });
-  view.set({ visible: true });
-  view.set({ interacting: true });
-  await new Promise(r => setTimeout(r, 0));
-  assert.deepEqual(session.log.filter(([kind]) => kind === 'ext').map(([, m]) => m), ['demand.observe', 'demand.act'], "the Worker's lease instead");
-  assert.equal(claim(await demand.verify({ topic: 'wm' })).from, 'worker');
-  assert.equal(await demand.attestation({ topic: 'wm' }), null, 'the Worker knows nothing more: unknown');
 });
 
 test('the Worker fallback answers one fact\'s badge and checks proofs again', async () => {

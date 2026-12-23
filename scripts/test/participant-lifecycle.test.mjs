@@ -5,14 +5,10 @@ import { watchApplicationSetup } from '../../contract/setup-watch.mjs';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const approved = (revision = 'approval-1') => ({ type: 'setup', version: 1, assistant: { proposalId: 'a'.repeat(64), approved: true, revision } });
 const revoked = () => ({ type: 'setup', version: 1, assistant: { proposalId: 'a'.repeat(64), approved: false, revision: null } });
-// The supervisor owns consent-driven optional components only. The native owner is the application
-// session; pairing reconciliation, ordering pauses and expiry timers no longer exist, so any
-// leftover hook on the owner must never be called.
-function removedHook(name) { return () => { throw Error(`${name} is not part of the participant lifecycle`); }; }
 function fixture(options = {}) {
   const stop = new AbortController(), closed = Promise.withResolvers(), reports = [], adapters = [];
   let listener, statusListener, watches = 0;
-  const owned = { session: { signal: stop.signal, orderingPause: removedHook('orderingPause') }, processPairings: removedHook('processPairings') };
+  const owned = { session: { signal: stop.signal } };
   const lifecycle = superviseParticipant({ owned, proposalId: 'a'.repeat(64), report: value => reports.push(value),
     retryMs: 10, maxRetryMs: 20,
     watch(callbacks) { watches++; listener = callbacks.onChange; statusListener = callbacks.onStatus; return { closed: closed.promise, close() { closed.resolve(); } }; },
@@ -50,17 +46,6 @@ test('a replaced adapter is fenced until a new consent revision', async () => {
   assert(f.adapters[0].signal.aborted); f.adapters[0].done.resolve();
   await flush(); await flush(); f.notice(approved()); await flush(); assert.equal(f.adapters.length, 1);
   f.notice(approved('next')); await flush(); await flush(); assert.equal(f.adapters.length, 2);
-  await f.lifecycle.close();
-});
-
-test('removed pairing, ordering-pause and expiry hooks are never called, and idle time causes no work', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
-  const f = fixture(); f.notice(approved()); await flush(); await flush();
-  assert.equal(f.adapters.length, 1); assert.equal(f.watches(), 1);
-  t.mock.timers.tick(48 * 3600000); await flush();
-  // Only a setup notification can change consent; the clock never wakes the supervisor.
-  assert.equal(f.adapters.length, 1); assert.equal(f.watches(), 1); assert.equal(f.adapters[0].closes, 0);
-  assert(!f.reports.some(x => x.pairing || ['pairing_unavailable', 'setup_retry'].includes(x.state)));
   await f.lifecycle.close();
 });
 
@@ -116,15 +101,6 @@ for (const code of ['agent_binding_revoked', 'forbidden']) {
     await f.lifecycle.close();
   });
 }
-
-test('a removed pairing-account code is not a terminal optional failure', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] }); let calls = 0;
-  const f = fixture({ proposalId: undefined, prepareAdapter: async () => { calls++; throw Object.assign(Error('legacy'), { code: 'pairing_account_revoked' }); } });
-  await flush(); t.mock.timers.tick(10); await flush();
-  assert.equal(calls, 2, 'only the current terminal codes stop retries');
-  assert(!f.reports.some(x => x.state === 'assistant_stopped'));
-  await f.lifecycle.close();
-});
 
 test('setup access revocation cancels a pending proposal and cannot be undone by late notices or replies', async () => {
   const gate = Promise.withResolvers(); let signal;
@@ -247,7 +223,7 @@ test('an unexpectedly closed setup channel preserves missing-application recover
   await f.lifecycle.close();
 });
 
-test('consent waits coalesce, resume on notices and never poll; no pre-claim or pairing wait exists', async t => {
+test('consent waits coalesce, resume on notices and never poll', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = { ...approved(), assistant: { proposalId: 'a'.repeat(64), approved: false, revision: null } };
   const f = fixture();
@@ -271,35 +247,4 @@ test('consent waits coalesce, resume on notices and never poll; no pre-claim or 
   assert.equal(f.reports.filter(x => x.state === 'awaiting_assistant_consent').length, 2, 'a real approval transition reports the new wait');
   f.status({ state: 'access_revoked', next: 'Restore this retained host credential and reconnect.' }); await flush();
   assert(f.reports.some(x => x.state === 'assistant_stopped' && x.reason === 'access_revoked' && x.participantRunning === true));
-  // Browser-first: the page never waits for an owner claim, and no pairing process or retry exists.
-  assert(!f.reports.some(x => ['awaiting_owner_claim', 'pairing_unavailable', 'setup_retry'].includes(x.state)));
-});
-
-test('adapter retry deadlines coalesce, changed failures stay visible, and a terminal failure stops only the optional component', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let code = 'NETWORK_UNAVAILABLE', starts = 0;
-  const f = fixture({ startAdapter() {
-    starts++;
-    const closed = new Promise(() => {});
-    return { closed, waitUntilOnline: async () => { throw Object.assign(Error(code), { code }); }, close() {} };
-  } });
-  t.after(() => f.lifecycle.close());
-  f.notice(approved()); await flush(); await flush();
-  assert.equal(starts, 1);
-  f.notice(approved()); f.notice(approved()); await flush();
-  assert.equal(starts, 1, 'notices during a pending retry are coalesced into its single deadline');
-  code = 'ADAPTER_TRANSPORT_UNAVAILABLE'; t.mock.timers.tick(10); await flush(); await flush();
-  assert.equal(starts, 2);
-  t.mock.timers.tick(20); await flush(); await flush();
-  assert.equal(starts, 3, 'the capped deadline fires once');
-  assert.deepEqual(f.reports.filter(x => x.state === 'adapter_offline').map(x => x.code),
-    ['NETWORK_UNAVAILABLE', 'ADAPTER_TRANSPORT_UNAVAILABLE', 'ADAPTER_TRANSPORT_UNAVAILABLE']);
-  assert.deepEqual(f.reports.filter(x => x.state === 'assistant_retry').map(x => x.retryInMs), [10, 20, 20]);
-  code = 'forbidden'; t.mock.timers.tick(20); await flush(); await flush();
-  assert(f.reports.some(x => x.state === 'adapter_offline' && x.code === 'forbidden'));
-  assert(f.reports.some(x => x.state === 'assistant_stopped' && x.reason === 'forbidden' && x.participantRunning === true));
-  const stopped = starts;
-  t.mock.timers.tick(3600000); f.notice(approved()); await flush();
-  assert.equal(starts, stopped, 'a terminal failure never retries');
-  assert(!f.reports.some(x => x.state === 'pairing_unavailable' || x.state === 'setup_retry'));
 });

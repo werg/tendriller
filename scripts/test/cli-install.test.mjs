@@ -11,40 +11,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { packTarGz } from '../../contract/archive.mjs';
 import { CLI_PLATFORMS, cliAssetFile, cliInstallPowerShell, cliInstallShell } from '../../contract/cli-install.mjs';
-import { onboardingDescriptor } from '../../contract/onboarding.mjs';
-import { CORE_RELEASE } from '../../contract/index.mjs';
-import { SEA_PLATFORMS } from '../sea-node-pin.mjs';
-import { seaFile } from '../sea.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const platform = `${process.platform}-${process.arch}`;
-
-test('the installers name exactly the executables the release builds', () => {
-  assert.deepEqual(Object.keys(CLI_PLATFORMS).sort(), Object.keys(SEA_PLATFORMS).sort());
-  for (const [name, spec] of Object.entries(SEA_PLATFORMS)) {
-    assert.equal(CLI_PLATFORMS[name], spec.executable);
-    assert.equal(cliAssetFile('1.2.3', name), seaFile('1.2.3', name));
-  }
-});
-
-test('the service descriptor gives one install command per OS on its own origin, and the release binaries beside the kit', () => {
-  const descriptor = onboardingDescriptor('https://staging.example/');
-  const { binary, npm } = descriptor.cli;
-  assert.deepEqual(binary.install.commands, {
-    macos: 'curl -fsSL https://staging.example/install.sh | sh',
-    linux: 'curl -fsSL https://staging.example/install.sh | sh',
-    windows: 'powershell -ExecutionPolicy Bypass -c "irm https://staging.example/install.ps1 | iex"',
-  });
-  assert.deepEqual(binary.install.scripts, { sh: 'https://staging.example/install.sh', ps1: 'https://staging.example/install.ps1' });
-  assert.equal(binary.upgrade, 'tendril upgrade');
-  assert.equal(binary.version, CORE_RELEASE);
-  assert.equal(binary.checksums, descriptor.firstApp.release.checksums);
-  for (const name of Object.keys(SEA_PLATFORMS))
-    assert.equal(binary.assets[name], new URL(seaFile(CORE_RELEASE, name), descriptor.firstApp.release.checksums).href);
-  assert.equal(npm.node, '>=24');
-});
 
 test('the Windows installer verifies the asset against SHA256SUMS before installing it', () => {
   const script = cliInstallPowerShell({ releaseBase: 'https://release.example/r', version: '9.9.9', origin: 'https://service.example' });

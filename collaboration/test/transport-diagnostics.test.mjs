@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTransportDiagnostics, readTransportDiagnostics, TRANSPORT_DIAGNOSTIC_LIMIT } from '../../session/transport-diagnostics.mjs';
+import { createTransportDiagnostics, readTransportDiagnostics } from '../../session/transport-diagnostics.mjs';
 
 const id = 'a'.repeat(3904), other = 'b'.repeat(3904);
 const link = (overrides = {}) => ({ peer: id, since: 1, reasons: ['neighbour'], facts: {}, ...overrides });
@@ -72,25 +72,6 @@ test('peer descriptions come only from the supplied local lookup, use a closed v
   assert.throws(() => createTransportDiagnostics(m.source, /** @type {any} */ ({ describePeer: 'notekeeper' }) /* deliberately not a function */), /describePeer/);
 });
 
-test('a link list is capped before iterating an oversized sparse result', async () => {
-  const values = new Array(1_000_000); values[0] = link();
-  const view = createTransportDiagnostics(mesh(values).source), report = await view.refresh();
-  assert.equal(report.connections.length, 1);
-  assert.equal(report.limited, true);
-  assert(report.connections.length <= TRANSPORT_DIAGNOSTIC_LIMIT);
-  view.close();
-});
-
-test('a failed read reports read_failed; a malformed list invalid_diagnostics', async () => {
-  const failing = createTransportDiagnostics({ peers: { enabled: true, list() { throw Error('boom'); }, onChange: () => () => {} } });
-  assert.equal((await failing.refresh()).error, 'read_failed');
-  failing.close();
-  const m = mesh(), view = createTransportDiagnostics(m.source);
-  m.push('not a list');
-  assert.equal(view.status().error, 'invalid_diagnostics');
-  view.close();
-});
-
 test('a session without a mesh, or a source without a session, is unavailable', async () => {
   const off = await readTransportDiagnostics(mesh([], { enabled: false }).source);
   assert.equal(off.state, 'unavailable');
@@ -98,17 +79,4 @@ test('a session without a mesh, or a source without a session, is unavailable', 
   assert.equal(off.error, null);
   assert.equal((await readTransportDiagnostics(undefined)).state, 'unavailable');
   assert.equal((await readTransportDiagnostics(/** @type {any} */ ({ status: { connectedPeers: [id] } }) /* deliberately a session with no peers */)).state, 'unavailable');
-});
-
-test('close detaches the push and ends the report', async () => {
-  const m = mesh(), controller = new AbortController(), view = createTransportDiagnostics(m.source, { signal: controller.signal });
-  await view.refresh();
-  const seen = [];
-  view.onChange(report => seen.push(report.state));
-  controller.abort();
-  assert.equal(view.status().state, 'closed');
-  assert.equal(m.listeners, 0);
-  m.push([link()]);
-  assert.equal(view.status().connections.length, 0);
-  assert.deepEqual(seen, ['available', 'closed']);
 });

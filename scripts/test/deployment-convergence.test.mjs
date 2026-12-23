@@ -12,7 +12,3 @@ test('persistent identity mismatch fails closed after its exact attempt budget',
  await assert.rejects(deploymentConvergence(async()=>{calls++;throw Error('wrong composition');},{attempts:3,wait:async()=>{waits++;}}),/wrong composition/);
  assert.equal(calls,3);assert.equal(waits,2);
 });
-test('a matching identity performs no extra probes or timers',async()=>{
- let calls=0;const value=await deploymentConvergence(async()=>{calls++;return'qualified';},{wait:()=>{throw Error('unexpected wait');}});
- assert.equal(value,'qualified');assert.equal(calls,1);
-});

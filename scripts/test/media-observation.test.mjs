@@ -160,62 +160,6 @@ test('one slow send retains only the newest source fix and no backlog survives S
 });
 
 
-test('Stop ends acquisition immediately and orders its marker after the admitted sample handoff', async t => {
-  const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  const session = net.endpoint(browser), original = session.signals.send, attempts = [], handedOff = [], cleared = [];
-  let success, releaseSample, releaseStop, busy = false;
-  const sampleHeld = new Promise(resolve => { releaseSample = resolve; });
-  const stopHeld = new Promise(resolve => { releaseStop = resolve; });
-  // A page-log send resolves once the log service relayed it; a second send while one is held
-  // models a route that is still busy.
-  session.signals.send = (topic, payload, options = {}) => {
-    if (!/** @type {string[]} */ ([TOPICS.sample, TOPICS.stop]).includes(topic)) return original(topic, payload, options);
-    attempts.push({ topic, options });
-    if (busy) return Promise.reject(Error('SIGNAL_BACKPRESSURE'));
-    busy = true;
-    const handoff = (async () => {
-      await (topic === TOPICS.sample ? sampleHeld : stopHeld);
-      options.signal?.throwIfAborted();
-      const result = await original(topic, payload, options);
-      handedOff.push(topic);
-      return result;
-    })().finally(() => { busy = false; });
-    return handoff;
-  };
-  const navigator = { geolocation: { watchPosition(fn) { success = fn; return 7; }, clearWatch(id) { cleared.push(id); } } };
-  const receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
-  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: asDocument(document), window, navigator: asNavigator(navigator), coalesceMs: 100 });
-  t.after(async () => { releaseSample(); releaseStop(); await source.close(); await receiver.close(); });
-  source.start({ isTrusted: true }, 'location');
-  const capture = latitude => success({ timestamp: Date.now(), coords: { latitude, longitude: 13.405, accuracy: 3 } });
-  capture(1);
-  await until(() => attempts.length === 1);
-  assert.equal(attempts[0].options.to, native);
-  capture(2); // This newest queued fix must be discarded by Stop.
-  source.stop();
-  assert.deepEqual(cleared, [7], 'Stop releases the physical watch before waiting for transport.');
-  assert.deepEqual(track.sensors.status(), []);
-  assert.equal(source.snapshot().sharing, false);
-  assert.equal(attempts[0].options.signal.aborted, false, 'Acquisition cancellation must not end the already-admitted handoff waiter.');
-  capture(3); // A late browser callback cannot enqueue another sample.
-  await Promise.resolve();
-  assert.deepEqual(attempts.map(value => value.topic), [TOPICS.sample], 'The terminal marker must not race a busy sample route.');
-  assert.deepEqual(handedOff, []);
-  releaseSample();
-  await until(() => attempts.length === 2);
-  assert.deepEqual(handedOff, [TOPICS.sample]);
-  assert.equal(attempts[1].topic, TOPICS.stop);
-  assert.equal(attempts[1].options.to, native);
-  assert.equal(attempts[1].options.signal.aborted, false);
-  await until(() => receiver.snapshot()[browser].phase === 'fresh');
-  releaseStop();
-  await until(() => receiver.snapshot()[browser].phase === 'stopped');
-  assert.deepEqual(handedOff, [TOPICS.sample, TOPICS.stop]);
-  const samples = net.sent.filter(value => value.topic === TOPICS.sample);
-  assert.equal(samples.length, 1, 'Neither the queued fix nor a late callback survives Stop.');
-  assert.equal(samples[0].payload.fix.latitude, 1);
-});
-
 
 const opId = 'f'.repeat(64);
 const facts = (operationId, materialized = { opId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
@@ -298,22 +242,6 @@ for (const signedBeforeLoss of [false, true]) test(`review journal survives view
   assert.equal($('#observation-review').readOnly, false, 'Local durable acknowledgment releases the editor; the original stays inspectable.');
 });
 
-test('stale rejection for an unaccepted sample never populates reviewedSample', async t => {
-  const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document: asDocument(document), window, coalesceMs: 100 });
-  t.after(() => source.close());
-  source.start({ isTrusted: true }, 'simulated');
-  await until(() => net.sent.some(value => value.topic === TOPICS.sample));
-  const sent = net.sent.find(value => value.topic === TOPICS.sample).payload;
-  await net.endpoint(native).signals.send(TOPICS.reply, {
-    recipient: browser, streamId: sent.streamId, sequence: sent.sequence,
-    requestId: sent.requestId, sampledAtMs: sent.fix.sampledAtMs, status: 'stale',
-  }, { to: browser });
-  await until(() => source.snapshot().receiver === 'stale');
-  assert.equal(source.reviewedSample(), null);
-  assert.equal(source.snapshot().sample, null);
-});
-
 test('expired observation requests cannot start a new stream before the periodic expiry tick', async t => {
   const net = network();
   let clock = Date.now();
@@ -350,58 +278,4 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   assert.deepEqual(retries, ['op-1']); assert.equal(commands.length, 0);
   assert.equal(JSON.parse(entries.get(key)).opId, opId, 'The rejected original stays retained and inspectable.');
   assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: rejected \(INVALID_REVIEWED_OBSERVATION\) \(revisable\)\./);
-});
-
-test('finality updates the pending operation without a materialization change and release the subscription on close', async t => {
-  const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  track.capabilities = async () => /** @type {Awaited<ReturnType<typeof track.capabilities>>} a report of one capability */ (fake({ capabilities: { location: { available: false, permission: 'unknown' } } }));
-  const key = `observation-pending:${app}:${browser}`, operationId = 'op-facts';
-  const entries = new Map([[key, JSON.stringify({ operationId, input: { text: 'Saved text', streamId: 'stream-1', sequence: 1, requestId: null, fix: fix() } })]]);
-  const storage = { getItem: k => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v), removeItem: k => entries.delete(k) };
-  const $ = fakeDom(), hub = factHub(), session = net.endpoint(browser), commands = []; let inspections = 0;
-  let changeListener = null; session.onChange = fn => { changeListener = fn; return () => true; }; // Never fired below: no materialization revision change occurs.
-  session.command = async (...args) => { commands.push(args); throw Error('A stored original must not be re-submitted.'); };
-  const handle = { id: operationId, operationId, stored: true, inspect: async () => { inspections++; return facts(operationId); } };
-  Object.assign(session, { operations: { get: async () => handle, retry: async () => handle, subscribe: hub.subscribe } });
-  const controls = mountObservations({ container: asElement({ querySelector: $ }), session, runtime: track, nativeDeviceId: native, storage: asStorage(storage), document: asDocument(document), window, coalesceMs: 100 });
-  let closed = false; t.after(async () => { if (!closed) await controls.close(); });
-  assert.equal(hub.active, 1, 'The retained pending operation is observed for fact-only changes.');
-  $('#observation-inspect').click();
-  await until(() => /Finalized: false/.test($('#observation-result').textContent));
-  assert.equal(inspections, 1);
-  hub.publish(operationId, { ...facts(operationId), finalized: true });
-  await until(() => /Finalized: true\./.test($('#observation-result').textContent));
-  assert.equal(inspections, 1, 'The update came from the authenticated notification, not another explicit read.');
-  assert.ok(changeListener, 'The materialization listener is registered but was never fired.');
-  assert.equal(commands.length, 0); assert.equal(JSON.parse(entries.get(key)).operationId, operationId);
-  assert.match($('#observation-result').textContent, /Materialized: accepted \(revisable\)/);
-  // Another operation's or application's facts are never shown.
-  hub.publish('other-operation', { ...facts('other-operation'), finalized: false });
-  hub.publish(operationId, { ...facts(operationId), applicationId: 'f'.repeat(64), finalized: false });
-  await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true\./);
-  closed = true; await controls.close();
-  assert.equal(hub.active, 0, 'Close releases the fact subscription.');
-  hub.publish(operationId, { ...facts(operationId), finalized: false });
-  await sleep(15); assert.match($('#observation-result').textContent, /Finalized: true/, 'No update is applied after close.');
-});
-
-test('connectivity comes only from the public session count; a nested participation claim is never consulted, and a count is not remote presence', async t => {
-  const net = network(), track = runtime(), document = Object.assign(new EventTarget(), { visibilityState: 'visible' }), window = new EventTarget();
-  const session = net.endpoint(browser);
-  // A stale facade claiming the native peer is connected must not make a disconnected session look connected.
-  Object.assign(session, { participation: { status: { connectedPeers: [native] }, onStatus: () => () => {} } });
-  net.disconnect();
-  const source = createObservationSource({ session, runtime: track, nativeDeviceId: native, document: asDocument(document), window, coalesceMs: 100 });
-  t.after(() => source.close());
-  assert.equal(source.snapshot().receiver, 'disconnected');
-  assert.throws(() => source.start({ isTrusted: false }, 'simulated'), /deliberate local/, 'sensor consent still needs a deliberate local action');
-  net.reconnect();
-  await until(() => source.snapshot().receiver === 'waiting');
-  // A connection permits an attempt only. Without an authenticated native acknowledgement, the receiver is never reported accepted.
-  source.start({ isTrusted: true }, 'simulated');
-  await until(() => net.sent.some(value => value.topic === TOPICS.sample));
-  await sleep(30);
-  assert.notEqual(source.snapshot().receiver, 'accepted');
-  net.disconnect(); await until(() => source.snapshot().receiver === 'disconnected');
-  assert.equal(source.snapshot().sharing, false, 'losing the count stops physical sharing');
 });

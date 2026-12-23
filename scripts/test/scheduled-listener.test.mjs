@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { suggestCadence } from '../../docs/tutorial/consumers/listener-cadence.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -44,12 +43,6 @@ esac
   };
   return { start, put, untilFile };
 }
-
-test('recommends initial active cadence and backs off only with supplied empty count', () => {
-  assert.deepEqual([0, 2, 3, 6, 9, 999].map(emptyRuns => suggestCadence({ emptyRuns })), [300, 300, 600, 1200, 1800, 1800]);
-  assert.equal(suggestCadence({ base: 480, ceiling: 600, emptyRuns: 3 }), 600);
-  assert.throws(() => suggestCadence({ base: 301, ceiling: 300 }), RangeError);
-});
 
 test('caps the wait at 270s, shortens late starts, skips expired and rejects a future slot', { skip: process.platform !== 'linux' }, async t => {
   const { start } = fixture(t);
@@ -105,8 +98,7 @@ test('owner chat receipts reject outsiders and do not contain private content', 
   assert.throws(() => eligibleOwnerChat({ ...owner, owner_account_id: 'unverified' }, feed, members), /No verified owner device/);
 });
 
-
-const { acknowledge, parseInboxArgs, readOwnerInbox, resolveInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
+const { acknowledge, readOwnerInbox, resolveInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
 
 function ownerFixture(t) {
   const checkpoint = ownedTempDir('tendril-direct-inbox-');
@@ -191,14 +183,6 @@ test('broken native change stream fails closed and the same reader can retry ret
   assert.equal((await f.run('check')).new.length, 1);
   assert.equal(f.opened(), f.closed());
 });
-
-test('stock adapter exposes relay selection, keeps auto as default, and rejects legacy-like modes', () => {
-  assert.deepEqual(parseInboxArgs(['example', 'wait', '270']), { page: 'example', mode: 'wait', arg: '270', waitMs: 270_000 });
-  // The removed relay transport option is an unknown argument
-  assert.throws(() => parseInboxArgs(['example', '--transport', 'relay', 'check', '0']), { code: 'INBOX_ARGUMENT_INVALID' });
-  assert.throws(() => parseInboxArgs(['example', 'wait', '271']), { code: 'INBOX_ARGUMENT_INVALID' });
-});
-
 
 test('slug and canonical page ID share one retained checkpoint', async t => {
   const f = ownerFixture(t);

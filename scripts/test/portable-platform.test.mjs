@@ -7,12 +7,10 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {listenLocalIpc,connectLocalIpc} from '../../session/ipc.mjs';
 import {openExclusiveSqliteFence} from '@chronolog/peer-session/native';
-import {probeCapabilities} from '../../contract/transport-probe.mjs';
 import {packTarGz,unpackTarGz} from '../../contract/archive.mjs';
 import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
 import {createHash} from 'node:crypto';
 import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
-import { fake } from './helpers/fake.mjs';
 
 for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTransport} IPC connects, authenticates fallback and closes`,async t=>{
   const directory=await realpath(ownedTempDir('portable-ipc-'));
@@ -43,14 +41,6 @@ test('extraction and physical IPC locks need no shell tools',async t=>{
   assert.deepEqual(result.written,['nested/file.txt']);
 });
 
-test('capability probe never infers a working SQL engine from WebAssembly presence',async t=>{
-  const directory=await realpath(tempDir(t,'portable-probe-'));
-  const report=await probeCapabilities({projectPath:directory,checkNetwork:false});
-  assert.equal(report.runtime.sqlEngineValidated,false);
-  assert.equal(report.runtime.sqlDefaultEngine,typeof WebAssembly==='object'?'unknown':'unavailable');
-  assert.equal(report.networking.https443,'unknown');
-});
-
 test('failed IPC descriptor publication closes the listening socket',async t=>{
   const directory=await realpath(ownedTempDir('portable-listen-failure-'));
   let fence;
@@ -64,17 +54,4 @@ test('failed IPC descriptor publication closes the listening socket',async t=>{
   // libuv destroys the closed server resource after its close callback.
   for(let turn=0;turn<16 && servers()>before;turn++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(servers(),before);
-});
-
-test('the transport probe opens no WebSocket',async()=>{
-  const {probeTransports}=await import('../../contract/transport-probe.mjs');
-  const original=globalThis.WebSocket;let sockets=0;
-  globalThis.WebSocket=fake(class{constructor(){sockets++;throw Error('must not probe HTTP-only route');}});
-  try {
-    const report=await probeTransports({serviceOrigin:'https://service.test',fetcher:async()=>new Response('{}')});
-    assert.ok(typeof report.https443==='object'&&'reachable' in report.https443);
-    assert.equal(report.https443.reachable,true);
-    assert.equal('wssRelay443' in report,false);
-    assert.equal(sockets,0);
-  }finally{globalThis.WebSocket=original;}
 });

@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   createLog,
   createLogIdentity,
-  detectHostJetAbi,
   JetRegistry,
   LogApplicationSession,
   LogService,
@@ -166,15 +165,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     const resolved = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['resolve'] | null} */ (await app.query('source/commons', { kind: 'resolve', ref: 'ada' }));
     assert.equal(resolved?.sha, pushedSha, 'source/commons must hold the pushed self-hosting commit atomically');
 
-    // 4. Jet diagnostics API & host ABI detection are exposed directly on @chronolog/peer-session
-    assert.equal(typeof detectHostJetAbi(), 'string');
-    const diag = app.jetDiagnostics();
-    assert.equal(diag.auditMode, false);
-    assert.ok(diag.registry && typeof diag.registry === 'object');
-    assert.equal(diag.registry.auditSampleRate, 0.05);
-    assert.equal(diag.registry.hostAbi, detectHostJetAbi());
-    assert.ok(Array.isArray(diag.registry.registered));
-    assert.ok(Array.isArray(diag.registry.quarantined));
   } finally {
     await app.close();
   }

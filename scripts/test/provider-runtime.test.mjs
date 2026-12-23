@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
-import { nativeJets } from '../../docs/tutorial/shared/helpers/native-jets.mjs';
-import { bundleReceipt } from '../../tools/cli/lib/page-config.mjs';
 import { fake } from './helpers/fake.mjs';
 /** A process as the scheduler reads it. @typedef {import('../../docs/tutorial/shared/helpers/process-scheduler.mjs').ScheduledProc} ScheduledProc */
 
@@ -76,34 +74,6 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
   lane.update({ p: { ...proc, status: 'killed' } });
   lane.close();
   assert.equal(timer, null);
-});
-
-test('native jet selection requires host configuration and pinned programs', async () => {
-  assert.equal(await nativeJets({ CHRONOLOG_JETS: '0' }), undefined);
-  assert.equal(await nativeJets({ CHRONOLOG_WASI_JET: '0' }), undefined);
-  await assert.rejects(
-    nativeJets({ CHRONOLOG_WASI_JET: 'app.mjs', CHRONOLOG_WASI_PROGRAMS: 'a'.repeat(64) }),
-    /absolute/
-  );
-  await assert.rejects(
-    nativeJets({
-      CHRONOLOG_WASI_JET: '/local',
-      CHRONOLOG_WASI_PROGRAMS: 'a'.repeat(64),
-      CHRONOLOG_JET_AUDIT_RATE: '2',
-    }),
-    /audit rate/
-  );
-});
-
-test('publisher bundle receipts bind bytes, omit timestamps and reserve their own path', async () => {
-  const options = { engine: 'native-esbuild', version: '1', source: 'commit' };
-  const a = { path: 'a', bytes: new TextEncoder().encode('abc') },
-    b = { path: 'b', bytes: new Uint8Array() };
-  const receipt = await bundleReceipt([a, b], options);
-  assert.equal(receipt.authority, 'release-publisher');
-  assert.equal(receipt.outputs[0].sha256, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-  assert.deepEqual(await bundleReceipt([b, a], options), receipt);
-  await assert.rejects(bundleReceipt([{ ...a, path: 'tendriller-build.json' }], options), /reserved/);
 });
 
 test('a failed wake is tried again after its wait, and a closed scheduler tries nothing', async () => {

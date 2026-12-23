@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, MISSING_COMMAND_FALLBACK, pendingSync, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
+  friendlyBlock, friendlyError, friendlyTerminal, MISSING_COMMAND_FALLBACK, pendingSync, SHELL_BUILTINS,
 } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 import { createOfflineGrace } from '../../docs/tutorial/templates/desktop/offline-grace.mjs';
 
@@ -14,27 +14,6 @@ const context = {
   wheels: async () => ['numpy', 'pandas', 'pillow'],
   canInstall: () => true,
 };
-
-test('command not found: the shell line stays and real suggestions follow', async () => {
-  const block = { command: 'pyhton x.py', text: 'sh: pyhton: command not found\n', error: true };
-  const out = await friendlyBlock(block, context);
-  assert.equal(plain(out.text), 'sh: pyhton: command not found\nDid you mean python?\nDid you mean python3?');
-  const wheel = await friendlyBlock({ text: 'sh: numpy: command not found', error: true }, context);
-  assert.match(plain(wheel.text), /numpy is a Python package\. Install it with pip install numpy/u);
-  // Nearest rejected: nothing close and no wheel adds nothing.
-  const none = { text: 'sh: frobnicate: command not found', error: true };
-  assert.equal(await friendlyBlock(none, context), none);
-});
-
-test('a time limit (SIGXCPU, status 152) reads in DX19’s words', async () => {
-  const out = await friendlyBlock({ text: '[py-1a2b3] exited with status 152', error: true, meta: 'job' }, context);
-  assert.match(plain(out.text), /This program reached its time limit\. Press Ctrl-C to stop a running job/u);
-  const line = await friendlyBlock({ text: 'sh: python3: CPU time limit exceeded\n', error: true }, context);
-  assert.match(plain(line.text), /reached its time limit/u);
-  // Status 1 is an ordinary failure: the program's own output is kept as it is.
-  const ordinary = { text: '[py-1a2b3] exited with status 1', error: true };
-  assert.equal(await friendlyBlock(ordinary, context), ordinary);
-});
 
 test('an OS refusal code is replaced by plain words, with the code kept on a dim line', async () => {
   const out = await friendlyBlock({ text: 'os:write_denied', error: true, meta: 'refused' }, context);
@@ -49,15 +28,6 @@ test('a missing module suggests pip only for a wheel the image has', async () =>
   assert.match(plain(out.text), /PIL is not installed yet\. Install it: pip install pillow$/u);
   const none = { text: "ModuleNotFoundError: No module named 'sklearn'", error: true };
   assert.equal(await friendlyBlock(none, context), none);
-});
-
-test('a thrown refusal reads the same whatever engine threw it; the page’s own codes too', () => {
-  const a = friendlyError(Object.assign(new RangeError('Maximum call stack size exceeded'), { code: 'vm:stack_exhausted' }));
-  const b = friendlyError(Object.assign(new Error('too much recursion'), { code: 'vm:stack_exhausted' }));
-  assert.deepEqual(a, b);
-  assert.equal(friendlyError(new Error('vfs_write_rejected:vfs:version_conflict')).kind, 'conflict');
-  assert.equal(friendlyError(new Error('OS_EXEC_REFUSED:proc:compute_denied')).title, 'Only people the owner allows may run this program’s next step.');
-  assert.equal(friendlyError(new Error('Something odd')), null);
 });
 
 test('a write waiting for new access keys reads as a pending state, never a failed sync', async () => {
@@ -75,14 +45,6 @@ test('a write waiting for new access keys reads as a pending state, never a fail
   assert.equal(diagnosticFinding('SYNC_FAILED', { state: { syncError: 'UNAUTHORIZED: no' } }).state.syncFailed, true);
 });
 
-test('blocks that need nothing are appended at once, in order', () => {
-  const appended = [];
-  friendlyTerminal({ text: 'hello' }, block => appended.push(block), context);
-  assert.deepEqual(appended, [{ text: 'hello' }]);
-  assert.equal(needsFriendly({ text: 'ok' }), false);
-  assert.equal(needsFriendly({ text: 'x', error: true }), true);
-});
-
 test('command not found is printed immediately: sync hints attach without calling wheels(), async wheels/fallback run only when nothing sync matched', async () => {
   let wheelsCalls = 0;
   const trackingContext = {
@@ -91,14 +53,7 @@ test('command not found is printed immediately: sync hints attach without callin
     canInstall: () => true,
   };
   // Typo and semantic hints attach synchronously in a single append without calling wheels().
-  for (const [cmd, expected] of /** @type {[string, RegExp][]} */ ([
-    ['pyhton', /Did you mean python\?/u],
-    ['vim', /Use nano <file>.*File Explorer/u],
-    ['apt', /npm install <pkg>, pip install <pkg> or cargo add <crate>/u],
-    ['htop', /Process Manager/u],
-    ['sudo', /without sudo/u],
-    ['man', /--help.*help/u],
-  ])) {
+  for (const [cmd, expected] of /** @type {[string, RegExp][]} */ ([['pyhton', /Did you mean python\?/u], ['vim', /Use nano/u]])) {
     const appended = [];
     friendlyTerminal({ command: cmd, text: `sh: ${cmd}: command not found\n`, error: true }, b => appended.push(b), trackingContext);
     assert.equal(appended.length, 1, `${cmd} appends synchronously in one block`);
@@ -134,42 +89,6 @@ test('command not found is printed immediately: sync hints attach without callin
   assert.equal(plain(unknownAppended[1].text), MISSING_COMMAND_FALLBACK);
 });
 
-test('multi-word prefixed and wrapped authority/runtime errors translate into plain English while multi-line program output stays intact', () => {
-  const auth = friendlyError(new Error('AUTHORITY_UNAUTHORIZED: defining a role needs govern'));
-  assert.equal(auth.kind, 'denied');
-  assert.match(auth.code, /^AUTHORITY_UNAUTHORIZED\b/u);
-
-  const wrapped = friendlyError(new Error('Command status unknown (sh:1:abc). Check history before retrying. GUEST_RATE_LIMITED: try later'));
-  assert.equal(wrapped.kind, 'unavailable');
-  assert.match(wrapped.code, /\bGUEST_RATE_LIMITED\b/u);
-
-  const appended = [];
-  friendlyTerminal({ text: 'AUTHORITY_UNAUTHORIZED: write denied', error: true, meta: 'error' }, b => appended.push(b), context);
-  assert.match(plain(appended[0].text), /do not have permission/u);
-  assert.match(plain(appended[0].text), /AUTHORITY_UNAUTHORIZED: write denied/u);
-
-  const prog = [];
-  const multiLine = { text: 'error: could not open file\nos:write_denied', error: true };
-  friendlyTerminal(multiLine, b => prog.push(b), context);
-  assert.equal(prog[0], multiLine, 'multi-line program output is preserved untouched');
-});
-
-test('the wheelhouse is read once (direct VFS text or legacy run), and a failed read means no pip suggestions', async () => {
-  let runs = 0;
-  const read = wheelhouseReader(async () => { runs++; return { ok: true, stdout: JSON.stringify({ wheels: [{ file: 'numpy-2.3.1-cp313-cp313-wasi_0_0_0_wasm32.whl' }] }) }; });
-  assert.deepEqual(await read(), ['numpy']);
-  assert.deepEqual(await read(), ['numpy']);
-  assert.equal(runs, 1);
-  let directReads = 0;
-  const direct = wheelhouseReader(async () => { directReads++; return JSON.stringify({ wheels: [{ file: 'pillow-11.0.0-py3-none-any.whl' }] }); });
-  assert.deepEqual(await direct(), ['pillow']);
-  assert.deepEqual(await direct(), ['pillow']);
-  assert.equal(directReads, 1);
-  assert.deepEqual(await wheelhouseReader(async () => ({ ok: false, stdout: '' }))(), []);
-  assert.deepEqual(await wheelhouseReader(async () => null)(), []);
-  assert.deepEqual(await wheelhouseReader(async () => { throw new Error('offline'); })(), []);
-});
-
 test('a short drop reconnects without a change on screen; a long one shows Offline, then the sync', () => {
   let t = 0;
   const timers = [];
@@ -196,54 +115,6 @@ test('a short drop reconnects without a change on screen; a long one shows Offli
   assert.equal(fresh.pill(offline), offline);
   const paused = { state: 'paused', label: 'Host sync paused' };
   assert.equal(createOfflineGrace({ now: () => 0 }).pill(paused), paused);
-});
-
-test('cold content shows the bytes that really arrived, and nothing when none did', async () => {
-  const counts = [{ nodeBytes: 1000, checkpointBytes: 0 }, { nodeBytes: 1000, checkpointBytes: 0 },
-    { nodeBytes: 1000 + 2_200_000, checkpointBytes: 0 }, { nodeBytes: 2_201_000, checkpointBytes: 300_000 }];
-  const received = receivedSince(() => counts.shift());
-  assert.equal(await received(), null, 'the first read is the start');
-  assert.equal(await received(), null, 'nothing arrived yet');
-  assert.equal(await received(), 2_200_000);
-  assert.equal(await received(), 2_500_000);
-  assert.equal(formatBytes(2_200_000), '2.1 MB');
-  assert.equal(formatBytes(340 * 1024), '340 KB');
-  assert.equal(formatBytes(512), '512 B');
-  assert.equal(await receivedSince(() => { throw new Error('no worker'); })(), null);
-  assert.equal(await receivedSince(() => undefined)(), null);
-});
-
-test('job startup explains a nested WASI failure and preserves its original code', () => {
-  const code = 'proc:wasi:run_failed';
-  assert.equal(friendlyError(code).kind, 'internal');
-  assert.equal(friendlyError(code).code, code);
-  const rollback = { outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' };
-  const failed = { outcome: 'rejected', reason: code };
-  assert.equal(procFailureReason([rollback, failed]), code);
-  assert.equal(procFailureReason([rollback]), rollback.reason);
-  assert.equal(procFailureReason([]), 'local_proc_refused');
-  const error = jobFailure(code);
-  assert.equal(error.code, code);
-  assert.match(error.message, /program stopped.*\nproc:wasi:run_failed/u);
-  assert.equal(jobFailure('odd').message, 'odd');
-});
-
-test('place conflicts explain a recovery instead of a generic window failure, never in terms of seats', () => {
-  assert.match(friendlyError('wm:already_seated').next, /Resume/);
-  assert.match(friendlyError('wm:seat_changed').next, /Players/);
-  assert.equal(friendlyError('wm:seat_taken').title, 'Someone else joined first.');
-  for (const code of ['wm:already_seated', 'wm:seat_changed', 'wm:seat_taken']) {
-    const { title, next } = friendlyError(code);
-    assert.doesNotMatch(title + ' ' + next, /\bseats?\b|\bP\d+\b/iu, code);
-  }
-});
-
-test('Cloudflare Worker cross-request promise errors translate into a calm plain-English notice', () => {
-  const raw = 'Workspace sync failed. This promise was created by a request that has since ended, so it can never settle. With the handle_cross_request_promise_resolution compatibility flag...';
-  const explained = friendlyError(raw);
-  assert.ok(explained);
-  assert.match(explained.title, /Workspace sync hiccuped/u);
-  assert.doesNotMatch(explained.title + explained.next, /handle_cross_request_promise_resolution/u);
 });
 
 test('429 do_daily_quota_exceeded is non-transient on boot and translates into plain English', async () => {

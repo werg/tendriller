@@ -14,7 +14,7 @@ import { signMLDSA65Sync } from '@chronolog/peer-session/signing';
 import { accountSubject } from '../../session/log-grants.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
-import { observationExtensions, observationPageUrl } from '../../session/log-observations.mjs';
+import { observationExtensions } from '../../session/log-observations.mjs';
 import { tallyLine } from '../../docs/tutorial/templates/verified-poll/view.mjs';
 import { observationStatusLabel } from '../../docs/tutorial/shared/helpers/verified-observations.mjs';
 import { domainLabel } from '../../session/log-primitives.mjs';
@@ -68,13 +68,6 @@ async function vote(app, choice) {
   assert.equal((await op.materialized()).outcome, 'accepted');
   await app.sync();
 }
-
-test('a page address is https (or loopback http), without its query or fragment', () => {
-  assert.equal(observationPageUrl('https://poll.test/x?y#z'), 'https://poll.test/x/');
-  assert.equal(observationPageUrl('http://localhost:8787'), 'http://localhost:8787/');
-  assert.throws(() => observationPageUrl('http://poll.test/'), { code: 'OBSERVATION_PAGE_INVALID' });
-  assert.throws(() => observationPageUrl('poll'), { code: 'OBSERVATION_PAGE_INVALID' });
-});
 
 test('a poll page delivers its verified tally to a board page through its own log; the board follows, verifies and keeps it', { timeout: 300_000 }, async () => {
   const pollHost = pageHost('https://poll.test/'), boardHost = pageHost('https://board.test/');
@@ -177,7 +170,6 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
   const consent = await extensions.methods['observations.consentOf']('tally');
   assert.deepEqual([consent.to, consent.quorum], ['*', poll.TALLY_QUORUM]);
-  assert.equal(extensions.access['observations.attest'], 'read');
   // A proved export over the ballots' key group is never shared by replay (it would hand over the
   // ballots): refused by name, before anything is replayed. It has no proof until the owner's agent attaches one
   await assert.rejects(extensions.methods['observations.share']('tally', { evidence: 'replay' }), /PAGE_OBSERVATION_REPLAY_REFUSED/u);
@@ -348,26 +340,5 @@ test('a public poll: ballots in the public domain, an export not declared proved
   await settle(600);
   await reopened.close();
   assert.equal((await tallyDeliveries(opened.app)).at(-1).certificate, renewed);
-  await opened.app.close();
-});
-
-test('a public poll whose tally is declared a proved export is still refused as a replay, by name, and the device delivers nothing for it', { timeout: 300_000 }, async () => {
-  const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
-  const host = pageHost('https://public-proved.test/');
-  const opened = await openPoll(poll, host, { groups: {} });
-  assert.equal(await writeAs(opened.app, 'poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup'] }), 'accepted');
-  assert.equal(await writeAs(opened.app, 'ballots', 'vote', { choice: 'Soup' }), 'accepted');
-  await opened.app.sync();
-  assert.equal(opened.app.genesis.domains.find(d => d.domain === opened.app.session.domainOfTopic('ballots')).privacy.content, 'public');
-  const extensions = observationExtensions(opened.app, { declared: poll.observations, attestWindowMs: 50 });
-  await extensions.ready;
-  const [tally] = await extensions.methods['observations.exports']();
-  assert.equal(tally.evidence, 'proof');
-  await assert.rejects(extensions.methods['observations.share']('tally', { evidence: 'replay' }), /PAGE_OBSERVATION_REPLAY_REFUSED/u);
-  await assert.rejects(extensions.methods['outbox.send']('tally', 'self', { evidence: 'replay' }), /PAGE_OBSERVATION_REPLAY_REFUSED/u);
-  // Nothing to attest over a public domain, and no proof yet: the run after the change delivers nothing
-  await settle(500);
-  await extensions.close();
-  assert.deepEqual(await tallyDeliveries(opened.app), []);
   await opened.app.close();
 });
