@@ -4,7 +4,7 @@
  * @typedef {object} SubmissionFacts
  * @property {boolean} attached
  * @property {boolean} keyReady
- * @property {boolean} waitingForKeys This device waits for a page key: what it saves stays here until the key comes.
+ * @property {boolean} keysLate This device has waited a while for a page key: what it saves stays here until the key comes.
  * @property {boolean} storageReady
  * @property {boolean} working
  * @property {{ readonly operationId: string } | null} pending
@@ -18,7 +18,7 @@
  */
 export function createSubmissionState(onChange = () => {}) {
   /** @type {SubmissionFacts} */
-  let state = { attached: false, keyReady: false, waitingForKeys: false, storageReady: false, working: false, pending: null, selected: '', observed: null, admissionPhase: null, readOnly: false };
+  let state = { attached: false, keyReady: false, keysLate: false, storageReady: false, working: false, pending: null, selected: '', observed: null, admissionPhase: null, readOnly: false };
   /** @returns {SubmissionSnapshot} */
   const snapshot = () => {
     const permitted = !state.readOnly && (!state.admissionPhase || state.admissionPhase === 'admitted');
@@ -35,17 +35,17 @@ export function createSubmissionState(onChange = () => {}) {
         : (!state.keyReady || !permitted) ? keyMessage
         : !state.storageReady ? 'Local storage is unavailable, so nothing was saved yet. Your draft is still here.'
         : state.working ? 'Saving on this device…'
-        : state.waitingForKeys ? 'You’re in. This browser is waiting for the latest page key from another device: what you save stays on this device and is sent once the key arrives.'
+        : state.keysLate ? 'You’re in. This browser is waiting for the latest page key from another device: what you save stays on this device and is sent once the key arrives.'
         : 'Save is available, including offline. Results can still shift if an earlier edit from another device arrives.',
     });
   };
   const update = (/** @type {Partial<SubmissionFacts>} */ patch) => { state = { ...state, ...patch }; onChange(snapshot()); };
   return { get snapshot() { return snapshot(); }, update,
-    application(/** @type {{ readonly canAuthor?: boolean, readonly awaitingKeys?: boolean, readonly phase?: string }} */ status) { update({ keyReady: status.canAuthor === true, waitingForKeys: status.awaitingKeys === true, storageReady: status.phase !== 'closed' }); },
-    admission(/** @type {{ readonly phase?: string, readonly members?: readonly { readonly self?: boolean, readonly reader?: boolean, readonly writer?: boolean }[] } | null | undefined} */ admissionState) {
+    application(/** @type {{ readonly canAuthor?: boolean, readonly phase?: string }} */ status) { update({ keyReady: status.canAuthor === true, storageReady: status.phase !== 'closed' }); },
+    admission(/** @type {{ readonly phase?: string, readonly keysLate?: boolean, readonly members?: readonly { readonly self?: boolean, readonly reader?: boolean, readonly writer?: boolean }[] } | null | undefined} */ admissionState) {
       const phase = admissionState?.phase ?? null;
       const self = admissionState?.members?.find(member => member.self);
-      update({ admissionPhase: phase, readOnly: phase === 'admitted' && self?.writer === false });
+      update({ admissionPhase: phase, keysLate: admissionState?.keysLate === true, readOnly: phase === 'admitted' && self?.writer === false });
     },
     begin(kind = 'submit') {
       if (!snapshot()[kind === 'retry' ? 'canRetry' : 'canSubmit']) throw Error(snapshot().message);

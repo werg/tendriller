@@ -33,7 +33,7 @@ async function newHome(page: Page, email: string): Promise<void> {
   await chooseCode(page);
   await expect(page.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 45_000 });
 }
-/** The approval switch took the first code back, and Home says so: its owner makes the next one there. */
+/** Approval switched on without a new code took the first one back, and Home says so: its owner makes the next one there. */
 async function nextCode(page: Page): Promise<string> {
   await openDevices(page);
   const ended = sheet(page).locator('[data-kind="recovery-code-ended"]');
@@ -55,12 +55,20 @@ async function openDevices(page: Page): Promise<void> {
     await expect(sheet(page)).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 45_000 });
 }
-async function approveEveryDevice(page: Page): Promise<void> {
+/** Switches approval on: with the code Home hands out first, or without one. Answers the code that lets its owner back in. */
+async function approveEveryDevice(page: Page, first: 'with a code' | 'without a code'): Promise<string> {
   await openDevices(page);
   const mode = page.getByRole('switch', { name: 'Require approval for each new device' });
-  await mode.check();
+  await mode.click();
+  const code = await sheet(page).getByLabel('Recovery code for this page').filter({ visible: true }).inputValue({ timeout: 30_000 });
+  if (first === 'with a code') await sheet(page).getByRole('button', { name: 'I kept it: switch on approval' }).click();
+  else {
+    await sheet(page).getByRole('button', { name: 'Go on without a code' }).click();
+    await sheet(page).locator('[data-action="confirm-no-code"]').click();
+  }
   await expect(page.getByText('New devices will need approval')).toBeVisible({ timeout: 30_000 });
   await expect(mode).toBeChecked();
+  return first === 'with a code' ? code : nextCode(page);
 }
 const waitingTitle = (page: Page) => page.getByText(/^(?:Waiting for approval|Confirm this .*|You confirmed this device)$/u).first();
 /** The device waits; answers the fingerprint it shows. */
@@ -102,8 +110,7 @@ test('a sole owner approves a second device, and comes back with the recovery co
   test.setTimeout(300_000);
   const email = 'approve-alone@example.test', laptop = await device(browser), phone = await device(browser, 390);
   await newHome(laptop, email);
-  await approveEveryDevice(laptop);
-  const code = await nextCode(laptop);
+  const code = await approveEveryDevice(laptop, 'without a code');
   await signIn(phone, email);
   const shown = await waits(phone);
   await shoot(phone, 'alone-waiting');
@@ -136,8 +143,7 @@ test('where two people confirm, a second device and a return with the recovery c
   await chooseCode(other);
   await other.locator('.admission-banner').getByRole('button', { name: 'Join this page' }).click({ timeout: 60_000 });
   await isIn(other);
-  await approveEveryDevice(laptop);
-  const code = await nextCode(laptop);
+  const code = await approveEveryDevice(laptop, 'with a code');
   await laptop.evaluate(() => { location.hash = '#/system/governance'; });
   const panel = laptop.locator('[data-panel="governance"]');
   await panel.getByText('Require approval from several managers').click({ timeout: 30_000 });

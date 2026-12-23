@@ -37,7 +37,7 @@ function waitingText(/** @type {AdmissionState} */ value) {
   // Nobody has to let a visitor into an open page
   if (value.phase === 'waiting-admission' && value.access !== 'private') return '';
   const approval = value.phase === 'waiting-approval' ? waitingApprovalWords(value.approval, { code: value.homeRecoveryEnabled }) : null;
-  const base = value.phase === 'admitted' && value.waitingForKeys
+  const base = value.phase === 'admitted' && value.keysLate
     ? `${WAITING['waiting-keys']}${value.passkeyUnlock ? ` ${PASSKEY_PITCH}` : ''}`
     : approval ? `${approval.title}. ${approval.detail}`
     : WAITING[value.phase] ?? '';
@@ -239,7 +239,6 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       onAttentionEnd?.();
     } catch { /* the page's own concern */ }
   };
-  const mountedAt = Date.now();
   let inviteAttention = false, pendingAttention = readPendingAttention();
   const banner = element('div', { role: 'status', className: 'admission-banner' });
   const setBanner = (/** @type {string} */ text, /** @type {Node[]} */ ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
@@ -373,7 +372,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const { code, switching } = offer, shown = (code.match(/.{8}/gu) ?? []).join('-');
       const field = element('input', { className: 'ds-input', readOnly: true, value: shown, ariaLabel: 'Recovery code for this page' });
       codeBox.replaceChildren(element('p', {}, element('b', { textContent: 'Keep this recovery code first. ' }), wayBack(value, true)), field,
-        element('p', { className: 'dv-status', textContent: 'It is for this page only. Whoever has it is an owner of the page, so keep it in a password manager or on paper. After you have used it you get a new one.' }),
+        element('p', { className: 'dv-status', textContent: `${configuration?.homeSetup ? 'It opens your Home and the pages linked to it. Whoever has it can open them too' : 'It is for this page only. Whoever has it is an owner of the page'}, so keep it in a password manager or on paper. After you have used it you get a new one.` }),
         element('div', { className: 'acts' },
           copyButton(shown, { label: 'Copy code' }),
           button(switching ? 'I kept it: switch on approval' : 'I kept it', () => passes(() => (switching ? call('admission.paranoid', true, { recoveryCode: code }) : call('admission.recoveryCode.set', code)),
@@ -613,8 +612,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderList(notices, value.notices.filter(item => !seen.has(item.id)), item => item.id, item => 'devices' in item ? ownNotice(item) : element('li', { dataset: { kind: item.kind } },
       icon(item.kind === 'passkey-added' ? 'key' : 'devices'), element('span', { textContent: noticeText(item) }),
       dismiss(item.id)));
-    // One that joined while they were away is brought forward once, then stays in the list until answered
-    const strange = value.notices.filter(item => item.kind === 'own-device' && (item.devices[0].atMs ?? 0) < mountedAt).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
+    // One that joined while they were away is brought forward once, then stays in the list until answered.
+    // Not one that joined since this page was opened: the two may be opening it side by side
+    const strange = value.notices.filter(item => item.kind === 'own-device' && (item.devices[0].atMs ?? 0) < performance.timeOrigin).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
     if (strange.length) { note(...strange); attention(); }
     // A used code asks for the next at every opening, until that one is kept
     if (value.recoveryCode === 'used' && value.owner && !askedForNext) { askedForNext = true; attention(); }
@@ -817,7 +817,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   function renderHomeUnlock(/** @type {AdmissionState} */ value) {
     const hasHome = value.homeSharing === true;
     // A device of the account that joined but holds no key yet: Home can open the page for it
-    const waiting = (value.waitingForKeys === true || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
+    const waiting = (value.keysLate === true || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
     if (waiting && knownHome === undefined && configuration?.page_url) {
       knownHome = null;
       void pageHome(configuration).then(home => { knownHome = home; if (home) { homeUnlockShown = null; renderHomeUnlock(/** @type {AdmissionState} */ (state)); } }, () => {});
@@ -912,7 +912,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const has = keyrings.length > 0;
     // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;
-    const canPasskeyUnlock = (value.passkeyUnlock ?? value.keyringUnlock) && has;
+    const canPasskeyUnlock = (value.phase !== 'admitted' || value.keysLate) && (value.passkeyUnlock ?? value.keyringUnlock) && has;
     const kind = !passkeyAllowed || scope === 'off' && !canPasskeyUnlock ? 'none'
       : canPasskeyUnlock ? `unlock:${unlockScope}`
         : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`

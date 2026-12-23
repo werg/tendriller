@@ -49,8 +49,10 @@ test('submission state distinguishes waiting for keys, waiting-approval, removed
   ui.application({ phase: 'ready', canAuthor: false });
   assert.match(ui.snapshot.message, /waiting to be admitted/);
 
-  ui.application({ phase: 'ready', canAuthor: true, awaitingKeys: true });
-  ui.admission({ phase: 'admitted', members: [{ self: true, writer: true }] });
+  ui.application({ phase: 'ready', canAuthor: true });
+  ui.admission({ phase: 'admitted', keysLate: false, members: [{ self: true, writer: true }] });
+  assert.doesNotMatch(ui.snapshot.message, /waiting/, 'a key on its way is no news');
+  ui.admission({ phase: 'admitted', keysLate: true, members: [{ self: true, writer: true }] });
   assert.match(ui.snapshot.message, /waiting for the latest page key/);
   assert.equal(ui.snapshot.canSubmit, true, 'a save waits on this device for the key');
 

@@ -151,6 +151,12 @@ test('a device of the person’s own account that joined while they were away is
   const first = (await mounted(t, state([{ id: 'own-devices', kind: 'own-devices', subject: 'device', devices: [own({})] }]))).text();
   assert.match(first, /Your devices with access to this page:.*Ada .*signed in with your account.*OK/s);
   assert.doesNotMatch(first, /Was that you|New since/);
+  // Brought forward only where it joined before this page was opened, not where the two open it side by side
+  let forward = 0;
+  await mounted(t, state(news({ atMs: performance.timeOrigin + 1_000 })), undefined, { onAttention: () => { forward += 1; } });
+  assert.equal(forward, 0);
+  await mounted(t, state(news({ atMs: performance.timeOrigin - 1_000 })), undefined, { onAttention: () => { forward += 1; } });
+  assert.equal(forward, 1);
 });
 
 test('switching approval on hands over the recovery code first; without one the page says that nobody comes back', async t => {

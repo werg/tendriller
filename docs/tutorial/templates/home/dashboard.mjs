@@ -3281,8 +3281,8 @@ function manageHomeRecovery(mode) {
       ...(mode === 'renew' && ['leaving', 'none'].includes(accountOverview?.account?.hostKeys ?? 'kept') ? {initialMethod:/** @type {const} */ ('private')} : {}), configuration: /** @type {OpenHome['configuration']} */ (configuration), session: /** @type {OpenHome['session']} */ (session), logId:admissionState?.logId}));
 }
 
-/** Whether this device is in Home but holds no key for some of it yet. @param {AdmissionState | null | undefined} state */
-const waitsForKeys = state => state?.phase === 'admitted' && state.waitingForKeys;
+/** Whether this device is in Home but has lacked a key for some of it for a while. @param {AdmissionState | null | undefined} state */
+const waitsForKeys = state => state?.phase === 'admitted' && state.keysLate;
 /** A device that lost access asks Home's trusted contacts (resumes a request already on the log). */
 let contactsRecovery = /** @type {ReturnType<typeof mountRecoveryRequest> | null} */ (null);
 const contactsRecoveryHost = el('div');

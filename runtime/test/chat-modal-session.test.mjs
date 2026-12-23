@@ -458,6 +458,9 @@ test('built-in chat preserves a draft and guards click and Enter until this brow
   assert.equal(sessionStorageMap.get('tendril:utility-chat-draft:page-v2-test'), textarea.value);
 
   emit({ awaitingKeys: true, canAuthorData: true, connectedPeers: 1 });
+  assert.equal(sendBtn.disabled, false, 'a key on its way holds nothing up');
+  assert.equal(pageSendNotice.hidden, true);
+  await new Promise(done => setTimeout(done, 4_200));
   assert.equal(sendBtn.disabled, true);
   assert.match(pageSendNotice.textContent, /Waiting for the page key/);
   emit({ awaitingKeys: false, keyState: 'ready', canAuthorData: true, connectedPeers: 0 });

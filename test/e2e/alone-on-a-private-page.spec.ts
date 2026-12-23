@@ -168,7 +168,7 @@ async function askForApproval(page: Page): Promise<string> {
   const code = await page.getByLabel('Recovery code for this page').filter({ visible: true }).inputValue();
   expect(code).toMatch(/^(?:[0-9a-f]{8}-){7}[0-9a-f]{8}$/);
   await expect(page.getByText('nobody gets back in without the recovery code, not even we').filter({ visible: true })).toBeVisible();
-  await expect(page.getByText('Whoever has it is an owner of the page').filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/Whoever has it (?:is an owner of the page|can open them too)/u).filter({ visible: true })).toBeVisible();
   await kept.click();
   await expect(kept).toHaveCount(0, { timeout: 60_000 });
   await expect(approval).toBeChecked();

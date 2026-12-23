@@ -6,6 +6,7 @@ import type {
   RuntimeChatMessage,
   RuntimeChatStream,
 } from "../../../contract/index.mjs";
+import { KEYS_LATE_MS } from "../../../contract/limits.mjs";
 import { createChatFeed } from "../../../session/chat-feed.mjs";
 import { chatView, mentionName } from "../chat";
 import { admissionMember, openToRead } from "../transport";
@@ -157,6 +158,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     finally { assistantChecking = false; }
   };
 
+  // A key on its way is no news, and what is sent meanwhile waits on this device
+  let lackingSince: number | null = null, lateTimer: ReturnType<typeof setTimeout> | null = null;
   const waitingForKeys = "Waiting for the page key. Keep a device or agent that holds the key online. You can keep typing while you wait.";
   const pageSendBlockInfo = (): { message: string; signInUrl?: string } | null => {
     // The feed writes data on this device: control-log authoring is not data access.
@@ -164,7 +167,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const status = api.application.backend.status;
     if (!status) return null;
     if (status.phase === "closed") return { message: "This page connection closed. Reopen the page before sending. Your draft stays here." };
-    if (status.awaitingKeys) return { message: waitingForKeys };
+    if (!status.awaitingKeys) lackingSince = null;
+    else {
+      const left = (lackingSince ??= Date.now()) + KEYS_LATE_MS - Date.now();
+      if (left <= 0) return { message: waitingForKeys };
+      lateTimer ??= setTimeout(() => { lateTimer = null; if (!disposed) renderControls(); }, left);
+    }
     const canAuthorData = "canAuthorData" in status ? status.canAuthorData : status.canAuthor;
     if (canAuthorData === false) {
       const viewerRole = rosterSnap().viewer?.role;
@@ -3274,6 +3282,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       clearWakeRearm();
       detachMicPtr();
       if (micHoldTimer !== null) clearTimeout(micHoldTimer);
+      if (lateTimer !== null) clearTimeout(lateTimer);
       sessionAbort?.abort();
       offAgents();
       offChat();

@@ -54,7 +54,7 @@ test('connection status distinguishes waiting-keys, waiting-approval, removed an
     status: { canAuthor: false },
     onStatus(fn) { fn(this.status); return () => {}; },
     extensions: {
-      async call(name) { assert.equal(name, 'admission.state'); return { phase: 'admitted', waitingForKeys: true, members: [{ self: true, writer: true }] }; },
+      async call(name) { assert.equal(name, 'admission.state'); return { phase: 'admitted', keysLate: true, members: [{ self: true, writer: true }] }; },
       subscribe(fn) { emitAdmission = fn; return () => { unsubscribed++; }; },
     },
   };

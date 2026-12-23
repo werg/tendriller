@@ -418,15 +418,15 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   const removed = await mine.methods['admission.keyring.remove']({});
   assert.deepEqual(removed.removed, [enrolled.keyring]);
   assert.deepEqual(removed.state.keyrings, []);
-  // Between the new epoch and its key, a device that held the last one tells nobody it waits, for 10 seconds
+  // A device that lacks a key says so at once; that it is late, which people hear, only after 4 seconds
   const [group] = registersOf(phone.app).groups.keys(), getGroupKey = phone.app.session.getGroupKey.bind(phone.app.session), current = getGroupKey(group);
-  phone.app.session.getGroupKey = (name, epoch) => (epoch === undefined ? { ...current, epoch: current.epoch - 1 } : epoch === current.epoch ? null : getGroupKey(name, epoch));
-  const now = Date.now();
-  assert.equal((await admissionState(phone.app, { now })).waitingForKeys, false);
-  assert.equal((await admissionState(phone.app, { now: now + 9_000 })).waitingForKeys, false);
-  assert.equal((await admissionState(phone.app, { now: now + 10_000 })).waitingForKeys, true);
-  phone.app.session.getGroupKey = getGroupKey;
-  assert.equal((await admissionState(phone.app, { now: now + 11_000 })).waitingForKeys, false);
+  const now = Date.now(), told = async (/** @type {number} */ later) => { const s = await admissionState(phone.app, { now: now + later }); return [s.waitingForKeys, s.keysLate]; };
+  for (const held of [{ ...current, epoch: current.epoch - 1 }, null]) {
+    phone.app.session.getGroupKey = (name, epoch) => (epoch === undefined ? held : epoch === current.epoch ? null : getGroupKey(name, epoch));
+    assert.deepEqual([await told(0), await told(3_900), await told(4_000)], [[true, false], [true, false], [true, true]]);
+    phone.app.session.getGroupKey = getGroupKey;
+    assert.deepEqual(await told(5_000), [false, false]);
+  }
   await phone.app.close();
 });
 
