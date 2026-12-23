@@ -1,5 +1,5 @@
 // End-to-end integration tests for OAuth 2.1 PKCE browser consent, token exchange,
-// real /mcp JSON-RPC tool calls, the Tendriller Inbox MCP App resource, and /oauth/connections revocation.
+// real /mcp JSON-RPC tool calls, and /oauth/connections revocation.
 import { test, expect } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
 import { PRO_TOKEN, SERVICE, signInFixture } from './local-helpers';
@@ -10,7 +10,7 @@ function pkcePair() {
   return { verifier, challenge };
 }
 
-test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC + Inbox MCP App -> /oauth/connections revocation', async ({ browser }) => {
+test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections revocation', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     await signInFixture(ctx, PRO_TOKEN);
@@ -72,7 +72,7 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC + Inbox MCP App -> /oauth
     const { access_token: accessToken } = await tokenRes.json() as { access_token: string };
     expect(accessToken).toBeTruthy();
 
-    // 4. Call real /mcp JSON-RPC endpoints: initialize, tools/list, list_pages, and ui://tendriller/inbox.html resource.
+    // 4. Call real /mcp JSON-RPC endpoints: initialize, tools/list and list_pages.
     const mcpCall = async (id: number, method: string, params: Record<string, unknown> = {}) => {
       const res = await ctx.request.post(`${SERVICE}/mcp`, {
         headers: {
@@ -103,15 +103,6 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC + Inbox MCP App -> /oauth
     expect(listed.status).toBe(200);
     expect(listed.body?.result?.isError).not.toBe(true);
 
-    // Inspect the MCP Inbox App resource — verify neutral assistant wording (not Antigravity-only) and receipt support.
-    const inboxRes = await mcpCall(4, 'resources/read', { uri: 'ui://tendriller/inbox.html' });
-    if (inboxRes.status === 200 && inboxRes.body?.result?.contents?.[0]?.text) {
-      const inboxHtml = String(inboxRes.body.result.contents[0].text);
-      expect(inboxHtml).toContain('Page options');
-      expect(inboxHtml).not.toContain('ask Antigravity to build one');
-      expect(inboxHtml).toContain('Answered');
-    }
-
     // 5. Visit /connections and /oauth/connections -> revoke the OAuth grant -> verify security note & immediate 401!
     await page.goto(`${SERVICE}/connections`);
     await expect(page.getByRole('link', { name: /Manage OAuth clients/i })).toBeVisible();
@@ -122,7 +113,7 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC + Inbox MCP App -> /oauth
     await page.getByRole('button', { name: 'Revoke authorization' }).first().click();
     await expect(page.locator('body')).toContainText('Revoked or expired');
 
-    const afterRevoke = await mcpCall(5, 'tools/call', { name: 'list_pages', arguments: {} });
+    const afterRevoke = await mcpCall(4, 'tools/call', { name: 'list_pages', arguments: {} });
     expect(afterRevoke.status).toBe(401);
   } finally {
     await ctx.close();

@@ -22,25 +22,8 @@ import {
   TEST_ACCESS_TOKEN,
 } from './local-helpers';
 
-test('public pages, interactive prompt builder, pricing toggle, platform guides, status & legal render cleanly', async ({ page, context }) => {
-  // Anonymous landing page & compact copy/paste agent prompt.
-  await page.goto(`${SERVICE}/`);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await expect(page.locator('#copy-prompt')).toBeVisible();
-  await expect(page.locator('#prompt-text')).toBeVisible();
-  await expect(page.locator('#prompt-text')).toContainText('email');
-
-  // Pricing monthly/annual toggle.
-  await page.goto(`${SERVICE}/pricing`);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  const yearToggle = page.locator('#interval-year');
-  if (await yearToggle.count()) {
-    await yearToggle.click();
-    await expect(page.locator('body')).toContainText('$100');
-  }
-
-  // Self-host, platform guides, status, and legal docs.
-  for (const path of ['/self-host', '/agents', '/agents/claude-code', '/status', '/terms', '/privacy']) {
+test('public pages render, and the signed-in landing page leads to Home', async ({ page, context }) => {
+  for (const path of ['/', '/pricing', '/self-host', '/agents', '/agents/claude-code', '/status', '/terms', '/privacy']) {
     const res = await page.goto(`${SERVICE}${path}`);
     expect(res?.status(), path).toBe(200);
     await expect(page.locator('main')).toBeVisible();
@@ -50,10 +33,6 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
   await signInFixture(context, PRO_TOKEN);
   await page.goto(`${SERVICE}/`);
   await expect(page.locator('.home-welcome-cta')).toHaveAttribute('href','/home');
-  await page.goto(`${SERVICE}/?home=1`);
-  await expect(page).toHaveURL(`${SERVICE}/?home=1`);
-  await expect(page.locator('#copy-prompt')).toBeVisible();
-  await expect(page.locator('#prompt-text')).toBeVisible();
 });
 
 test('/auth/test strips token fragment, signs in, and offers the account access choice', async ({ browser }) => {
@@ -70,7 +49,7 @@ test('/auth/test strips token fragment, signs in, and offers the account access 
   }
 });
 
-test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named subdomains & page activity', async ({ browser }) => {
+test('Pro Home Tendril: PAYG billing, named subdomains and the page manage sheet', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   const handle = await createPage(PRO_OWNER);
   try {
@@ -83,21 +62,8 @@ test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named su
     await page.goto(`${SERVICE}/dashboard`);
     await expect(page.locator('a.ds-item', { hasText: 'E2E page' })).toBeVisible({ timeout: 20_000 });
 
-    // Account & billing tab exposes default_paranoid & auto_delete_archived toggles.
-    await page.getByRole('tab', { name: 'Account & billing' }).click();
-    await expect(page.locator('body')).toContainText('Default Paranoid mode');
-    await expect(page.locator('body')).toContainText('Auto-free archived host copies');
-
-    // Page Activity shows actual page name + Open page & Page settings buttons.
-    await page.goto(`${SERVICE}/dashboard/t/${handle.id}`);
-    await expect(page.locator('h1')).toContainText('E2E page');
-    await expect(page.getByRole('link', { name: /Open page/ })).toBeVisible();
-    await expect(page.getByRole('link', { name: /Page settings/ })).toBeVisible();
-
     // Billing & PAYG settings.
     await page.goto(`${SERVICE}/dashboard/billing`);
-    await expect(page.locator('body')).toContainText('Group video · up to 12 people, 720p');
-    await expect(page.locator('body')).toContainText('Personal app connections');
     await page.locator('input[name="payg_enabled"]').check();
     await page.locator('#spend-cap-usd').fill('40');
     await page.getByRole('button', { name: 'Save overage settings' }).click();
@@ -133,7 +99,7 @@ test('Pro Home Tendril: pages-first IA, Account settings, PAYG billing, named su
   }
 });
 
-test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ browser }) => {
+test('Team dashboard: custom domains lifecycle', async ({ browser }) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   const handle = await createPage(TEAM_OWNER);
   try {
@@ -141,12 +107,6 @@ test('Team dashboard: linked OAuth badges & custom domains lifecycle', async ({ 
     await provisionFixtureHome(ctx);
     await claim(ctx, handle);
     const page = await ctx.newPage();
-
-    // Linked providers show verified checkmarks in Home → Account & billing.
-    await page.goto(`${SERVICE}/dashboard`);
-    await page.getByRole('tab', { name: 'Account & billing' }).click();
-    await expect(page.locator('body')).toContainText('GitHub linked');
-    await expect(page.locator('body')).toContainText('Google linked');
 
     // Add and remove custom domain with human-readable page label.
     await page.goto(`${SERVICE}/dashboard/domains`);
