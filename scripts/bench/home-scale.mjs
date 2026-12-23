@@ -212,7 +212,8 @@ async function pageOpen() {
     if (path === 'attest') return Response.json(service.issueJoinAttestation(logId, { deviceHex: (await request.json()).deviceHex, accountId: owner, issuedAtMs: Date.now() }));
     if (path.startsWith('home/')) return homeRoute(request);
     if (path.startsWith('roster/')) return rosterRoute(request);
-    const res = await handler(request);
+    // Home's seal comes with the request that makes the log
+    const res = await handler(await seal.request(request));
     if (path === 'openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
   };

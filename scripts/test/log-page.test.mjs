@@ -9,7 +9,7 @@ import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandard
 import { deviceSubjectOf, domainLabel, openGroupLockbox } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
 import { bindPageTopics, standardUpgrades, pageLogDomains, watchAccountRoles } from '../../session/log-page.mjs';
-import { accessOf, admissionExtensions, groupExtensions, guestsOf, setAccess } from '../../session/log-admission.mjs';
+import { accessOf, admissionExtensions, admissionState, groupExtensions, guestsOf, setAccess } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
@@ -418,6 +418,15 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   const removed = await mine.methods['admission.keyring.remove']({});
   assert.deepEqual(removed.removed, [enrolled.keyring]);
   assert.deepEqual(removed.state.keyrings, []);
+  // Between the new epoch and its key, a device that held the last one tells nobody it waits, for 10 seconds
+  const [group] = registersOf(phone.app).groups.keys(), getGroupKey = phone.app.session.getGroupKey.bind(phone.app.session), current = getGroupKey(group);
+  phone.app.session.getGroupKey = (name, epoch) => (epoch === undefined ? { ...current, epoch: current.epoch - 1 } : epoch === current.epoch ? null : getGroupKey(name, epoch));
+  const now = Date.now();
+  assert.equal((await admissionState(phone.app, { now })).waitingForKeys, false);
+  assert.equal((await admissionState(phone.app, { now: now + 9_000 })).waitingForKeys, false);
+  assert.equal((await admissionState(phone.app, { now: now + 10_000 })).waitingForKeys, true);
+  phone.app.session.getGroupKey = getGroupKey;
+  assert.equal((await admissionState(phone.app, { now: now + 11_000 })).waitingForKeys, false);
   await phone.app.close();
 });
 

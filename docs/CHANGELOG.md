@@ -64,6 +64,8 @@ A page that asks for approval of each device now hands you a recovery code befor
 
 When you remove a lost device in Home, it asks whether somebody else could have the device or your recovery code. If so, the old code stops working at once and you make a new one. If the device you use is then the only way into your pages, Home says so until you have a new code.
 
+While a page changes its keys, your open pages just go on. Until now they said for a moment that they waited for a key, and opened Devices and access by themselves.
+
 Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
 
 <a id="2026-12-23-namlu-money"></a>

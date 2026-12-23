@@ -829,8 +829,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       : value.phase === 'admitted' && hasHome ? 'on' : value.phase === 'admitted' && connecting ? 'connecting' : 'none';
     if (kind === homeUnlockShown) return;
     // Bring the view forward once: this is how this device opens the page. Once it holds the keys
-    // (another device or Home sent them, or a key rotation this device made itself has finished),
-    // that reason is gone: the page may put the view away again
+    // (another device or Home sent them), that reason is gone: the page may put the view away again
     if (kind.startsWith('unlock:') && !unlockAttention) { unlockAttention = true; attention(); }
     else if (!kind.startsWith('unlock:') && unlockAttention) { unlockAttention = false; dismissAttention(); }
     homeUnlockShown = kind;
