@@ -27,6 +27,7 @@ import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger
  * @property {string} description
  * @property {'applications:read' | 'applications:write'} scope
  * @property {boolean} readOnly
+ * @property {boolean} [administers] only an administrator may do it: not offered to a page's anonymous guests
  * @property {Record<string, Record<string, unknown>>} properties
  * @property {readonly string[]} required
  */
@@ -65,6 +66,7 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
     description: 'Set up what a page\'s Linux has installed, in one call: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. With no change it lists what is installed; search finds packages. nixpkgs:<name> works everywhere; a program built on the page installs as page:/shared/tool.wasm (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or its local MCP server. manifest takes a whole chronolog.env.json or its lock. Changes need an administrator; for others the error says how to ask the page\'s members.',
     scope: 'applications:write',
     readOnly: false,
+    administers: true,
     properties: {
       add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 1024 }, maxItems: 64 },
       remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from.' },
@@ -82,6 +84,7 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
     description: 'Install, upgrade or remove (remove: true) a Desktop window app: a Wasm GUI program of at most 1 MiB from the page\'s drive (vfsPath) or packageBase64. Needs an administrator. Commands for the terminal install with page_env.',
     scope: 'applications:write',
     readOnly: false,
+    administers: true,
     properties: {
       name: { type: 'string', minLength: 1, maxLength: 64 },
       title: { type: 'string', maxLength: 80 },
