@@ -7,11 +7,13 @@ const people = (/** @type {number} */ n) => (n === 1 ? 'One more approver of thi
 
 /**
  * The waiting device's own words; `approval` is `state.approval` (null: an administrator alone lets it in).
+ * `code`: the page has a recovery code (`state.homeRecoveryEnabled`), which lets a device of its person in.
  * @param {ApprovalNeeded | null | undefined} approval
+ * @param {{ code?: boolean }} [page]
  * @returns {{ title: string, detail: string }}
  */
-export function waitingApprovalWords(approval) {
-  if (!approval) return { title: 'Waiting for approval', detail: 'This page lets each device in by hand. An administrator approves this one under Devices and access on a device that is already in.' };
+export function waitingApprovalWords(approval, { code: recoverable = false } = {}) {
+  if (!approval) return { title: 'Waiting for approval', detail: `This page lets each device in by hand. An administrator approves this one under Devices and access on a device that is already in.${recoverable ? ' If you saved a recovery code, it lets this device in too.' : ''}` };
   const { own, code, missing } = approval;
   if (own === 'confirmed') return { title: 'You confirmed this device', detail: `${people(missing)} to confirm it too. It opens by itself then.` };
   // One of the missing is this person

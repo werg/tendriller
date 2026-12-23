@@ -35,7 +35,7 @@ const ROLE_WORDS = { administrator: 'as an administrator', writer: 'able to edit
 function waitingText(/** @type {AdmissionState} */ value) {
   // Nobody has to let a visitor into an open page
   if (value.phase === 'waiting-admission' && value.access !== 'private') return '';
-  const approval = value.phase === 'waiting-approval' ? waitingApprovalWords(value.approval) : null;
+  const approval = value.phase === 'waiting-approval' ? waitingApprovalWords(value.approval, { code: value.homeRecoveryEnabled }) : null;
   const base = value.phase === 'admitted' && value.waitingForKeys
     ? `${WAITING['waiting-keys']}${value.passkeyUnlock ? ` ${PASSKEY_PITCH}` : ''}`
     : approval ? `${approval.title}. ${approval.detail}`
