@@ -451,7 +451,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   assert.equal(summary.commitCount, 3);
   const { commits } = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['commits']} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
   const list = await app.cas.get(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), 'public');
-  assert.equal(openContentList(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), () => [/** @type {NonNullable<typeof list>} */ (list)]).text.profile, 'authored-content-v1', 'private /src directories are sealed');
+  assert.equal(/** @type {{ profile?: string }} */ (openContentList(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), () => [/** @type {NonNullable<typeof list>} */ (list)]).text).profile, 'authored-content-v1', 'private /src directories are sealed');
 
   // 2. Edit `/src/page.mjs` in-place via `page_fs edit` (reads encrypted `/src`, edits, seals new commit!)
   await pageFsOp(app, {

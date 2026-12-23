@@ -55,7 +55,7 @@ export async function putContentBatch(app, items, options) {
   if (!Array.isArray(items) || items.some(item => !(item?.bytes instanceof Uint8Array) || typeof item.mediaType !== 'string')) {
     throw Object.assign(new Error('Send [{ bytes, mediaType }].'), { code: 'content_batch_invalid' });
   }
-  const refs = [], stored = [];
+  const refs = [], /** @type {string[]} */ stored = [];
   for (const { bytes, mediaType, names } of items) {
     const ref = await app.content.store.put(bytes, { ...options, mediaType });
     stored.push(rootOf(ref));

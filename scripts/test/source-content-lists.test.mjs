@@ -99,9 +99,9 @@ test('a file or folder the service lacks is an error that names it, not an empty
   const { files } = await writer.repo.tree();
   const commit = await writer.repo.getCommit();
 
-  withheld.add((await writer.app.content.put(new TextEncoder().encode('gone\n'), { visibility: 'public' })).hash);
+  withheld.add(/** @type {{ hash: string }} */ (await writer.app.content.put(new TextEncoder().encode('gone\n'), { visibility: 'public' })).hash);
   const reader = await device();
-  await assert.rejects(reader.repo.readAllFiles(), error => error.code === 'source_object_unavailable' && error.message.includes('docs/gone.txt'));
+  await assert.rejects(reader.repo.readAllFiles(), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'source_object_unavailable' && error.message.includes('docs/gone.txt'));
   assert.equal(files.length, 2);
 
   withheld.clear();
@@ -123,14 +123,14 @@ test('a file named __proto__ is refused by a push, not dropped, and listed by na
   const uploader = await resolveVfsBlobUploader(app, { domain: 'app' });
   const { facts } = await buildVfsCasWriteFacts(entries, { ...uploader, vfsTopic: 'vfs' });
   for (const fact of facts) {
-    const written = await app.submit({ domain: 'app', content: fact.hashes, updates: fact.updates });
+    const written = await app.submit({ content: fact.hashes, updates: fact.updates });
     assert.equal((await written.materialized()).outcome, 'accepted');
   }
   await app.sync();
 
   const reader = await device();
-  const stat = await reader.app.query('vfs', { query: 'stat', arguments: { path: '/mnt/d/__proto__' } });
+  const stat = /** @type {{ size: number }} */ (await reader.app.query('vfs', { query: 'stat', arguments: { path: '/mnt/d/__proto__' } }));
   assert.equal(stat.size, 2);
-  const listed = await readDriveFileList(facts[0].updates[0].input.arguments.tree, reader.session);
+  const listed = await readDriveFileList(/** @type {{ tree: string }} */ (facts[0].updates[0].input.arguments).tree, reader.session);
   assert.deepEqual(listed?.map(file => file.path).sort(), ['d/__proto__', 'd/f1', 'd/f2', 'd/f3', 'd/f4', 'd/f5', 'd/f6', 'd/f7']);
 });

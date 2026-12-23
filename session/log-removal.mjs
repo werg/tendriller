@@ -21,7 +21,7 @@ import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 /** The account a key acts for, a removed key's too. */
 const accountOf = (/** @type {LogApplicationSession} */ app, /** @type {string} */ publicKey) =>
-  registersOf(app)?.accounts.get(publicKey) ?? registersOf(app)?.settledJoins.get(publicKey) ?? null;
+  registersOf(app)?.accounts.get(publicKey) ?? null;
 const banOf = (/** @type {string} */ accountId) => `account:${accountId}`;
 const memberships = (/** @type {LogApplicationSession} */ app) => [...(registersOf(app)?.groupMembers.values() ?? [])];
 const isRemoved = (/** @type {LogApplicationSession} */ app, /** @type {string} */ accountId) =>

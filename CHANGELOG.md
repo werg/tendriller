@@ -109,6 +109,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   don't save its files yet; they now say so.
   `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
+- **Chronolog 0.3.7: programs that ask the page often are faster, and large files with holes work.** A
+  command that looks through many topics takes about a tenth of the time. A file made larger without
+  being written takes no room, on every device. What a device wrote offline is still there after it
+  has been away for a long time. A write somebody took back stays out.
+
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the
   Desktop a step that can't run is reported once instead of being tried again every second, and a

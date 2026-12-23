@@ -962,7 +962,7 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyri
     const removed = entries.filter(e => e.value === null).map(e => new TextDecoder().decode(e.key));
     const set = parseDelegationViewEntries(entries.filter(e => e.value !== null) as { key: Uint8Array; value: Uint8Array }[]);
     await activateForeignImport(host.service, logId, {
-      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName,
+      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName, held: declared,
       cut: cut.cut, grants: { set, removed }, authorTimeMs: tendril.now(),
     });
     return cut.cutTimeMs;
