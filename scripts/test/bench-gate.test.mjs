@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { budgetsFrom, check } from '../bench/gate.mjs';
 import { requestSteps } from '../bench/stats.mjs';
 
 test('requests one after the other count as steps, those beside each other as one', () => {
@@ -8,4 +9,14 @@ test('requests one after the other count as steps, those beside each other as on
   assert.equal(requestSteps([row(0, 10), row(1, 50), row(2, 9)]), 1, 'three at once are one step');
   // A long poll beside them hides none of the steps; the browser's cache and an open socket cost none
   assert.equal(requestSteps([row(0, 10), row(12, 10), row(5, 500), row(30, 10), row(41, 5, { cached: true }), row(60, null)]), 3);
+});
+
+test('the phone-sized large page reports its CBOR calls without a budget; other counts and scenarios keep theirs', () => {
+  const counters = { 'cbor.encode': { n: 5, median: 900, max: 900 }, 'cbor.decode': { n: 5, median: 900, max: 900 }, 'fold.rebuild:app': { n: 5, median: 9, max: 9 } };
+  const failed = (/** @type {string} */ name) => check({ scenarios: { [name]: { summary: {}, counters } } },
+    { newCounterAllowance: 50, scenarios: { [name]: { times: {}, counters: { 'fold.rebuild:app': 2 } } } }).filter(row => row.enforced && !row.ok).map(row => row.metric);
+  assert.deepEqual(failed('large-phone'), ['fold.rebuild:app']);
+  assert.deepEqual(failed('large'), ['cbor.encode', 'cbor.decode', 'fold.rebuild:app']);
+  const rewritten = budgetsFrom({ options: { large: {} }, scenarios: { 'large-phone': { summary: {}, counters } } }, { scenarios: ['large-phone'] });
+  assert.deepEqual(Object.keys(rewritten.scenarios['large-phone']?.counters ?? {}), ['fold.rebuild:app']);
 });

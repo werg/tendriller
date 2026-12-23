@@ -126,7 +126,7 @@ export async function publishEncryptedPage(context, {
     path: file.path, bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes), ...(file.type ? { type: file.type } : {}),
   }));
   // The private release first: a member's page switches to the new shell only once the private
-  // release it opens is on the device (the loader's guardPrivateSwitch), so the release must be in
+  // release it opens is on the device (the loader's followPrivateRelease), so the release must be in
   // the log before the shell's update reaches the page
   const published = /** @type {{ group: string, revision: unknown, treeRoot: string, unchanged?: boolean }} */ (
     await session.extensions.call('privatePub.publish', [{ files, entry, css, params: params ?? {}, group, branch }]));

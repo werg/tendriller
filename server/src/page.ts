@@ -1,4 +1,5 @@
 import { watchPublication } from "./publication-watch";
+import { PROGRAM_TOOLS } from "../../contract/page-mcp.mjs";
 import { PEER_ROUTE, handlePeers } from "./peers";
 import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.
@@ -196,7 +197,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
         },
         mcpTools: {
           observe: ["describe_application", "desktop_snapshot", "page_env", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
-          act: ["announce_presence", "page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
+          act: ["announce_presence", "page_fs", "desktop_open_app", "desktop_draw_excalidraw", "call_application_command", "agent_message"],
+          // Over HTTP a page runs no programs: these need `tendril mcp-stdio --url` (mcp-programs.ts)
+          actWithCli: [...PROGRAM_TOOLS],
           adminUpgrade: ["page_env", "desktop_install_app"],
         },
         cliCommands: [

@@ -1,8 +1,7 @@
 // Joining split chunks (scripts/lib/group-chunks.mjs) changes which files are fetched and nothing
 // a module can tell: one instance each, the same order, lazy stays lazy, cycles keep working.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -11,6 +10,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { parse } from 'acorn';
 import { groupChunks } from '../lib/group-chunks.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const log = (/** @type {string} */ name) => `(globalThis.ran ??= []).push('${name}');`;
@@ -51,8 +51,7 @@ async function realm(/** @type {string} */ directory, /** @type {string} */ file
 }
 
 async function fixture(/** @type {import('node:test').TestContext} */ t) {
-  const root = await mkdtemp(join(tmpdir(), 'group-chunks-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'group-chunks-');
   const source = join(root, 'source');
   await mkdir(source);
   for (const [name, text] of Object.entries(SOURCES)) await writeFile(join(source, name), text);
@@ -114,4 +113,27 @@ test('a public module is not made to download more than the budget for joining',
     assert.ok(await size(entry) <= before.get(entry) + 64, `${entry}: ${before.get(entry)} → ${await size(entry)}`);
   }
   assert.ok((await readdir(join(joined.out, 'chunks'))).length > 0);
+});
+
+test('what only a lazy import needs does not keep files apart, and it stays lazy', async t => {
+  const root = tempDir(t, 'group-chunks-lazy-');
+  const sources = {
+    'x.js': `${log('x')} export const x = 'x';`,
+    'y.js': `${log('y')} export const y = 'y';`,
+    'z.js': `import { x } from './x.js'; ${log('z')} export const z = x + 'z';`,
+    'worker.js': `export * from './x.js'; export * from './y.js'; export const load = () => import('./z.js');`,
+    'page.js': `export * from './x.js'; export * from './y.js';`,
+  };
+  for (const [name, text] of Object.entries(sources)) await writeFile(join(root, name), text);
+  const out = join(root, 'out');
+  const result = await build({ absWorkingDir: root, entryPoints: ['worker.js', 'page.js'], outdir: out, bundle: true, format: 'esm',
+    splitting: true, chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true });
+  await writeFile(join(out, 'package.json'), '{"type":"module"}');
+  const entries = ['worker.mjs', 'page.mjs'];
+  const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative('out', path)).filter(path => !entries.includes(path));
+  assert.equal((await fetched(out, 'page.mjs')).size, 3, 'split apart: the page fetches x and y each');
+  await groupChunks({ directory: out, entries, chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 0, share: 0 });
+  assert.equal((await fetched(out, 'page.mjs')).size, 2, 'joined: the page fetches one file for both');
+  const seen = await realm(out, 'worker.mjs', `const later = await m.load(); return later.z;`);
+  assert.deepEqual([seen.before.toSorted(), seen.value, seen.after.filter(name => name === 'z').length], [['x', 'y'], 'xz', 1]);
 });
