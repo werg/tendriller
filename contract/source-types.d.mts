@@ -153,6 +153,8 @@ export interface ParsedGitCommit {
   readonly headers: readonly (readonly [string, string])[];
 }
 /** A content reference: public `chronolog-blob-v2` blob or private `authored-content-v1` content. */
+/** The page log session an owner of `source.tree` reads with. */
+export type SourceLogApp = import('@chronolog/peer-session/log-service').LogApplicationSession;
 export type SourceContentRef = Awaited<ReturnType<LogContent['put']>>;
 export interface SourceCommit {
   readonly sha: string;
