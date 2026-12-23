@@ -1,7 +1,7 @@
 // Pages that approve each device and ask several approvers for access changes (a quorum,
 // session/log-governance.mjs): there a new device of an approver is let in by a proposal. What a
 // waiting device and the approvers are told about it, and whose recovery codes the page knows.
-import { registersOf } from './log-grants.mjs';
+import { accountRoleOf, registersOf } from './log-grants.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {ReturnType<LogApplicationSession['keyrings']>[number]} KeyringMember */
@@ -33,6 +33,23 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
     code: app.keyrings({ scope: RECOVERY_SCOPE, accountId: needed.accountId }).length > 0,
     confirmed: confirmed(personOf(app, app.publicKeyHex)),
   };
+}
+
+/**
+ * Whether a recovery code (its keyring's key) lets a waiting device of this account in: its own
+ * person's, or where the page can name nobody for the code, that of an account with a role here.
+ * @param {LogApplicationSession} app @param {string} keyring @param {string | null | undefined} accountId
+ */
+export function codeLetsIn(app, keyring, accountId) {
+  const regs = registersOf(app), made = regs?.keyringOwners.get(keyring);
+  const person = made?.accountId ?? (made && regs?.accounts.get(made.principalHex));
+  return person ? person === accountId : accountRoleOf(regs, accountId) !== null;
+}
+
+/** Whether a recovery code can let this waiting device in. Nobody else is told that there is one. @param {LogApplicationSession} app */
+export function codeForWaiting(app) {
+  const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
+  return request !== undefined && app.keyrings({ scope: RECOVERY_SCOPE }).some(k => codeLetsIn(app, k.principalHex, request.accountId));
 }
 
 /** Whether this device approves access changes under the page's quorum. @param {LogApplicationSession} app */
