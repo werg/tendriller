@@ -1,5 +1,5 @@
 import { fingerprint } from './app-saves.mjs';
-import { catalog } from './gui-catalog.mjs';
+import { catalog, simulationBuildText } from './gui-catalog.mjs';
 import { downloadProgress } from './download-progress.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
 import { fetchRelease, releaseUrl } from './release-url.mjs';
@@ -133,7 +133,7 @@ async function load(/** @type {CatalogApp} */ spec, /** @type {(text: string) =>
   if (spec.runtime === 'fixed') {
     // Defer fetching the actual assets until a reader explicitly joins.
     const [{ digest }, { digest: engine }] = await Promise.all([asset(id), asset(/** @type {string} a fixed simulation names its engine */ (spec.engine))]);
-    const build = await fingerprint(new TextEncoder().encode(JSON.stringify([spec, digest, engine])));
+    const build = await fingerprint(new TextEncoder().encode(simulationBuildText(spec, digest, engine)));
     return { ...spec, build, digest, engineDigest: engine };
   }
   const { bytes, digest } = await unpackAsset(id, parts,report);
