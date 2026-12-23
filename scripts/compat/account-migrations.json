@@ -1,5 +1,5 @@
 {
-  "note": "The accounts database's migrations, which every deployment applies in order. They are history: record each new one here by SHA-256 and never edit, rename or remove one. The release that is still running keeps using the database while a deploy migrates it, so a migration adds; it takes a table or column away only once the deployed release no longer uses it, and `dropped` says so (scripts/test/storage-upgrade.test.mjs checks both, against the commit in production.json).",
+  "note": "The accounts database's migrations, which every deployment applies in order. They are history: record each new one here by SHA-256 and never edit, rename or remove one. The release that is still running keeps using the database while a deploy migrates it, so a migration adds; it takes a table or column away only once the deployed release no longer uses it, and `dropped` says so (scripts/test/account-schema.test.mjs checks the record).",
   "sha256": {
     "0001_accounts.sql": "f58a077949bd7f59d9aa714fa85004873b2b2cc6f3ba51115ba2b268502366a1",
     "0002_agents.sql": "4627667c87820a16fd9543280519fe1132292ebf4ed6683196fcce30d1d1d7ab",
