@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+// @ts-expect-error Workers have node:zlib (nodejs_compat), their types do not declare it
 import { brotliDecompressSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { hostedMcpTools } from '../src/mcp-gateway';
