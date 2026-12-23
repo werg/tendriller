@@ -1523,9 +1523,13 @@ export async function pageFsOp(session, {
     if (op === 'search') {
       const run = await invokeLogTool(session, {
         topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
-        argv: ['rg', '-n', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), '--', String(pattern ?? ''), clean],
+        argv: ['rg', '-nH', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), '--', String(pattern ?? ''), clean],
       });
-      return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout: String(run.result?.stdout ?? '') };
+      const stdout = String(run.result?.stdout ?? ''), stderr = String(run.result?.stderr ?? '').trim();
+      // rg exits 0 with matches and 1 without; anything else is a search that did not (fully) run
+      const complete = run.accepted && (run.result?.exitCode === 0 || run.result?.exitCode === 1);
+      if (!complete && !stdout) throw Object.assign(new Error(stderr || `Search refused: ${clean}`), { code: run.rejectionCode ?? 'search_failed' });
+      return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout, ...(complete ? {} : { stderr }) };
     }
   }
   if (op === 'read') {
