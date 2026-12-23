@@ -42,12 +42,11 @@ import { removeDevice } from './log-removal.mjs';
  * @property {readonly OpenPage[] | null} open The pages that still had it when every page was gone through; null until then, so the next opening of Home goes on.
  * @property {number} startedAtMs
  */
-/** Why a page, or Home, still has the device. @typedef {'waiting' | 'approves' | 'quorum' | 'unclear' | 'unreachable' | 'unlinked' | 'made-here' | 'new-here' | 'home-first' | 'refused'} OpenReason */
-/** An entry of a page nobody can match to a device yet. @typedef {{ readonly publicKey: string, readonly browser: string | null, readonly label: string, readonly notedAtMs: number | null }} UnclearEntry */
-/** @typedef {{ readonly pageId: string, readonly url: string | null, readonly title: string | null, readonly state: 'waiting' | 'working' | 'done' | 'open', readonly reason?: OpenReason, readonly message?: string, readonly unclear?: readonly UnclearEntry[], readonly left?: number, readonly invites?: number }} RemovalPage `left`: the person's other devices there. */
-/** @typedef {{ readonly device: string, readonly label: string, readonly startedAtMs: number, readonly running: boolean, readonly home: { readonly state: 'waiting' | 'done' | 'open', readonly reason?: OpenReason, readonly message?: string }, readonly pages: readonly RemovalPage[], readonly others: readonly ListedPage[], readonly done: boolean, readonly everyBrowser: boolean }} RemovalView `others`: other people's pages the person is on; `everyBrowser`: nobody noted which browser it is, so every other one was signed out. */
-
-/** @typedef {{ readonly id: string, readonly title: string | null, readonly url: string }} ListedPage */
+/** @typedef {import('./log-home-types.mjs').OpenReason} OpenReason */
+/** @typedef {import('./log-home-types.mjs').UnclearEntry} UnclearEntry */
+/** @typedef {import('./log-home-types.mjs').RemovalPage} RemovalPage */
+/** @typedef {import('./log-home-types.mjs').RemovalView} RemovalView */
+/** @typedef {import('./log-home-types.mjs').ListedPage} ListedPage */
 /** @typedef {ListedPage & { readonly reason: OpenReason }} OpenPage */
 /** @typedef {(device: string) => Promise<{ readonly browser: string | null, readonly pages: readonly ListedPage[], readonly others: readonly ListedPage[] }>} SignOut Ends the sign-ins of the browser that holds a Home device (server/src/home-account-api.ts), and names the person's pages and those of others they are on. */
 

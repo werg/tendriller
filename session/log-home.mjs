@@ -67,9 +67,9 @@ export { rosterDelegationSource };
  * @property {DelegationSummary | null} [rosterDelegation]
  */
 /** @typedef {import('./log-home-types.mjs').HomePageAnswers} HomePageAnswers */
-/** @typedef {import('./log-home-delegation.mjs').HomeListFailure} HomeListFailure */
-/** @typedef {import('./log-home-removal.mjs').RemovalView} RemovalView */
-/** @typedef {import('./log-home-removal.mjs').RemovalPage} RemovalPage */
+/** @typedef {import('./log-home-types.mjs').HomeListFailure} HomeListFailure */
+/** @typedef {import('./log-home-types.mjs').RemovalView} RemovalView */
+/** @typedef {import('./log-home-types.mjs').RemovalPage} RemovalPage */
 /**
  * Home's route to the account's pages' logs (`homePageRoutes`).
  * @typedef {object} HomePageRoutes

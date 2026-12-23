@@ -16,11 +16,11 @@ const removal = (/** @type {object} */ more) => ({ device: 'd'.repeat(64), label
 const settled = () => new Promise(done => setTimeout(done, 5));
 
 /** The view over a Home that answers with `state`; `answer` handles its other calls. */
-async function mounted(/** @type {import('node:test').TestContext} */ t, /** @type {any} */ state, /** @type {(name: string, args: any[]) => any} */ answer = () => null) {
+async function mounted(/** @type {import('node:test').TestContext} */ t, /** @type {any} */ state, /** @type {(name: string, args: readonly any[]) => any} */ answer = () => null) {
   const root = /** @type {any} */ (doc.createElement('div'));
   /** @type {any[]} */
   const calls = [];
-  const view = mountDeviceRemovals(fake({ root, onHomeRecovery: () => {}, session: { extensions: { call: async (/** @type {string} */ name, /** @type {any[]} */ args) => {
+  const view = mountDeviceRemovals(fake({ root, onHomeRecovery: () => {}, session: { extensions: { call: async (/** @type {string} */ name, /** @type {readonly any[]} */ args = []) => {
     if (name === 'homeRemoval.state') return state;
     calls.push([name, ...args]);
     return answer(name, args);
@@ -72,7 +72,7 @@ test('Home says that its list does not go out, what helps, and which pages lag; 
   const calls = [];
   const root = /** @type {any} */ (doc.createElement('div'));
   const view = mountHomeListNote(fake({ extensions: { subscribe: (/** @type {typeof emit} */ listener) => { emit = listener; return () => {}; }, call: async (/** @type {string} */ name) => { calls.push(name); return name === 'homeDelegation.behind' ? [{ pageId: 'shop' }] : null; } } }),
-    fake({ root, document: doc, pages: () => [{ id: 'shop', title: 'The shop', url: 'https://shop.test/' }], onRecover: () => { recovered += 1; } }));
+    fake({ root, document: /** @type {any} */ (doc), pages: () => [{ id: 'shop', title: 'The shop', url: 'https://shop.test/' }], onRecover: () => { recovered += 1; } }));
   t.after(() => view.close());
   await settled();
   assert.deepEqual([root.hidden, calls], [true, ['homeDelegation.failure']]);
