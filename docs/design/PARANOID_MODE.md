@@ -35,12 +35,12 @@ Kept in every mode: computation verification.
 
 ## 3. Account default
 
-`accounts.default_paranoid` (D1 migration `0012_paranoid.sql`) is set in the dashboard settings, with `PATCH /api/account/settings { defaultParanoid }` and the agent action `account.settings`. It is read-only for agents: `GET /api/agent` carries `account_defaults: { paranoid }`, and `tendril page new` applies it (`--no-paranoid` cannot override it). The host enforces it: creating a page whose genesis is not paranoid under an account that requires it fails with `400 paranoid_required` (`server/src/paranoid.ts`).
+`accounts.default_paranoid` (D1) is set in the dashboard settings, with `PATCH /api/account/settings { defaultParanoid }` and the agent action `account.settings`. It is read-only for agents: `GET /api/agent` carries `account_defaults: { paranoid }`, and `tendril page new` applies it (`--no-paranoid` cannot override it). The host enforces it: creating a page whose genesis is not paranoid under an account that requires it fails with `400 paranoid_required` (`server/src/paranoid.ts`).
 
 ## 4. Flagging pages a paranoid user takes part in
 
 - **In the page:** when the host serves a navigation document to a signed-in viewer whose account prefers paranoid pages and the page is not paranoid, it adds `paranoia: { notice: [...trades] }` to that document's `__TENDRIL__` config (`viewerParanoiaNotice`, `server/src/files.ts`). The trades are read from the page log (`auto-admits-devices`, `keyrings`, `hosted-mcp`). Such a document is served `no-store`; the runtime takes `paranoia` out of the configuration at start. The preference exists only in D1 `accounts` and reaches only that viewer's own documents and the account's agents. Nothing goes on any log.
-- **Dashboard and `tendril pages` / `tendril status`:** read `tendrils.paranoid` and `page_participants` (migration `0012`). **Open:** nothing writes either now, so `paranoid` reads null (no badge, no `not paranoid` flag) and "Shared with you" is empty. Wire them to the page log's `admission_mode` and member accounts, or compute the flag per request.
+- **Dashboard and `tendril pages` / `tendril status`:** read `tendrils.paranoid` and `page_participants`. **Open:** nothing writes either now, so `paranoid` reads null (no badge, no `not paranoid` flag) and "Shared with you" is empty. Wire them to the page log's `admission_mode` and member accounts, or compute the flag per request.
 
 ## Open questions
 

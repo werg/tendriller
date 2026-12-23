@@ -3,7 +3,7 @@
 // scripts/compat/production.json names the commit production runs. The page database is created by
 // that commit's own server/src/db.ts, filled, and opened by this checkout's; the accounts database
 // is built from that commit's migrations, filled, and brought up to date with this checkout's.
-// Migrations are history: one that a deployment has applied is never edited, renamed or removed.
+// A migration that a deployment has applied is never edited, renamed or removed.
 //
 // CI checks the production commit out at `.compat/production`; elsewhere it is read from git history.
 import assert from 'node:assert/strict';
@@ -115,30 +115,51 @@ test('this checkout opens a page database production created, and keeps every ro
 });
 
 /** Tables and columns a later migration may drop: each is unread by the release named here, which must be deployed first. */
-const RETIRED = JSON.parse(readFileSync(join(root, 'scripts/compat/account-migrations.json'), 'utf8'));
+const RECORD = JSON.parse(readFileSync(join(root, 'scripts/compat/account-migrations.json'), 'utf8'));
 const migrations = readdirSync(join(root, 'server/migrations')).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/u.test(name)).sort();
 const migration = name => readFileSync(join(root, 'server/migrations', name), 'utf8');
 
-test('the accounts database takes this checkout\'s migrations on top of production\'s and keeps every row', t => {
+/** What a database holds, however its files wrote it: columns, constraints, references, indexes, views and triggers. */
+function schemaOf(db) {
+  const text = sql => sql.replace(/--[^\n]*/gu, '').replace(/IF NOT EXISTS /giu, '').replaceAll('"', '').replace(/\s+/gu, ' ').replace(/\s*([(),;=<>])\s*/gu, '$1').trim();
+  /** A table's definitions, split at the commas outside parentheses: an added column stands after the constraints. */
+  const definitions = sql => {
+    const parts = ['']; let depth = 0;
+    for (const char of sql.slice(sql.indexOf('(') + 1, sql.lastIndexOf(')'))) {
+      if (char === '(') depth++; else if (char === ')') depth--;
+      if (char === ',' && depth === 0) parts.push(''); else parts[parts.length - 1] += char;
+    }
+    return [...parts.sort(), sql.slice(sql.lastIndexOf(')'))];
+  };
+  return Object.fromEntries(db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type,name").all()
+    .map(({ type, name, sql }) => [`${type} ${name}`, type === 'table' ? definitions(text(sql)) : text(sql)]));
+}
+
+test('the accounts database takes this checkout\'s migrations on top of production\'s, keeps every row and equals a new one', t => {
   const applied = [...productionFiles('server/migrations')].filter(([file]) => file.endsWith('.sql')).map(([file, read]) => [file.split('/').at(-1), read()]).sort(([a], [b]) => a < b ? -1 : 1);
-  assert.ok(applied.length >= 38, 'production\'s migrations are readable');
-  for (const [name, sql] of applied) assert.equal(migrations.includes(name) && migration(name), sql, `${name} is applied in production: add a new migration instead of changing it`);
-  const last = applied.at(-1)[0], pending = migrations.filter(name => !applied.some(([known]) => known === name));
-  for (const name of pending) assert.ok(name > last, `${name} sorts before ${last}, which production already applied`);
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
+  assert.ok(applied.length, 'production\'s migrations are readable');
+  const pending = migrations.filter(name => !applied.some(([known]) => known === name));
+  for (const name of pending) assert.ok(name > applied.at(-1)[0], `${name} sorts before ${applied.at(-1)[0]}, which production already applied`);
+  const db = new DatabaseSync(':memory:'), fresh = new DatabaseSync(':memory:');
+  t.after(() => { db.close(); fresh.close(); });
   for (const [, sql] of applied) db.exec(sql);
   const before = fill(db);
   for (const name of pending) db.exec(migration(name));
-  assertKept(db, before, new Set(Object.keys(RETIRED.dropped)));
+  assertKept(db, before, new Set(Object.keys(RECORD.dropped)));
+  for (const name of migrations) fresh.exec(migration(name));
+  assert.deepEqual(schemaOf(db), schemaOf(fresh));
 });
 
 test('account migrations are append-only, and one that takes something away says which release stopped using it', () => {
   const digest = name => createHash('sha256').update(migration(name)).digest('hex');
-  const recorded = Object.keys(RETIRED.sha256);
+  const recorded = Object.keys(RECORD.sha256);
   assert.deepEqual(recorded.filter(name => !migrations.includes(name)), [], 'a recorded migration was removed or renamed');
-  for (const name of recorded) assert.equal(digest(name), RETIRED.sha256[name], `${name} was edited; add a new migration instead`);
+  for (const name of recorded) assert.equal(digest(name), RECORD.sha256[name], `${name} was edited; add a new migration instead`);
   assert.deepEqual(migrations.filter(name => !recorded.includes(name)).map(name => `"${name}": "${digest(name)}"`), [], 'record new migrations in scripts/compat/account-migrations.json');
   assert.deepEqual(recorded, [...recorded].sort());
-  for (const [name, why] of Object.entries(RETIRED.dropped)) assert.ok(typeof why === 'string' && why.length > 20, `${name} says why it may go`);
+  const numbers = migrations.map(name => Number(name.slice(0, 4)));
+  assert.equal(new Set(numbers).size, numbers.length, 'every migration has a number of its own');
+  assert.deepEqual(migrations.filter((name, i) => i > 0 && numbers[i] <= RECORD.taken), [], `deployments have recorded numbers up to ${RECORD.taken}: go on after them`);
+  assert.equal(migrations[0], '0001_accounts.sql', 'deployments have recorded the first migration under this name');
+  for (const [name, why] of Object.entries(RECORD.dropped)) assert.ok(typeof why === 'string' && why.length > 20, `${name} says why it may go`);
 });

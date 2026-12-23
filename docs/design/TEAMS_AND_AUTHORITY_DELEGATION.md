@@ -20,7 +20,7 @@ Because we are pre-public, we can establish the right architecture cleanly from 
 
 ## 2. First-Class Teams & Team Home Tendril
 
-### 2.1 Host Metadata (`server/migrations/0018_teams.sql`)
+### 2.1 Host Metadata (`server/migrations/0001_accounts.sql`)
 The blind host stores only lightweight directory, routing, quota, and billing pointers — never plaintext team state or keys:
 - `teams(id, slug, name, description, home_tendril_id, home_log_id, created_by_account, plan, external_org_scope, created_at, updated_at)`:
   - `slug` (`^[a-z0-9][a-z0-9-]{1,39}$`) powers `/@<slug>`.

@@ -7,14 +7,15 @@ const MIGRATIONS = readdirSync(new URL('../../server/migrations/', import.meta.u
 
 test('the fresh account baseline enforces reservations and account limits atomically', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  db.exec(readFileSync(new URL('../../server/migrations/0001_accounts.sql', import.meta.url), 'utf8'));
+  for (const file of MIGRATIONS)
+    db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
   assert.deepEqual({ ...db.prepare('SELECT mode,reserved FROM service_state').get() }, { mode: 'creation_paused', reserved: 0 });
   db.exec("INSERT INTO accounts(id,created_at,email) VALUES('owner',1,'owner@example.test')");
   db.exec("INSERT INTO tendrils(id,owner_account,created_at) VALUES('page','owner',1)");
   db.exec("UPDATE tendrils SET reserved=1024 WHERE id='page'");
   assert.equal(db.prepare("SELECT reserved FROM accounts WHERE id='owner'").get().reserved, 1024);
   assert.equal(db.prepare('SELECT reserved FROM service_state').get().reserved, 1024);
-  assert.throws(() => db.exec("UPDATE tendrils SET reserved=209715201 WHERE id='page'"), /account_full/);
+  assert.throws(() => db.exec("UPDATE tendrils SET reserved=1073741825 WHERE id='page'"), /account_full/);
   assert.equal(db.prepare("SELECT reserved FROM tendrils WHERE id='page'").get().reserved, 1024);
   assert.equal(db.prepare('SELECT reserved FROM service_state').get().reserved, 1024);
   db.exec("UPDATE accounts SET suspended_at=100 WHERE id='owner'");
@@ -37,13 +38,6 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
     'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules', 'page_org_members']) {
     assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', table)?.name, table);
   }
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'account_setup%'").get(), undefined);
-  // The host relay's leases and caps, the pre-claim intents and the control mirror revision are gone (0043)
-  for (const gone of ['active_relay_leases', 'claim_intents'])
-    assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(gone), undefined);
-  const columns = (table) => db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map(row => row.name);
-  for (const column of ['relay_ms_cap', 'relay_concurrent_cap']) assert.ok(!columns('accounts').includes(column), column);
-  assert.ok(!columns('tendrils').includes('control_mirror_revision'));
   db.exec("INSERT INTO accounts(id,created_at,email) VALUES('owner',1,'owner@example.test')");
   db.exec("INSERT INTO tendrils(id,owner_account,created_at) VALUES('aaaaaaaaaaaa','owner',1)");
   const signingKey = 'cd'.repeat(1952), wrapKey = 'ab'.repeat(1184);

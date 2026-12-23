@@ -337,12 +337,11 @@ games and media, its bundles and the kit's runtime. The host keeps one copy of e
 - **Probe first.** `POST …/log/assets { have }` takes, for each file the page lacks, the host's
   copy when its caller may take it unsent, as storing it would: the page's `stored_files` row
   (counted against the page's and its account's storage as before, and collected with its
-  versions) and a reference in D1 `shared_file_refs` (migration `0036_shared_files.sql`). It
-  answers the rest as missing. `{ assets }` stores the rest the same way.
+  versions) and a reference in D1 `shared_file_refs`. It answers
+  the rest as missing. `{ assets }` stores the rest the same way.
 - **No probe of private pages.** A caller (`acct:<account>`, or `agent:<agent>` for an agent no
-  account claimed) takes unsent only a file it can already read by construction (migration
-  `0037_shared_file_principals.sql`): a **public** one, which a release anyone may read published
-  (the log opens the page's reads, the branch reads as the page does, screening does not restrict
+  account claimed) takes unsent only a file it can already read by construction: a
+  **public** one, which a release anyone may read published (the log opens the page's reads, the branch reads as the page does, screening does not restrict
   it; never unset), or one a **reference of its own** holds, which keeps the copy alive whatever
   other pages do. Any other file is missing whether the host holds it or not, checked in the same
   D1 statement that takes the reference. Its upload writes the bytes either way (the same steps,

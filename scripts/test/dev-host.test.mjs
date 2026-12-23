@@ -69,20 +69,6 @@ async function fixture(t) {
     // The self-host entry of this checkout's build, in front of whichever Worker a test packs
     ...await Promise.all(['self-host.mjs', 'self-host.json'].map(async file => /** @type {[string, Buffer]} */ (['dist/engine/' + file, await readFile(resolve(import.meta.dirname, '../../dist/engine', file))]))),
     ['dist/engine/migrations/0001_accounts.sql', Buffer.from('CREATE TABLE accounts(id TEXT PRIMARY KEY);')],
-    ['dist/engine/migrations/0002_agents.sql', Buffer.from('CREATE TABLE agents(id TEXT PRIMARY KEY);')],
-    ['dist/engine/migrations/0003_broadcasts.sql', Buffer.from('CREATE TABLE system_broadcasts(seq INTEGER PRIMARY KEY);')],
-    ['dist/engine/migrations/0004_account_limits.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0005_billing_and_tiers.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0006_oauth_connections_and_groups.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0007_custom_domains.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0008_custom_subdomains.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0009_premium_grants.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0010_operational_analytics.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0011_page_lifecycle.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0031_do_quotas_and_d1_offload.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0032_stateless_notary_log.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0033_turn_metering.sql', Buffer.from('SELECT 1;')],
-    ['dist/engine/migrations/0034_relay_authority_mark.sql', Buffer.from('SELECT 1;')],
     ['server/public/llms.txt', Buffer.from('Exact public guide.')],
     ['server/src/runtime-release.json', json({ id: 'a'.repeat(64) })],
   ]);
@@ -153,8 +139,7 @@ test('authenticated deployment archives still reject foreign paths, missing file
   for (const [name, change, message] of /** @type {[string, (f: any) => void, RegExp][]} */ ([
     ['outside public roots', f => f.files.set('outside.txt', Buffer.from('unrelated')), /outside the public release graph/],
     ['missing public guide', f => f.files.delete('server/public/llms.txt'), /missing server\/public\/llms.txt/],
-    ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql', '0033_turn_metering.sql', '0034_relay_authority_mark.sql'].map(name =>
-      [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[1234]_/]),
+    ['missing accounts schema', f => { f.files.delete('dist/engine/migrations/0001_accounts.sql'); delete f.proof.files['migrations/0001_accounts.sql']; }, /missing dist\/engine\/migrations\/0001_accounts/],
     ['changed packed Worker', f => f.files.set('dist/engine/worker.mjs', Buffer.from('different executable')), /packed engine failed verification/],
   ])) await t.test(name, async t => {
     const f = await fixture(t); change(f); f.seal();
