@@ -40,10 +40,10 @@ export function withServerTiming(res: Response, timing: ServerTiming): Response 
     timing.applyTo(res.headers);
     return res;
   } catch {
-    const headers = new Headers(res.headers);
-    timing.applyTo(headers);
-    if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    // Made from the response itself, which keeps how its body is encoded
+    const out = res.status === 101 ? new Response(null, { status: 101, headers: res.headers, webSocket: res.webSocket }) : new Response(res.body, res);
+    timing.applyTo(out.headers);
+    return out;
   }
 }
 

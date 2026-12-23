@@ -7,6 +7,6 @@
     "collaboration/**/*.mjs", "runtime/**/*.mjs", "server/*.mjs", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
   // tendriller-bootstrap.mjs is generated from scripts/bootstrap, which is checked.
   "exclude": ["**/node_modules", "**/dist", "**/test", "server/public", "scripts/tendriller-bootstrap.mjs",
-    "scripts/bench", "scripts/agent-acceptance", "scripts/review", "scripts/idle-soak", "scripts/copy-editor-app", "scripts/harness",
+    "scripts/bench", "scripts/review", "scripts/copy-editor-app", "scripts/harness",
     "scripts/test-*.mjs", "scripts/first-app-*.mjs"]
 }

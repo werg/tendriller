@@ -64,18 +64,24 @@ describe('boot hints', () => {
     expect(other.headers.get('Link')!.split(', ').filter(link => !/tendril\.js|\.css/.test(link))).toEqual([]);
     expect(config(await other.text()).boot).toBeUndefined();
 
-    // Firefox gets `rel=modulepreload` for module scripts so Gecko consumes them without
-    // double-fetching or logging unused `rel=preload; as=script` warnings.
-    const ff = await req(h.page_url, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0' } });
-    expect(ff.status).toBe(200);
-    const ffLinks = ff.headers.get('Link')!.split(', ');
-    expect(ffLinks.slice(1)).toEqual([
-      `<${pinned}assets/style.css>; rel=preload; as=style`,
-      `<${pinned}configuration.json>; rel=preload; as=fetch; crossorigin`,
-      `<${pinned}page.mjs>; rel=modulepreload`,
-      `<${pinned}chunks/a%20b.mjs>; rel=modulepreload`,
-      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch; crossorigin`,
-    ]);
+    // Firefox gets the same: `modulepreload` in a header would make it refuse the page's import map
+    const firefox = await req(h.page_url, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0' } });
+    expect(firefox.headers.get('Link')).toBe(response.headers.get('Link'));
+  });
+
+  it('a page whose programs use SQL hands SQLite-CAS to the Worker from the document; another does not fetch it', async () => {
+    const h = await create();
+    await publish(h, starter({ format: 'tendriller-boot/v1', worker: 'worker.mjs' }));
+    const wasm = async () => {
+      const response = await req(h.page_url);
+      const preloaded = [...response.headers.get('Link')!.matchAll(/<\/_tendril\/runtime\/[0-9a-f]{64}\/wasm\/([a-z-]+)\.wasm>/g)].map(match => match[1]);
+      const planned = config(await response.text()).boot.wasm.map((path: string) => path.split('/').pop());
+      return { preloaded, planned };
+    };
+    expect(await wasm()).toEqual({ preloaded: ['quickjs-ng'], planned: ['quickjs-ng.wasm'] });
+    // What the log's boot scan records once a program imports SQL
+    await inDO(h.id, t => t.db.set('log_builtins', { key: 'notes=x', builtins: ['chronolog:sqlite'] }));
+    expect(await wasm()).toEqual({ preloaded: ['quickjs-ng', 'sqlite-cas'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
   });
 
   it('a publication without boot hints keeps the runtime preload only', async () => {

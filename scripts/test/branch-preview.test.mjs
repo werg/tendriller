@@ -93,8 +93,8 @@ test('preview routing uses the selected source runtime rather than the deploymen
   await writeFile(resolve(source, 'server/src/runtime-release.json'), JSON.stringify({ id: selected }));
   const config = previewConfig(identity, await readPreviewTemplate(source), dbId, account, await readPreviewRuntime(source));
   assert.deepEqual(config.assets.run_worker_first, assetRouting(selected));
-  assert.ok(config.assets.run_worker_first.includes(`!/_tendril/runtime/${selected}/*`));
-  assert.ok(!config.assets.run_worker_first.includes(`!/_tendril/runtime/${runtimeId}/*`), 'other releases must retain Worker/R2 fallback');
+  assert.ok(config.assets.run_worker_first.includes(`!/_tendril/runtime/${selected}/sdk/*`));
+  assert.ok(!config.assets.run_worker_first.includes(`!/_tendril/runtime/${runtimeId}/sdk/*`), 'other releases must retain Worker/R2 fallback');
   assert.deepEqual(config.observability, observability);
   assert.throws(() => previewConfig(identity, template, dbId, account), /selected source runtime identity/);
   await writeFile(resolve(source, 'server/src/runtime-release.json'), '{}');

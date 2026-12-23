@@ -281,8 +281,7 @@ than a misleading empty success. The counters are operational estimates.
 Daily attribution uses metering time: execution-time metering for MCP.
 This API does not claim authoritative costs, complete request traffic, CPU,
 latency, actual D1/R2 disk usage, or unique visitors. Those remain Cloudflare
-provider metrics; the existing `scripts/idle-soak/cloudflare.mjs` adapter can
-inform a later service-wide metrics integration. Routine invocation logs remain
+provider metrics. Routine invocation logs remain
 disabled in the supplied configurations.
 
 These are aggregates without identifying dimensions, not a formal differential

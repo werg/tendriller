@@ -202,9 +202,11 @@ paranoid ones (`server/src/central-access.ts`).
 
 - The host makes a 32-byte secret per log lazily (DO key `central_access`) and offers the public
   keys the secret derives (`contract/keyring.mjs`, account `keyring:central`) to an owner's device
-  in `log/page` (`centralAccess`). An administrator device admits it as a **key courier** with its
-  wrap key (`session/log-central-access.mjs` `syncCentralAccess`, run by `openLogPage`), so members
-  seal it every epoch's keys; owner-only groups include it like the owner's other keyrings.
+  in `log/page` (`centralAccess`), before the page has a log too. The device that makes the log
+  admits it as a **key courier** with its wrap key in the log's first fact, the first keys sealed to
+  it in the same request (`session/log-central-access.mjs` `firstCentralAccess`): the page never
+  exists without them. Turned on later, an administrator device admits it (`syncCentralAccess`, run
+  by `openLogPage`). Members seal it every epoch's keys; owner-only groups include it like the owner's other keyrings.
 - After each authority change the host, as that keyring, seals the current keys to every member the
   group's policy admits that lacks them (`deliverCentralKeys`, `server/src/central-access.ts`): owner devices, invitees, and devices
   that joined with an open role.

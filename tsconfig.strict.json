@@ -87,7 +87,7 @@
     "docs/tutorial/shared/**/*.mjs", "docs/tutorial/templates/**/*.mjs", "docs/tutorial/consumers/**/*.mjs", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
   // The parent's entries, repeated, and Emscripten's output (doom-engine.d.mts describes what the page uses of it)
   "exclude": ["**/node_modules", "**/dist", "**/test", "server/public", "scripts/tendriller-bootstrap.mjs",
-    "scripts/bench", "scripts/agent-acceptance", "scripts/review", "scripts/idle-soak", "scripts/copy-editor-app", "scripts/harness",
+    "scripts/bench", "scripts/review", "scripts/copy-editor-app", "scripts/harness",
     "scripts/test-*.mjs", "scripts/first-app-*.mjs",
     "docs/tutorial/templates/desktop/doom-engine.mjs"]
 }

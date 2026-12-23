@@ -10,7 +10,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel, isQuorumRequired } from './log-primitives.mjs';
 import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
@@ -54,6 +54,7 @@ import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-membe
  * @typedef {{ readonly accountId: string, readonly group: string, readonly groupName: string, readonly reason: 'left' | 'ran-out', readonly since: number, readonly groups: readonly string[], readonly held: number, readonly holds: number }} Departure
  */
 /** @typedef {() => Promise<{ readonly departures: readonly Departure[] }>} FetchDepartures */
+/** @typedef {import('./log-page-types.mjs').OpenedLogPage} OpenedLogPage */
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -518,17 +519,19 @@ export async function admissionState(app, { now = Date.now() } = {}) {
 /**
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
+ * `inviteSignIn` is the sign-in it redeems one with, so that the person's other devices get in too.
  * @param {LogApplicationSession} app
  * @param {{
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   inviteSignIn?: OpenedLogPage['inviteSignIn'],
  *   departures?: FetchDepartures | null,
  *   joinName?: () => Promise<string | undefined>,
  *   groups?: DeclaredGroups,
  *   self?: string | null,
  * }} [options]
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let /** @type {Set<string> | null} */ known = null;
   /** @type {AdmissionNotice[]} */
@@ -623,11 +626,25 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     'admission.redeem': async (/** @type {string} */ fragment) => {
       const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
       if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
-      if (!app.isMember()) {
-        // The join carries the name chosen on the invite screen (`name.choose` first), or none
-        const displayName = await joinName();
-        await app.join({ inviteToken: match[1], ...(displayName !== undefined ? { displayName } : {}) });
-        await onJoined();
+      // An invitation let this device in, and the log does not know yet whose it is
+      const unnamed = () => {
+        const regs = registersOf(app);
+        return app.isMember() && regs !== null && !regs.accounts.has(app.publicKeyHex) && [...regs.invites.values()].some(i => i.redeemers.includes(app.publicKeyHex));
+      };
+      if (!app.isMember() || unnamed()) {
+        const signedIn = await inviteSignIn(), joining = !app.isMember();
+        // One entry takes both only where signing in gives people a role; on a page that follows a
+        // Home it gives none, so there the device is let in first and says whose it is after that
+        const together = app.admissionMode === 'approval' || signedInRoleOf(registersOf(app)) !== null;
+        if (joining) {
+          // The join carries the name chosen on the invite screen (`name.choose` first), or none
+          const displayName = await joinName();
+          await app.join({ inviteToken: match[1], ...(together ? signedIn : {}), ...(displayName !== undefined ? { displayName } : {}) });
+        }
+        if (signedIn && unnamed()) await app.join(signedIn);
+        // An administrator's own device can do that at once; if it fails, the next open does it
+        await nameInvitedAccounts(app).catch(() => []);
+        if (joining) await onJoined();
       }
       // A link that carries the page keys opens them now, with nobody else online
       if (needsKeys(app)) await openWithInvite(app, match[1]).catch(() => 0);
@@ -893,6 +910,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   definition?: unknown,
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   inviteSignIn?: OpenedLogPage['inviteSignIn'],
  *   departures?: FetchDepartures | null,
  *   signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never,
  *   names?: PageNames | null,
@@ -903,8 +921,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, departures, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, upstreams: reach = undefined } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);

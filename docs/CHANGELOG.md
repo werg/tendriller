@@ -56,6 +56,22 @@ The page's Worker holds a key for each connected Space, so createNamlu needs the
 
 Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
 
+<a id="2026-12-23-invited-devices"></a>
+
+### 2026-12-23 · [Feature] Fix: people who were invited can open the page on their other devices too
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-invited-devices` · Changelog only
+
+Whoever accepts an invitation to write on a private page now opens it on their other devices by signing in. A new private page opens on the owner's other devices from its first moment.
+
+Until now the page knew only the device that accepted the invitation, and refused the person's next one. This applies to invitations accepted from now on, by e-mail or by link, on pages and on Home. On a page whose owner has a Home, somebody invited to write can open it on a second device once a device of the owner or of an administrator has opened the page after they accepted. Somebody invited only to read still needs an invitation for each device.
+
+A page's keys are now with the service as soon as the page exists. Before, a page closed right after it was made could keep the owner's other devices waiting until the first one opened it again. Making a page also takes fewer requests.
+
+An agent can again make a private page for its owner that has an area agents do not read.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-12-22-signed-in-on-public-pages"></a>
 
 ### 2026-12-22 · [Feature] Public pages recognize you as soon as you sign in
