@@ -10,5 +10,3 @@ CREATE TABLE account_browsers (
 ) WITHOUT ROWID;
 ALTER TABLE sessions ADD COLUMN browser_id TEXT;
 ALTER TABLE page_codes ADD COLUMN browser_id TEXT;
-UPDATE sessions SET browser_id = lower(hex(randomblob(16)));
-INSERT INTO account_browsers (account_id, browser_id, seen_at) SELECT account_id, browser_id, created_at FROM sessions;

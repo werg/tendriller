@@ -53,7 +53,7 @@ export async function endBrowserSignIns(env: Env, accountId: string, browser: st
 
 /**
  * SQL that is true when a page sign-in's browser was ended: `account` and `browser` name the bound
- * parameters. A page sign-in from before browsers had ids counts as ended once any was.
+ * parameters.
  */
 export const browserEndedSql = (account: string, browser: string) =>
-  `(${browser} IS NOT NULL AND EXISTS(SELECT 1 FROM account_browsers b WHERE b.account_id=${account} AND b.ended_at IS NOT NULL AND (b.browser_id=${browser} OR ${browser}='')))`;
+  `EXISTS(SELECT 1 FROM account_browsers b WHERE b.account_id=${account} AND b.browser_id=${browser} AND b.ended_at IS NOT NULL)`;

@@ -128,7 +128,7 @@ export async function pagePolicy(t: Tendril, visitor: string | null = null, sess
     CASE WHEN ?1 IS NULL THEN 1 ELSE EXISTS(
       SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL
     ) END AS visitor_active, ${browserEndedSql('?1', '?3')} AS browser_ended
-    FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? '')
+    FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? null)
     .first<{ browser_ended: number; state: string; owner_account: string | null; owner_team_id: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number; revocation_token: string | null;revocation_id:number|null }>();
   // A directory result issued before a local handoff cannot undo that handoff
   // or renew the previous owner's open connection.
@@ -156,7 +156,7 @@ export async function pageAccessAllowed(t: Tendril): Promise<boolean> {
 }
 export async function accountActive(t: Tendril, accountId: string, sessionHash: string | null = null): Promise<boolean> {
   return !!await t.env.ACCOUNTS.prepare(`SELECT 1 FROM accounts WHERE id=?1 AND suspended_at IS NULL AND deleting_at IS NULL AND NOT ${browserEndedSql('?1', '?2')}`)
-    .bind(accountId, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? '').first();
+    .bind(accountId, sessionHash === null ? null : localSession(t, sessionHash)?.browser ?? null).first();
 }
 
 function sessionByHash(t: Tendril, hash: string): PageSession | null {
