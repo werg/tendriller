@@ -67,6 +67,15 @@ export function sqliteOnce(effect) {
 }
 
 /**
+ * What an ended program printed, for the shell's transcript, or '' for one that drew a whole screen
+ * (an editor): that is gone with its view, as in any terminal.
+ */
+export function printedText(/** @type {ProcRecord} */ proc) {
+  const text = followOutput(null, proc).text.replace(/\r?\n$/u, '');
+  return /\x1b\[(?:\?(?:47|1047|1049)[hl]|[\d;]*[Hf]|2J)/u.test(text) ? '' : text;
+}
+
+/**
  * Diagnose a foreground job that has made no observable progress for `elapsedMs`.
  * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
  * notice `{ message, action }` so stalled network/compute jobs never leave a blank silent terminal.
@@ -752,6 +761,9 @@ export function createShellWindowMounter(ctx) {
         closeJobView();
         if (proc && !jobRunning(ended)) {
           reportedExited.add(ended);
+          // Its view goes, and with it what it printed, its last words with the end itself
+          const out = printedText(proc);
+          if (out) term.appendBlock({ text: out, error: Boolean(proc.exitCode), meta: 'job' });
           term.appendBlock({
             text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
             error: Boolean(proc.exitCode), meta: 'job',
@@ -767,7 +779,7 @@ export function createShellWindowMounter(ctx) {
       reportedExited.add(pid);
       // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
       // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
-      const out = followOutput(null, proc).text.replace(/\r?\n$/u, '');
+      const out = printedText(proc);
       const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
       if (out) {
         term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, error: Boolean(proc.exitCode), meta: 'job' });
