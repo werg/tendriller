@@ -224,6 +224,11 @@ export async function buildRuntimePage({ runtime, files, params, esbuild }) {
   const { imports } = describeRuntime(runtime.files);
   const built = await runRuntimePageBuild({ files, params, imports,
     plugin: (/** @type {Map<string, Uint8Array>} */ vfs) => pageRuntimePlugin(vfs, imports), esbuild: esbuild ?? (await loadPageBuilder()).esbuild });
+  const { kitImportProblem } = await import('@tendriller/core/sandbox-build');
+  for (const [path, bytes] of built) {
+    const problem = path.endsWith('.mjs') && await kitImportProblem(path, decoder.decode(bytes), imports['@tendriller/kit']);
+    if (problem) throw fail('kit_import_unknown', problem);
+  }
   for (const [path, bytes] of runtime.files) {
     if (built.has(path)) throw fail('runtime_collision', path);
     built.set(path, bytes);

@@ -97,7 +97,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   };
   const runtimeFiles = new Map([
     ['runtime/worker.mjs', Buffer.from('export function servePageWorker() {}')],
-    ['runtime/kit.mjs', Buffer.from('export const name = "Oxc";')],
+    ['runtime/kit.mjs', Buffer.from('export const syncState = "Oxc";')],
     ['importmap.json', Buffer.from(JSON.stringify({ imports }))],
   ]);
   const runtime = async () => ({ files: runtimeFiles, imports, treeRoot: (await publication.preparePublication(
@@ -108,7 +108,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   put('index.html', '<head></head><body><script type="module" src="./page.mjs"></script></body>');
   put('page.ts', 'import { greet } from "./sub/greet.ts"; document.title = greet();');
   put('domain.mjs', 'export const definition = {};');
-  put('sub/greet.ts', 'import { name } from "@tendriller/kit"; export function greet(): string { return name; }');
+  put('sub/greet.ts', 'import { syncState } from "@tendriller/kit"; export function greet(): string { return syncState; }');
   // Emscripten output: a Node-only branch that no browser takes
   put('glue.mjs', 'export async function boot(node) { if (node) { const { createRequire } = await import("module"); return createRequire; } }');
   const commit = { sha: 'a'.repeat(40) };
@@ -127,6 +127,10 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   };
   const first = carrying(await run(), 'protocol', 'compilerRef');
   const second = await run();
+  const greet = files.get('sub/greet.ts');
+  put('sub/greet.ts', 'import { mountDevices as syncState } from "@tendriller/kit"; export function greet(): string { return syncState; }');
+  await assert.rejects(run(), /sub\/greet\.mjs imports mountDevices from '@tendriller\/kit'/u, 'the compiler itself takes it');
+  files.set('sub/greet.ts', greet);
   assert.equal(first.protocol, 'tendriller-page-build/v3-wasm');
   assert.equal(first.treeRoot, second.treeRoot);
   assert.match(first.compilerRef, /^cas:sha256-/);

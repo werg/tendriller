@@ -40,6 +40,7 @@ import {
 /** @typedef {import('../contract/sandbox-package.mjs').PublicBranding} PublicBranding */
 
 export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
+export { kitImportProblem } from '../contract/sdk-importmap.mjs';
 export {
   BUILD_ATTESTATION_FORMAT,
   MACHINE_FORK_COMPARE_FORMAT,

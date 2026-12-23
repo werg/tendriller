@@ -58,10 +58,12 @@ async function startBuilder(/** @type {string | undefined} */ root, /** @type {s
 // Verify the emitted module graph. The Oxc CLI accepts unresolved imports. Dedicated Workers
 // have no document import map and a module below the root needs a different relative SDK URL.
 async function linkModules(/** @type {Map<string, Uint8Array>} */ built, /** @type {SdkRuntime} */ runtime) {
-  const { parse } = await import('acorn');
+  const [{ parse }, { kitImportProblem }] = await Promise.all([import('acorn'), import('@tendriller/core/sandbox-build')]);
   for (const [path, bytes] of built) {
     if (!/\.m?js$/u.test(path)) continue;
     let code = dec.decode(bytes);
+    const problem = await kitImportProblem(path, code, runtime.imports['@tendriller/kit']);
+    if (problem) throw error(problem);
     const dir = posix.dirname(path);
     /** @type {[number, number, string][]} */
     const edits = [];
