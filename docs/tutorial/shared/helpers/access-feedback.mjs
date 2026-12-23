@@ -7,8 +7,8 @@
 export function accessFeedback(error, fallback = 'We could not confirm that change. Try again to check the same request.') {
   const thrown = /** @type {{ code?: unknown, message?: unknown } | null | undefined} */ (error);
   const code = String(thrown?.code ?? thrown?.message ?? error ?? '');
-  // Thrown with the reason in plain words (session/log-governance.mjs, log-removal.mjs)
-  if (/^(?:AUTHORITY_QUORUM_LOCKOUT|AUTHORITY_DEVICE_RETURNED|QUORUM_)/.test(code) && typeof thrown?.message === 'string' && !thrown.message.startsWith(code)) return thrown.message;
+  // Thrown with the reason in plain words (session/log-governance.mjs, log-removal.mjs, log-approval.mjs)
+  if (/^(?:AUTHORITY_QUORUM_LOCKOUT|AUTHORITY_DEVICE_RETURNED|QUORUM_|APPROVAL_)/.test(code) && typeof thrown?.message === 'string' && !thrown.message.startsWith(code)) return thrown.message;
   if (/cancel|not approved|declin/i.test(code)) return 'Request closed. Any approvals already saved are kept. You can try again when you are ready.';
   if (/window.*closed|HOME_WINDOW_CLOSED/i.test(code)) return 'The Home window was closed before approval finished. Choose Open Home to try again.';
   if (/popup|Allow a Home window|HOME_POPUP_BLOCKED/i.test(code)) return 'Your browser blocked the Home window. Allow pop-ups for this page, then choose Open Home again.';

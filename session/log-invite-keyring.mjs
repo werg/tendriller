@@ -122,6 +122,23 @@ export function retireRevokedInvite(app, inviteId) {
   return queueRetirement(app, inviteId);
 }
 
+/**
+ * Take a keyring back. Devices clear the same ones at the same time: one that another device took
+ * back is gone all the same, and where another device's change came first this one is made again.
+ * @param {LogApplicationSession} app @param {string} publicKey
+ */
+export async function takeKeyringBack(app, publicKey) {
+  for (let tries = 3; ; tries--) {
+    try { return await app.removeMember(publicKey); }
+    catch (error) {
+      if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_MALFORMED') throw error;
+      await app.sync();
+      if (!app.keyrings().some(k => k.principalHex === publicKey)) return;
+      if (tries === 1) throw error;
+    }
+  }
+}
+
 /** @param {LogApplicationSession} app @param {string | null} inviteId @param {number} [now] */
 async function queueRetirement(app, inviteId, now) {
   /** @type {Promise<unknown>} */
@@ -143,7 +160,7 @@ async function removeKeyrings(app, inviteId, now = Date.now()) {
   for (const m of await inviteKeyrings(app, inviteId)) {
     const invite = invites.get(inviteOfKeyring(m.keyringScope) ?? '');
     if (inviteId === null && invite && !invite.revoked && invite.expiresAtMs > now && invite.uses < invite.maxUses) continue;
-    await app.removeMember(m.principalHex);
+    await takeKeyringBack(app, m.principalHex);
     removed.push(m.principalHex);
   }
   return removed;

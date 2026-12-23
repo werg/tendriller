@@ -1,11 +1,20 @@
 // Pages that approve each device and ask several approvers for access changes (a quorum,
 // session/log-governance.mjs): there a new device of an approver is let in by a proposal. What a
 // waiting device and the approvers are told about it, and whose recovery codes the page knows.
+import { authorityStateOf, bytesToHex, undominated } from '@chronolog/peer-session';
+import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { accountRoleOf, registersOf } from './log-grants.mjs';
+import { approvalRole } from './log-home-delegation.mjs';
+import { accountSubject } from './log-primitives.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {ReturnType<LogApplicationSession['keyrings']>[number]} KeyringMember */
 /** @typedef {import('./log-admission.mjs').ApprovalNeeded} ApprovalNeeded */
+/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
+/** @typedef {ReturnType<LogApplicationSession['proposals']>[number]} LogProposal */
+/** @typedef {ReturnType<LogApplicationSession['joinRequests']>[number]} JoinRequest */
+
+const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 
 /** The scope a recovery code's keyring is admitted under (`keyring:recovery`). */
 export const RECOVERY_SCOPE = 'recovery';
@@ -16,6 +25,44 @@ function personOf(app, key) {
   return regs?.accounts.get(key) ?? regs?.keyringOwners.get(key)?.accountId ?? regs?.joinRequests.get(key)?.accountId ?? null;
 }
 
+/** Whether `key` stands behind a request: it, or another key of its person, confirmed it. @param {LogApplicationSession} app @param {LogProposal} request @param {string} key */
+function confirmedBy(app, request, key) {
+  const person = personOf(app, key);
+  return request.endorsers.some(other => other === key || (person !== null && personOf(app, other) === person));
+}
+
+/**
+ * Whether a key may ask the approvers to let in a device of this account: it can do all the account
+ * can. A request is judged by who opened it, however many confirm: one that an administrator opened
+ * for an owner's device never lets it in.
+ * @param {LogApplicationSession} app @param {string} key @param {string} accountId
+ */
+function mayAsk(app, key, accountId) {
+  const regs = registersOf(app);
+  return regs !== null && undominated(authorityStateOf(app.genesis, regs), deviceSubjectOf(key), accountSubject(accountId), Date.now()) === null;
+}
+
+/** What lets a waiting device in as it asked: with its account's role, or the one its request names. @param {LogApplicationSession} app @param {JoinRequest} request */
+function approvalOf(app, request) {
+  const role = approvalRole(app, request);
+  return /** @type {const} */ ({ relation: 'approve_join', principalHex: request.principalHex, ...(role === 'inherit' ? {} : { role }) });
+}
+
+/**
+ * The open requests to let a waiting device in, most confirmed first: those that ask for just that,
+ * as it asked, by somebody who may (`mayAsk`). Whoever confirms the device agrees to nothing else.
+ * @param {LogApplicationSession} app @param {JoinRequest} request
+ * @returns {LogProposal[]}
+ */
+function openRequests(app, request) {
+  const { principalHex, role } = approvalOf(app, request);
+  return app.proposals().filter(({ assertions: [a, ...more], proposer }) => more.length === 0 && a?.relation === 'approve_join' && a.principalHex === principalHex
+    && (a.role === undefined || a.role === role) && request.accountId !== undefined && mayAsk(app, proposer, request.accountId)).sort((a, b) => b.endorsements - a.endorsements);
+}
+
+/** @param {LogApplicationSession} app @param {string} publicKey */
+const requestOf = (app, publicKey) => (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
+
 /**
  * Who has to confirm a waiting device (this one by default), or null where an administrator alone lets it in.
  * @param {LogApplicationSession} app
@@ -23,39 +70,78 @@ function personOf(app, key) {
  * @returns {ApprovalNeeded | null}
  */
 export function approvalNeeded(app, publicKey = app.publicKeyHex) {
-  const needed = app.approvalByProposal(publicKey);
-  if (needed === null) return null;
-  const endorsers = app.proposals().find(p => p.proposalId === needed.proposalId)?.endorsers ?? [];
-  const confirmed = (/** @type {string | null} */ account) => account !== null && endorsers.some(key => personOf(app, key) === account);
+  const needed = app.approvalByProposal(publicKey), request = requestOf(app, publicKey);
+  if (needed === null || request === undefined) return null;
+  const open = openRequests(app, request), { accountId, threshold } = needed;
   return {
-    proposalId: needed.proposalId, missing: needed.missing, threshold: needed.threshold,
-    own: confirmed(needed.accountId) ? 'confirmed' : app.quorumApprovers().includes(`account:${needed.accountId}`) ? 'device' : null,
-    code: app.keyrings({ scope: RECOVERY_SCOPE, accountId: needed.accountId }).length > 0,
-    confirmed: confirmed(personOf(app, app.publicKeyHex)),
+    proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, threshold - (open[0]?.endorsements ?? 0)), threshold,
+    own: open.some(p => p.endorsers.some(key => personOf(app, key) === accountId)) ? 'confirmed' : app.quorumApprovers().includes(`account:${accountId}`) ? 'device' : null,
+    code: app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
+    confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.publicKeyHex)),
+    ownerFirst: open.length === 0 && publicKey !== app.publicKeyHex && !mayAsk(app, app.publicKeyHex, accountId),
   };
 }
 
+/** How a person confirms: with this device (`thisDevice`) or a recovery code (`withKeyring`). Each rejects when the page refuses. @typedef {{ readonly key: string, endorse(proposalId: string): Promise<unknown>, propose(assertion: AuthorityAssertion): Promise<unknown>, withdraw(proposalId: string): Promise<unknown> }} Approver */
+
+/** @param {LogApplicationSession} app @returns {Approver} */
+export const thisDevice = app => ({ key: app.publicKeyHex, endorse: id => app.endorse(id), propose: assertion => app.propose([assertion]), withdraw: id => app.withdrawProposal(id) });
+
+/** @param {LogApplicationSession} app @param {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} keyring @returns {Approver} */
+export function withKeyring(app, keyring) {
+  const submit = async (/** @type {AuthorityAssertion} */ assertion) => {
+    const answer = await app.session.submitAuthorityAs(keyring, [assertion]);
+    if (answer.ok === false) throw Object.assign(Error(`${answer.code}: ${'reason' in answer ? String(answer.reason) : ''}`), { code: answer.code });
+  };
+  return { key: keyring.publicKeyHex, endorse: proposalId => submit({ relation: 'endorse', proposalId }), withdraw: proposalId => submit({ relation: 'withdraw_proposal', proposalId }),
+    propose: assertion => submit({ relation: 'propose', nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), expiresAtMs: app.session.nowMs() + REQUEST_LASTS_MS, assertions: [assertion] }) };
+}
+const REQUEST_LASTS_MS = 7 * 86_400_000;
+
 /**
- * Two approvers who confirm a device in the same moment each open a proposal. So once one's own
- * confirmation did not let it in, confirm the others open for it too: whoever came last sees both,
- * and takes back the one that is not needed any more. Answers whether the device is in.
+ * Confirm a waiting device where only the approvers together let it in (`approvalNeeded`): every open
+ * request for it, or a new one. Approvers who confirm at the same time each open one, so what came
+ * in meanwhile is confirmed too: whoever came last completes it. Answers whether the device is in
+ * (false: others have to confirm still); rejects when this confirmation did not reach the page.
  * @param {LogApplicationSession} app
  * @param {string} publicKey The waiting device's.
- * @param {string} voter The key that confirms: this device's, or a recovery code's keyring's.
- * @param {(assertion: { relation: 'endorse' | 'withdraw_proposal', proposalId: string }) => Promise<unknown>} submit Signs with it.
+ * @param {Approver} approver
  */
-export async function confirmOthers(app, publicKey, voter, submit) {
-  const open = () => app.proposals().filter(p => p.assertions.some(a => a.relation === 'approve_join' && a.principalHex === publicKey));
-  const person = personOf(app, voter), confirmed = (/** @type {{ readonly endorsers: readonly string[] }} */ p) => p.endorsers.some(key => key === voter || (person !== null && personOf(app, key) === person));
-  await app.sync();
-  const mine = open().filter(confirmed);
-  for (const { proposalId } of open().filter(p => !confirmed(p))) {
-    if (app.isMember(publicKey)) break;
-    await submit({ relation: 'endorse', proposalId }).catch(() => {}); // Decided or lapsed since
+export async function confirmDevice(app, publicKey, approver) {
+  /** Requests answered here already: one that was decided or lapsed meanwhile is not tried again. @type {Set<string>} */
+  const answered = new Set();
+  /** @type {unknown} */
+  let failed = null;
+  let asked = false, current = false;
+  const send = async (/** @type {() => Promise<unknown>} */ vote) => {
+    try { await vote(); failed = null; } catch (error) { failed = error; }
     await app.sync();
+    current = true;
+  };
+  while (!app.isMember(publicKey)) {
+    const request = requestOf(app, publicKey);
+    if (request?.accountId === undefined) throw refused('APPROVAL_REQUEST_GONE', 'This device does not ask to come in any more: somebody declined it, or it was reset.');
+    const open = openRequests(app, request), next = open.find(p => !answered.has(p.proposalId) && !confirmedBy(app, p, approver.key));
+    if (next) {
+      answered.add(next.proposalId);
+      await send(() => approver.endorse(next.proposalId));
+    } else if (failed !== null && (asked || open.some(p => answered.has(p.proposalId)))) throw failed;
+    else if (open.some(p => confirmedBy(app, p, approver.key))) {
+      if (current) return false;
+      await app.sync();
+      current = true;
+    } else if (mayAsk(app, approver.key, request.accountId)) {
+      if (asked) throw refused('APPROVAL_REQUEST_GONE', 'Your confirmation was taken back meanwhile. Confirm the device again if it should come in.');
+      asked = true;
+      await send(() => approver.propose(approvalOf(app, request)));
+    } else if (current) throw refused('APPROVAL_OWNER_FIRST', 'An owner has to confirm this device first, on a device of theirs or with a recovery code. Then you can confirm it here.');
+    else { await app.sync(); current = true; }
   }
-  if (!app.isMember(publicKey)) return false;
-  for (const { proposalId } of mine) if (app.proposals().some(p => p.proposalId === proposalId)) await submit({ relation: 'withdraw_proposal', proposalId }).catch(() => {});
+  // One's own request that another one overtook has nothing left to do; if this fails it lapses by itself
+  for (const { proposalId, assertions, proposer } of app.proposals()) {
+    const [a, ...more] = assertions;
+    if (more.length === 0 && a?.relation === 'approve_join' && a.principalHex === publicKey && proposer === approver.key) await approver.withdraw(proposalId).catch(() => {});
+  }
   return true;
 }
 
