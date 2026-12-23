@@ -117,6 +117,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   don't save its files yet; they now say so.
   `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
+- **Desktop: fewer things on screen, and windows stay where people put them.** A window someone else
+  opens never takes the place of one you opened. What you type while a command runs is kept and runs
+  after it, and several pasted lines run together. Ctrl+click on a path in a terminal opens it. A member
+  can close the windows they opened, on every device.
 - **Chronolog OS 0.12.0: packages are built inside the sandbox.** `pkg build` makes a package from its
   Nix recipe on the page itself. Commands have processes as POSIX programs expect them, `node` has the
   modules a build uses, `npm` follows a lock file, Python has `sqlite3`, `asyncio` and `subprocess`,
