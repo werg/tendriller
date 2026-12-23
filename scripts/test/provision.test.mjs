@@ -118,5 +118,5 @@ test('fresh provisioning creates only the selected named storage after preflight
 });
 
 test('the storage revision tooling reports is the one the server upgrades pages to',async()=>{
-  assert.equal(await requiredStorageSchema(),24);
+  assert.equal(await requiredStorageSchema(),25);
 });

@@ -22,6 +22,9 @@ export const REVIEW_FIXTURE_FILES = [
   ['helpers/native-jets.mjs', 'docs/tutorial/shared/helpers/native-jets.mjs'],
   ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.mjs'],
   // page-worker.mjs serves the page's lazy counters and on-demand Worker work beside itself
+  // page-worker.mjs reaches the tab's half of money on a ledger, which is vendored
+  ['support/namlu-money.mjs', 'docs/tutorial/shared/helpers/namlu-money.mjs'],
+  ['vendor/namlu-money/page.js', 'docs/tutorial/shared/vendor/namlu-money/page.js'],
   ['support/lazy-counters.mjs', 'docs/tutorial/shared/helpers/lazy-counters.mjs'],
   ['support/demand-worker.mjs', 'docs/tutorial/shared/helpers/demand-worker.mjs'],
   ['support/demand.mjs', 'docs/tutorial/shared/helpers/demand.mjs'],
