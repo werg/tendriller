@@ -31,6 +31,7 @@ import { pageApiBase } from './page-api.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
 import { demandExtensions } from './demand-worker.mjs';
 import { savesData } from './demand.mjs';
+import { MONEY_ACCESS } from './namlu-money.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
 /** @typedef {import('./boot-fetch.mjs').PageConfiguration} PageConfiguration */
@@ -257,6 +258,23 @@ function lazyLocalSandbox({ app, names }) {
     async close() {
       if (instance) await instance.close();
     },
+  };
+}
+
+/**
+ * Money on a ledger (`namlu.money`): its keys and copy of the ledger stay in this Worker. Loaded when it is first used.
+ * @param {import('../vendor/namlu-money/worker.js').MoneyWorkerOptions} options
+ */
+function lazyMoney(options) {
+  /** @type {Promise<import('../vendor/namlu-money/worker.js').MoneyWorker> | null} */
+  let instance = null;
+  const open = () => instance ??= /** @type {Promise<typeof import('./namlu-money-worker.mjs')>} */ (importOptionalHelper('kit-namlu-money-worker.mjs', './namlu-money-worker.mjs'))
+    .then(({ moneyWorker }) => moneyWorker(options))
+    .catch(error => { instance = null; throw error; });
+  return {
+    methods: Object.fromEntries(Object.keys(MONEY_ACCESS).map(name => [name, async (/** @type {any[]} */ ...args) => /** @type {Record<string, (...args: any[]) => unknown>} */ ((await open()).methods)[name](...args)])),
+    access: MONEY_ACCESS,
+    async close() { await (await instance)?.close(); },
   };
 }
 
@@ -520,6 +538,7 @@ export function servePageWorker({
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
             };
+            attachRegistered(lazyMoney({ sandbox, builtins }));
             // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
             if (effHome) {
               const {

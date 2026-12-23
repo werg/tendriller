@@ -13,7 +13,7 @@ function setup(t, { tab: tabOptions, browser: browserOptions } = {}) {
   const browser = fakeBrowser(server, browserOptions);
   const open = (options = {}) => {
     const tab = browser.tab({ ...tabOptions, ...options });
-    const namlu = createNamlu({ url: SERVICE, platform: tab.platform });
+    const namlu = createNamlu({ url: SERVICE, session: server.session, platform: tab.platform });
     t.after(() => namlu.close());
     return { tab, namlu };
   };
@@ -160,7 +160,7 @@ test('offline calls reject at once, nothing is queued, and status follows', asyn
   const sent = server.log.length;
   await assert.rejects(trips.sql`select 1`, code('offline'));
   await assert.rejects(namlu.connect(), code('offline'));
-  await assert.rejects(namlu.pay({ to: { account: 'a' }, amount: 1 }), code('offline'));
+  await assert.rejects(namlu.money('Trips').pay({ to: 'a'.repeat(64), amount: 1 }), code('offline'));
   assert.equal(server.log.length, sent);
   assert.equal(trips.status, 'offline');
   tab.setOnline(true);
@@ -258,24 +258,87 @@ test('phones and blocked windows use a full-page redirect that completes on retu
   }
 });
 
-test('payments: within the allowance no window; otherwise approved, declined or left pending', async t => {
+test('money: within the allowance no window; otherwise approved, declined or left waiting', async t => {
   const { server, namlu, tab } = setup(t);
   await namlu.connect();
-  const to = { space: 'Trips', person: 'p' };
+  const ku = namlu.money('Trips');
   server.allowance = 10;
-  const paid = await namlu.pay({ to, amount: 5, memo: 'Trip' });
-  assert.equal(paid.status, 'paid');
+  const paid = await ku.pay({ to: '@ben', amount: 5, id: 'order-1' });
+  assert.deepEqual([paid.status, paid.to, paid.amount], ['accepted', 'a'.repeat(64), 5]);
   assert.equal(tab.popups.length, 1, 'only the connect window');
-  const request = server.log.find(entry => entry.path === '/page/payments').body;
-  assert.equal(request.to.space, TRIPS);
-  assert.equal(request.kind, 'transfer');
-  assert.ok(request.idempotencyKey);
-  assert.equal((await namlu.pay({ to, amount: 50 })).status, 'paid');
+  const [whose] = server.worker.at(-1).args;
+  assert.deepEqual({ ...whose, token: undefined }, { namlu: SERVICE, connection: 'connection-1', space: TRIPS, money: server.money[0], token: undefined });
+  assert.equal((await ku.pay({ to: '@ben', amount: 50 })).status, 'accepted');
   assert.equal(new URL(tab.popups.at(-1).url).searchParams.get('return'), 'https://page.test/_tendril/namlu/callback');
   server.decide = 'deny';
-  assert.equal((await namlu.pay({ to, amount: 50 })).status, 'declined');
+  assert.equal((await ku.pay({ to: '@ben', amount: 50 })).status, 'declined');
   server.decide = 'close';
-  await assert.rejects(namlu.pay({ to, amount: 50, idempotencyKey: 'again' }), (/** @type {NamluError} */ error) => error.code === 'window_closed' && Boolean(error.payment.id));
+  const left = await ku.pay({ to: '@ben', amount: 50, id: 'later' });
+  assert.equal(left.status, 'approval');
+  assert.ok(left.approveUrl);
+  server.expireAccess();
+  assert.equal((await ku.payment('later')).status, 'approval', 'an expired token is replaced');
+  await assert.rejects(namlu.money('Trips', 'gold').balance(), { code: 'no_money' });
+  await assert.rejects(namlu.money('Nope').balance(), { code: 'unknown_space' });
+});
+
+test('connecting offers an allowance in the same window, and connects whatever the person says', async t => {
+  for (const [decide, status] of /** @type {const} */ ([['allow', 'signed'], ['deny', 'declined']])) {
+    const { server, namlu, tab } = setup(t);
+    const visit = server.visit;
+    // The connection is allowed; the answer is about the allowance
+    server.visit = (href, browser) => { server.decide = href.includes('/approve/') ? decide : 'allow'; return visit(href, browser); };
+    const terms = { perDay: 20, days: 30 };
+    const connected = await namlu.connect({ allow: terms });
+    assert.deepEqual(connected.allowance, { status });
+    assert.equal(connected.spaces.length, 2);
+    assert.equal(tab.popups.length, 1);
+    assert.equal(tab.popups[0].closed, true);
+    assert.deepEqual(server.worker.find(call => call.name === 'money.offer').args[1], terms);
+    // Asked once
+    assert.deepEqual((await namlu.connect({ allow: terms })).allowance, { status });
+    await until(() => tab.popups[1].closed, 'the window to close');
+    assert.ok(tab.popups[1].url.includes('/oauth/authorize'));
+  }
+  const { server, namlu, tab } = setup(t);
+  server.money = [];
+  const without = await namlu.connect({ allow: { perDay: 5, days: 30 } });
+  assert.equal(without.allowance.status, 'failed');
+  assert.equal(without.allowance.error.code, 'no_money');
+  assert.equal(namlu.connected, true);
+  assert.equal(tab.popups[0].closed, true);
+});
+
+test('a phone goes to Namlu again for the allowance and for a payment', async t => {
+  const { server, browser, namlu, tab, open } = setup(t, { tab: { mobile: true } });
+  namlu.connect({ allow: { perDay: 20, days: 30 } });
+  await until(() => tab.assigned.length, 'the redirect');
+  const comeBack = () => tab.session.setItem('namlu', JSON.stringify({ type: 'namlu', url: server.visit(tab.assigned.pop(), browser) }));
+  comeBack();
+  const back = open({ session: tab.session });
+  assert.equal((await back.namlu.ready).type, 'connect');
+  await until(() => back.tab.assigned.length, 'the second redirect');
+  tab.assigned.push(back.tab.assigned.pop());
+  comeBack();
+  const again = open({ session: tab.session });
+  assert.deepEqual(await again.namlu.ready, { type: 'allowance', status: 'approved', space: TRIPS, id: undefined });
+  again.namlu.money('Trips').pay({ to: '@ben', amount: 50, id: 'order-2' });
+  await until(() => again.tab.assigned.length, 'the payment');
+  tab.assigned.push(again.tab.assigned.pop());
+  comeBack();
+  assert.deepEqual(await open({ session: tab.session }).namlu.ready, { type: 'payment', status: 'approved', space: 'Trips', id: 'order-2' });
+});
+
+test('disconnecting deletes the keys; without a session there is no money', async t => {
+  const { server, namlu, browser } = setup(t);
+  await namlu.connect();
+  await namlu.disconnect();
+  await until(() => server.worker.some(call => call.name === 'money.forget'), 'the keys to go');
+  assert.deepEqual(server.worker.at(-1).args, ['connection-1']);
+  const bare = createNamlu({ url: SERVICE, platform: browser.tab().platform });
+  t.after(() => bare.close());
+  await bare.connect();
+  await assert.rejects(bare.money('Trips').balance(), { code: 'no_session' });
 });
 
 test('pending rules are listed and approved on Namlu\'s screen', async t => {

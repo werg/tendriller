@@ -34,12 +34,37 @@ may use; what they can read or write there is decided by the Space, not by the p
 - **Extra values** that need no table: `trips.extras.set('notes', key, value)`, `.get`, `.list`,
   `.remove` and `.share(collection, key, person)`, where `person` is their id in that Space (the alias id
   a row's `nml_owner` holds).
-- **Payments:** `await namlu.pay({ to: { account }, amount: 3, memo })` resolves to `paid`,
-  `declined` or `expired`. Call it from a click: Namlu asks the person only when the amount is not
-  within what they already allowed.
 - **Sharing rules** an app declares wait for the person: `const rules = await namlu.rules('Trips')`,
   then `rules.open()` from a click when `rules.pending` is not empty.
 - `await namlu.disconnect()` forgets the connection.
+
+### Money
+
+A Namlu service may have a currency, kept on a ledger. The page then has a key of its own, in its
+Worker, and pays with it. Pass the page's session, so that the helper reaches that Worker:
+
+```js
+const namlu = createNamlu({ url: 'https://namlu.example', app: 'trips', session });
+const ku = namlu.money('Trips');                 // the person's money in that Space
+
+await ku.balance();
+const paid = await ku.pay({ to: '@ben', amount: 40, id: orderId });                    // from a click
+const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, id: bookingId });
+```
+
+- **Status.** `accepted` is done; `declined` is the person's no; `approval` means they closed
+  Namlu's window and may still decide. Look again with `ku.payment(id)` or `ku.findHold(id)`.
+- **`id`** is yours. The same `id` never pays twice, so repeat a call that failed with the same one.
+- **Allowance.** Without one, Namlu's window opens for every payment. To let the page spend by
+  itself within limits, ask when it connects:
+  `namlu.connect({ allow: { perDay: 20, days: 30 } })`. The answer has `allowance.status`: `signed`,
+  `declined`, `approval` or `failed`. The page is connected in every case. `ku.offer(terms)` asks later.
+- **Amounts** are whole numbers. `to` is an account, or someone in the Space: `@ben`, the name they
+  have there, or the id its rows carry.
+- `disconnect()` deletes the page's keys on this device.
+
+The Worker part is about 530 kB and loads when a page first uses money. Pages with a Worker of
+their own mount `moneyWorker` from `@tendriller/kit/helpers/namlu-money-worker`.
 
 Namlu limits what a page asks: a statement gets 15 seconds and may not `BEGIN`, `COMMIT`,
 `ROLLBACK` or set `statement_timeout` (use `transaction([...])`), a connection has at most 16
