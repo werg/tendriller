@@ -13,7 +13,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 
 | Topic | Domain | Purpose |
 | --- | --- | --- |
-| `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `bison`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
+| `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `byacc`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
 | `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
 | `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
@@ -74,7 +74,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 - **Restyle / Redecorate the VM:** Call `setDesktopMeta` with `{ name, description, style: { wallpaper, accent, theme, chrome } }`.
 
 ### 3. Build & Convert Nix / C / C++ Packages to Wasm Inside the VM
-The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`** (`cc`, `clang`, `c++`, `ar`, `strip`, `wasm-ld`, `make`) AND **`wcc`** (349 KiB instant C compiler) plus `wasm-tools`, `curl`, `tar`, `gzip`, `xz`, `zstd`, `sed`, `gawk`, `m4`, and `bison`:
+The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`** (`cc`, `clang`, `c++`, `ar`, `strip`, `wasm-ld`, `make`) AND **`wcc`** (349 KiB instant C compiler) plus `wasm-tools`, `curl`, `tar`, `gzip`, `xz`, `zstd`, `sed`, `gawk`, `m4`, and `byacc`:
 - **Fast single-file C → WASI CLI (`wcc` or `cc`):**
   ```sh
   # Instant C compile (wcc) or full POSIX/C++ compile (cc / clang):
@@ -103,10 +103,10 @@ The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarat
 
 ### 5. Install packages
 ```sh
-tendril os env add nixpkgs:figlet pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:figlet", "pypi:rich"] }
+tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:nasm", "pypi:rich"] }
 ```
 They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
 
-- **In the terminal:** `pkg search json`, `pkg add figlet`, `pkg list`, `pkg remove figlet`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
+- **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
 - **As an agent that is no administrator:** the error names the `pkg add` to run. Do the same `env add` again once it is approved.
 - **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>` or MCP `desktop_install_app`.

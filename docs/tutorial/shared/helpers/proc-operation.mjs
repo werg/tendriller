@@ -1,6 +1,7 @@
 // Browser process journal & window-manager glue over `@chronolog/wasm-os/proc-interactions`.
 // Process basis, save/input guards, checked interactions, submission preparation, permission
 // derivation, and foreground job updates live upstream in Chronolog OS.
+import { withProcessWrites } from '@tendriller/core/process-writes';
 import { invalidated, operation, operationStatus } from './operation.mjs';
 import {
   checkedInteraction,
@@ -370,14 +371,15 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
 // A process and its initial window have one fate. A domain mismatch cannot
 // be repaired by publishing the process first and opening its window later.
 /**
- * @param {Pick<import('@chronolog/wasm-os/shapes').OsApp, 'submit'>} session
+ * @param {Required<Pick<import('@chronolog/wasm-os/shapes').OsApp, 'submit' | 'simulate'>>} session
  * @param {import('@chronolog/wasm-os/shapes').CommandUpdate} proc
  * @param {Record<string, unknown>} window `openWindow`'s arguments.
  * @param {string} operationId
  */
 export async function submitProcessWindow(session, proc, window, operationId) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
-  const ref = await session.submit({ domain: 'os', operationId, attest: true, updates: [proc, open] });
+  const { submission } = await withProcessWrites({ domain: 'os', operationId, updates: [proc, open] }, session);
+  const ref = await session.submit({ ...submission, attest: true });
   // A session's handle answers by `materialized`; a branch's answer is itself the outcome
   const result = /** @type {SettledWrite} */ (await /** @type {{ materialized: () => Promise<unknown> }} */ (ref).materialized());
   if (result.outcome !== 'accepted' || result.conflictRecorded) {

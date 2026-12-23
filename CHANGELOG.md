@@ -53,6 +53,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
 
+- **Fix: files that a program in the terminal writes after running for a while are saved.** So are
+  those it writes in its first moments, after input, or while it is being ended, in private and shared
+  windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
+  its file were there, and it was nowhere. A program that writes where the person may not write is
+  stopped there with the reason. A long program also runs on past 128 steps in its open window, as it
+  does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
+  don't save its files yet; they now say so.
+  `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
+
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the
   Desktop a step that can't run is reported once instead of being tried again every second, and a
