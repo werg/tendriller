@@ -1,0 +1,44 @@
+// What an agent connected through a Tendriller server cannot do, said where it finds out. A page's
+// programs (its shell, Python, a build) run on the device that asks for them, and a Worker may not
+// compile Wasm: `tendril mcp-stdio --url <page>` is such a device. The server reads what others ran
+// from the results they signed. A command that landed after one its author had not seen yet has no
+// signed result for the state it met, so there the server's copy of the page ends.
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { isStopError, type StoppedCommand } from '../../contract/page-stops.mjs';
+import { HttpError } from './http';
+
+/** What V8 says in a Worker about any program a page brings. */
+const NO_PROGRAMS = /code generation disallowed/iu;
+const DEVICE = 'connect with the tendril CLI instead (`tendril mcp-stdio --url <page address>`, or `tendril join <page address>`), which runs programs on your own machine';
+
+export const programToolError = (name: string): HttpError =>
+  new HttpError(409, 'needs_own_device', `${name} runs a program of the page, and this address runs none: ${DEVICE}.`);
+
+/** A stop only this server has: every device of the page goes on past it, so nobody should take the command back. */
+export const onlyHere = (stop: Pick<StoppedCommand, 'details'>): boolean => NO_PROGRAMS.test(stop.details ?? '');
+
+/** Says that this server's copy of the page ends before its newest changes, or null when it has them all. */
+export function readsBehind(app: LogApplicationSession): string | null {
+  for (const stop of app.session.interruptedFolds.values()) {
+    if (NO_PROGRAMS.test(stop.message ?? '')) return `This address does not show the newest changes of the page: they follow a command it cannot run. To see them, ${DEVICE}.`;
+  }
+  return null;
+}
+
+/** `error` of a call on `app`, in words that hold for an agent connected here. */
+export function hostedCallError(app: LogApplicationSession, error: unknown): unknown {
+  const behind = readsBehind(app);
+  if (isStopError(error)) {
+    const causes: string[] = [];
+    for (let at: unknown = error; at instanceof Error && causes.length < 8; at = at.cause) causes.push(at.message);
+    if (behind !== null || NO_PROGRAMS.test(causes.join('\n'))) {
+      return new HttpError(409, 'needs_own_device', error.code === 'FOLD_STOPPED' && behind !== null
+        ? `Nothing was changed. ${behind}` : `Nothing was changed: this runs a program of the page, and this address runs none. To run it, ${DEVICE}.`);
+    }
+    return new HttpError(409, error.code, error.message);
+  }
+  if (behind === null || !(error instanceof Error)) return error;
+  if (error instanceof HttpError) return new HttpError(error.status, error.code, `${error.message} ${behind}`);
+  const code = (error as { code?: unknown }).code;
+  return Object.assign(new Error(`${error.message} ${behind}`, { cause: error }), typeof code === 'string' ? { code } : {});
+}
