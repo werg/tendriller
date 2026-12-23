@@ -52,7 +52,7 @@ const visitorName = { mode: 'visitor', signedIn: false, name: null, suggested: n
  * A phone-sized page with the bundle loaded and the fixtures installed: `admission`
  * and `name` are the owner's answers; `window.calls` records every call.
  */
-async function open(browser, { hash = '', admission = admitted, name = memberName }) {
+async function open(browser, { hash = '', admission = admitted, name = memberName } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
