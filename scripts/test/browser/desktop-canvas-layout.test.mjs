@@ -355,10 +355,10 @@ test('Files shows a folder whose path it is asked to open, and still opens a fil
       tree:()=>({walk:async()=>[{path:'/shared/chaos',kind:'dir',name:'chaos'},{path:'/shared/chaos/a.txt',kind:'file',name:'a.txt'},{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]})}});
   });
   await page.locator('.cm-content',{hasText:'in /shared/notes.txt'}).waitFor();
-  await page.evaluate(()=>files.openPath('/mnt/shared/chaos'));
+  await page.evaluate(()=>window.files.openPath('/mnt/shared/chaos'));
   assert.equal(await page.locator('[data-fe-path="/shared/chaos"]').getAttribute('aria-expanded'),'true');
   assert.equal(await page.locator('.fe-file-sub',{hasText:'Open failed'}).count(),0);
-  await page.evaluate(()=>files.openPath('/shared/chaos/a.txt'));
+  await page.evaluate(()=>window.files.openPath('/shared/chaos/a.txt'));
   await page.locator('.cm-content',{hasText:'in /shared/chaos/a.txt'}).waitFor();
 });
 
