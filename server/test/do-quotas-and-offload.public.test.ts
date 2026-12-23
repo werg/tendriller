@@ -27,7 +27,7 @@ it('counts SQLite writes including metadata and enforces the write burst with Re
     const budget = writeBudgetOf(t);
     budget.charge('test',WRITE_BUDGET.perPrincipal.burst,0);
     expect(() => admitWrites(budget,'test',0)).toThrow(expect.objectContaining({ status:429, code:'write_budget_exhausted',headers:{'Retry-After':'1'} }));
-    expect(() => admitWrites(budget,'test',201)).not.toThrow();
+    expect(() => admitWrites(budget,'test',WRITE_BUDGET.perPrincipal.refillMs + 1)).not.toThrow();
   });
   expect((await req(h.page_url+'_tendril/info')).headers.get('Server-Timing')).toMatch(/do-ops;desc="r=\d+,w=\d+"/);
 });

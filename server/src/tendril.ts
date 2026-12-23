@@ -34,7 +34,7 @@ import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } fro
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { copyContent, createVersion, deleteUnreferencedContent, enforceVersionRetention, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, takeHeldContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, enforceVersionRetention, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, storedBytes, takeHeldContent, versionFiles, writeStoredFile, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -1621,8 +1621,7 @@ export class Tendril extends DurableObject<Env> {
 
 
   storageUsed(): number {
-    return this.db.cached('files:stored-size', () =>
-      this.db.one<{ n: number }>("SELECT COALESCE(SUM(size), 0) AS n FROM stored_files WHERE quota_exempt = 0")?.n ?? 0, ['stored_files']);
+    return storedBytes(this);
   }
 
   checkLocalStorage(additional: number, pageLimit: number = RESOURCE_LIMITS.page_bytes): void {
@@ -1639,8 +1638,8 @@ export class Tendril extends DurableObject<Env> {
     }
     const quotaExempt = Boolean(options?.quotaExempt);
     if (!quotaExempt) this.checkLocalStorage(size, pageLimit);
-    this.db.run("INSERT INTO stored_files (hash, size, created_at, risk_score, status, quota_exempt) VALUES (?, ?, ?, ?, 'writing', ?)",
-      hash, size, this.now(), riskScore, quotaExempt ? 1 : 0);
+    writeStoredFile(this, "INSERT INTO stored_files (hash, size, created_at, risk_score, status, quota_exempt) VALUES (?, ?, ?, ?, 'writing', ?)",
+      [hash, size, this.now(), riskScore, quotaExempt ? 1 : 0], quotaExempt ? 0 : size);
     return true;
   }
 

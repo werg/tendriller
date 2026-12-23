@@ -17,6 +17,7 @@ import { assetResponse, etagMatches, immutableObject, type CacheContext } from "
 import type { Env } from "./env";
 import { brandAssets, brandImgSrc, brandMark } from "./brand";
 import { icon, renderShell } from "./accounts/ui";
+import { advanceTableMemo, tableMemo } from "./table-memo";
 import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broadcasts";
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
@@ -52,6 +53,28 @@ export function pointers(t: Tendril): Pointers {
   return { current: z(t.db.get("current", 0)), latest: z(t.db.get("latest", 0)) };
 }
 
+
+const QUOTA_BYTES = 'quota-bytes';
+const DELETE_STORED_FILE = 'DELETE FROM stored_files WHERE hash = ? RETURNING size, quota_exempt';
+
+/** The bytes of the page's own stored files that count against its storage. */
+export function storedBytes(t: Tendril): number {
+  return tableMemo(t, 'stored_files', QUOTA_BYTES, () =>
+    t.db.one<{ n: number }>("SELECT COALESCE(SUM(size), 0) AS n FROM stored_files WHERE quota_exempt = 0")?.n ?? 0);
+}
+
+/**
+ * One write to `stored_files` that keeps `storedBytes` exact without summing the table again (once
+ * for each file of a release read the whole table for each): `added` is what an insert counts, and a
+ * delete returns the rows it removed (`RETURNING size, quota_exempt`). Any other write to the table
+ * makes the next `storedBytes` sum it anew.
+ */
+export function writeStoredFile(t: Tendril, query: string, args: readonly unknown[], added = 0): void {
+  const before = t.db.generation('stored_files');
+  const removed = t.db.all<{ size: number; quota_exempt: number }>(query, ...args);
+  advanceTableMemo<number>(t, 'stored_files', QUOTA_BYTES, before, 1,
+    used => removed.reduce((left, row) => left - (row.quota_exempt ? 0 : row.size), used + added));
+}
 
 /** Serialize external storage effects for one content hash, across writers and GC. */
 async function contentOperation<T>(t: Tendril, hash: string, operation: () => Promise<T>): Promise<T> {
@@ -95,7 +118,7 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
       );
       if (!stored || stored.status !== 'ready' || (olderThan !== undefined && stored.created_at >= olderThan)) return null;
       if (t.db.one('SELECT 1 AS present FROM version_files WHERE hash=? LIMIT 1', hash)) return null;
-      t.db.run("UPDATE stored_files SET status='deleting' WHERE hash=?", hash);
+      writeStoredFile(t, "UPDATE stored_files SET status='deleting' WHERE hash=?", [hash]);
       return stored;
     });
     if (!file) return 0;
@@ -105,7 +128,7 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
     // shared goes now.
     await releaseSharedFile(t.env, t.tid, hash);
     await t.env.FILES.delete(pageFileKey(t.tid, hash));
-    t.db.run("DELETE FROM stored_files WHERE hash=? AND status='deleting'", hash);
+    writeStoredFile(t, "DELETE FROM stored_files WHERE hash=? AND status='deleting' RETURNING size, quota_exempt", [hash]);
     if (!file.quota_exempt) await t.releaseGlobalBytes(file.size);
     return file.size;
   });
@@ -313,15 +336,15 @@ async function takeHeldFiles(t: Tendril, files: readonly SharedFile[], options: 
             }
             if (state === 'ready') taken.add(file.hash);
           }
-          for (const hash of taken) t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
+          for (const hash of taken) writeStoredFile(t, "UPDATE stored_files SET status='ready' WHERE hash=?", [hash]);
           // What was not taken is undone alone: its row and its bytes
           const undone = reserved.filter(file => !taken.has(file.hash));
-          for (const file of undone) t.db.run("DELETE FROM stored_files WHERE hash = ?", file.hash);
+          for (const file of undone) writeStoredFile(t, DELETE_STORED_FILE, [file.hash]);
           const freed = undone.reduce((sum, file) => sum + (file.quotaExempt ? 0 : file.size), 0);
           if (freed > 0) await t.releaseGlobalBytes(freed);
           return taken;
         } catch (err) {
-          for (const file of reserved) t.db.run("DELETE FROM stored_files WHERE hash = ?", file.hash);
+          for (const file of reserved) writeStoredFile(t, DELETE_STORED_FILE, [file.hash]);
           // The host's copy goes with the last reference
           for (const hash of referenced) {
             if (!reserved.some(file => file.hash === hash)) continue;
@@ -424,9 +447,9 @@ async function storeObjects(t: Tendril, input: readonly StoredObject[], options?
             }
           }));
           await sharedFilesStored(t.env, writing.map(file => file.hash));
-          for (const file of files) t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", file.hash);
+          for (const file of files) writeStoredFile(t, "UPDATE stored_files SET status='ready' WHERE hash=?", [file.hash]);
         } catch (err) {
-          for (const hash of reserved) t.db.run("DELETE FROM stored_files WHERE hash = ?", hash);
+          for (const hash of reserved) writeStoredFile(t, DELETE_STORED_FILE, [hash]);
           // The host's copy goes with the last reference (a copy this call wrote included)
           for (const hash of reserved) {
             if (!referenced.has(hash)) continue;

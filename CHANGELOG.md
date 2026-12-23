@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
+  read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
+  second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
+  8,000. The storage limits are now set to stop only a client that runs away. The CLI and its MCP
+  tools wait and go on when the host asks them to come back within a minute.
+
 - **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
   a page that may come back, so the tab asked again for as long as it was open, and each try for the
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without
