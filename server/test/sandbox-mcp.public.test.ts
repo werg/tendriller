@@ -2,6 +2,7 @@ import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { hostedMcpTools } from '../src/mcp-gateway';
 import { route } from '../src/router';
+import runtimeRelease from '../src/runtime-release.json';
 
 describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () => {
   it('advertises page_tool_run and page_build (with publishBranch) in hostedMcpTools', () => {
@@ -44,6 +45,29 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     const refused = await get('gzip, br;q=0');
     expect(refused.headers.get('Content-Encoding')).toBeNull();
     expect(await refused.text()).toBe(module);
+  });
+
+  it('sends this release\'s engines and kernel entry compressed, on a page address and the service\'s', async () => {
+    const origin = env.PUBLIC_BASE ?? 'https://tendriller.dev';
+    for (const [path, type] of [['wasm/quickjs-ng.wasm', 'application/wasm'], ['wasm/sqlite-cas.wasm', 'application/wasm'], ['tendril.js', 'text/javascript; charset=utf-8']] as const) {
+      for (const host of [origin, 'https://abcdefghijkl.tendriller.site']) {
+        const url = `${host}/_tendril/runtime/${runtimeRelease.id}/${path}`;
+        const plain = await route(new Request(url, { headers: { 'Accept-Encoding': 'gzip' } }), env);
+        const small = await route(new Request(url, { headers: { 'Accept-Encoding': 'gzip, br' } }), env);
+        for (const response of [plain, small]) {
+          expect(response.status).toBe(200);
+          expect([response.headers.get('Content-Type'), response.headers.get('Vary'), response.headers.get('Cache-Control')])
+            .toEqual([type, 'Accept-Encoding', 'public, max-age=31536000, immutable']);
+          expect(response.headers.get('Strict-Transport-Security')).toContain('includeSubDomains');
+        }
+        expect([plain.headers.get('Content-Encoding'), small.headers.get('Content-Encoding')]).toEqual([null, 'br']);
+        const bytes = new Uint8Array(await small.arrayBuffer()), whole = new Uint8Array(await plain.arrayBuffer());
+        expect(bytes.length).toBeLessThan(whole.length / 2);
+        // Over the wire it is compressed once: read as a client reads it, it is the file
+        const wire = await exports.default.fetch(url, { headers: { 'Accept-Encoding': 'br' } });
+        expect(new Uint8Array(await wire.arrayBuffer())).toEqual(whole);
+      }
+    }
   });
 
   it('serves pre-bundled /_tendril/sdk/importmap.json, ESM entrypoints, and immutable chunks on service and page origins', async () => {

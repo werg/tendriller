@@ -19,7 +19,7 @@ test('only public root platform assets bypass the Worker, with deployment header
   });
   try {
     const origin = 'https://abcdefghijkl.tendriller.site';
-    for (const path of [`/_tendril/runtime/${runtime.id}/tendril.js`, '/_tendril/brand/icon-64.png', '/favicon.ico']) {
+    for (const path of [`/_tendril/runtime/${runtime.id}/kernel.mjs`, '/_tendril/brand/icon-64.png', '/favicon.ico']) {
       const response = await mf.dispatchFetch(origin + path);
       assert.equal(response.status, 200, `${path} must not invoke the sentinel Worker`);
       assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
@@ -33,6 +33,10 @@ test('only public root platform assets bypass the Worker, with deployment header
       assert.equal((await mf.dispatchFetch(origin + path, { headers: { 'If-None-Match': etag } })).status, 304);
     }
     for (const path of [
+      // Sent compressed by the Worker: the kernel entry and the engines of this release
+      `/_tendril/runtime/${runtime.id}/tendril.js`,
+      `/_tendril/runtime/${runtime.id}/wasm/sqlite-cas.wasm`,
+      `/_tendril/runtime/${runtime.id}/wasm/quickjs-ng.wasm`,
       `/_tendril/runtime/${'f'.repeat(64)}/historical.js`,
       '/_tendril/sw.js', '/agent.md', '/legal/privacy.html',
       `/s/${'a'.repeat(26)}/_tendril/runtime/${runtime.id}/tendril.js`,
@@ -43,7 +47,7 @@ test('only public root platform assets bypass the Worker, with deployment header
       const body = await response.text();
       assert.equal(response.status, 418, `${path} must reach Worker routing: ${body}`);
     }
-    const unknownCurrent = await mf.dispatchFetch(`${origin}/_tendril/runtime/${runtime.id}/not-in-the-graph.js`);
+    const unknownCurrent = await mf.dispatchFetch(`${origin}/_tendril/runtime/${runtime.id}/not-in-the-graph.mjs`);
     assert.equal(unknownCurrent.status, 404, 'the current bundled graph is complete; unknown paths are static misses');
     await unknownCurrent.text();
   } finally { await mf.dispose(); }

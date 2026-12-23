@@ -676,8 +676,12 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
   // The files the host sends compressed (server/src/runtime-assets.ts, COMPRESSED_RUNTIME_FILE)
-  if (!watching) await precompress(readdirSync(sdkOut, { recursive: true, encoding: 'utf8' })
-    .filter(name => name.endsWith('.mjs')).map(name => join(sdkOut, name)));
+  const release = dirname(sdkOut);
+  if (!watching) await precompress([
+    ...readdirSync(sdkOut, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.mjs')).map(name => join(sdkOut, name)),
+    join(release, 'tendril.js'),
+    ...readdirSync(join(release, 'wasm')).filter(name => name.endsWith('.wasm')).map(name => join(release, 'wasm', name)),
+  ]);
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's

@@ -19,9 +19,10 @@ function cacheForever(headers: Headers, varies: boolean): void {
 
 /**
  * The runtime files the build keeps a brotli 11 copy of (scripts/lib/precompress.mjs): the shared SDK
- * modules. The edge's own compression is far weaker, so a browser that takes brotli gets the copy as it is.
+ * modules, the kernel entry and the engines. The edge's own compression is far weaker, so a browser that
+ * takes brotli gets the copy as it is.
  */
-const COMPRESSED_RUNTIME_FILE = /^sdk\/[A-Za-z0-9_./-]+\.mjs$/;
+export const COMPRESSED_RUNTIME_FILE = /^(?:sdk\/[A-Za-z0-9_./-]+\.mjs|tendril\.js|wasm\/[A-Za-z0-9_.-]+\.wasm)$/;
 
 /** Immutable runtime objects persist in the existing service asset bucket across deployments. */
 export async function runtimeAsset(env: Env, request: Request, id: string, path: string, context?: CacheContext): Promise<Response> {
@@ -38,7 +39,7 @@ export async function runtimeAsset(env: Env, request: Request, id: string, path:
     const small = await env.ASSETS.fetch(new Request(new URL(`${pathname}.br`, request.url), { method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers }));
     if (small.ok || small.status === 304) {
       const copy = new Headers(small.headers);
-      copy.set('Content-Type', 'text/javascript; charset=utf-8');
+      copy.set('Content-Type', path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
       copy.set('Content-Encoding', 'br');
       cacheForever(copy, true);
       return new Response(small.body, { status: small.status, headers: copy, encodeBody: 'manual' });
