@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -98,4 +99,14 @@ test('configurable account limits default to production caps and allow unlimited
   db.exec("DELETE FROM tendrils WHERE id='p00000000001'");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM custom_domains").get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM page_subdomains").get().n, 0);
+});
+
+test('account migrations are append-only, and one that takes something away says which release stopped using it', () => {
+  const record = JSON.parse(readFileSync(new URL('../compat/account-migrations.json', import.meta.url), 'utf8')), recorded = Object.keys(record.sha256);
+  const digest = name => createHash('sha256').update(readFileSync(new URL('../../server/migrations/' + name, import.meta.url))).digest('hex');
+  assert.deepEqual(recorded.filter(name => !MIGRATIONS.includes(name)), [], 'a recorded migration was removed or renamed');
+  for (const name of recorded) assert.equal(digest(name), record.sha256[name], `${name} was edited; add a new migration instead`);
+  assert.deepEqual(MIGRATIONS.filter(name => !recorded.includes(name)).map(name => `"${name}": "${digest(name)}"`), [], 'record new migrations in scripts/compat/account-migrations.json');
+  assert.deepEqual(recorded, [...recorded].sort());
+  for (const [name, why] of Object.entries(record.dropped)) assert.ok(typeof why === 'string' && why.length > 20, `${name} says why it may go`);
 });
