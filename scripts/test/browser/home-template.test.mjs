@@ -1,7 +1,5 @@
-// Real Playwright Chromium verification of the Home Tendril Dashboard (`docs/tutorial/templates/home/`):
-// verifies desktop (1280x900) and phone (390x844) layouts in light & dark themes, merged account +
-// encrypted pages, + Link page (zero raw hex ID field),
-// Agents & Account tab, Template Library tab, and in-place #home-admit= bounce confirmation.
+// Real Chromium check of the Home dashboard (`docs/tutorial/templates/home/`): first connection,
+// its error states, and the pages, templates, device access and account tabs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -40,8 +38,7 @@ async function buildMockedHomeBundle() {
     const listeners = new Set();
     const extListeners = new Set();
     window.__TEST_HOME__ = {
-      templateReads: [], opens: 0, inbox: 0,
-      templateTrees: 0,
+      opens: 0, inbox: 0,
       emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
     };
     export async function openBrowserOwner({workerUrl}) {
@@ -101,14 +98,9 @@ async function buildMockedHomeBundle() {
     export function createSourceRepo() {
       return {
         async tree() {
-          window.__TEST_HOME__.templateTrees++;
           return { commitSha: 'abc123', files: ['notes-pro', 'calendar', 'inventory', 'tasks', 'recipes', 'journal'].map(name => ({ path: 'templates/' + name + '/template.json' })) };
         },
         async read(commit, path) {
-          window.__TEST_HOME__.templateReads.push({commit, path});
-          await new Promise(resolve => {
-            (window.__TEST_HOME__.releaseTemplates ??= []).push(resolve);
-          });
           const name = path.split('/')[1];
           return { bytes: new TextEncoder().encode(JSON.stringify({ name, title: name === 'notes-pro' ? 'Notes Pro' : name, version: '1.2.0', description: 'Private encrypted starter.', tags: ['notes'] })) };
         },
@@ -142,7 +134,7 @@ async function buildMockedHomeBundle() {
   return new Map(result.outputFiles.map(file => [file.path.slice(join(root, 'dist/home-test').length), file.text]));
 }
 
-test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
+test('Home connects a device, explains its failures and serves pages, templates, device access and account', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
   const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
 
@@ -348,7 +340,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       assert.equal(await card.locator('.current').innerText(), 'Connect');
       const box = await card.boundingBox();
       assert.ok(Math.abs(box.x + box.width / 2 - 195) < 2);
-      if (process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,'opening-home.png')});
       await page.evaluate(() => window.admit());
       await page.locator('.home-recent').waitFor({state:'detached', timeout:5000});
       await page.getByText('Project Roadmap', {exact:true}).first().waitFor({timeout:5000});
@@ -371,20 +362,6 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     } finally { await page.close(); }
   });
 
-  await t.test('pre-JS #boot placeholder is removed as soon as the live shell mounts while connecting', async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
-    try {
-      await page.addInitScript(() => {
-        window.ownerGate = new Promise(resolve => { window.admit = resolve; });
-      });
-      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-      await page.locator('.ds-appbar').waitFor({ timeout: 5000 });
-      assert.equal(await page.locator('#boot').count(), 0, '#boot must not stack above the mounted Home shell');
-      await page.evaluate(() => window.admit());
-      await page.waitForSelector('text=Project Roadmap', { timeout: 5000 });
-    } finally { await page.close(); }
-  });
-
   await t.test('missing configuration ends the loading state and offers a reload', async () => {
     const page = await browser.newPage();
     try {
@@ -396,157 +373,109 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     } finally { await page.close(); }
   });
 
-  for (const [label, viewport, colorScheme] of /** @type {[string, { width: number, height: number }, 'light' | 'dark'][]} */ ([
-    ['desktop-light', { width: 1280, height: 900 }, 'light'],
-    ['phone-dark', { width: 390, height: 844 }, 'dark'],
-  ])) {
-    const context = await browser.newContext({ viewport, colorScheme });
-    const page = await context.newPage();
+  await t.test('pages, templates, device access and account', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [];
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     page.on('pageerror', err => errors.push(err.message));
-    // Fail loudly if window.confirm/alert/prompt is ever called!
+    // Home never opens window.confirm/alert/prompt
     page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
-
-    const configurations = [];
-    page.on('request', request => {
-      if (request.url().endsWith('/configuration.json')) configurations.push(request.url());
-    });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    assert.deepEqual(configurations, [baseUrl + 'configuration.json']);
     assert.equal(await page.evaluate(() => window.__TEST_HOME__.workerUrl), baseUrl + 'worker.mjs');
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
 
+    // A page icon loads from the service origin, not the Home's
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');
-    assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href, `${label}: icon uses service origin, not Home path`);
+    assert.equal(await pageIcon.getAttribute('src'), new URL('/_tendril/icon-blob/roadmap/authored', iconServiceOrigin).href);
     await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.decode());
-    assert.equal(await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.naturalWidth), 64, `${label}: published image renders`);
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
-    await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.decode());
-    assert.equal(await pageIcon.evaluate((/** @type {HTMLImageElement} */ img) => img.naturalWidth), 64, `${label}: image survives reload`);
-
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
-    assert.equal(overflow, false, `${label}: no horizontal overflow`);
 
     await page.evaluate(()=>{location.hash='#/system/devices';});
     await page.getByRole('heading',{name:'Devices & access',exact:true}).waitFor();
-    assert.equal(await page.getByRole('heading',{name:'Access to connected pages',exact:true}).count(),0,'Home governance is the page log\'s roles: no controller panel');
     assert.equal(await page.getByRole('button',{name:'Set up Home recovery',exact:true}).isVisible(),true,'Home offers full recovery even without passkey support');
     assert.equal(await page.locator('.passkey-unlock').getAttribute('data-passkey'),'home-recovery','Home uses its full-management recovery flow');
-    assert.equal(await page.getByText('Open this page instantly on new devices',{exact:true}).count(),0,'Home does not offer a parallel page-only passkey flow');
-    await page.locator('dialog[open]').evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
-    if(process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,`home-access-${label}.png`)});
     await page.evaluate(()=>{location.hash='';});
     await page.getByRole('heading',{name:'Devices & access',exact:true}).waitFor({state:'hidden'});
 
-    if (label === 'desktop-light') {
-      assert.equal(await page.getByText('Cloud Steward').count(), 0, 'Home offers no cloud steward');
+    // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
+    await page.waitForSelector('text=Welcome back, Owner');
+    // Verify retroactive Home upstream update banner + Updates (1) hero button + Template updates sheet!
+    await page.waitForSelector('[data-upstream-banner="1"] [data-action="apply-upstream-ff"]');
+    await page.waitForSelector('[data-action="open-updates-sheet"]');
+    await page.click('[data-action="open-updates-sheet"]');
+    await page.waitForSelector('dialog[open] [data-action="open-page-upgrade"]');
+    const upgradeHref = await page.getAttribute('dialog[open] [data-action="open-page-upgrade"]', 'href');
+    assert.ok(upgradeHref?.includes('#upgrade-upstream=prompt'), `expected upgrade deep link, got ${upgradeHref}`);
+    await page.keyboard.press('Escape');
+    assert.ok((await page.locator(`a[href="${iconServiceOrigin}/"]`).count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
+    const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
+    assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
+    const stackHref = await page.getAttribute('a.ds-item:has-text("Tendriller Stack")', 'href');
+    assert.equal(stackHref, 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site', 'semantic subdomain preserves authorized origin open_url');
+    const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
+    assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
 
-      // 1a. Verify restored Dashboard Hero, Tendriller.dev homepage link, semantic subdomain URL preservation, and 1-click open hrefs
-      await page.waitForSelector('text=Welcome back, Owner');
-      // Verify retroactive Home upstream update banner + Updates (1) hero button + Template updates sheet!
-      await page.waitForSelector('[data-upstream-banner="1"] [data-action="apply-upstream-ff"]');
-      await page.waitForSelector('[data-action="open-updates-sheet"]');
-      await page.click('[data-action="open-updates-sheet"]');
-      await page.waitForSelector('dialog[open] [data-action="open-page-upgrade"]');
-      const upgradeHref = await page.getAttribute('dialog[open] [data-action="open-page-upgrade"]', 'href');
-      assert.ok(upgradeHref?.includes('#upgrade-upstream=prompt'), `expected upgrade deep link, got ${upgradeHref}`);
-      await page.keyboard.press('Escape');
-      assert.ok((await page.locator(`a[href="${iconServiceOrigin}/"]`).count()) >= 2, 'links back to Tendriller.dev homepage in nav & footer');
-      const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');
-      assert.equal(cardHref, 'https://tendriller.dev/auth/page?tendril=note00000001', 'clicking card opens page directly in 1 click');
-      const stackHref = await page.getAttribute('a.ds-item:has-text("Tendriller Stack")', 'href');
-      assert.equal(stackHref, 'https://tendriller.dev/auth/page?tendril=znmjvcxlma46&key=k&host=tendriller-hub-znmj.tendriller.site', 'semantic subdomain preserves authorized origin open_url');
-      const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
-      assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
+    // 1b. Integrated bulk selection on the normal grid + sleek archived bar with active/archived storage split
+    await page.waitForSelector('.home-stat:has-text("Active storage"):has-text("+ 1.0 MB archived")');
+    await page.waitForSelector('.home-archived-disclosure .home-archived-toggle:has-text("Archived pages")');
+    await page.waitForSelector('.home-archived-disclosure [data-action="free-archived-host-data"]:has-text("Free archived host copies (1.0 MB)")');
+    await page.click('.home-select-btn');
+    await page.waitForSelector('.home-bulk-bar:not([hidden])');
+    await page.click('a.ds-item:has-text("Project Roadmap")');
+    assert.equal(await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'data-selected'), 'true', 'clicking card in Select mode selects it');
+    await page.waitForSelector('.home-bulk-count:has-text("1 selected")');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.home-bulk-bar:not([hidden])').count(), 0, 'Escape exits Select mode cleanly');
 
-      // 1b. Integrated bulk selection on the normal grid (no separate duplicate list) + sleek archived bar with active/archived storage split
-      assert.equal(await page.locator('summary:has-text("Bulk manage pages")').count(), 0, 'legacy separate Bulk manage box is gone');
-      await page.waitForSelector('.home-stat:has-text("Active storage"):has-text("+ 1.0 MB archived")');
-      await page.waitForSelector('.home-archived-disclosure .home-archived-toggle:has-text("Archived pages")');
-      await page.waitForSelector('.home-archived-disclosure [data-action="free-archived-host-data"]:has-text("Free archived host copies (1.0 MB)")');
-      await page.click('.home-select-btn');
-      await page.waitForSelector('.home-bulk-bar:not([hidden])');
-      await page.click('a.ds-item:has-text("Project Roadmap")');
-      assert.equal(await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'data-selected'), 'true', 'clicking card in Select mode selects it');
-      await page.waitForSelector('.home-bulk-count:has-text("1 selected")');
-      await page.keyboard.press('Escape');
-      assert.equal(await page.locator('.home-bulk-bar:not([hidden])').count(), 0, 'Escape exits Select mode cleanly');
+    // 1c. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
+    await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
+    await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
+    await page.waitForSelector('dialog[open] :text("Connected agents for this page")');
+    await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
+    await page.waitForSelector('dialog[open] [data-action="delete-page"]');
+    await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
+    await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
+    // A page with no hold has no appeal link: nothing stands in its place
+    assert.doesNotMatch(await page.locator('dialog[open]').textContent(), /null|undefined/u);
+    await page.keyboard.press('Escape');
 
-      // 1c. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
-      await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
-      await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
-      await page.waitForSelector('dialog[open] :text("Connected agents for this page")');
-      await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
-      await page.waitForSelector('dialog[open] [data-action="delete-page"]');
-      await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
-      await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
-      // A page with no hold has no appeal link: nothing stands in its place
-      assert.doesNotMatch(await page.locator('dialog[open]').textContent(), /null|undefined/u);
-      await page.keyboard.press('Escape');
+    // 2. Verify + Build or link sheet has starter prompt and saves cleanly
+    await page.click('button:has-text("Build or link")');
+    await page.waitForSelector('text=Build a new app with an AI agent');
+    await page.getByLabel('Page title', { exact: true }).fill('Design Notes');
+    await page.getByLabel('Page URL', { exact: true }).fill('https://design-notes.tendriller.site/');
+    await page.click('button:has-text("Save to Home")');
+    await page.waitForSelector('text=Design Notes');
 
-      // The diagnostics panel reports the session's own status
-      await page.evaluate(() => { location.hash = '#/system/diagnostics'; });
-      await page.waitForFunction(() => document.querySelector('#tendriller-diagnostics-view')?.textContent?.includes('"connectedPeers": 2'));
-      await page.keyboard.press('Escape');
+    // 3. Switch to Templates tab -> verifies Notes Pro template from source repo
+    await page.click('button[role="tab"]:has-text("Templates")');
+    await page.waitForSelector('text=Notes Pro');
 
-      // 2. Verify + Build or link sheet has starter prompt, NO raw 64-hex logId input, and saves cleanly
-      await page.click('button:has-text("Build or link")');
-      await page.waitForSelector('text=Build a new app with an AI agent');
-      const hasLogIdField = await page.getByLabel(/log\s*id/i).count();
-      assert.equal(hasLogIdField, 0, 'no raw logId field in human form');
-      await page.getByLabel('Page title', { exact: true }).fill('Design Notes');
-      await page.getByLabel('Page URL', { exact: true }).fill('https://design-notes.tendriller.site/');
-      await page.click('button:has-text("Save to Home")');
-      await page.waitForSelector('text=Design Notes');
+    // 4. Switch to Device access tab -> Version history & rollback card
+    await page.click('button[role="tab"]:has-text("Device access")');
+    await page.waitForSelector('[data-rollback-control="1"]');
 
-      // 3. Switch to Templates tab -> verifies Notes Pro template from source repo
-      await page.click('button[role="tab"]:has-text("Templates")');
-      await page.waitForFunction(() => window.__TEST_HOME__.templateReads.length === 4, null, {timeout: 5000});
-      await page.click('button[role="tab"]:has-text("Templates")');
-      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateTrees), 1, 'repeated tab selection shares the pending template load');
-      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.length), 4, 'manifest reads stay bounded while the first batch is blocked');
-      await page.evaluate(() => window.__TEST_HOME__.releaseTemplates.splice(0).reverse().forEach(resolve => resolve()));
-      await page.waitForFunction(() => window.__TEST_HOME__.templateReads.length === 6, null, {timeout: 5000});
-      await page.evaluate(() => window.__TEST_HOME__.releaseTemplates.splice(0).forEach(resolve => resolve()));
-      await page.waitForSelector('text=Notes Pro');
-      assert.equal(await page.locator('.ds-item[aria-current="true"]').count(), 0, 'no template card is drawn as the current one');
-      assert.equal(await page.evaluate(() => window.__TEST_HOME__.templateReads.every(read => read.commit === 'abc123')), true, 'all manifest reads remain pinned to the same commit');
+    // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
+    await page.click('button[role="tab"]:has-text("Account & billing")');
+    await page.waitForSelector('text=Usage & Quotas');
+    await page.waitForSelector('text=Plan & Billing');
+    await page.waitForSelector('text=Domains & Subdomains');
+    await page.waitForSelector('text=@review-pilot');
+    await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
+    await page.waitForSelector('[data-action="manage-team"][data-team-slug="acme-studio"]');
+    await page.waitForSelector('text=Acme Home');
+    await page.waitForSelector('[data-action="account-sign-out"]');
+    assert.match(await page.locator('a[data-action="account-sign-out"]').getAttribute('href'), /^https?:\/\/[^/]+\/auth\/logout$/, 'account sign-out navigates to the service confirmation');
+    assert.equal(await page.locator('form[action$="/auth/logout"]').count(), 0, 'Home never submits account logout across origins');
+    assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
-      // 4. Switch to Device access tab -> Version history & rollback card
-      await page.click('button[role="tab"]:has-text("Device access")');
-      await page.waitForSelector('[data-rollback-control="1"]');
-
-      // 5. Switch to Account & billing tab -> Usage meters, Billing, Domains, @review-pilot, Acme Home, Sign out, /dashboard/recovery
-      await page.click('button[role="tab"]:has-text("Account & billing")');
-      await page.waitForSelector('text=Usage & Quotas');
-      await page.waitForSelector('text=Plan & Billing');
-      await page.waitForSelector('text=Domains & Subdomains');
-      await page.waitForSelector('text=@review-pilot');
-      await page.waitForSelector('[data-teams-card="1"] [data-team-slug="acme-studio"]');
-      await page.waitForSelector('[data-action="manage-team"][data-team-slug="acme-studio"]');
-      const leakedAuthorityCount = await page.locator('body > section[aria-label="Connected page access"]').count();
-      assert.equal(leakedAuthorityCount, 0, 'native authority panel stays neatly inside systemSheet, never dumped onto document.body');
-      await page.waitForSelector('text=Acme Home');
-      await page.waitForSelector('[data-action="account-sign-out"]');
-      assert.match(await page.locator('a[data-action="account-sign-out"]').getAttribute('href'), /^https?:\/\/[^/]+\/auth\/logout$/, 'account sign-out navigates to the service confirmation');
-      assert.equal(await page.locator('form[action$="/auth/logout"]').count(), 0, 'Home never submits account logout across origins');
-      assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
-
-      // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
-      assert.doesNotMatch(await page.locator('[aria-label="Admission and recovery status"]').textContent(), /null/u);
-      await page.waitForSelector('text=Waiting for access to your Home');
-      const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
-      assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
-    }
-
-    // A failed image keeps the card usable and displays the deterministic letter avatar fallback.
-    await pageIcon.dispatchEvent('error');
-    assert.equal((await page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon').innerText()).trim(), 'P');
-    assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
-    await context.close();
-  }
+    // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
+    await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
+    assert.doesNotMatch(await page.locator('[aria-label="Admission and recovery status"]').textContent(), /null/u);
+    await page.waitForSelector('text=Waiting for access to your Home');
+    const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
+    assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
+    await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
 });

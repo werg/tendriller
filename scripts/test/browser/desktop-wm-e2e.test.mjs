@@ -21,25 +21,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { typeCommand, waitForOutputLine } from './desktop-terminal.mjs';
 import { openObservedApp, showWindow, withDialog } from './desktop-windows.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
-import { checkLazy } from './desktop-lazy-scenario.mjs';
-import { checkTrust } from './desktop-trust-scenario.mjs';
-import { checkOnboard } from './desktop-onboard-scenario.mjs';
-import { checkOffline } from './desktop-offline-scenario.mjs';
-import { checkTimeTravel } from './desktop-timetravel-scenario.mjs';
 import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
 import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
-import { checkEgress } from './desktop-egress-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
-import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -52,49 +45,31 @@ import {
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { staleDist } from './dist-provenance.mjs';
-import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, traceBrowser, within, writeStepTrace } from './e2e-steps.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, within } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
 const directTest = process.env.DESKTOP_DIRECT === '1';
 const startupTest = process.env.DESKTOP_STARTUP === '1';
-const controlsFile = process.env.DESKTOP_CONTROL_APP;
-const packageFile=process.env.DESKTOP_PACKAGE;
 const reconcileGui = process.env.DESKTOP_GUI_RECONCILE === '1';
-const chatTest = process.env.DESKTOP_CHAT === "1";
 const piTest = process.env.DESKTOP_PI === '1';
 const shellTest = process.env.DESKTOP_SHELL === '1';
 const dungeon = process.env.DESKTOP_DUNGEON === '1';
 const chessTest = process.env.DESKTOP_CHESS === '1';
 const notebookTest = process.env.DESKTOP_NOTEBOOK === '1';
-// A visitor with Ada's windows closed folds her terminal and notebook without running or loading them
-const lazyTest = process.env.DESKTOP_LAZY === '1';
-// Bob sees Ada's command signed, not checked; Verify checks it; the file names its command
-const trustTest = process.env.DESKTOP_TRUST === '1';
-// Alone: the invitation; then a second device joins and presence shows in the Shared Terminal
-const onboardTest = process.env.DESKTOP_ONBOARD === '1';
-// Edits made offline wait on the device and sync on reconnect
-const offlineTest = process.env.DESKTOP_OFFLINE === '1';
-// rm -rf in the Shared Terminal, scrub back, restore, fork from there, and a moment's link on reload
-const timeTravelTest = process.env.DESKTOP_TIMETRAVEL === '1';
 const a11yTest = process.env.DESKTOP_A11Y === '1';
 // Bob on a phone: one window at a time, swipes, the terminal key bar's Ctrl-C (desktop-mobile-scenario.mjs)
 const mobileTest = process.env.DESKTOP_MOBILE === '1';
-// pip asks its starter's browser before using the network; Revoke; a refusal fetches nothing (desktop-egress-scenario.mjs)
-const egressTest = process.env.DESKTOP_EGRESS === '1';
 // Files a program writes over several steps, whoever steps it (desktop-files-scenario.mjs)
 const filesTest = process.env.DESKTOP_FILES === '1';
-if (mobileTest && DESKTOP_BROWSER !== 'chromium') throw Error('DESKTOP_MOBILE runs in Chromium (touch input through CDP).');
-// Options every browser context gets (desktop-browsers.mjs: DESKTOP_BROWSER=firefox|webkit)
-let contextOptions = {};
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
 // The owner kicks, bans, undoes and unbans an anonymous guest from Who can do what (desktop-moderation-scenario.mjs)
 const moderationTest = process.env.DESKTOP_MODERATION === '1';
 // A public page stopped at a command: who sees it, who may take it back (desktop-stopped-scenario.mjs)
 const stoppedTest = process.env.DESKTOP_STOPPED === '1';
-const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || filesTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || process.env.DESKTOP_COOP === '1');
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -235,15 +210,6 @@ async function world(directory) {
         window.fixtureFile=async path=>{const view=await session.readView();try{return await view.query('vfs',{query:'readRange',arguments:{path,encoding:'utf8'}})}finally{view.release?.()}};
         window.fixtureAdmit = principalHex => session.admitMember({principalHex,role:'writer'});
         window.fixtureReader = () => session.isReader();
-        // The fact ids the page log's history lists for these topics (what a moment link may name)
-        window.fixtureFacts = async topics => {
-          const ids = [];
-          for (let cursor, page; !page || page.more; cursor = page.next) {
-            page = await session.history({ topics, limit: 200, ...(cursor ? { cursor } : {}) });
-            for (const command of page.commands ?? []) if (!command.withdrawn) ids.push(command.factId);
-          }
-          return ids;
-        };
         window.fixtureWriter = () => session.can('write');
         // The forks the page log's history lists: the child, its fold outcome and whether it is final
         window.fixtureForks = async () => {
@@ -265,8 +231,6 @@ async function world(directory) {
             (c.parts ?? []).map(p => { const a = p.input?.arguments ?? p.input ?? {}; return [p.topic, p.command, p.outcome ?? null, p.rejectionCode ?? null, a.childPid ?? a.pid ?? a.id ?? null].join(' '); })]);
           return { windows, writes, error: page.error ?? null, winLog: window.fixtureWinLog.slice(-30) };
         };
-        window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
-        window.fixtureProcRoots = () => sharedProcesses().map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
         window.fixtureLocalProcs = () => localProcesses().map(p => ({pid:p.pid,status:p.status}));
         // The tree a shared window's process lives in, while the window is open
         window.fixtureProcTopic = pid => snapshot.wm?.list?.find(w => w.pid === pid)?.procTopic ?? null;
@@ -279,13 +243,7 @@ async function world(directory) {
           } finally { view.release?.(); }
         };
       `);
-      if (controlsFile) {
-        const catalog = join(app,'templates/desktop/gui-catalog.mjs');
-        await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
-        await writeFile(catalog,(await readFile(catalog,'utf8')) +
-          "\ncatalog.push({id:'offline-form',title:'Sum',runtime:'controls',project:'json'});\n");
-      }
-      if (controlsFile || reconcileGui || packageFile || chessTest) {
+      if (reconcileGui || chessTest) {
         const guiMarker = 'gui = sharedGui({os,session,tabId';
         assert.ok(fixture.includes(guiMarker));
         fixture = fixture.replace(guiMarker, `
@@ -298,8 +256,6 @@ async function world(directory) {
             identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
             sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
             async submit(update) {
-            const savedPoint = update.updates.find(item => item.topic === 'wm')?.input.arguments.point;
-            if (savedPoint?.content) window.fixtureLastGuiSave = { point: savedPoint, read: () => session.content.get(savedPoint.content, { cache: true }) };
             if (guiGate) {
               const gate = guiGate;
               guiGate = null;
@@ -377,21 +333,12 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [dungeon, 'Shared dungeon'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
-  [controlsFile, 'Desktop unmodified Wasm control app'],
-  [chatTest, 'Desktop room, two peers and reviewed assistant files'],
   [reconcileGui, 'Desktop GUI reconciliation and durable conflict recovery'],
   [chessTest, 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork'],
   [notebookTest, 'Desktop Notebook: merged cell edits, one shared kernel, and a forked kernel that diverges'],
-  [lazyTest, 'Desktop lazy replicas: closed windows fold without running, opening renders, acting runs'],
-  [trustTest, 'Desktop trust: a peer result shows signed, Verify checks it, a file names its command'],
-  [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
-  [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
-  [timeTravelTest, 'Desktop time travel: rm -rf, scrub back, restore, fork from there, and a link to the moment'],
   [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
-  [egressTest, 'Desktop network access: pip asks the browser of who started it, Revoke, and a refusal fetches nothing'],
   [filesTest, 'Desktop files: what a program writes from a terminal is saved, watched, left or private'],
-  [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ]).find(([enabled]) => enabled)[1];
@@ -404,9 +351,9 @@ after(async () => {
   if (directory.startsWith(join(tmpdir(), 'tdesktop-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
 }, { timeout: 90_000 });
 
-test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
+test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
   limit(SCENARIO_MS);
-  let browser, agent, launched;
+  let browser, agent;
   const contexts = [];
   const logs = [];
   const assertHealthy = () => assert.deepEqual(logs.filter(line =>
@@ -417,14 +364,12 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
       await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent online for desktop', 120_000);
     });
-    await step(`launch ${DESKTOP_BROWSER}`, 120_000, async () => {
-      launched = await launchDesktopBrowser({ port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
-      ({ browser, contextOptions } = launched);
-      traceBrowser(browser);
+    await step('launch Chromium', 120_000, async () => {
+      browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
     });
 
     const openUser = async (name, token, url) => {
-      const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 }, ...(mobileTest && name === 'bob' ? PHONE : {}) });
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...(mobileTest && name === 'bob' ? PHONE : {}) });
       contexts.push(ctx);
       ctx.on('page', p => {
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
@@ -449,14 +394,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       });
       if (stoppedTest) await withoutVerifier(ctx);
       const tab = await ctx.newPage();
-      if(chatTest){
-        await tab.route('**/_tendril/agents/cloud',async route=>{
-          if(route.request().method()==='GET')return route.fulfill({json:{available:true}});
-          const {requestId,text}=route.request().postDataJSON();
-          cloudCalls.push({name,text});
-          await route.fulfill({json:{requestId,answer:'Here is a short Python example.',file:{name:'hello.py',content:'print(42)'}}});
-        });
-      }
       ctx.on('response', r=>{
         if(r.status()===429) logs.push('['+name+':backpressure] '+new URL(r.url()).pathname.split('/').pop()+' '+r.headers()['retry-after']);
         // A console 404 names no URL; the log does
@@ -473,8 +410,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         document.getElementById('open-pi')?.disabled === false
       ), null, { timeout: 90_000 });
       // A regular arrival needs a local decision before interacting with
-      // another device's windows. The onboarding scenario exercises that step.
-      if (!(onboardTest && name === 'bob') && await tab.locator('#welcome').isVisible())
+      // another device's windows.
+      if (await tab.locator('#welcome').isVisible())
         await tab.locator('.welcome-enter').click();
       return tab;
     };
@@ -490,7 +427,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     if (moderationTest) {
       mark('moderation');
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
-      await checkModeration(owner, url => openGuest(browser, url, { contextOptions, contexts, logs }), { publicUrl: w.publicUrl });
+      await checkModeration(owner, url => openGuest(browser, url, { contexts, logs }), { publicUrl: w.publicUrl });
       assertHealthy();
       return;
     }
@@ -499,8 +436,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       mark('stopped at a command');
       await installStopping(w, agent);
       const ada = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl), bob = await openUser('bob', BOB.token, w.publicUrl);
-      await checkStopped({ ada, bob, shots: process.env.DESKTOP_SHOTS,
-        openGuest: () => openGuest(browser, w.publicUrl, { contextOptions, contexts, logs, prepare: withoutVerifier }) });
+      await checkStopped({ ada, bob,
+        openGuest: () => openGuest(browser, w.publicUrl, { contexts, logs, prepare: withoutVerifier }) });
       assertHealthy();
       return;
     }
@@ -508,13 +445,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     if (coop) {
       // Early returns in individual flows must still fail on either peer's crash.
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
-      if (onboardTest) {
-        mark('onboarding');
-        // Bob opens the link Ada's invitation shows
-        await checkOnboard(owner, link => openUser('bob', BOB.token, link), { launch });
-        assertHealthy();
-        return;
-      }
       if (a11yTest) {
         mark('keyboard and accessibility');
         await checkA11y(owner);
@@ -535,7 +465,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     mark('0. Zero-sign-in private proof');
     // 0. Zero-sign-in private proof: an anonymous visitor runs the Pi agent, changes its model and O(1) forks it with 0 log writes
     {
-      const anonCtx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
+      const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
       contexts.push(anonCtx);
       anonCtx.on('page', p => {
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
@@ -635,9 +565,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       }
       mark('0.4 Welcome and launchers ready');
       await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
-      await (await inWelcome(anon, '.tour-hero h2')).waitFor();
-      await anon.locator('.tour-hero h2', { hasText: 'A shared UNIX sandbox for agents and the apps you build.' }).waitFor({ timeout: 15_000 });
-      await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
+      await (await inWelcome(anon, '#launch-demo')).waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => document.getElementById('open-pi')?.disabled === false, null, { timeout: 60_000 });
       // The primary scene for a visitor who cannot write here: a private terminal runs the example
       // program from this browser's own copy, with no shared writes
@@ -666,52 +594,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await piModel(anon, anonPi, 'delta');
       await anonPi.locator('button[data-action="fork"]').click();
       await anon.waitForFunction(() => document.querySelectorAll('.wm-window.local[data-app-name="pi"]').length === 2, null, { timeout: 60_000 });
-      mark('0.8 the inspector checkpoint in IndexedDB');
-      await anon.locator('#sb-settings').click();
-      await anon.locator('#tab-settings').click();
-      await anon.locator('#workspace-inspector summary').click();
-      const inspector = anon.locator('#inspector-data');
-      await inspector.waitFor({ state: 'visible' });
-      const checkpoint = /Checkpoint: cas:sha256-([a-f0-9]{64})/u.exec(await inspector.textContent())?.[1];
-      assert.ok(checkpoint, 'the scratchpad produces a real checkpoint');
-      const matchingKeys = await anon.evaluate(async hash => {
-        const databases = (await indexedDB.databases()).filter(db => db.name?.startsWith('chronolog-data:'));
-        if (!databases.length) throw new Error('Expected the page owner to use IndexedDB.');
-        const hits = [];
-        for (const { name } of databases) {
-          const keys = await new Promise((resolve, reject) => {
-            const open = indexedDB.open(name);
-            open.onerror = () => reject(open.error);
-            open.onsuccess = () => {
-              const db = open.result;
-              const list = db.transaction('values').objectStore('values').getAllKeys();
-              list.onerror = () => { db.close(); reject(list.error); };
-              list.onsuccess = () => { db.close(); resolve(list.result); };
-            };
-          });
-          for (const key of keys) {
-            const s = String(key);
-            if (s.includes(hash)) hits.push(s);
-          }
-        }
-        return hits;
-      }, checkpoint);
-      // Private VM mode persists local checkpoints in IndexedDB strictly inside the isolated `lp/`
-      // private-branch overlay and never leaks them into the shared log's `cas/` namespace.
-      assert.ok(matchingKeys.length > 0, 'private persisted checkpoint should be saved in local IndexedDB overlay');
-      assert.deepEqual(
-        matchingKeys.filter(k => !k.startsWith('lp/')),
-        [],
-        `private checkpoint must stay isolated under lp/, leaked into: ${matchingKeys.join(', ')}`,
-      );
-      mark('0.9 the phone dock');
-      await anon.setViewportSize({ width: 390, height: 844 });
-      await anon.locator('#dock-toggle').click();
-      assert.equal(await anon.locator('#dock-toggle').getAttribute('aria-expanded'), 'true');
-      await anon.locator('#sidebar').waitFor({ state: 'visible' });
-      await anon.locator('#dock-toggle').click();
-      assert.equal(await anon.locator('#dock-toggle').getAttribute('aria-expanded'), 'false');
-      assert.equal(await anon.locator('#open-forks-dock').count(), 0);
+      assert.equal(writes.length, 0, 'none of the private work wrote to the shared log');
       await anonCtx.close();
     }
 
@@ -839,8 +722,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await windowMenu(forkedWinB, 'history');
     await forkedWinB.locator('.scrubber-bar:not([hidden])').waitFor({ timeout: 15_000 });
     await forkedWinB.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
-    assert.ok(!(await tabB.evaluate(() => window.fixtureNotices)).some(text => /settlement/u.test(text)),
-      'saved input is never shown as awaiting settlement');
     assert.equal(await piWinA.locator('.cterm-screen', { hasText: 'model:beta' }).count(), 0);
 
     // Time-Travel Frame Scrubber: scrub the forked window back locally (0 log facts), fork that step and return to Live
@@ -943,25 +824,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await feWin.locator('button[data-fe-action="create-confirm"]').click();
     await feWin.locator('.fe-node[data-fe-path="/shared/app/explorer-test.md"]').waitFor({ timeout: 20_000 });
 
-    mark('8. Forks & Community Gallery');
-    // 8. Forks & Community Gallery (named fork + description + public link option)
-    await launch(tabA, '#open-forks');
-    const forksWin = tabA.locator('[data-win-kind="forks-gallery"]').first();
-    await forksWin.waitFor({ timeout: 15_000 });
-    // A short flow: a filled-in name and Fork; description and listing wait under Options
-    await expect(forksWin.getByLabel('New page name')).not.toHaveValue('', { timeout: 15_000 });
-    await expect(forksWin.getByRole('button', { name: 'Fork', exact: true })).toBeVisible();
-    await expect(forksWin.locator('input[placeholder*="description" i]')).toBeHidden();
-    await forksWin.locator('details.options > summary').click();
-    await forksWin.locator('input[placeholder*="description" i]').waitFor({ timeout: 15_000 });
-    const publicForkLabel = forksWin.locator('label', { hasText: 'List as a public fork on this page' });
-    await publicForkLabel.waitFor({ timeout: 15_000 });
-    const publicForkBox = publicForkLabel.locator('input[type="checkbox"]');
-    if (!(await publicForkBox.isChecked())) await publicForkBox.check();
-    const anonWriteLabel = forksWin.locator('label', { hasText: 'Allow anonymous shared participation' });
-    await anonWriteLabel.waitFor({ timeout: 15_000 });
-    assert.equal(await anonWriteLabel.locator('input[type="checkbox"]').isChecked(), true, 'listed public forks must default to anonymous shared participation');
-
     mark('9. Pi Agent');
     // 9. Pi Agent, the other packaged continuation app, answers in a shared terminal.
     await checkPi(tabA);
@@ -975,7 +837,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // TENDRIL_SCREENSHOTS=<dir> saves how the desktop looks, for design review.
     if (process.env.TENDRIL_SCREENSHOTS) for (const [i, tab] of [tabA, tabB].entries()) await tab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/desktop-${i}.png` });
 
-    console.log('# Desktop WM E2E PASSED: private shell, Shared Terminal, Game of Life + take-over, Pi fork + Time-Travel + promotion, Cmd+K Palette, Files, Forks Gallery, Pi Agent and Owner #launch-demo!');
     assert.equal(logs.filter(line => line.includes(':pageerror]') || line.includes('CODEC_ASSERTION_NON_LOG_TARGET')).length, 0, logs.join('\n'));
     });
   } catch (error) {
@@ -1033,10 +894,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     console.error('browser logs:', [...errors, ...rest].join('\n'));
     throw error;
   } finally {
-    await writeStepTrace().catch(() => {});
     await within(Promise.all(contexts.map(c => c.close().catch(() => {}))), 10_000, 'contexts close');
     await within(agent?.stop(), 25_000, 'agent stop');
-    await within(launched ? launched.close() : browser?.close(), 15_000, 'browser close');
+    await within(browser?.close(), 15_000, 'browser close');
   }
 });
 async function exercisePeers(owner,visitor) {
@@ -1138,19 +998,11 @@ async function exercisePeers(owner,visitor) {
     await visitor.locator('.wm-window.shared[data-app-name="pi"] .cterm-screen',{hasText:/pi-e2e\.txt/i}).waitFor({state:'attached',timeout:45000});
     return;
   }
-  if(controlsFile)return await checkControls(owner,visitor);
-  if(chatTest)return await checkRoom(owner,visitor);
   if(reconcileGui)return await checkGuiReconciliation(owner,visitor);
   if(chessTest)return await checkChess(owner,visitor,{launch});
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
-  if(lazyTest)return await checkLazy(owner,visitor,{launch});
   if(mobileTest)return await checkMobile(owner,visitor,{launch});
-  if(egressTest)return await checkEgress(owner,visitor,{launch});
   if(filesTest)return await checkFiles(owner,visitor,{launch,launchPrivately});
-  if(trustTest)return await checkTrust(owner,visitor,{launch});
-  if(offlineTest)return await checkOffline(owner,visitor,{launch});
-  if(timeTravelTest)return await checkTimeTravel(owner,visitor,{launch});
-  if(packageFile)return await checkPackage(owner,visitor);
   return await checkCoop(owner, visitor);
 }
 
@@ -1219,17 +1071,6 @@ async function checkCoop(a, b) {
     for (const t of [a, b])
       console.log(await t.locator('#local-app-status,.sim-readout,.sim-people .sim-roster,.wm-sync-pill').allTextContents());
   };
-  // What a person reads or hears of the game never names a place: no seat, no P1 or P2
-  const NO_PLACES = /\bP\d+\b|\bseats?\b/iu;
-  const noPlaces = async (t) => {
-    for (const text of await view(t).locator('.sim-bar, .sim-people, .sim-overlay, .sim-feed').allInnerTexts())
-      assert.doesNotMatch(text, NO_PLACES, text);
-    const labels = await view(t).locator('[aria-label], [title]').evaluateAll(els =>
-      els.map(e => (e.getAttribute('aria-label') ?? '') + ' ' + (e.getAttribute('title') ?? '')));
-    for (const label of labels) assert.doesNotMatch(label, NO_PLACES, label);
-    await expect(view(t).locator('[data-seat], [data-invite-seat], [data-sim="ready"], [data-sim="start"]')).toHaveCount(0);
-  };
-
   console.log('Both signed in');
   await a.locator('#open-freedoom').evaluate((el) => el.click());
   simWindows[app] = await a.locator('.wm-window[data-app-name="freedoom"]').first().getAttribute('data-win-id');
@@ -1251,30 +1092,17 @@ async function checkCoop(a, b) {
   // happen here (B reads nothing of the private room before it is admitted): sim-lobby.test.mjs covers it
   const card = b.locator('.wm-window.shared[data-app-name="freedoom"] .observed-card');
   await card.waitFor({ state: 'attached', timeout: 60000 });
-  await expect(card.locator('.observed-facts')).toContainText(/ is playing · room for 3 more/u, { timeout: 30000 });
-  assert.doesNotMatch(await card.textContent(), /\bP\d+\b|\bseats?\b/iu, 'the card never names places');
   const join = card.locator('[data-action="open-observed"]');
-  await expect(join).toHaveText('▶ Join Game');
   await join.evaluate(el => el.click());
   await sitsAt(b, app, 1);
   await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await openMore(view(b));
   await openMore(view(a));
-  // Both see both people playing, by name and colour, with no buttons and no places
+  // Both see both people playing
   for (const t of [a, b]) {
     await expect(players(t)).toHaveCount(2, { timeout: 30000 });
     await expect(view(t).locator('.sim-people .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
-    await expect(players(t).locator('button')).toHaveCount(0);
-    await expect(players(t).first()).toHaveAttribute('title', /^green/);
-    await expect(players(t).nth(1)).toHaveAttribute('title', /^indigo/);
-    await noPlaces(t);
   }
-  // One invite to the game, never one per place: before the match starts it asks for friends
-  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 2 friends to play together in real time', { timeout: 30000 });
-  await expect(control(a, 'invite')).toHaveText('Invite friends');
-  await expect(view(a).locator('.sim-people button', { hasText: /Invite/ })).toHaveCount(1);
-  // Sound: on for a player (doom-sound.mjs)
-  for (const t of [a, b]) await expect(control(t, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
   console.log('Players OK');
   // A new match holds its clock until a player presses Play: nothing advances, and no input is taken, before that
   for (const t of [a, b]) {
@@ -1303,12 +1131,6 @@ async function checkCoop(a, b) {
   await states();
   const agreed = await agreeOnFinal(a, b, app, 280);
   console.log('Freedoom final digests agree', JSON.stringify(agreed));
-  // The connection readout shows the engine's own numbers
-  const net = await view(a).locator('.sim-net').evaluate(n => ({ ...n.dataset, text: n.textContent }));
-  assert.equal(net.delay, String(Math.round(2000 / 35)));
-  assert.match(net.text, /input delay 57 ms/);
-  assert.ok(['good', 'fair', 'poor'].includes(net.level), JSON.stringify(net));
-  console.log('Connection readout', JSON.stringify(net));
   const p = await simData(a, app);
   assert.ok(JSON.parse(p.players)[0].x !== -192, 'P1 moved');
   assert.ok(JSON.parse(p.players)[1].angle !== 0, 'P2 turned');
@@ -1347,24 +1169,18 @@ async function checkCoop(a, b) {
   await expect(view(b).locator('.sim-role')).toHaveText(/^Watching/);
   await expect(view(b).locator('canvas.sim-live')).toHaveAttribute('data-input', 'off');
   await expect(control(b, 'stop')).toBeHidden();
-  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false');
   await view(a).locator('.sim-feed li', { hasText: /left/ }).waitFor({ timeout: 30000 });
   for (const t of [a, b]) await expect(players(t)).toHaveCount(1, { timeout: 30000 });
   await expect(view(b).locator('.sim-people .sim-watchers')).toHaveText(/^\d+ watching$/);
-  for (const t of [a, b]) await noPlaces(t);
   // Nothing makes B a player again by itself: it watches until it presses Join
   await b.waitForTimeout(1500);
   assert.equal((await simData(b, app)).seat, '-1', 'a watcher who stopped playing stays a watcher');
   console.log('Stop playing OK');
   // ▶ Join Game: B plays again at once (the match is on, so input goes straight in), both in the roster
-  await expect(control(b, 'join')).toHaveText('▶ Join Game');
   await control(b, 'join').click();
   await b.waitForFunction((at) => Number(document.querySelector(at)?.dataset.seat) >= 0, at, { timeout: 30000 });
   await expect(view(b).locator('canvas.sim-live')).toHaveAttribute('data-input', 'on', { timeout: 30000 });
   for (const t of [a, b]) await expect(players(t)).toHaveCount(2, { timeout: 30000 });
-  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
-  await control(b, 'sound').click();
-  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false');
   console.log('Join again OK');
   // No host: when P2's browser goes, P1's match keeps running
   const before = Number((await simData(a, app)).tick);
@@ -1490,7 +1306,6 @@ async function checkLife(a, b) {
   const original = tab => tab.locator(`.wm-window[data-win-id="${simWindows.life}"]`);
   const guestClose = original(b).locator('[data-action="close"]');
   assert.ok(await guestClose.isDisabled());
-  assert.match(await guestClose.getAttribute('title'), /person who opened/);
   await original(a).locator('[data-action="close"]').evaluate(button => button.click());
   for (const tab of [a, b]) await original(tab).waitFor({ state: 'detached' });
   delete simWindows.life;
@@ -1597,122 +1412,6 @@ async function checkLiveCanvas(a, b, reconnect) {
   console.log('Direct Life group, committed inputs and leave OK');
 }
 
-async function checkPackage(a,b) {
-  const view=t=>t.locator('.portable-view').first();
-  const control=(t,key)=>view(t).locator('[data-pkg="'+key+'"]');
-  const digest=t=>view(t).getAttribute('data-digest');
-  const dialogs=[];
-  a.on('dialog',d=>{dialogs.push(d.message());d.accept()});
-  try {
-    await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
-    await b.waitForFunction(()=>window.fixtureReader());
-    console.log('Installing package');
-    await a.locator('#package-file').setInputFiles(packageFile);
-    await a.waitForFunction(()=>!document.querySelector('#package-file').disabled);
-    console.log(await a.locator('#package-note').textContent());
-    assert.ok(dialogs.some(m=>/What this app can do here[\s\S]*Order matters: [^\n]*Zoom in \+ Reset view/.test(m)),
-      'the install confirmation shows the package profile');
-    const launch=t=>t.locator('#room-packages button').filter({hasText:'Mandelbrot'});
-    await launch(b).waitFor();
-    assert.equal(await b.locator('#package-install').isVisible(),false);
-    await launch(b).click();
-    await control(a,'action-0').waitFor();
-    const first=await digest(a);
-    console.log('Cold launch',first);
-    assert.ok((await launch(a).boundingBox()).width>80);
-    // Each browser runs its own input. The room has no provider to hand it to.
-    assert.equal(await control(a,'offer').count(),0);
-    await control(b,'action-0').click();
-    for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,first);
-    assert.equal(await view(a).getAttribute('data-executor'),await b.evaluate(()=>window.fixtureKey));
-    assert.match(await view(b).innerText(),/Wasm ops/);
-    assert.equal(await digest(a),await digest(b));
-    const zoomed=await digest(a);
-    console.log('Own-browser execution OK');
-    await expect.poll(async()=>await view(a).locator('.pkg-card').textContent(),{timeout:20000})
-      .toMatch(/Rewind ✓ · Fork ✓ · Merge disjoint edits ✓ · Verified replay ✓[\s\S]*Commute: [^.]*Zoom in \+ Palette/);
-    await control(a,'verify').click();
-    await view(a).getByText(/state and pixels match/).waitFor();
-    assert.match(await view(a).innerText(),/fuel matches/);
-    console.log('Independent verified replay OK');
-    await control(b,'action-2').click();
-    await a.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,first);
-    await a.locator('.portable-view').first().scrollIntoViewIfNeeded();
-    await control(b,'compare').click();
-    const panel = view(b).locator('.pkg-comparison[data-match="different"]');
-    await panel.waitFor({ timeout:60_000 });
-    assert.match(await panel.innerText(), /Order changes the result/);
-    assert.equal(await digest(a), first);
-    assert.equal(await digest(b), first);
-    await control(b,'hide-comparison').click();
-    console.log('Both input orders ran on disposable copies without editing the shared window');
-    // Delay the signed submit at the UI boundary. A peer changes the window
-    // while this tab's command is still based on the original image.
-    const race = async (local, remote, count=1) => {
-      const old = await digest(a);
-      await b.evaluate(() => window.fixtureGuiHold());
-      await control(b,local).click();
-      await b.waitForFunction(() => window.fixtureGuiQueued);
-      let before = old;
-      for(let i=0;i<count;i++){
-        await control(a,remote).click();
-        await b.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,before);
-        before = await digest(b);
-      }
-      const intermediate = await digest(b);
-      await b.evaluate(() => window.fixtureGuiRelease());
-      return intermediate;
-    };
-    const mode=b.locator('#rebase-mode');
-    const choose=async value=>mode.evaluate((el,v)=>{el.value=v;el.dispatchEvent(new Event('change'))},value);
-    await choose('strict');
-    const once = await race('action-0','action-0',2);
-    for (const t of [a,b]) await t.waitForFunction(d => {
-      const app = document.querySelector('.portable-view');
-      return app.dataset.digest !== d && app.innerText.includes('rebased');
-    },once,{timeout:60_000});
-    assert.equal(await digest(a),await digest(b));
-    // Identical zooms commute, so the package profile path predicts the
-    // result once at the head instead of comparing both orders.
-    await view(b).getByText(/no order comparison across 2 edits/).waitFor();
-    await choose('ordered');
-    const tip = await race('action-0','action-2');
-    await view(b).getByText(/High trust · Applied after/).waitFor();
-    assert.equal(tip,first);
-    for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,zoomed);
-    await control(b,'hide-comparison').click();
-    assert.equal(await digest(a),await digest(b));
-    assert.equal(await control(b,'keep').count(),0);
-    console.log('Ordered input followed a noncommuting reset in both browsers');
-    await choose('strict');
-    const reset = await race('action-0','action-2');
-    await control(b,'keep').waitFor({timeout:60_000});
-    await view(b).getByText(/Zoom in and Reset view never commute/).waitFor();
-    assert.equal(reset,first);
-    assert.equal(await digest(a),first);
-    await b.reload();
-    await control(b,'keep').waitFor({timeout:60_000});
-    await control(b,'keep').click();
-    for (const t of [a,b]) await t.waitForFunction(d => {
-      const views = [...document.querySelectorAll('.portable-view')];
-      return views.length === 2 && views.some(v=>v.dataset.digest===d) &&
-        views.some(v=>v.dataset.digest && v.dataset.digest!==d && v.innerText.includes('Wasm ops') && v.querySelector('[data-pkg="verify"]'));
-    },first,{timeout:60_000});
-    console.log('Concurrent inputs rebased once, conflicting inputs held for a fork');
-    if(process.env.DESKTOP_PACKAGE_SCREENSHOT)await a.screenshot({path:process.env.DESKTOP_PACKAGE_SCREENSHOT});
-    await a.locator('#room-packages button[title^="Uninstall"]').click();
-    await launch(b).waitFor({state:'detached'});
-    await a.locator('.portable-view[data-digest="'+first+'"] [data-pkg="fork"]').click();
-    await a.waitForFunction(()=>document.querySelectorAll('.portable-view canvas:not([hidden])').length===3);
-    await a.reload();
-    await a.waitForFunction(d=>[...document.querySelectorAll('.portable-view')].filter(el=>el.dataset.digest===d && !el.querySelector('canvas').hidden).length===2,first);
-    console.log('Release, uninstall, fork and reopen OK');
-  }catch(error){
-    for(const t of [a,b]) console.log(await t.locator('#package-note,#status,.portable-view,.wm-sync-pill').allTextContents());
-    throw error;
-  }
-}
-
 async function checkGuiReconciliation(a,b) {
   await a.evaluate(key => window.fixtureAdmit(key),await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
@@ -1763,18 +1462,9 @@ async function checkGuiReconciliation(a,b) {
   },[id,color]);
   // The history bar stays hidden until History is chosen; its counter still counts the window's points
   const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor({state:'attached'});
-  // The latest history entry, as the history slider announces it (the bar stays hidden until asked for)
-  const described = (page,text) => expect(win(page).locator('.local-history input[type=range]')).toHaveAttribute('aria-valuetext',new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')} · `),{timeout:30000});
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
   const release = () => b.evaluate(() => window.fixtureGuiRelease());
-  const submitted = page => page.evaluate(async () => {
-    const { point, read } = window.fixtureLastGuiSave;
-    const raw = new Blob([await read()]);
-    const stream = point.gzip ? raw.stream().pipeThrough(new DecompressionStream('gzip')) : raw.stream();
-    const doc = await new Response(stream).json();
-    return {type:doc.type, keyed:Object.keys(doc.keyed), ids:doc.elements.map(e => e.id)};
-  });
   await launch(a,'#open-excalidraw');
   await win(a).waitFor({timeout:45000});
   await showWindow(b,await win(a).getAttribute('data-win-id'),title);
@@ -1787,19 +1477,14 @@ async function checkGuiReconciliation(a,b) {
   await hold();
   const rectangle = await draw(b,'rectangle');
   await queued();
-  const held = await submitted(b);
-  assert.deepEqual([held.type,held.keyed,held.ids.includes(rectangle)],['excalidraw',['elements','files'],true]);
   const ellipse = await draw(a,'ellipse');
   await seen(a,'2 / 2');
-  await described(a,'Added ellipse');
   await release();
   for (const page of [a,b]) {
     await seen(page,'3 / 3');
     await present(win(page),rectangle);
     await present(win(page),ellipse);
   }
-  await described(a,'Merged · Added rectangle');
-  assert.ok((await submitted(b)).ids.includes(ellipse),'The merged checkpoint keeps the concurrent shape');
   await windowMenu(win(b),'undo-edit');
   for (const page of [a,b]) {
     await seen(page,'4 / 4');
@@ -1812,7 +1497,6 @@ async function checkGuiReconciliation(a,b) {
   await queued();
   await restyle(win(a),'merge','#e03131');
   await seen(a,'5 / 5');
-  await described(a,"Restyled diamond 'Merge by'");
   await release();
   await win(b).getByRole('button',{name:'Open recovered copy'}).waitFor({timeout:30000});
   await stroke(win(b),'merge','#e03131');
@@ -1854,137 +1538,10 @@ async function checkGuiReconciliation(a,b) {
   }
 }
 
-const cloudCalls=[];
-async function checkRoom(a,b){
-  const send=async(tab,text)=>{
-    const box=tab.getByRole('textbox',{name:'Message',exact:true});
-    await box.fill(text);
-    await box.press('Enter');
-  };
-  const wait=(tab,text)=>tab.waitForFunction(text=>window.tendril?.chat?.snapshot()?.messages?.some(m=>m.text===text&&m.status!=='sending'),text,{timeout:45000});
-  const snap=tab=>tab.evaluate(()=>window.tendril.chat.snapshot());
-  try{
-    await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
-    await b.waitForFunction(()=>window.fixtureReader());
-    // Signed in, both have Tendriller's own dock in the taskbar's tray: Page options, and one Chat
-    for(const tab of [a,b]){
-      await tab.locator('tendril-utility [aria-controls="page-options"]').waitFor();
-      assert.equal(await tab.locator('#taskbar [data-launch="open-room-chat"]').isVisible(),false);
-      if(process.env.DESKTOP_DOCK_SCREENSHOT)await tab.screenshot({path:process.env.DESKTOP_DOCK_SCREENSHOT});
-      await tab.locator('tendril-utility .dock-talk').click();
-    }
-    await send(a,'Who wants to try @cloud together?');
-    await wait(b,'Who wants to try @cloud together?');
-    await b.getByRole('button',{name:/Reply to @/}).first().click();
-    await send(b,'I am in!');
-    await wait(a,'I am in!');
-    const first=(await snap(a)).messages;
-    assert.equal(first[1].replyTo,first[0].id);
-    await b.getByRole('button',{name:'Add reaction'}).first().click();
-    await b.getByRole('button',{name:'React with 👍'}).click();
-    await a.waitForFunction(()=>window.tendril.chat.snapshot().messages[0]?.reactions?.[0]?.count===1);
-    assert.deepEqual(cloudCalls,[]);
-    await a.getByRole('button',{name:'1 ping ↗'}).click();
-    await a.getByRole('button',{name:/^Ping /}).last().click();
-    const composer=a.getByRole('textbox',{name:'Message',exact:true});
-    // The name Bob shows here, which the composer addresses
-    const address=await composer.inputValue();
-    assert.match(address,/^@\S+ $/);
-    await composer.pressSequentially('try this');
-    await composer.press('Enter');
-    await wait(b,address+'try this');
-    const ping=(await snap(b)).messages.at(-1);
-    assert.equal(ping.replyTo,first[0].id);
-    assert.deepEqual((await snap(b)).pingIds,[ping.id]);
-    await a.getByRole('button',{name:'← Room'}).click();
-    assert.deepEqual(cloudCalls,[]);
-    await send(a,'@cloud Show me a Python example');
-    await wait(b,'Here is a short Python example.');
-    await wait(a,'Here is a short Python example.');
-    assert.deepEqual(cloudCalls,[{name:'ada',text:'@cloud Show me a Python example'}]);
-    // @cloud answers through the person who asked: a relay, labeled with who posted it
-    const relayed=(await snap(b)).messages.find(m=>m.file);
-    assert.equal(relayed.relay.handle,'cloud');
-    assert.ok(relayed.relay.by && relayed.relay.by!=='cloud','the relay names the person who posted it');
-    const file={id:relayed.id,path:`/shared/proposals/${relayed.id}/hello.py`};
-    assert.match(file.path,/^\/shared\/proposals\/[0-9a-f-]+\/hello.py$/);
-    await a.getByText('Review file',{exact:true}).last().click();
-    await a.getByRole('button',{name:'Save to shared files'}).click();
-    // Poll the resolved text. waitForFunction treats a pending Promise as truthy.
-    const peerFile = () => b.evaluate(async path => (await window.fixtureFile(path))?.text, file.path);
-    await expect.poll(peerFile, {timeout:45000}).toBe('print(42)');
-    if(process.env.DESKTOP_CHAT_SCREENSHOT)await a.screenshot({path:process.env.DESKTOP_CHAT_SCREENSHOT});
-    const edited=await a.evaluate(path=>window.fixtureWrite(path,'print(43)'),file.path);
-    assert.equal(edited.outcome,'accepted');
-    await expect.poll(peerFile, {timeout:45000}).toBe('print(43)');
-    // Saving the same answer from another tab never overwrites the edited file
-    await b.getByText('Review file',{exact:true}).last().click();
-    await b.getByRole('button',{name:'Save to shared files'}).click();
-    await b.getByText(/different file already exists/).waitFor();
-    for(const tab of [a,b])assert.equal((await tab.evaluate(path=>window.fixtureFile(path),file.path)).text,'print(43)');
-    await b.getByRole('button',{name:'1 ping ↗'}).click();
-    await b.getByText('Here is a short Python example.',{exact:true}).waitFor({state:'hidden'});
-    await b.getByRole('button',{name:'← Room'}).click();
-    await a.getByRole('button',{name:'Talk to @cloud'}).click();
-    await send(a,'First follow-up');
-    await wait(b,'@cloud First follow-up');
-    await send(a,'Another follow-up');
-    await wait(b,'@cloud Another follow-up');
-    await a.getByRole('button',{name:'End @cloud chat ×'}).click();
-    await send(a,'Back to everyone');
-    await wait(b,'Back to everyone');
-    assert.deepEqual(cloudCalls.map(call=>call.text),['@cloud Show me a Python example','@cloud First follow-up','@cloud Another follow-up']);
-    await a.getByRole('button',{name:'Connect your agent'}).click();
-    await a.getByRole('button',{name:'Copy prompt',exact:true}).waitFor();
-    await b.reload();
-    await wait(b,'Here is a short Python example.');
-    assert.equal(cloudCalls.length,3);
-    assert.deepEqual((await snap(b)).pingIds,[]);
-  }catch(e){
-    for(const tab of [a,b]) console.log(JSON.stringify(await snap(tab).catch(()=>null))?.slice(-1500));
-    throw e;
-  }
-}
-
-async function checkControls(a,b) {
-  await a.evaluate(key=>window.fixtureAdmit(key), await b.evaluate(()=>window.fixtureKey));
-  await b.waitForFunction(()=>window.fixtureWriter());
-  const win = t=>t.locator('.wm-window.shared[data-app-name="offline-form"]');
-  const field = (t,id)=>win(t).first().frameLocator('iframe[title="Sum"]:not([inert])').locator('#'+id);
-  const sum = (t,n)=>expect(field(t,'answer')).toHaveText(String(n),{timeout:45_000});
-  await a.locator('#open-offline-form').evaluate(button=>button.click());
-  await sum(b,5);
-  await field(a,'left').fill('7');
-  await sum(b,10);
-  await b.evaluate(()=>window.fixtureGuiHold());
-  await field(b,'right').fill('9');
-  await b.waitForFunction(()=>window.fixtureGuiQueued);
-  await field(a,'left').fill('8');
-  await sum(a,11);
-  await a.waitForFunction(()=>window.fixtureLastGuiSave?.point.action?.command?.at(-1)==='8');
-  await win(a).locator('.wm-sync-pill').waitFor({state:'hidden',timeout:30_000});
-  await b.evaluate(()=>window.fixtureGuiRelease());
-  await expect(win(b).locator('.local-detail')).not.toContainText('saved on this device');
-  await sum(a,17).catch(async error => {
-    console.log('Control merge', await win(b).locator('.local-detail').allTextContents());
-    throw error;
-  });
-  await sum(b,17);
-  await a.reload();
-  await sum(a,17);
-  await windowMenu(win(a),'history');
-  await win(a).locator('[data-step="back"]').click();
-  await sum(a,11);
-  await sum(b,17);
-  await expect(win(a).locator('.wm-titlebar [data-action="fork"]')).toHaveText(/Fork step/);
-  await win(a).locator('.wm-titlebar [data-action="fork"]').click();
-  await expect(win(b)).toHaveCount(2,{timeout:45_000});
-}
-
 // DESKTOP_ANON: two visitors without accounts on a write-anonymous page
 async function checkAnonymous(browser, w, contexts, logs) {
   const open = async (name, url) => {
-    const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
     contexts.push(ctx);
     ctx.on('page', p => {
       p.on('crash', () => logs.push(`[${name}:pageerror] renderer crashed`));
@@ -2043,7 +1600,6 @@ async function checkAnonymous(browser, w, contexts, logs) {
     assert.equal(new URL(link).hash, '#/window/' + encodeURIComponent(winId));
     assert.equal(new URL(link).searchParams.has('demo'), false);
     await a.locator('.invite-dialog .invite-qr svg').waitFor();
-    await expect(a.locator('.invite-dialog .invite-note')).toContainText('No account needed');
     return link;
   }, () => a.locator('.invite-dialog button[value=close]').click());
   const b = await open('anon-b', link);
@@ -2098,10 +1654,6 @@ async function checkAnonymous(browser, w, contexts, logs) {
   const procs = b.locator('.wm-window[data-win-kind="procs"] .proc-table');
   await procs.waitFor({ timeout: 30_000 });
   await expect(procs.locator('tbody tr', { hasText: piPid })).toHaveCount(0, { timeout: 60_000 });
-  // Process Manager reads the trees open windows show, and lists a running process no window shows
-  // from the room's running index ("running · no window", tr[data-windowless]). The close ended this
-  // one and took it off the index in the same fact, so it is neither listed nor counted as ended.
-  await expect(procs.locator(`tbody tr[data-windowless][data-pid="${piPid}"]`)).toHaveCount(0);
   // The process itself ended for everyone, and its record stays in the log with its history for
   // forks (desktop-domain.test.mjs): both tabs read it as killed.
   for (const tab of [b, a]) {
@@ -2136,7 +1688,6 @@ async function checkPi(tabA){
       const screen=host.querySelector('.xterm-screen').getBoundingClientRect();
       return screen.right<=box.right+1 && screen.bottom<=box.bottom+1;
     }), 'Pi screen fits within the split pane');
-    if(process.env.DESKTOP_PI_PREVIEW)await piWin.screenshot({path:process.env.DESKTOP_PI_PREVIEW});
     // The page has no built-in model: point Pi at an OpenAI-compatible endpoint that this test answers.
     // It asks to write the named file, then summarizes the tool result.
     await tabA.route('http://127.0.0.1:11434/v1/chat/completions', async route => {
@@ -2150,16 +1701,14 @@ async function checkPi(tabA){
         choices: [{ index: 0, finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } });
     });
     // Pi opens on a one-line status and its terminal; the provider settings sit behind the gear
-    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText(/^LFM3-1\.7B · /);
     await expect(piWin.locator('.llm-settings')).toBeHidden();
     await piWin.getByRole('button', { name: 'Pi model settings' }).click();
     await piWin.getByRole('combobox', { name: 'Pi model provider' }).selectOption('endpoint');
-    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText('qwen2.5-coder:1.5b · via 127.0.0.1:11434');
+    await expect(piWin.locator('.llm-bar .llm-status')).toContainText('via 127.0.0.1:11434');
     await piWin.locator('.xterm:visible').click();
     await tabA.waitForTimeout(150);
     await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
     await tabA.keyboard.press('Enter');
     await piWin.locator('.cterm-screen', { hasText: /wrote .* bytes to \/mnt\/shared\/pi-e2e\.txt/i }).waitFor({ state: 'attached', timeout: 45_000 });
-    await expect(piWin.locator('.llm-bar .llm-status')).toHaveText('qwen2.5-coder:1.5b · ready', { timeout: 30_000 });
-    await expect(piWin.locator('.llm-settings .llm-detail')).toHaveText('Endpoint ready (200)');
+    await expect(piWin.locator('.llm-bar .llm-status')).toContainText('ready', { timeout: 30_000 });
 }

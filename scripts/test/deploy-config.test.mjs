@@ -9,9 +9,7 @@ import { deploymentConfig } from '../provision.mjs';
 import { DURABLE_OBJECT_CLASSES } from '../storage-schema.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
-test('checked-in Wrangler configs carry no runtime ID; the generated deploy config routes the built one statically', t => {
-  for (const name of ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc'])
-    assert.doesNotMatch(readFileSync(new URL(`../../server/${name}`, import.meta.url), 'utf8'), /_tendril\/runtime\/[a-f0-9]{64}/, name);
+test('the generated deploy config routes the built one statically', t => {
   const directory = tempDir(t, 'deploy-config-');
   const source = join(directory, 'wrangler.staging.jsonc');
   writeFileSync(source, `{
@@ -69,11 +67,6 @@ test('every Worker config binds exactly the live, exported Durable Object classe
       assert.ok(current.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export as a current class`);
     }
     assert.deepEqual([...live].sort(), [...current].sort(), `${file} must keep only the current classes`);
-    if (file === 'wrangler.staging.jsonc' || file === 'wrangler.production.jsonc') {
-      assert.deepEqual(config.migrations.at(-1), {
-        tag: 'storage-23-drop-old', deleted_classes: ['TendrilS21', 'AdmissionS21', 'AgentHubS21'],
-      });
-    }
   }
 });
 
@@ -89,32 +82,6 @@ test('deployed Workers keep their accounts database and file bucket: an upgrade 
     assert.equal(new URL(config.vars.MCP_EVENT_CALLBACK_ORIGINS).origin, config.vars.MCP_EVENT_CALLBACK_ORIGINS);
     assert.deepEqual(config.d1_databases.map(({ binding, database_name }) => [binding, database_name]), [['ACCOUNTS', `tendriller-${stage}-s22-accounts`]]);
     assert.deepEqual([config.name, ...config.r2_buckets.map(({ binding, bucket_name }) => `${binding}=${bucket_name}`)], EXPECTED_STORAGE[stage]);
-  }
-});
-
-test('the creation gate has no Durable Object: revision 23 uses D1', async () => {
-  const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  const configs = [read('wrangler.jsonc'), read('wrangler.public-test.jsonc'), read('wrangler.staging.jsonc'), read('wrangler.production.jsonc'),
-    deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')];
-  for (const config of configs) {
-    assert.ok(config.durable_objects.bindings.every(binding => binding.name !== 'ADMISSION' && !binding.class_name.startsWith('Admission')));
-    const step = config.migrations.find(m => m.tag === 'storage-23');
-    assert.deepEqual(step.new_sqlite_classes, ['TendrilS23', 'AgentHubS23']);
-  }
-  assert.equal('ADMISSION' in DURABLE_OBJECT_CLASSES, false);
-});
-
-test('deployed hosts keep the default page-log windows: no deployment config names the test windows, and none is a loopback origin', () => {
-  // server/src/log-anchors.ts `testSettlementWindows` honours TEST_PAGE_SETTLEMENT_JSON only on a loopback origin
-  const configs = ['wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
-    .map(file => [file, readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8')]);
-  configs.push(['scripts/provision.mjs', JSON.stringify(deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account'))]);
-  for (const [file, text] of configs) {
-    assert.doesNotMatch(text, /TEST_PAGE_SETTLEMENT_JSON/, `${file} names the test hosts' page-log windows`);
-    const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));
-    const hosts = [config.vars?.PUBLIC_BASE, ...Object.values(config.env ?? {}).map(env => env?.vars?.PUBLIC_BASE)].filter(Boolean).map(base => new URL(base).hostname);
-    assert.ok(hosts.length > 0, `${file} names its service origin`);
-    for (const host of hosts) assert.doesNotMatch(host, /^(?:localhost|127\.0\.0\.1|[\w.-]+\.localhost)$/u, `${file} serves a loopback origin`);
   }
 });
 

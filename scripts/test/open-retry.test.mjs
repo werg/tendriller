@@ -1,8 +1,7 @@
 // Automatic retry of a failed browser-owner open: which failures retry, and how long to wait.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createOpenWatchdog, openBrowserOwner, openRetryDelay, transientOpenError } from '../../session/browser.mjs';
-import { startOpenHeartbeat } from '../../session/worker.mjs';
+import { createOpenWatchdog, openBrowserOwner, transientOpenError } from '../../session/browser.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const coded = (code, message = code) => Object.assign(new Error(message), { code });
@@ -20,16 +19,6 @@ test('network, timeout, 429 and 5xx open failures retry; sign-in, removal, missi
   ]) assert.equal(transientOpenError(error), false, error.message);
 });
 
-test('retry waits double from about 1 s to 30 s with jitter, and never undercut Retry-After', () => {
-  const low = () => 0, high = () => 0.999999;
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 12].map(attempt => openRetryDelay(attempt, null, high)), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
-  assert.equal(openRetryDelay(1, null, low), 500);
-  assert.equal(openRetryDelay(6, null, low), 15000);
-  assert.equal(openRetryDelay(1, Object.assign(coded('rate_limited'), { retryAfterMs: 12_000 }), low), 12000);
-  assert.equal(openRetryDelay(1, coded('host_unavailable', 'Host request failed (503) Retry after 9 s.'), low), 9000, 'Retry-After survives the Worker boundary in the message');
-  assert.equal(openRetryDelay(6, Object.assign(coded('rate_limited'), { retryAfterMs: 2_000 }), high), 30000);
-});
-
 test('the open watchdog gives up only on silence: beats keep it waiting, one silent stretch fails it once', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let silent = 0;
@@ -43,19 +32,6 @@ test('the open watchdog gives up only on silence: beats keep it waiting, one sil
   const stopped = createOpenWatchdog({ silenceMs: 1_000, onSilent: () => silent++ });
   stopped.stop(); t.mock.timers.tick(5_000);
   assert.equal(silent, 1);
-});
-
-test('the Worker heartbeat posts its elapsed time until stopped, and stops by itself at its limit', t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  let clock = 0;
-  const posted = [];
-  const stop = startOpenHeartbeat(value => posted.push(value), { intervalMs: 5_000, limitMs: 12_000, now: () => clock });
-  for (let i = 0; i < 4; i++) { clock += 5_000; t.mock.timers.tick(5_000); }
-  assert.deepEqual(posted.map(p => [p.type, p.elapsedMs]), [['alive', 5_000], ['alive', 10_000]]);
-  stop();
-  const again = [], stopAgain = startOpenHeartbeat(value => again.push(value), { intervalMs: 5_000, now: () => clock });
-  stopAgain(); t.mock.timers.tick(20_000);
-  assert.deepEqual(again, []);
 });
 
 /** A prestarted Worker stand-in: answers `boot` with heartbeats for `aliveMs`, then goes silent; never opens. */

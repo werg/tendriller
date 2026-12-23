@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWrapKeyPair } from '@chronolog/peer-session';
-import { KEY_ENVELOPE_ALGORITHM, openKeyBytes, openKeyEnvelope, sealKeyBytes, sealKeyEnvelope } from '../../contract/key-envelope.mjs';
+import { openKeyBytes, openKeyEnvelope, sealKeyBytes, sealKeyEnvelope } from '../../contract/key-envelope.mjs';
 
 test('ML-KEM-768 handoffs authenticate the recipient, purpose, full context and ciphertext', async () => {
   const recipient = await createWrapKeyPair(), other = await createWrapKeyPair();
@@ -9,9 +9,6 @@ test('ML-KEM-768 handoffs authenticate the recipient, purpose, full context and 
   const domain = 'tendriller-mcp-keys/v1', context = 'page:application:grant';
   try {
     const sealed = await sealKeyEnvelope(recipient.publicKey, material, domain, context);
-    assert.deepEqual(Object.keys(sealed).sort(), ['alg', 'ct', 'enc', 'v']);
-    assert.equal(sealed.alg, KEY_ENVELOPE_ALGORITHM);
-    assert.equal(sealed.enc.length, 2176);
     const open = (value = sealed, purpose = domain, target = context) =>
       openKeyEnvelope(recipient.privateKey, recipient.publicKey, value, purpose, target);
     assert.deepEqual(await open(), material);

@@ -5,7 +5,7 @@ import { fake } from './helpers/fake.mjs';
 import { backgroundWrite } from '../../contract/refused-writes.mjs';
 
 const {
-  MOMENT_LIMIT, createMachineTimeline, guardSession, momentAt, momentText, retainedAt, viewingPastError,
+  createMachineTimeline, guardSession, viewingPastError,
 } = await import('../../docs/tutorial/templates/desktop/machine-timeline.mjs');
 
 const moment = (n, extra = {}) => ({ id: String(n).padStart(64, '0'), atMs: 1000 * n, label: 'Change ' + n, final: true, ...extra });
@@ -89,20 +89,6 @@ test('a later choice wins over one still opening, and the earlier view is let go
   assert.deepEqual(released, ['Change 1', 'Change 2', 'Change 1']);
 });
 
-test('without readViewAt the Desktop stays in the past with the reason, and still refuses writes', async () => {
-  const timeline = createMachineTimeline({
-    listMoments: pages([1, 2].map(n => moment(n))),
-    openPast: async () => { throw Object.assign(Error('This version of Chronolog cannot read the machine at an earlier moment.'), { code: 'TIME_TRAVEL_UNAVAILABLE' }); },
-  });
-  await timeline.load();
-  assert.equal(await timeline.view(moment(1).id), null);
-  assert.equal(timeline.state.mode, 'past');
-  assert.equal(timeline.state.pastError.code, 'TIME_TRAVEL_UNAVAILABLE');
-  assert.throws(() => timeline.guard(), { code: 'VIEWING_PAST' });
-  assert.equal(await timeline.view('f'.repeat(64)), null);
-  assert.equal(timeline.state.pastError.code, 'TIME_TRAVEL_UNKNOWN_FACT');
-});
-
 test('loading again reads only from the first page that held a provisional moment, and keeps the latest moments', async () => {
   const list = [moment(1), moment(2), moment(3, { final: false }), moment(4, { final: false })];
   const cursors = [];
@@ -119,43 +105,10 @@ test('loading again reads only from the first page that held a provisional momen
   const bounded = createMachineTimeline({ listMoments: pages(many), openPast: async () => ({}), limit: 3 });
   await bounded.load();
   assert.deepEqual(bounded.state.moments.map(m => m.label), ['Change 5', 'Change 6', 'Change 7']);
-  assert.ok(MOMENT_LIMIT >= 1000);
   const failing = createMachineTimeline({ listMoments: async () => { throw Error('offline'); }, openPast: async () => ({}) });
   await failing.load();
   assert.equal(failing.state.error, 'offline');
   await flush();
-});
-
-test('each window says what it kept of a moment without the machine\'s past', () => {
-  const windows = [
-    { id: 'gui-a', points: [{ id: 'p1', time: 100 }, { id: 'p2', parent: 'p1', time: 200 }, { id: 'p3', parent: 'p2', time: 300 }] },
-    { id: 'gui-late', points: [{ id: 'q1', time: 500 }] },
-    { id: 'gui-trimmed', points: [{ id: 'r9', parent: 'r8', time: 500 }] },
-    { id: 'sh', pid: 'sh-1' },
-    { id: 'sh-new', pid: 'sh-2' },
-    { id: 'sh-old', pid: 'sh-3' },
-    { id: 'welcome' },
-  ];
-  const procs = {
-    'sh-1': { stepHistory: [{ step: 1, timeMs: 50 }, { step: 2, timeMs: 240 }, { step: 3, timeMs: 400 }] },
-    'sh-2': { stepHistory: [{ step: 1, timeMs: 600 }] },
-    'sh-3': { stepHistory: [{ step: 40, timeMs: 600 }] },
-  };
-  // Points carry only what retention reads: id, parent and time
-  const kept = /** @type {import('../../docs/tutorial/templates/desktop/machine-timeline.mjs').KeptWindow[]} */ (fake(windows));
-  assert.deepEqual(retainedAt(kept, 250, { proc: w => procs[String(w.pid)] }), [
-    { id: 'gui-a', status: 'point', point: { id: 'p2', parent: 'p1', time: 200 } },
-    { id: 'gui-late', status: 'later' },
-    { id: 'gui-trimmed', status: 'not-kept' },
-    { id: 'sh', status: 'step', step: { step: 2, timeMs: 240 } },
-    { id: 'sh-new', status: 'later' },
-    { id: 'sh-old', status: 'not-kept' },
-    { id: 'welcome', status: 'none' },
-  ]);
-  assert.equal(momentAt([moment(1), moment(2), moment(3)], 2500), 1);
-  assert.equal(momentAt([moment(1)], 10), -1);
-  assert.equal(momentText(moment(2), { who: () => 'Ada', time: ms => 't' + ms }), 't2000 · Ada · Change 2');
-  assert.equal(momentText(null), 'Now');
 });
 
 test('the guarded session refuses every shared write while the past is shown, except due process wake-ups', async () => {

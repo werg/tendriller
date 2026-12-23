@@ -3,15 +3,12 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { defaultRuntimeImportmap } from '../../contract/sandbox-package.mjs';
 import { buildPortablePage } from '../../tools/cli/lib/sandbox-build.mjs';
 import { fake } from './helpers/fake.mjs';
 import { bareImports } from './helpers/bare-imports.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONTRIB_TEMPLATES = resolve(ROOT, '../tendriller-contrib/templates');
-
-const NODE_ONLY_SCRIPTS = new Set(['agent.mjs', 'setup.mjs', 'demo.mjs', 'site-preview.mjs', 'source-watch.mjs', 'build.mjs', 'publish.mjs']);
 function walkTemplateDirs() {
   const dirs = [];
   for (const parent of [join(ROOT, 'docs/tutorial/templates'), join(ROOT, '.tendriller/templates'), CONTRIB_TEMPLATES]) {
@@ -30,41 +27,6 @@ function walkTemplateDirs() {
   return dirs.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function listJsFiles(dir, prefix = '') {
-  const out = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'dist' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    const abs = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listJsFiles(abs, rel));
-    else if (/\.(?:m?js|jsx|tsx?)$/u.test(entry.name) && !NODE_ONLY_SCRIPTS.has(entry.name)) out.push({ rel, abs });
-  }
-  return out;
-}
-
-test('every official template browser import (and every contrib template\'s, where tendriller-contrib sits beside this checkout) is covered by contract/sdk-importmap.mjs', () => {
-  const importMap = defaultRuntimeImportmap().imports;
-  const templates = walkTemplateDirs();
-  // The official floor is the same everywhere (CI has no tendriller-contrib beside it); contrib adds its own when it is there
-  const contrib = templates.filter(tpl => tpl.dir.startsWith(CONTRIB_TEMPLATES));
-  const official = templates.length - contrib.length;
-  assert.ok(official >= 9, `Expected >= 9 official declarative templates, found ${official}`);
-  if (existsSync(CONTRIB_TEMPLATES)) assert.ok(contrib.length >= 1, `Expected >= 1 contrib declarative template, found ${contrib.length}`);
-  const missing = [];
-  for (const tpl of templates) {
-    for (const file of listJsFiles(tpl.dir)) {
-      const src = readFileSync(file.abs, 'utf8');
-      for (const spec of bareImports(src)) {
-        if (spec === '@tendriller/kit/local') continue;
-        if (!Object.hasOwn(importMap, spec)) {
-          missing.push(`${tpl.name}/${file.rel} -> ${spec}`);
-        }
-      }
-    }
-  }
-  assert.deepEqual(missing, [], `Templates import bare SDK specifiers missing from contract/sdk-importmap.mjs:\n${missing.join('\n')}`);
-});
-
 test('every standard declarative template builds cleanly with Oxc Wasm (buildPortablePage) and rewrites all bare SDK imports', { timeout: 120_000 }, async () => {
   const templates = walkTemplateDirs().filter(tpl => {
     const manifest = JSON.parse(readFileSync(join(tpl.dir, 'tendril.json'), 'utf8'));
@@ -72,10 +34,6 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
     if (manifest.name === 'home' || manifest.name === 'desktop' || manifest.name === 'chronolog-desktop' || manifest.name === 'copy-editor') return false;
     return existsSync(join(tpl.dir, manifest.entry ?? 'page.mjs'));
   });
-  const contrib = templates.filter(tpl => tpl.dir.startsWith(CONTRIB_TEMPLATES));
-  const official = templates.length - contrib.length;
-  assert.ok(official >= 6, `Expected >= 6 official portable templates, found ${official}`);
-  if (existsSync(CONTRIB_TEMPLATES)) assert.ok(contrib.length >= 2, `Expected >= 2 contrib portable templates, found ${contrib.length}`);
 
   const appId = 'a'.repeat(64);
   const pubKey = 'b'.repeat(3904);

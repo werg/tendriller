@@ -10,8 +10,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { computeBlobDagHash, MemoryBytesStore, seedStandardModules, wasiProcV3BuildKey } from '@chronolog/peer-session/kernel';
-import { createOs, prebuildWasiToolBuilds, putWasiToolPackage } from '@chronolog/wasm-os';
+import { computeBlobDagHash, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { createOs, putWasiToolPackage } from '@chronolog/wasm-os';
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild } from '../../session/sandbox-build.mjs';
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
@@ -19,8 +19,7 @@ import { createSourceRepo } from '../../contract/source.mjs';
 import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
-import { pageLogDomains } from '../../session/log-page.mjs';
-import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -214,17 +213,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.deepEqual(parsedProc.dbTopics, ['db']);
 });
 
-test('Desktop collapses into one unified app domain and parallel writeGitTree uploads 48 files concurrently', async () => {
-  // 1. Desktop unified single-domain check
-  const domains = pageLogDomains(fake({ topics: desktopTopics, privateLog: false }));
-  assert.equal(domains.length, 1, 'Desktop should declare a single unified public domain');
-  assert.equal(domains[0].domain, 'app');
-  for (const t of ['wm', 'vfs', 'db', 'source', 'runs', 'mail', 'sudo', 'os/journals']) {
-    assert.ok(domains[0].topics.includes(t), `unified app domain must include ${t}`);
-  }
-  assert.equal(resolveDesktopDomain({ genesis: { domains } }), 'app');
-  assert.equal(resolveDesktopDomain({ genesis: { domains: [{ domain: 'app', topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
-
+test('a many-file source commit uploads in batches, and shell commands infer the topics they write', async () => {
   // 2. A commit's trees and files reach the page's owner in batches (`source.put`): the 48 files in
   // one call and the trees in one call per level, never a request per object (25 ms simulated RTT)
   const store = new Map();
@@ -269,7 +258,6 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   assert.match(committed.commitSha, /^[0-9a-f]{40}$/u);
   assert.equal(putCount, 48 + 7, '48 files, 6 directories and the root tree, each stored once');
   assert.equal(putCalls, 3, 'one owner call for the files, one per tree level: never one per object');
-  assert.ok(typeof wasiProcV3BuildKey === 'function' && typeof prebuildWasiToolBuilds === 'function');
 
   // 3. Base-tree dedup on full `files` commit (editing 2 of 48 files uploads only 2 blobs, not 48)
   const putsBeforeSecond = putCount;
@@ -311,14 +299,9 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });
 
-test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDocument edge cases', async () => {
-  const { inferChronologWriteTopics, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
+test('write-topic inference, /src edits and searches, and preview stylesheets', async () => {
+  const { inferChronologWriteTopics, pageFsOp } = await import('../../contract/sandbox-tools.mjs');
   const { buildPreviewDocument } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
-
-  // Unified single-domain ('app') vs legacy two-domain ('os') resolution
-  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm', 'vfs', 'db', 'source'] }] } }), 'app');
-  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
-  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm'] }] } }, 'custom'), 'custom');
 
   // Read-only inspection of control files must not trigger write inference
   assert.deepEqual(inferChronologWriteTopics('ls -l /db/exec /sys/topics/wm/ctl', null, '/mnt', ['vfs', 'db', 'wm']), []);

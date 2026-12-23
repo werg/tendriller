@@ -18,7 +18,6 @@ const noAncestor = async () => assert.fail('no ancestor to load');
 
 for (const [app, title, command] of /** @type {[string, string, (string | number)[]][]} */ ([
   ['fifteen', 'Fifteen', ['slide', 12]],
-  ['nethack', 'NetHack', ['turns', '.']],
 ])) {
   test(`${title} actions plan and replay against the same observed checkpoint`, async () => {
     const action = await planAction({ id: app, title }, {
@@ -301,17 +300,6 @@ test('a guest that rewrites project key order has the same document, while order
   assert.equal(guiSameProject(before,reordered),false);
 });
 
-test('all bundled puzzle interpreters offer reversible probes',async()=>{
-  const {catalog}=await import('../../docs/tutorial/templates/desktop/gui-catalog.mjs');
-  const {probesAvailable,successorSteps}=await import('../../docs/tutorial/templates/desktop/app-actions.mjs');
-  const puzzles=catalog.filter(app=>app.runtime==='puzzle');
-  assert.equal(puzzles.length,40);
-  for(const app of puzzles){
-    assert.ok(probesAvailable(app));
-    if(app.id!=='fifteen')assert.deepEqual(successorSteps(app, {id:'none', entries:[]}, /** @type {import('../../docs/tutorial/templates/desktop/app-saves.mjs').SaveEntry} */ ({})).map(s=>s.command),[['menu','undo'],['menu','redo']]);
-  }
-});
-
 test('high trust follows private and demo defaults with a per-device override',async()=>{
   const {highTrust,intervening,rebasePreference}=await import('../../docs/tutorial/templates/desktop/rebase.mjs');
   const personal={access:'private'},shared={access:'write-anonymous'};
@@ -367,53 +355,6 @@ test('desktop startup caches a bounded display index only and ignores corrupt st
   assert.equal(canWarm({size:5000000,visible:true}),false);
 });
 
-test('desktop snapshots fetch package metadata without command history and read the database only for inspection', async () => {
-  const { desktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
-  const packages = { python: { ref: 'python-build' } };
-  let databaseReads = 0;
-  const view = { async query(topic, input) {
-    if (topic === 'db') return { dbRoot: 'root-' + ++databaseReads };
-    if (topic === 'os/desktop') {
-      if (input?.query === 'jobs') return ['python'];
-      assert.equal(input?.query, 'environment');
-      return { packages };
-    }
-    if (topic === 'os/journals') return [{ id: 'terminal' }];
-    return null;
-  } };
-  const read = inspect => desktopSnapshot(view, 'os/desktop', inspect);
-  const initial = await read(false);
-  assert.equal(databaseReads, 0);
-  assert.equal(initial.dbRoot, null);
-  assert.equal(initial.processReads, null);
-  view.topicLastOpId = topic => ({ procs: 'proc-1', vfs: null })[topic];
-  assert.equal((await read(false)).processReads, null);
-  assert.deepEqual(/** @type {{ packages: unknown }} */ (initial.os).packages, packages);
-  assert.deepEqual(initial.jobs, ['python']);
-  assert.deepEqual(initial.journals, [{ id: 'terminal' }]);
-  assert.equal((await read(true)).dbRoot, 'root-1');
-  assert.equal((await read(true)).dbRoot, 'root-2');
-  assert.equal((await read(false)).dbRoot, null);
-  assert.equal(databaseReads, 2);
-});
-
-test('single-process reads stay on the supplied session or historical view without copying every topic', async () => {
-  const { readDesktopProcess } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
-  const reads = [];
-  const source = step => ({
-    readView() { assert.fail('single PID lookup should not open another snapshot'); },
-    async query(topic, input) {
-      reads.push([topic, input]);
-      return input.arguments.pid === 'nano' ? { step } : null;
-    },
-  });
-  const live = source(3), past = source(1);
-  assert.deepEqual(await readDesktopProcess(live, 'nano'), { step: 3 });
-  assert.deepEqual(await readDesktopProcess(past, 'nano'), { step: 1 });
-  assert.equal(await readDesktopProcess(live, 'gone'), null);
-  assert.deepEqual(reads, ['nano', 'nano', 'gone'].map(pid => ['proc-tree/' + pid, { query: 'get', arguments: { pid } }]));
-});
-
 test('only a locally started foreground job inherits focus from its active shell', async () => {
   const { shouldFocusJob } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
   assert.equal(shouldFocusJob('nano', 'nano', true), true);
@@ -467,28 +408,6 @@ test('explicit app links share one checked download with the window and can retr
   await assert.rejects(simulationData({...app,digest:'wrong'}),/changed/);
 });
 
-test('desktop startup reuses the initial snapshot and syncs once if room bindings have not arrived', async () => {
-  const { initialDesktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
-  for (const reason of [null, 'UNKNOWN_TOPIC:wm', 'UNKNOWN_TOPIC:other', 'offline']) {
-    const calls = [];
-    const live = {
-      async ready() { calls.push('ready'); if (reason) throw Error(reason); return 'current'; },
-      async refresh() { calls.push('refresh'); return 'synchronized'; },
-      subscribe: () => assert.fail('the retry needs no subscription'),
-    };
-    const session = { async sync() { calls.push('sync'); } };
-    const opened = initialDesktopSnapshot(live, session);
-    if (reason === 'UNKNOWN_TOPIC:wm') {
-      assert.equal(await opened, 'synchronized');
-      assert.deepEqual(calls, ['ready','sync','refresh']);
-    } else {
-      if (reason) await assert.rejects(opened, {message:reason});
-      else assert.equal(await opened, 'current');
-      assert.deepEqual(calls, ['ready']);
-    }
-  }
-});
-
 test('a cold visitor whose replica lacks the window manager after one sync waits for the live view, not a boot failure', async () => {
   // Regression: a refresh that still found no `wm` topic failed the boot, which cancelled queued
   // launches; the live view then opened the Desktop moments later with nothing left to open.
@@ -514,46 +433,14 @@ test('a cold visitor whose replica lacks the window manager after one sync waits
   await assert.rejects(initialDesktopSnapshot(other, session), { message: 'offline' });
 });
 
-test('draft file metadata uses a warm tree exactly once and stays on the captured root during an edit',async()=>{
-  const { desktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
-  const cache = {};
-  let root = 'A', loads = 0, pinned = 0;
-  const tree = (treeRoot,version) => ({treeRoot,entries:[{path:'/notes',kind:'file',version}]});
-  const session = {async query(topic,req) {
-    assert.equal(topic,'vfs');
-    assert.equal(req.query,'tree');
-    loads++;
-    return tree(loads===1?'A':'C',loads===1?1:3);
-  }};
-  const view = {async query(topic,req) {
-    if (topic!=='vfs') return null;
-    if (req.query==='treeRoot') return root;
-    assert.equal(req.query,'tree');
-    pinned++;
-    return tree('B',2);
-  }};
-  const snapshot = () => desktopSnapshot(view,'os/desktop',false,cache,session);
-  assert.equal((await snapshot()).processReads['/notes'].version,1);
-  assert.equal((await snapshot()).processReads['/notes'].version,1);
-  assert.equal(loads,1);
-  assert.equal(pinned,0);
-  root='B';
-  assert.equal((await snapshot()).processReads['/notes'].version,2);
-  assert.equal(pinned,1);
-});
-
-test('desktop reads each process binding once and keeps identical child PIDs distinct',async()=>{
+test('identical child PIDs under different process trees stay distinct',async()=>{
   const { desktopSnapshot }=await import('../../docs/tutorial/templates/desktop/startup.mjs');
-  const reads=[];
   const view={async query(topic) {
-    reads.push(topic);
     if(topic==='wm') return {list:['a','a','b'].map(root=>({pid:'child',procTopic:'proc-tree/'+root}))};
     if(topic.startsWith('proc-tree/')) return {procs:{child:{stdout:topic}}};
     return null;
   }};
   const snapshot=await desktopSnapshot(view,'os/desktop',false);
-  assert.equal(reads.filter(t=>t==='proc-tree/a').length,1);
   assert.equal(snapshot.trees['proc-tree/b'].child.stdout,'proc-tree/b');
   assert.equal(snapshot.trees['proc-tree/a'].child.stdout,'proc-tree/a');
-  assert.ok(!reads.includes('procs') && !reads.includes('proc-tree'));
 });

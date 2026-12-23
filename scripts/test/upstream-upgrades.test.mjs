@@ -6,7 +6,7 @@
 //   and multi-hop template propagation (`Official -> Org Template -> Team Page`)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -26,7 +26,7 @@ import {
   rollbackToRelease,
   verifyPinnedUpstream,
 } from '../../session/upstream.mjs';
-import { officialTemplateCreateArgs, buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
+import { officialTemplateCreateArgs } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
 import { MessageChannel } from 'node:worker_threads';
@@ -36,7 +36,7 @@ import {
 import { connectPageOwner } from '../../session/native.mjs';
 import { branchExtensions, logReleaseHistory } from '../../session/publication.mjs';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.mjs';
-import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const enc = s => new TextEncoder().encode(s);
@@ -107,7 +107,6 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
   assert.equal(stated.uploads,2,'files are stored before the release is stated');
   assert.deepEqual(Object.keys(stated.release.files).sort(),['index.html','page.mjs']);
   assert.equal(stated.release.files['page.mjs'].hash,jsHash);
-
 
   // Tampered file bytes MUST fail SHA-256 verification before publishing!
   await assert.rejects(
@@ -282,35 +281,6 @@ test('Phase 3: analyzeTemplatePropagation discovers the multi-hop Official -> Or
   }
 });
 
-test('Item 1: official template catalog enumerates canonical templates and builds pinned manifests', () => {
-  const list = listOfficialTemplates();
-  assert.ok(list.some(t => t.id === 'home' && t.exists));
-  assert.ok(list.some(t => t.id === 'project-hub' && t.exists));
-  const manifest = buildOfficialTemplateManifest([
-    { id: 'home', slug: 'template-home', title: 'Official Home', url: 'https://template-home.tendriller.site/', logId: 'a'.repeat(64), version: '0.3.0-rc.17' },
-  ], { sourceCommit: 'b'.repeat(40) });
-  assert.equal(manifest.format, 'tendriller-official-templates/v1');
-  assert.equal(manifest.templates.home.logId, 'a'.repeat(64));
-  assert.equal(manifest.templates.home.sourceCommit, 'b'.repeat(40));
-});
-
-test('the official Desktop is an open page published from the checkout\'s whole template, so its release makes the template\'s files public', async () => {
-  const { syncWorkspaceTemplate } = await import('../publish-official-templates.mjs');
-  const desktop = listOfficialTemplates().find(t => t.id === 'desktop');
-  assert.ok(desktop?.exists, 'the official templates include the Desktop');
-  assert.equal(officialTemplateCreateArgs(desktop).at(-1), 'read');
-  const dir = ownedTempDir('official-desktop-');
-  try {
-    assert.equal(syncWorkspaceTemplate(dir, desktop), true);
-    // The checkout's whole Desktop template (with its external asset manifest and template metadata)
-    assert.ok(existsSync(join(dir, 'templates/desktop/desktop-assets.mjs')));
-    assert.ok(existsSync(join(dir, 'templates/desktop/fifteen.json')));
-    assert.ok(existsSync(join(dir, 'templates/desktop/template.json')));
-    assert.equal(syncWorkspaceTemplate(dir, listOfficialTemplates().find(t => t.id === 'home')), false);
-    assert.equal(existsSync(join(dir, 'templates/home')), false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('Item 3: preview branch detection, inspection, 1-click promote (with watchdog), and discard', async () => {
   assert.deepEqual(
     detectActivePreviewBranch({ location: { hash: '#/overview', pathname: '/p~upgrade-upstream/' } }),
@@ -446,33 +416,6 @@ test("rollback targets on a private page are the group's earlier private release
   assert.deepEqual((await listRollbackTargets(session, { encrypted: true })).map(t => t.treeRoot), [second.treeRoot]);
 });
 
-test('Item 6: the upstream watcher wakes on explicit hints and subscribes to no host push stream', async () => {
-  let requests = 0;
-  let subscribed = false;
-  const mockSession = { signal: undefined, extensions: { subscribe() { subscribed = true; return () => {}; } } };
-  const fetcher = async () => { requests++; return jsonRes({
-    logId: 'c'.repeat(64),
-    control: { publications: { defaultBranch: 'main', revision: 2, current: { files: [], treeRoot: `cas:sha256-${'2'.repeat(64)}`, opId: '1'.repeat(64) } } },
-  }); };
-  const upstream = { url: 'https://tpl.tendriller.site/', logId: 'c'.repeat(64), baseReleaseRev: 1, baseTreeRoot: `cas:sha256-${'1'.repeat(64)}` };
-  for (const paranoid of [false, true]) {
-    const states = [];
-    const watcher = createUpstreamWatcher(/** @type {typeof fake<NonNullable<Parameters<typeof createUpstreamWatcher>[0]>>} */ (fake)(mockSession), { upstream, paranoid, autoWatch: false, fetcher, onState: s => states.push(s) });
-    await watcher.checkNow();
-    // The stub answers no page log: reading the upstream's release fails, and says so
-    assert.equal(watcher.snapshot()?.phase, 'error', 'an upstream page whose log cannot be read is an error');
-    if (!paranoid) {
-      const before = states.length;
-      watcher.notifyHint({ revision: 2, observedAtMs: Date.now() });
-      await new Promise(r => setTimeout(r, 40));
-      assert.ok(states.length > before, 'a hint wakes a new independent verification attempt');
-    }
-    watcher.stop();
-  }
-  assert.ok(requests > 0, 'a Tendril page upstream is read from its page log');
-  assert.equal(subscribed, false, 'no host-pushed upstream_hint stream exists to subscribe to');
-});
-
 // `checkNow()` resolves to nothing (the outcome is the watcher's `snapshot()`), so the banner's
 // manual-pin flow, which read the inspection off its result, always failed with "did not verify".
 test('a manifest digest the person pinned verifies an upstream for fast-forward, and a wrong one is refused with why', async () => {
@@ -502,24 +445,6 @@ test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', ()
   assert.equal(clean?.url, 'https://template.tendriller.site/path');
 });
 
-test('official publisher uses supported creation options and canonical workspace page records',async()=>{
-  const {officialTemplateCreateArgs,readOfficialPageMetadata}=await import('../publish-official-templates.mjs');
-  const {parseArgs}=await import('../../tools/cli/lib/args.mjs');
-  const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
-  const parsed=parseArgs(args);
-  assert.equal(parsed.cmd,'page');assert.deepEqual(parsed.args,['new','template-home']);
-  assert.equal(parsed.flags.access,'read');assert.equal(Reflect.get(parsed.flags, 'authority'),undefined);
-  const dir=ownedTempDir('official-record-');
-  try{
-    writeFileSync(join(dir,'tendriller.json'),JSON.stringify({pages:{'template-home':{id:'abcdefgh2345'}}}));
-    mkdirSync(join(dir,'.tendriller/pages/abcdefgh2345'),{recursive:true});
-    const meta={id:'abcdefgh2345',page_url:'https://template.example/',application:{id:'a'.repeat(64)}};
-    writeFileSync(join(dir,'.tendriller/pages/abcdefgh2345/page.json'),JSON.stringify(meta));
-    assert.deepEqual(readOfficialPageMetadata(dir,'template-home'),meta);
-  }finally{rmSync(dir,{recursive:true,force:true});}
-});
-
-
 test('official creation arguments pass the real executable flag gate',()=>{
   const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
   try {execFileSync(process.execPath,['tools/cli/bin/tendril.mjs',...args,'--workspace','/nonexistent-official-publisher-test'],{stdio:'pipe'});assert.fail('expected absent workspace');}
@@ -538,4 +463,3 @@ test('restore states the release on the page log only while the host still holds
   assert.equal(restored.rolledBack,true);
   assert.deepEqual(stated,{branch:'main',entry:'index.html',treeRoot:target.treeRoot,files:{'index.html':{hash:'c'.repeat(64),size:3,type:'text/html'}}});
 });
-

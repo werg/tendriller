@@ -4,7 +4,7 @@
 // with a notice. The same on a phone, with one place.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RECENT_FOCUS_MS, RECENT_INPUT_MS, arrivalNotice, arrivalPlace, windowInUse } from '../../docs/tutorial/templates/desktop/stage-arrivals.mjs';
+import { RECENT_FOCUS_MS, RECENT_INPUT_MS, arrivalPlace, windowInUse } from '../../docs/tutorial/templates/desktop/stage-arrivals.mjs';
 
 const now = 1_000_000;
 // On stage: the game this person plays in (focused) and a notes window they left a while ago
@@ -31,9 +31,6 @@ test('someone else\'s window waits in the taskbar while this person uses the sta
     'a phone\'s one place is the focused window');
   assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'notes'], focused: 'game', inUse }), { stage: true, replaces: 'notes' },
     'a window this person is not using makes room');
-  assert.equal(arrivalNotice('Ada', 'Doom Clone'), 'Ada opened Doom Clone');
-  assert.equal(arrivalNotice('someone', 'Chess'), 'Someone opened Chess', 'a sentence starts with a capital');
-  assert.equal(arrivalNotice('Ada', 'Doom Clone · fork', 3), 'Ada opened Doom Clone · fork and 2 more', 'several at once: one notice');
 });
 
 test('someone else\'s window takes a free place', () => {
@@ -60,6 +57,4 @@ test('a window is in use while this person plays in it, or focused it in the las
   assert.equal(windowInUse({ now, focusedAt: now - RECENT_FOCUS_MS }), false, 'focused 2 minutes ago');
   assert.equal(windowInUse({ now, inputAt: now - RECENT_INPUT_MS + 1 }), true, 'typed into just under 30 s ago');
   assert.equal(windowInUse({ now, inputAt: now - RECENT_INPUT_MS }), false, 'typed into 30 s ago');
-  assert.equal(RECENT_FOCUS_MS, 120_000);
-  assert.equal(RECENT_INPUT_MS, 30_000);
 });

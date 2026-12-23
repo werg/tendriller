@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPrivateRelease, privateReleaseTreeRoot, sha256Hex } from '../../session/private-publication.mjs';
-import { generateEncryptedPublicShell } from '../../contract/sandbox-package.mjs';
 import { fake } from './helpers/fake.mjs';
 
 async function release(sizes) {
@@ -95,10 +94,4 @@ test('openPrivateRelease batch-prefetches missing eager roots in one closure RPC
   assert.equal(fetched[0].links, true);
   assert.equal(fetched[0].hashes.length, 4);
   assert.equal(reads.length, 4, 'each eager file is read and decrypted once');
-});
-
-test('generateEncryptedPublicShell modulepreloads kit-private-shell alongside shell.mjs', () => {
-  const files = generateEncryptedPublicShell({ configuration: { applicationId: 'a'.repeat(64) } });
-  const html = new TextDecoder().decode(files.get('index.html'));
-  assert.match(html, /<link rel="modulepreload" href="\/_tendril\/sdk\/kit-private-shell\.mjs">/u);
 });

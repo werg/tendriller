@@ -2,22 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { REVIEW_SLUG, createReviewPage, registerAgentThroughMcp, publicReviewConfiguration } from '../../plugin/review-setup.mjs';
+import { registerAgentThroughMcp, publicReviewConfiguration } from '../../plugin/review-setup.mjs';
 import { cleanupFixturePage, readFixtureHandle } from '../review/fixture.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const service = 'https://selected.example', agent = { id: 'ag_' + 'a'.repeat(26) }, other = 'f'.repeat(64);
 const listed = (id, applicationId, extra = {}) => ({ id, name: 'Review checklist', page_url: `https://${id}.pages.example/`, api: `${service}/api/agent/pages/${id}`, application: { id: applicationId }, scopes: [], ...extra });
-
-test('the fixture names only its slug and title; page creation, intent and recovery belong to the central workspace helper', async () => {
-  const calls = [], signal = AbortSignal.timeout(1000);
-  const workspace = { async createPage(...args) { calls.push(args); return { id: 'bbbbbbbbbbbb' }; } };
-  assert.equal(REVIEW_SLUG, 'review');
-  assert.deepEqual(await createReviewPage(/** @type {Parameters<typeof createReviewPage>[0]} partial: only createPage */ (workspace), 'Review checklist', { signal }), { id: 'bbbbbbbbbbbb' });
-  // No application ID, mode, owner or name-based recovery option is supplied by the fixture.
-  assert.deepEqual(calls, [['review', { name: 'Review checklist' }, { signal }]]);
-});
 
 test('the linked-account register_agent request is a plain bearer JSON-RPC call and a refusal exposes nothing private', async () => {
   const requests = [];

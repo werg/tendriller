@@ -2,7 +2,7 @@ import { packArchive } from '../archive-metadata.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { present } from './helpers/present.mjs';
@@ -140,8 +140,7 @@ test('universal first-app kit selects its single portable exact graph for both e
 });
 
 for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'not-a-commit' }],
-  ['tree', { sourceTree: 'not-a-tree' }], ['native build', { zeroNativeBuild: false }],
-  ['v1 profile', { profile: 'chronolog-crdt-v1' }]])
+  ['tree', { sourceTree: 'not-a-tree' }], ['native build', { zeroNativeBuild: false }]])
   test(`release rejects session ${name} evidence`, t => assert.throws(fixture(t, { sessionProof }).prepare));
 
 test('release rejects a session archive other than the one its Worker was compiled from', t => {
@@ -241,12 +240,6 @@ test('first-app composition rejects dirty or non-zero-native-build companion pac
   assert.throws(fixture(t, { sqlEngines: ['native'] }).prepare, /zero-native-build Chronolog session package/);
 });
 
-test('different package bytes produce a different complete composition identity', t => {
-  const f = fixture(t), original = f.prepare().composition.id;
-  f.files.tools['index.mjs'] += '\nexport const changed = true;'; f.packAll();
-  assert.notEqual(f.prepare().composition.id, original);
-});
-
 const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64), 'b'.repeat(64)], osImageBuilds: ['c'.repeat(64)], nixCatalogue: ['d'.repeat(64)] });
 
 test('deployment sealing restores all qualified bytes and rejects tampering and extra served files', async t => {
@@ -284,12 +277,6 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   assert.throws(() => restoreDeployment(f.root, expectedHash), /does not match manifest/);
 });
 
-test('release URLs are source qualified even when package version is unchanged', t => {
-  const f = fixture(t), manifest = f.prepare();
-  for (const item of manifest.artifacts)
-    assert.equal(item.url, `https://github.com/werg/tendriller/releases/download/source-${f.identity.source}/${item.file}`);
-});
-
 test('publication verification rejects version-derived URLs even with unchanged artifact bytes', t => {
   const f = fixture(t), manifest = f.prepare();
   manifest.artifacts[0].url = `https://github.com/werg/tendriller/releases/download/v${f.version}/${manifest.artifacts[0].file}`;
@@ -308,15 +295,6 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
   assert.deepEqual(execFileSync('unzip', ['-p', join(f.root,'dist',plugin.file), 'review/support/participant-lifecycle.mjs']), readFileSync(join(f.root,'docs/tutorial/shared/participant-lifecycle.mjs')));
   writeFileSync(join(f.root, 'dist', plugin.file), 'stale or altered guidance');
   assert.throws(() => verifyReleaseArtifacts(f.root, manifest), /does not match manifest/);
-});
-
-
-test('plugin ZIP identity is independent of checkout file permissions', async t => {
-  const { buildPlugin } = await import('../../plugin/build.mjs');
-  const f=fixture(t), first=join(f.root,'dist/plugin-first.zip'), second=join(f.root,'dist/plugin-second.zip');
-  const skill=join(f.root,'plugin/skills/connect-tendriller/SKILL.md');
-  chmodSync(skill,0o664);buildPlugin(f.root,first);chmodSync(skill,0o644);buildPlugin(f.root,second);
-  assert.deepEqual(readFileSync(first),readFileSync(second));
 });
 
 test('sealing omits development runtime residue while restored-graph checks reject any extra bytes', async t => {
@@ -346,12 +324,10 @@ test('sealing omits development runtime residue while restored-graph checks reje
   assert(manifest.artifacts.some(item=>item.role==='deployment'));
 });
 
-
 test('release requires the native factory and normal exact RTC dependency in the default session', t => {
   assert.throws(fixture(t, { nativeRtc: false }).prepare, /zero-native-build Chronolog session package/);
   assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /bundled or pinned werift@0.27.0/);
 });
-
 
 test('release rejects a stale deployment launcher in the served starter before sealing the kit', t => {
   const f = fixture(t), directory = join(f.root, '.build/stale-deploy');

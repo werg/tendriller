@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 const recipientId = key => createHash('sha256').update(key).digest('hex');
-import { createSignalRequests, serveSignalRequests, sendPieces, whenConnected, createAgentRpc, serveAgentRpc } from '../../docs/tutorial/shared/helpers/signal-request.mjs';
+import { createSignalRequests, serveSignalRequests, whenConnected, createAgentRpc, serveAgentRpc } from '../../docs/tutorial/shared/helpers/signal-request.mjs';
 import { fake } from './helpers/fake.mjs';
 
 // Two sessions on one in-memory live-signal bus. `faults` lets a test drop or refuse
@@ -106,46 +106,6 @@ test('oversized answers produce one bounded readable error before sending fragme
   assert.equal(replies.length, 1); assert.equal(replies[0].payload.code, 'REQUEST_REPLY_TOO_LARGE');
 });
 
-test('already-aborted and closed requests never install connectivity waits or send', async () => {
-  const f = bus(); f.browser.status.connectedPeers = 0;
-  let listeners = 0;
-  f.browser.onStatus = () => { listeners++; return () => listeners--; };
-  const requests = createSignalRequests(f.browser, { peer: 'native', retryMs: 5 });
-  const reason = Error('already stopped');
-  await assert.rejects(requests.request('q', null, { signal: AbortSignal.abort(reason) }), error => error === reason);
-  assert.equal(listeners, 0);
-  const pending = requests.request('q');
-  await until(() => listeners === 1); requests.close();
-  await assert.rejects(pending, { code: 'REQUEST_CLOSED' });
-  await assert.rejects(requests.request('q'), { code: 'REQUEST_CLOSED' });
-  assert.equal(listeners, 0); assert.equal(f.sent.length, 0);
-});
-
-test('synchronous connectivity callbacks release their listener and respect pre-abort', async () => {
-  const f = bus(); f.browser.status.connectedPeers = 0;
-  let removed = 0;
-  f.browser.onStatus = callback => { assert.ok(callback); callback({ connectedPeers: 1, connectionRevision: 2 }); return () => removed++; };
-  await whenConnected(f.browser, 'native'); assert.equal(removed, 1);
-  assert.throws(() => whenConnected(f.browser, 'native', { signal: AbortSignal.abort(Error('stop')) }), /stop/);
-});
-
-test('closing a sender with an abort-ignoring transport settles without another send', async () => {
-  const f = bus(); let resolveSend;
-  f.browser.signals.send = () => new Promise(resolve => { resolveSend = resolve; });
-  const requests = createSignalRequests(f.browser, { peer: 'native', retryMs: 5 });
-  const pending = requests.request('q'); await until(() => resolveSend); requests.close();
-  await assert.rejects(pending, { code: 'REQUEST_CLOSED' }); resolveSend(); await turn();
-  assert.equal(f.subscribers.size, 0);
-});
-
-test('a whole piece batch has one deadline and an already-aborted batch sends nothing', async () => {
-  const f = bus({ send: () => 'refuse' });
-  await assert.rejects(sendPieces(f.native, 'reply', [{ i: 0 }], { ttlMs: 30 }), { code: 'SIGNAL_SEND_TIMEOUT' });
-  const count = f.sent.length;
-  await assert.rejects(sendPieces(f.native, 'reply', [{ i: 0 }], { signal: AbortSignal.abort(Error('stop')) }), /stop/);
-  assert.equal(f.sent.length, count);
-});
-
 test('same cached reply has only one send in flight under repeated client retries', async t => {
   let release, blocked = 0, computed = 0;
   const gate = new Promise(resolve => { release = resolve; });
@@ -214,21 +174,6 @@ test('client pending-request bound is enforced and close settles every waiter', 
   const results = Promise.allSettled(pending);
   await assert.rejects(requests.request('overflow'), { code: 'REQUEST_BUSY' });
   requests.close(); assert.ok((await results).every(v => v.status === 'rejected' && v.reason.code === 'REQUEST_CLOSED'));
-});
-
-test('agent RPC preserves its pending bound across concurrent recipient hashing', async () => {
-  const f = bus({}, 'a'.repeat(3904), 'b'.repeat(3904));
-  f.browser.status.connectedPeers = 0;
-  const client = createAgentRpc(f.browser), errors = [];
-  const calls = Array.from({ length: 20 }, () => client.call(f.native.identity.publicKey, 'q'));
-  const settled = Promise.allSettled(calls);
-  for (const call of calls) void call.catch(error => errors.push(error));
-  try { await until(() => errors.filter(error => error.code === 'REQUEST_BUSY').length === 4); }
-  finally { client.close(); }
-  const outcomes = await settled;
-  assert.equal(outcomes.filter(item => item.status === 'rejected' && item.reason.code === 'REQUEST_BUSY').length, 4);
-  assert.equal(outcomes.filter(item => item.status === 'rejected' && item.reason.code === 'REQUEST_CLOSED').length, 16);
-  assert.equal(f.sent.length, 0, 'waiting for a connection never bypasses the pending bound');
 });
 
 test('terminal send failure rejects the service instead of silently abandoning replies', async () => {

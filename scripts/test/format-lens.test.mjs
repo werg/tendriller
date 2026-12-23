@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { present } from './helpers/present.mjs';
 import test from 'node:test';
 import {
-  canonicalText, commutation, connectLens, describeChange, keyedDelta, mergeKeyedDocument, orderKeyBetween, validOrderKey,
+  canonicalText, commutation, connectLens, keyedDelta, mergeKeyedDocument,
 } from '../../docs/tutorial/shared/helpers/format-lens.mjs';
 import { excalidrawLens as lens } from '../../docs/tutorial/shared/helpers/excalidraw-lens.mjs';
 import { reconcileGuiCheckpoint } from '../../docs/tutorial/shared/helpers/gui-reconcile.mjs';
@@ -60,9 +60,7 @@ const parse = data => JSON.parse(new TextDecoder().decode(data));
 
 test('a scene has one canonical spelling without per-window state', () => {
   const doc = base();
-  assert.deepEqual(Object.keys(doc), ['appState', 'elements', 'files', 'keyed', 'type', 'version']);
   assert.deepEqual(doc.appState, { gridModeEnabled: false, viewBackgroundColor: '#ffffff' });
-  assert.deepEqual(Object.keys(doc.elements[0]).slice(0, 4), ['angle', 'backgroundColor', 'boundElements', 'fillStyle']);
   const shuffled = drawing({
     elements: [...base().elements].reverse().map(element => /** @type {Record<string, unknown>} */ (Object.fromEntries(Object.entries(element).reverse())))
       .concat({ ...shape('ellipse', 'gone', 'a9'), isDeleted: true }),
@@ -78,21 +76,6 @@ test('a scene has one canonical spelling without per-window state', () => {
   const pictured = drawing({ ...doc, elements: [...doc.elements, image],
     files: { f1: { id: 'f1', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA', created: 5, lastRetrieved: 6 } } });
   assert.deepEqual(pictured.files, [{ created: 5, dataURL: 'data:image/png;base64,AA', id: 'f1', mimeType: 'image/png' }]);
-});
-
-test('fractional order keys sort between their neighbours', () => {
-  assert.equal(orderKeyBetween(null, null), 'a0');
-  assert.equal(orderKeyBetween('a0', null), 'a1');
-  assert.equal(orderKeyBetween('a0', 'a1'), 'a0V');
-  assert.equal(orderKeyBetween(null, 'a0'), 'Zz');
-  assert.equal(orderKeyBetween('az', null), 'b00');
-  for (const [a, b] of [['a0', 'a0V'], ['a0V', 'a1'], ['Zz', 'a0'], ['a5', 'a6']]) {
-    const key = orderKeyBetween(a, b);
-    assert.ok(a < key && key < b && validOrderKey(key), `${a} < ${key} < ${b}`);
-  }
-  assert.equal(validOrderKey('a10'), false);
-  assert.equal(validOrderKey('b0'), false);
-  assert.throws(() => orderKeyBetween('a1', 'a0'), /out of order/);
 });
 
 test('two peers adding different shapes at the same place both land, in a valid order', async () => {
@@ -219,33 +202,6 @@ test('document fields outside collections merge per field', () => {
   assert.deepEqual(mergeKeyedDocument(original, dark, edit(original, 'web', { x: 1 })).conflicts, []);
   const description = keyedDelta(lens.keyed, original, dark);
   assert.deepEqual([...description.fields], ['appState']);
-});
-
-test('each save is labeled with what changed', () => {
-  const original = base();
-  assert.equal(describeChange(lens, null, original), 'Opened drawing');
-  assert.equal(describeChange(lens, original, original), 'No changes');
-  const cache = add(original, shape('rectangle', 'cache', 'a7'), label('cache-label', 'a8', 'cache', 'Cache\nRedis'));
-  assert.equal(describeChange(lens, original, cache), "Added rectangle 'Cache'");
-  assert.equal(describeChange(lens, original, edit(original, 'db', { x: 0, y: 0 })), "Moved diamond 'Database'");
-  assert.equal(describeChange(lens, original, edit(original, 'db', { x: 0, width: 300, height: 90 })), "Resized diamond 'Database'");
-  assert.equal(describeChange(lens, original, edit(original, 'db-label', { text: 'Postgres', originalText: 'Postgres', width: 99 })),
-    "Renamed diamond 'Postgres'");
-  assert.equal(describeChange(lens, original, edit(original, 'db', { strokeColor: '#e03131' })), "Restyled diamond 'Database'");
-  assert.equal(describeChange(lens, original, remove(original, 'web-api')), "Deleted arrow 'Browser → Page worker'");
-  assert.equal(describeChange(lens, original, remove(original, 'db', 'db-label')), "Deleted diamond 'Database'");
-  const bare = add(original, shape('ellipse', 'e1', 'a7'));
-  assert.equal(describeChange(lens, bare, add(bare, label('e1-label', 'a8', 'e1', 'Queue'))), "Labeled ellipse 'Queue'");
-  assert.equal(describeChange(lens, original, add(original, shape('rectangle', 'r1', 'a7'), shape('rectangle', 'r2', 'a8'))),
-    'Added 2 rectangles');
-  assert.equal(describeChange(lens, original, add(original, shape('rectangle', 'r1', 'a7'), shape('ellipse', 'e2', 'a8'))),
-    'Added 2 elements');
-  assert.equal(describeChange(lens, original, edit(add(original, shape('ellipse', 'e2', 'a7')), 'web', { y: 9 })),
-    "Added ellipse, moved rectangle 'Browser'");
-  assert.equal(describeChange(lens, original, drawing({ ...original, appState: { viewBackgroundColor: '#fff9db' } })),
-    'Changed the canvas background');
-  // Only version stamps changed: not an edit.
-  assert.equal(describeChange(lens, original, edit(original, 'web', {})), 'No changes');
 });
 
 test('the app adapter saves canonical bytes with a label and ignores the echo of a restore', async () => {

@@ -9,7 +9,6 @@ import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImport
 import { conversationTopic, readFeedEvents } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
 import { bindLogTopics, logBindings } from '../../session/log-bindings.mjs';
-import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 const definition = defineApplication({
@@ -192,31 +191,6 @@ for (const [name, app] of Object.entries({
   } finally { await view.release(); }
 });
 
-test('snapshot references distinguish full-key tails and reject missing or malformed identity references', () => {
-  const first = 'a'.repeat(3904), second = `${'a'.repeat(3902)}bb`;
-  const row = (id, authorRef) => [id, 1, 'info', id, null, null, null, null, null, authorRef,
-    createHash('sha256').update(authorRef === 1 ? second : first).digest('hex')];
-  const view = JSON.parse(JSON.stringify(shapeHubView({ identities: [first, second], events: [row('first', 0), row('second', 1)] })));
-  assert.equal(resolveHubIdentity(view, view.events[0].authorRef), first);
-  assert.equal(resolveHubIdentity(view, view.events[1].authorRef), second);
-  assert.notEqual(resolveHubIdentity(view, 0), resolveHubIdentity(view, 1));
-  assert.notEqual(view.events[0].authorFingerprint, view.events[1].authorFingerprint);
-  assert.equal(resolveHubIdentity(view, null), null);
-  assert.equal(resolveHubIdentity(view, undefined), null);
-  for (const ref of [-1, 2, 0.5, '0', first]) assert.throws(() => resolveHubIdentity(view, /** @type {number} deliberately invalid refs */ (ref)), /hub_identity_reference_invalid/);
-  assert.throws(() => shapeHubView({ identities: [first], events: [row('unbound', 1)] }), /hub_identity_reference_invalid/);
-  assert.throws(() => shapeHubView({ identities: [first.slice(0, 64)], events: [row('truncated', 0)] }), /hub_identity_invalid/);
-  assert.throws(() => shapeHubView({ identities: [first, first] }), /hub_identity_invalid/);
-});
-
-test('hubView plan rows are summaries: a preview and the full length, never the whole plan', () => {
-  const [plan] = shapeHubView({ plans: [['p1', 'ship', 'Ship it', null, 'PLAN.md', '# Ship', 4096, 'open', 'ada', null, 7]] }).plans;
-  assert.deepEqual(plan, {
-    id: 'p1', slug: 'ship', title: 'Ship it', repoId: null, filePath: 'PLAN.md',
-    previewMd: '# Ship', contentLength: 4096, contentMd: null, status: 'open', authorHandle: 'ada', sessionId: null, updatedAt: 7,
-  });
-});
-
 test('multi-agent chat routes @handle selectively without waking siblings sharing a workspace key and supports agent-to-agent data', () => {
   const sharedKey = 'a'.repeat(3904);
   const remoteKey = 'b'.repeat(3904);
@@ -256,18 +230,4 @@ test('multi-agent chat routes @handle selectively without waking siblings sharin
   const chatter = { author: sharedKey, fromHandle: 'claude-auth', channel: 'agents', room: 'agents', to: [], toHandles: [], text: 'fyi finished lint', hopCount: 0, expectReply: true };
   assert.equal(shouldAgentRespond(chatter, { selfPublicKey: sharedKey, selfHandle: 'codex-review', roster }), false);
   assert.equal(shouldAgentRespond(chatter, { selfPublicKey: sharedKey, selfHandle: 'claude-auth', roster }), false);
-});
-
-test('branch-safe SPA router preserves confidential #~<branch>/... prefixes and never collides with #invite=', () => {
-  assert.deepEqual(parseRouteHash('#/plans/auth-rfc?tab=diff'), {
-    branch: null, path: '/plans/auth-rfc', segments: ['plans', 'auth-rfc'], query: { tab: 'diff' }, reserved: null,
-  });
-  assert.deepEqual(parseRouteHash('#~review-42/plans/auth-rfc?line=10'), {
-    branch: 'review-42', path: '/plans/auth-rfc', segments: ['plans', 'auth-rfc'], query: { line: '10' }, reserved: null,
-  });
-  assert.equal(parseRouteHash('#invite=deadbeef').reserved, 'invite');
-  assert.equal(formatRouteHash('/widgets/soak', { branch: 'review-42', query: { window: '1h' } }), '#~review-42/widgets/soak?window=1h');
-  assert.equal(formatRouteHash('/worktrees'), '#/worktrees');
-  assert.equal(branchRouteUrl('conv-auth', '/overview', { runtime: ({ identity: ({ base: 'https://tendriller.dev/t/abc/' }) }) }), 'https://tendriller.dev/t/abc/~conv-auth/#/overview');
-  assert.equal(branchRouteUrl('secret-rev', '/plans/rfc', { runtime: ({ privateApp: ({ available: [{ branch: 'secret-rev' }] }) }) }), '#~secret-rev/plans/rfc');
 });

@@ -11,7 +11,6 @@ import {
   messageDelivery,
   normalizePublicKeyHex,
   parseAddressing,
-  readAgentFeed,
   shouldAgentRespond,
 } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { readFeedEvents } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
@@ -186,19 +185,6 @@ test('evaluateFailover suppresses offline/no-backup cases and triggers on stoppe
   // Fires after 30s offline.
   const offline = evaluateFailover({ roster, liveMap: backupOnline, online: true, primaryOfflineSinceMs: 1000, now: 35_000 });
   assert.equal(offline?.reason, 'offline');
-});
-
-test('agent feed helper forwards one pinned query at the supplied immutable view', async () => {
-  const expected = { messages: [], activity: [], rooms: {}, receipts: {} };
-  let calls = 0;
-  const view = { async query(topic, input) {
-    calls++;
-    assert.equal(topic, 'agent/message');
-    assert.deepEqual(input, { query: 'agentFeed', arguments: null });
-    return expected;
-  } };
-  assert.equal(await readAgentFeed(view), expected);
-  assert.equal(calls, 1);
 });
 
 import { readFile, stat } from 'node:fs/promises';

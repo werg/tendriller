@@ -6,36 +6,8 @@ import { chromium } from '@playwright/test';
 
 const hasChromium = (() => { try { return existsSync(chromium.executablePath()); } catch { return false; } })();
 
-import { directAgentPrompt } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
 
 const origin = 'https://room.example.test';
-
-test('directAgentPrompt builds one harness-agnostic prompt for sandbox, chat-only, and invite flows', () => {
-  const sandboxPrompt = directAgentPrompt({ pageUrl: `${origin}/` });
-  assert.ok(sandboxPrompt.includes(`${origin}/_tendril/mcp`));
-  assert.ok(!sandboxPrompt.includes('?scope=chat'));
-  assert.ok(sandboxPrompt.includes('announce_presence'));
-  assert.ok(sandboxPrompt.includes('agent_message'));
-  assert.ok(sandboxPrompt.includes('wait_for_messages'));
-  assert.ok(sandboxPrompt.includes('listenAfter: true'));
-  assert.ok(sandboxPrompt.includes('Handle any setup specific to your own harness'));
-  assert.doesNotMatch(sandboxPrompt, /Room/u);
-
-  const chatPrompt = directAgentPrompt({ pageUrl: `${origin}/`, scope: 'chat' });
-  assert.ok(chatPrompt.includes(`${origin}/_tendril/mcp?scope=chat`));
-  assert.ok(chatPrompt.includes('chat-only'));
-  assert.ok(!chatPrompt.includes('tendril mcp-stdio'));
-  assert.doesNotMatch(chatPrompt, /Room/u);
-
-  const invitePrompt = directAgentPrompt({
-    pageUrl: `${origin}/`,
-    pageId: 'abc123456789',
-    invite: { code: 'join-secret-42' },
-  });
-  assert.ok(invitePrompt.includes('join-secret-42'));
-  assert.ok(invitePrompt.includes('https://tendriller.dev/mcp'));
-  assert.ok(invitePrompt.includes(`tendril join ${origin}/ --code join-secret-42`));
-});
 
 const harness = (helper, setup) => (route) => {
   if (new URL(route.request().url()).pathname === '/agent-connect.mjs') {

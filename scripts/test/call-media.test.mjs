@@ -86,10 +86,6 @@ test('call-domain merges durable and live utterances deterministically and dedup
     ['u2', true],
     ['u3', false],
   ]);
-  assert.equal(Reflect.get(callCommands, 'callProfileSet'), undefined, 'speakers are named by page members, not a call profile');
-  assert.equal(callCommands.callTranscriptAppend.command, 'callTranscriptAppend');
-  assert.equal(callCommands.callNoteAdd.topic, 'call');
-  assert.equal(callQueries.callTranscript.query, 'callTranscript');
 });
 
 test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterances, and supports barge-in clear', async () => {
@@ -534,46 +530,6 @@ test('an agent that joins late hears the utterances the page saved', async () =>
   } finally { stop.abort(); await call.close?.(); }
 });
 
-test('the meeting record (facets/notes.mjs) names authors by the page members', async () => {
-  // Resolve `@tendriller/kit/*` to the shared sources when the kit is not linked (no `npm run build`).
-  const { register } = await import('node:module');
-  const shared = new URL('../../docs/tutorial/shared/', import.meta.url).href;
-  register(`data:text/javascript,${encodeURIComponent(`const shared = ${JSON.stringify(shared)};
-export async function resolve(specifier, context, next) {
-  if (!specifier.startsWith('@tendriller/kit/')) return next(specifier, context);
-  try { return await next(specifier, context); } catch { return next(new URL(specifier.slice(16) + '.mjs', shared).href, context); }
-}`)}`);
-  const { mount } = await import('../../test/fixtures/templates/call/facets/notes.mjs');
-  const node = tag => ({ tag, children: [], textContent: '', append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
-  const text = item => (typeof item === 'string' ? item : `${item.textContent ?? ''}${item.children.map(text).join('')}`);
-  const origDocument = globalThis.document;
-  globalThis.document = fake({ createElement: node });
-  const avery = '1'.repeat(3904), bob = '2'.repeat(3904);
-  try {
-    const root = node('root');
-    const unmount = mount(root, {
-      signal: new AbortController().signal,
-      app: { callId: 'main', session: {
-        async query() {
-          return { revision: 1, value: {
-            notes: [{ id: 'n1', author: avery, kind: 'decision', text: 'Ship it', atMs: 1 }, { id: 'n2', author: bob, kind: 'action', text: 'Write docs', atMs: 2 }],
-            utterances: [{ utteranceId: 'u1', author: bob, text: 'I will write them', startedAtMs: 3 }],
-          } };
-        },
-        members: () => [{ principalHex: avery, displayName: 'Avery' }, { principalHex: bob }],
-      } },
-    });
-    await new Promise(r => setTimeout(r, 10));
-    const shown = text(root);
-    assert.match(shown, /Ship it.*Avery · /s);
-    assert.match(shown, /Write docs.*Anonymous · 2222 · /s);
-    assert.match(shown, /Anonymous · 2222.*I will write them/s);
-    unmount();
-  } finally {
-    globalThis.document = origDocument;
-  }
-});
-
 test('createMediaRoom holds a direct link to each participant while joined, retries a failed one later, and lets them go', async () => {
   const bus = makeSignalBus(), net = presenceNetwork();
   const me = '1'.repeat(3904), bob = '2'.repeat(3904), agent = '4'.repeat(3904);
@@ -748,7 +704,6 @@ test('call commands and read projections execute in one pinned topic', { timeout
     text: '  The plan is ready.  ', startedAtMs: 0, endedAtMs: 0 }, 'utterance')).outcome, 'accepted');
   assert.equal((await submit('callNoteAdd', { callId: 'planning', kind: 'decision', text: 'Proceed' }, 'note')).outcome, 'accepted');
   const state = (await session.query('callState', { callId: 'planning' })).value;
-  assert.equal(state.profiles, undefined, 'no call profiles: speakers are named by page members');
   assert.equal(state.utterances[0].text, 'The plan is ready.');
   // Entries keep their author's key and no name: renderers label them from members().
   assert.equal(state.utterances[0].author, device.identity.publicKey);

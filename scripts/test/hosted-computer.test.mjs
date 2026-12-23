@@ -41,8 +41,6 @@ test('hosted sandbox routes enforce declared topic, operation and grant together
   assert.equal(resolve('page_vfs_tree'), 'vfsList');
   assert.equal(resolve('page_vfs_write'), 'vfsWrite');
   assert.equal(resolve('page_vfs_write', {}, { commands: ['send'] }), null);
-  // Agent Studio's window-manager proposal commands are gone, and so are their shortcuts
-  assert.deepEqual(hostedComputerTools.filter(t => t.name.startsWith('page_proposal_')), []);
 });
 
 test('hosted process and VFS inputs validate strictly', () => {

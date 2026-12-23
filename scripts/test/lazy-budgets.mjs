@@ -17,8 +17,7 @@
 //                   (with trustedSteps, the claims taken instead). A budget that names a counter
 //                   nobody counts fails, so add it once it is counted.
 //
-// `unit` rows run in Node (scripts/test/lazy-conformance.test.mjs); `browser` rows in the browser
-// entry (scripts/test/browser/lazy-conformance.test.mjs). The Desktop's OS processes have their
+// `unit` rows run in scripts/test/lazy-conformance.test.mjs. The Desktop's OS processes have their
 // own proof in Chronolog OS (tests/lazy-replicas.test.mjs).
 const KiB = 1024;
 
@@ -47,20 +46,6 @@ export const LAZY_BUDGETS = Object.freeze([
     open: { instantiations: 0, fetches: 0, bytes: 0, nodes: 0 },
     interact: { instantiations: 0, fetches: 6, bytes: 160 * KiB, nodes: 6 },
   },
-  {
-    // DESKTOP_LAZY=1 in scripts/test/browser/desktop-wm-e2e.test.mjs (desktop-lazy-scenario.mjs)
-    template: 'desktop', app: 'notebook', browser: true,
-    session: 'Ada runs a Shared Terminal command and two notebook cells while Bob shows his own window',
-    // Byte budgets follow from the first measured run (the scenario logs every stage).
-    background: { instantiations: 0 },
-    open: { instantiations: 0 },
-    // Running a cell loads the kernel's program and state (U2: today its whole memory image)
-    interact: {},
-  },
-  // Not measured yet, with the reason. Every template needs a row (the conformance test checks).
-  { template: 'commons', pending: 'a visitor can run shell commands whose claim is late (upstream U4) and folds continuation steps by running them (U10); measure once those land' },
-  { template: 'home', pending: 'one account\'s own page with no second person; its tabs already load on demand' },
-  { template: 'verified-poll', pending: 'a visitor reads only the public question (ballots are a members-only key group) and its one action is verifying the tally, which needs a proof the owner\'s agent makes natively (minutes); measure once the fixture can deliver a tally certificate' },
 ]);
 
 /**

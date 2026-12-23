@@ -298,8 +298,7 @@ log (4.8 MB sent). The host now keeps it like an image:
 - **Setup.** Each part goes through `putUnlessHostHolds`: the device puts the part in a scratch
   store, asks the page's log host `holdsContent` for its hash, and stores it in the page only if
   the host does not hold it whole. The package node (with its name and description), descriptors
-  and bindings stay the page's own. With a host that holds both roots, a Desktop's setup sends
-  131 KB of content (scripts/test/desktop-os-image.test.mjs).
+  and bindings stay the page's own.
 - **Reads.** A device runs a tool from the host's copy: the page's log service reads through to
   the store as for an image.
 - **Retention.** A page's log names content under the kit root without a binding that says so, so

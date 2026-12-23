@@ -3,8 +3,7 @@
 // primitives built on them: button, badge, panel, dialog and toast, plus a polite announcer.
 //
 // The token CSS is generated from the data below. index.html carries the same CSS between the
-// `os-design:begin` and `os-design:end` markers so the first paint is already themed;
-// scripts/test/desktop-design.test.mjs fails when the two differ and prints the block to paste.
+// `os-design:begin` and `os-design:end` markers so the first paint is already themed.
 // Vanilla DOM: text is always set as text, never parsed as HTML.
 
 const hex = (/** @type {number[]} */ v) => '#' + v.map(c => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
@@ -12,8 +11,7 @@ const rgb = (/** @type {string} */ h) => [1, 3, 5].map(i => parseInt(h.slice(i, 
 /** `a` moved toward `b` by `t` (0..1), as an opaque hex colour. */
 export const mixHex = (/** @type {string} */ a, /** @type {string} */ b, /** @type {number} */ t) => hex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) * t));
 
-// Base colours. Every text colour here reaches 4.5:1 on every surface of its theme
-// (scripts/test/desktop-design.test.mjs checks TEXT_PAIRS).
+// Base colours. Every text colour here reaches 4.5:1 on every surface of its theme.
 const base = {
   light: {
     wall: '#e9eee7', paper: '#f7f3e8', surface: '#fffdf7', 'surface-2': '#f3f5ef', 'surface-3': '#dcece1',

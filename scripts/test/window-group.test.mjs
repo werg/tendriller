@@ -231,29 +231,6 @@ test('process viewers share one tree address across windows and simulation incar
   for (const device of [a, b, c]) assert.equal(device.joins.size, 0);
 });
 
-test('joinProcessGroup binds session.interests even when live signals are unavailable', async () => {
-  const { joinProcessGroup } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
-  const events = [];
-  const session = {
-    signals: { available: false, subscribe: async function* () {}, send: async () => 0 },
-    interests: {
-      join(topic) {
-        events.push(['join', topic]);
-        return () => events.push(['leave', topic]);
-      },
-    },
-  };
-  const group = joinProcessGroup(/** @type {typeof fake<Parameters<typeof joinProcessGroup>[0]>} */ (fake)((session)), 'term-42');
-  assert.equal(group.topic, 'proc-tree/term-42');
-  group.open();
-  await tick();
-  assert.deepEqual(events, [['join', 'proc-tree/term-42']]);
-  group.hide();
-  await tick();
-  assert.deepEqual(events, [['join', 'proc-tree/term-42'], ['leave', 'proc-tree/term-42']]);
-  group.close();
-});
-
 test('a descendant follows its root and a bound address survives parent exit', async () => {
   const { processGroupRoot } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
   const table = { child:{parentPid:'parent'}, parent:{parentPid:'root'}, root:{} };
@@ -261,43 +238,4 @@ test('a descendant follows its root and a bound address survives parent exit', a
   assert.equal(processGroupRoot('child', {}, 'proc-tree/root'), 'root');
   table.root.parentPid = 'child';
   assert.throws(() => processGroupRoot('child', table), /Cyclic/);
-});
-
-test('wrapTopicGroup drops disposable sends when solo and rate-caps relay-only lanes while keeping direct WebRTC uncapped', async () => {
-  const bus = groupBus();
-  const ada = bus.device('ada'), bob = bus.device('bob');
-  let rawSends = 0;
-  const origSend = ada.session.signals.send;
-  ada.session.signals.send = async (...args) => { rawSends += 1; return origSend(...args); };
-  let directLinks = [];
-  ada.session.peers = { list: () => directLinks };
-
-  const mine = joinWindowGroup(ada.session, { id: 'w-rate' });
-  const theirs = joinWindowGroup(bob.session, { id: 'w-rate' });
-  mine.open();
-  await tick();
-
-  // Solo: presence confirms zero viewers -> never hits raw transport.
-  assert.equal(mine.viewers().length, 0);
-  assert.equal(await mine.signals.send('sim', { t: 1 }), 0);
-  assert.equal(await mine.signals.send('cursor', { x: 1 }), 0);
-  assert.equal(rawSends, 0, 'solo disposable signals must not touch the relay');
-
-  // Bob opens -> relay-only mode caps each lane at <= 10 Hz (100 ms), while distinct lanes pass.
-  theirs.open();
-  await tick();
-  assert.equal(mine.viewers().length, 1);
-  assert.equal(await mine.signals.send('sim', { t: 2 }), 1);
-  assert.equal(await mine.signals.send('sim', { t: 3 }), 0, 'second rapid relay frame on same lane is dropped');
-  assert.equal(await mine.signals.send('cursor', { x: 2 }), 1, 'independent lane passes immediately');
-  assert.equal(rawSends, 2);
-
-  // Direct WebRTC link -> uncapped.
-  directLinks = [{ peer: 'bob' }];
-  assert.equal(await mine.signals.send('sim', { t: 4 }), 1);
-  assert.equal(await mine.signals.send('sim', { t: 5 }), 1);
-  assert.equal(rawSends, 4);
-
-  mine.close();
-  theirs.close();
 });

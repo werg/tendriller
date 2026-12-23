@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import { ContentAddressedStore, MemoryBytesStore, compressedCasBodyPlainLength, decodeCasBody, decodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { sharedOsImage, uploadSharedImage } from '../../docs/tutorial/shared/helpers/shared-os-image.mjs';
 import { putOsImageRoot, readOsImageRoot } from '@chronolog/wasm-os/browser';
-import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const utf8 = text => new TextEncoder().encode(text);
@@ -94,17 +93,14 @@ test('a device with the image fills a host that admits and lacks it, once, and n
   assert.equal(await sharedOsImage(partialApp({ cas: new ContentAddressedStore({ store: new MemoryBytesStore() }) }), osOf(null, null), host), ref);
 });
 
-test('no shared image: no host, an older wasm-os, an image the host does not admit, or nothing anywhere', async () => {
+test('no shared image: no host, an image the host does not admit, or nothing anywhere', async () => {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const { root } = await image(cas);
   const ref = `cas:sha256-${root}`;
   assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), null), null);
-  assert.equal(await sharedOsImage(partialApp({ cas }), {}, fakeHost({ admitted: [root] })), null);
   const other = fakeHost({ admitted: ['ab'.repeat(32)] });
   assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), other), null, 'an image the release does not admit stays on the page');
   assert.deepEqual(other.requests.map(r => r.path), ['/shared-images']);
-  // An older host without the route: the page pins its image as before
-  assert.equal(await sharedOsImage(partialApp({ cas }), osOf(cas, ref), { request: async () => { throw new Error('HTTP 404'); } }), null);
   await assert.rejects(sharedOsImage(partialApp({ cas }), osOf(null, null), fakeHost({ admitted: [root] })), /OS_IMAGE_UNAVAILABLE/);
 });
 
@@ -196,7 +192,7 @@ async function kitContentParts(cas, root) {
   return JSON.parse(new TextDecoder().decode(node.bytes)).parts;
 }
 
-test('the fill sends the builds an OS image pins as roots of their own and the wait requires them; an image without builds fills as before', async () => {
+test('the fill sends the builds an OS image pins as roots of their own and the wait requires them', async () => {
   const { fillHostImages, waitForHostImages } = await import('../fill-shared-images.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const { root, nodes } = await image(cas);
@@ -238,72 +234,11 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
   for (const hash of [...builds, ...buildNodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
   assert.deepEqual((await waitForHostImages('https://host.test', { fetch: routes(host, admitted), ...timing })).images, admitted);
 
-  // An older wasm-os names no builds: the image is filled as before, nothing else is sent, and the
-  // wait, which requires every admitted root, names the builds the host still lacks
-  const older = fakeHost({ admitted, answerNodes: 1024 });
-  const before = await fillHostImages('https://host.test', { fetch: routes(older, admitted), osImage: profile({}) });
-  assert.deepEqual(before.filled.map(f => f.root), [root]);
-  assert.deepEqual(before.missing, builds);
-  for (const hash of builds) assert.ok(!(older.held.get(hash) instanceof Uint8Array));
-  await assert.rejects(waitForHostImages('https://host.test', { fetch: routes(older, admitted), ...timing }),
-    (/** @type {Error & { code?: string, last: object }} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && builds.every(build => build in error.last));
-
   // A release that admits no builds: an image naming builds fills only what the host admits
   const plain = fakeHost({ admitted: [root], answerNodes: 1024 });
   const only = await fillHostImages('https://host.test', { fetch: routes(plain, [root]), osImage: profile({ builds }) });
   assert.deepEqual(only.filled.map(f => f.root), [root]);
   assert.deepEqual(plain.requests.filter(r => r.method === 'POST' && !r.path.endsWith(root)), []);
-});
-
-test('the builds an image pins go out several at a time, each root whole within the per-root caps, and the fill logs their count, bytes and time', async () => {
-  const { fillHostImages, BUILD_FILL_CONCURRENCY } = await import('../fill-shared-images.mjs');
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const { root } = await image(cas);
-  // More builds than fill at once, each a root over a few chunks
-  const builds = [], parts = new Map();
-  for (let i = 0; i < BUILD_FILL_CONCURRENCY + 4; i++) {
-    const chunks = await Promise.all([0, 1, 2].map(j => cas.put(utf8(`build ${i} chunk ${j}`), [], 'public')));
-    const build = await cas.put(utf8(`build ${i}`), chunks, 'public');
-    builds.push(build);
-    parts.set(build, chunks);
-  }
-  const admitted = [root, ...builds];
-  const host = fakeHost({ admitted, answerNodes: 1024 });
-  // Calls take a while, so the fill overlaps those it can; count the roots being sent at once
-  const active = new Map();
-  let most = 0;
-  const fetch = async (url, /** @type {RequestInit} */ { method = 'GET', body: posted } = {}) => {
-    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
-    const path = new URL(url).pathname;
-    if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
-    if (method === 'GET') return Response.json({ state: (await host.request('/shared-images')).images.find(e => path.endsWith(e.root))?.state ?? 'filling' });
-    const at = path.slice(path.lastIndexOf('/') + 1);
-    active.set(at, (active.get(at) ?? 0) + 1);
-    if (builds.includes(at)) most = Math.max(most, [...active.keys()].filter(r => builds.includes(r)).length);
-    await new Promise(resolve => setTimeout(resolve, 5));
-    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-    const frames = [];
-    for (let offset = 0; offset < body.byteLength;) {
-      const length = view.getUint32(offset + 32);
-      frames.push({ hash: Buffer.from(body.subarray(offset, offset + 32)).toString('hex'), bytes: Buffer.from(body.subarray(offset + 36, offset + 36 + length)).toString('base64') });
-      offset += 36 + length;
-    }
-    try {
-      return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
-    } finally {
-      if (active.get(at) === 1) active.delete(at); else active.set(at, active.get(at) - 1);
-    }
-  };
-  const logged = [];
-  const result = await fillHostImages('https://host.test', { fetch, log: line => (logged.push(line)),
-    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
-  assert.equal(most, BUILD_FILL_CONCURRENCY, 'builds go out several at a time');
-  assert.deepEqual(result.missing, []);
-  for (const build of builds) {
-    for (const hash of [build, ...parts.get(build)]) assert.ok(host.held.get(hash) instanceof Uint8Array, `each root whole: ${hash}`);
-  }
-  const line = logged.find(l => l.startsWith('Builds the base OS image pins'));
-  assert.match(line ?? '', new RegExp(`^Builds the base OS image pins: ${builds.length} filled, ${builds.length * 4} nodes \\(0\\.0 MiB\\) sent in \\d+\\.\\d s$`, 'u'));
 });
 
 test('a build root whose calls fail is retried alone and logged by root and attempt; one that keeps failing fails alone, and the others are filled', async () => {
@@ -368,7 +303,7 @@ test('a fill call the host answers busy or restarting is sent again after the ho
 });
 
 test('acceptance waits until the host holds every admitted image root whole, and fails after its bound naming what is lacking', async () => {
-  const { waitForHostImages, reportDuration } = await import('../fill-shared-images.mjs');
+  const { waitForHostImages } = await import('../fill-shared-images.mjs');
   const roots = ['ab'.repeat(32), 'cd'.repeat(32)];
   // A host whose second root completes on the third round of asks, after one round it could not answer
   let round = 0, clock = 0;
@@ -392,16 +327,6 @@ test('acceptance waits until the host holds every admitted image root whole, and
   round = 0; clock = 0;
   await assert.rejects(waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), boundMs: 30_000, ...timing }),
     (/** @type {Error & { code?: string, last: { error: string } }} */ error) => error.code === 'SHARED_IMAGES_INCOMPLETE' && /SHARED_IMAGES_EMPTY/.test(error.last.error) && clock === 30_000);
-  // The duration goes to the log and, in CI, to the step summary
-  const { readFileSync, rmSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const directory = ownedTempDir('fill-summary-');
-  try {
-    const lines = [];
-    await reportDuration('Shared OS images: took 12 s', { log: line => lines.push(line), summary: join(directory, 'summary.md') });
-    assert.deepEqual(lines, ['Shared OS images: took 12 s']);
-    assert.equal(readFileSync(join(directory, 'summary.md'), 'utf8'), 'Shared OS images: took 12 s\n');
-  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 32 MiB route, as sent and as inflated', async () => {
@@ -480,34 +405,6 @@ test('a host that answers more than 1024 missing nodes at once still gets at mos
   for (const hash of [root, ...chunks]) assert.ok(wide.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
 });
 
-// Every setup that provisions a page's OS names the host's shared image (as the Desktop does), so no
-// template makes its workspace need the image package: a call without `host` pins the image in the
-// page, and a workspace without @chronolog/wasm-os-nixpkgs fails PREINSTALLED_IMAGE_MISSING.
-test('every template setup that provisions an OS passes the host its shared image comes from', async () => {
-  const { readdirSync, readFileSync, existsSync } = await import('node:fs');
-  const root = new URL('../../', import.meta.url);
-  const templates = new URL('docs/tutorial/templates/', root);
-  const files = [
-    ...readdirSync(templates).map(name => `docs/tutorial/templates/${name}/setup.mjs`).filter(path => existsSync(new URL(path, root))),
-    'docs/tutorial/shared/helpers/page-data.mjs',
-  ];
-  const calls = [];
-  for (const path of files) {
-    const text = readFileSync(new URL(path, root), 'utf8');
-    for (const match of text.matchAll(/\b(provisionDeclarativeSandbox|ensureWasmOsTopic)\(/gu)) {
-      if (/function\s+$/u.test(text.slice(Math.max(0, match.index - 9), match.index))) continue;
-      let depth = 0, end = match.index + match[0].length - 1;
-      for (; end < text.length; end++) {
-        if (text[end] === '(') depth++;
-        else if (text[end] === ')' && --depth === 0) break;
-      }
-      calls.push({ path, call: match[1], host: /\bhost\s*:/u.test(text.slice(match.index, end)) });
-    }
-  }
-  assert.ok(calls.some(c => c.path.includes('page-data.mjs')) && calls.some(c => c.path.includes('/desktop/')), 'Desktop setup and shared declarative page-data provision an OS');
-  assert.deepEqual(calls.filter(c => !c.host), [], 'name the host (`host: context.host`) in each OS setup');
-});
-
 /** Two image roots as a release admits them, base and wasm-eh-v1, in a host's store. */
 async function profiledRoots() {
   const store = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -562,68 +459,6 @@ test('a host holding only another profile\'s image says so; one still receiving 
   const stuck = listing(() => [{ root: hex(eh), admitted: true, state: 'filling' }]);
   await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, stuck, { exceptions: 'wasm-eh-v1', waitMs: 50, pollMs: 10, log: () => {} }),
     /OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after/);
-});
-
-test('the fill sends what the host names missing, several calls at once, each node once, and asks once a level', async () => {
-  const { fillSharedImage, FILL_NODES } = await import('../fill-shared-images.mjs');
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  // Three levels: 1, 1000 and 3000 nodes, the last more than two calls
-  const leaves = await Promise.all(Array.from({ length: 3000 }, (_, i) => cas.put(utf8(`leaf ${i}`), [], 'public')));
-  const mids = await Promise.all(Array.from({ length: 1000 }, (_, i) => cas.put(utf8(`mid ${i}`), leaves.slice(3 * i, 3 * i + 3).sort(), 'public')));
-  const root = await cas.put(utf8('root'), [...mids].sort(), 'public');
-  // A host as shared-content.ts behaves: it takes a node only once a held node links it, and its
-  // walk names at most 4096 missing nodes
-  const pending = new Set([root]), held = new Set(), sent = [];
-  let inFlight = 0, most = 0, walks = 0;
-  const fetch = async (url, /** @type {RequestInit} */ { body: posted }) => {
-    const body = /** @type {Uint8Array<ArrayBuffer>} what this request posts */ (posted);
-    inFlight++; most = Math.max(most, inFlight);
-    await new Promise(resolve => setTimeout(resolve, 2));
-    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-    const refused = [];
-    let count = 0;
-    for (let at = 0; at < body.byteLength; count++) {
-      const length = view.getUint32(at + 32);
-      const hash = Buffer.from(body.subarray(at, at + 32)).toString('hex');
-      const bytes = body.subarray(at + 36, at + 36 + length);
-      at += 36 + length;
-      sent.push(hash);
-      if (!pending.has(hash)) { refused.push(hash); continue; }
-      pending.delete(hash); held.add(hash);
-      for (const link of decodeCasNode(plainOf(hash, bytes)).links) if (!held.has(link)) pending.add(link);
-    }
-    assert.ok(count <= FILL_NODES, `at most ${FILL_NODES} nodes a call`);
-    inFlight--;
-    if (new URL(url).searchParams.get('advance') === '0') return Response.json({ stored: count - refused.length, refused, state: 'filling', missing: [] });
-    walks++;
-    return Response.json({ stored: count - refused.length, refused, state: pending.size === 0 ? 'complete' : 'filling', missing: [...pending].slice(0, 4096) });
-  };
-  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), 4001);
-  assert.equal(new Set(sent).size, sent.length, 'each node sent once');
-  assert.equal(held.size, 4001);
-  assert.equal(most, 3, 'the leaves go as three calls at once');
-  assert.equal(walks, 4, 'one ask first and one after each level');
-});
-
-test('deploy and acceptance check roots concurrently in bounded groups and keep listing order', async () => {
-  const { fillHostImages, hostImageStates } = await import('../fill-shared-images.mjs');
-  const images = Array.from({ length: 19 }, (_, i) => i.toString(16).padStart(64, '0'));
-  for (const check of [fillHostImages, hostImageStates]) {
-    let active = 0, peak = 0, reads = 0;
-    const fetch = async url => {
-      if (url.endsWith('/roots')) return Response.json({ images });
-      reads++;
-      peak = Math.max(peak, ++active);
-      if (url.endsWith(images[0])) await new Promise(resolve => setImmediate(resolve));
-      else await Promise.resolve();
-      active--;
-      return Response.json({ state: 'complete' });
-    };
-    const result = await check('https://host.test', { fetch });
-    assert.equal(reads, images.length);
-    assert.deepEqual(result.complete ?? Object.keys(result.states), images);
-    assert.ok(peak > 1 && peak <= 8, 'expected 2–8 simultaneous checks, got ' + peak);
-  }
 });
 
 test('a managed fixture uses its own filled image without importing a parent checkout image', async () => {

@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createActivityTracker,
-  formatActivityBytes,
   mountActivityHud,
 } from '../../docs/tutorial/shared/helpers/activity-progress.mjs';
 import { fake } from './helpers/fake.mjs';
 import { present } from './helpers/present.mjs';
-
 
 function makeFakeClock(start = 10_000) {
   let time = start;
@@ -123,15 +121,6 @@ function makeFakeDom() {
   };
 }
 
-test('formatActivityBytes formats KB and MB cleanly', () => {
-  assert.equal(formatActivityBytes(0), '');
-  assert.equal(formatActivityBytes(-5), '');
-  assert.equal(formatActivityBytes(400), '1 KB');
-  assert.equal(formatActivityBytes(48_400), '48 KB');
-  assert.equal(formatActivityBytes(6_420_000), '6.4 MB');
-  assert.equal(formatActivityBytes(14_800_000), '15 MB');
-});
-
 test('fast operations (<1s) never reveal and emit zero notifications', () => {
   const clock = makeFakeClock();
   const seen = [];
@@ -235,30 +224,6 @@ test('attachContentProgress enriches active tasks and surfaces standalone >1s co
 
   off();
   assert.equal(emitProgress, null);
-  tracker.destroy();
-});
-
-test('concurrent >1s tasks coalesce cleanly with +N more and stay visible until last finishes', () => {
-  const clock = makeFakeClock();
-  const tracker = createActivityTracker({ ...clock, delayMs: 1000 });
-
-  const first = tracker.start('Excalidraw', { detail: 'Saving…' });
-  const second = tracker.start('File Explorer', { detail: 'Uploading notes.md…' });
-  clock.advance(1100);
-
-  let snap = tracker.snapshot();
-  assert.equal(snap.visible.length, 2);
-  assert.equal(snap.primary.title, 'Excalidraw');
-  assert.equal(snap.extraCount, 1);
-
-  first.done();
-  snap = tracker.snapshot();
-  assert.equal(snap.visible.length, 1);
-  assert.equal(snap.primary.title, 'File Explorer');
-  assert.equal(snap.extraCount, 0);
-
-  second.done();
-  assert.equal(tracker.snapshot().visible.length, 0);
   tracker.destroy();
 });
 

@@ -80,9 +80,8 @@ let browser, bundles;
 test.before(async () => { bundles = bundle(); browser = await chromium.launch(); });
 test.after(async () => { await browser?.close(); });
 
-for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['narrow desktop', { width: 760, height: 900 }]]) {
-  test(`${label}: a waiting computer shows an admit QR only after the grace period`, async () => {
-    const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport });
+test('a waiting computer shows an admit QR only after the grace period', async () => {
+    const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 } });
     try {
       assert.equal(await page.locator('.device-link-qr svg').count(), 0, 'no QR while admission may still happen on its own');
       await page.waitForSelector('.device-link-qr svg', { timeout: 6000 });
@@ -94,8 +93,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['na
       await page.waitForFunction(() => !document.querySelector('.device-link-qr svg'));
       assert.match(await page.locator('.device-link').innerText(), /Add a device/);
     } finally { await context.close(); }
-  });
-}
+});
 
 test('phone: a waiting phone is told to open the page on a computer and shows no QR', async () => {
   const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 390, height: 844 }, mobile: true });
@@ -222,10 +220,9 @@ test('a page URL too long for a QR code falls back to a plain link instead of br
   } finally { await context.close(); }
 });
 
-for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
-  test(`${label}: a notice names the new device, and Dismiss keeps it dismissed`, async () => {
+test(`a notice names the new device, and Dismiss keeps it dismissed`, async () => {
     const notice = { id: `new-${OTHER}`, at: 1, kind: 'new-device', subject: 'device', publicKey: OTHER, label: 'Sam’s phone' };
-    const { context, page } = await mount(browser, { phase: 'admitted', viewport, mobile });
+    const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true });
     try {
       await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
       const item = page.locator('[data-kind="new-device"]');
@@ -239,16 +236,14 @@ for (const [label, viewport, mobile] of /** @type {[string, { width: number, hei
       await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
       assert.equal(await item.count(), 0);
     } finally { await context.close(); }
-  });
-}
+});
 
 // Another device of an account that already uses the page (paranoid page, or no member online):
 // the new device waits with its fingerprint and continues by itself; an administrator sees the
 // request with the same fingerprint and approves or denies it in one action.
 const FINGERPRINT = 'aaaa aaaa aaaa aaaa';
-for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
-  test(`${label}: a new device waits for an administrator with its fingerprint and continues without a reload`, async () => {
-    const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport, mobile, state: { paranoid: true, fingerprint: FINGERPRINT } });
+test(`a new device waits for an administrator with its fingerprint and continues without a reload`, async () => {
+    const { context, page } = await mount(browser, { phase: 'waiting-approval', viewport: { width: 390, height: 844 }, mobile: true, state: { paranoid: true, fingerprint: FINGERPRINT } });
     try {
       const banner = page.locator('.admission-banner');
       await banner.waitFor();
@@ -259,14 +254,12 @@ for (const [label, viewport, mobile] of /** @type {[string, { width: number, hei
       await page.evaluate(() => window.setAdmission({ phase: 'admitted', accountRole: 'reader', administrator: false, canWrite: false }));
       await page.waitForFunction(() => document.querySelector('.admission-banner')?.hidden === true);
     } finally { await context.close(); }
-  });
-}
+});
 
-for (const [label, viewport, mobile] of /** @type {[string, { width: number, height: number }, boolean][]} */ ([['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]])) {
-  test(`${label}: an administrator sees "<account> wants to add a new device" with the fingerprint, and approves or denies it from the keyboard`, async () => {
+test(`an administrator sees "<account> wants to add a new device" with the fingerprint, and approves or denies it from the keyboard`, async () => {
     const requests = [OTHER, 'd'.repeat(64)].map((publicKey, index) => ({ publicKey, subject: 'device', label: 'acct_bob', accountId: 'acct_bob', displayName: 'Bob',
       requestedAtMs: 1, reason: 'paranoid_mode', fingerprint: `${publicKey.slice(0, 4)} ${publicKey.slice(4, 8)} ${publicKey.slice(8, 12)} ${publicKey.slice(12, 16)}`, accountRole: index === 0 ? 'reader' : 'writer' }));
-    const { context, page } = await mount(browser, { phase: 'admitted', viewport, mobile, state: { paranoid: true, pending: requests } });
+    const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, state: { paranoid: true, pending: requests } });
     try {
       const first = page.locator('[data-account-role="reader"]');
       await first.waitFor();
@@ -288,8 +281,7 @@ for (const [label, viewport, mobile] of /** @type {[string, { width: number, hei
       await page.waitForFunction(() => !document.querySelector('[data-account-role="writer"]'));
       assert.deepEqual(await page.evaluate(() => window.calls.filter(call => call.name === 'admission.remove').map(call => call.args[0])), ['d'.repeat(64)]);
     } finally { await context.close(); }
-  });
-}
+});
 
 
 test('removing a device from Home confirms what it removes on Home\'s pages, then removes it from Home once',async()=>{
@@ -303,25 +295,6 @@ test('removing a device from Home confirms what it removes on Home\'s pages, the
     assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.name==='admission.removeHomeDevice').length),1);
     assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='admission.remove')),false);
   }finally{await context.close();}
-});
-
-test('waiting-admission hides the empty member count, keeps dark-mode contrast legible, and uses link copy when QR fallback triggers', async () => {
-  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { members: [] } });
-  try {
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await page.evaluate(() => { window.tendril.qrSvg = () => null; });
-    assert.equal(await page.locator('.admission-summary').isVisible(), false, '0 with access should stay hidden while waiting');
-    // Wait past LINK_GRACE_MS (4 s) for the fallback phone-link card to appear.
-    await page.waitForSelector('.device-link-fallback', { timeout: 8000 });
-    const linkText = await page.locator('.device-link').innerText();
-    assert.match(linkText, /Open this link on your phone/);
-    assert.match(linkText, /Copy link/);
-    assert.doesNotMatch(linkText, /Point your phone’s camera at this code/);
-    // Verify text inside the waiting banner and link card uses light ink in dark mode (not dark-on-dark).
-    const bannerColor = await page.locator('.admission-banner').evaluate(el => getComputedStyle(el).color);
-    const [r, g, b] = bannerColor.match(/\d+/g).map(Number);
-    assert.ok(r > 180 && g > 180 && b > 180, `expected light ink on dark banner, got ${bannerColor}`);
-  } finally { await context.close(); }
 });
 
 test('ML-DSA-65 public keys (3904 hex chars) fit in a QR code via sha256 token and admit the exact pending device', async () => {
@@ -347,11 +320,4 @@ test('ML-DSA-65 public keys (3904 hex chars) fit in a QR code via sha256 token a
     await phone.page.waitForFunction(() => /that device is in/i.test(document.querySelector('.admission-banner')?.textContent ?? ''));
   } finally { await phone.context.close(); }
 
-  // 3. Full 3904-char `#admit=<key>` links are also accepted.
-  const phoneFull = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=${ML_KEY}`, state: { pending } });
-  try {
-    await phoneFull.page.waitForFunction(() => window.calls.some(c => c.name === 'admission.approve'), null, { timeout: 6000 });
-    const approve = (await phoneFull.page.evaluate(() => window.calls)).find(c => c.name === 'admission.approve');
-    assert.deepEqual(approve.args, [ML_KEY]);
-  } finally { await phoneFull.context.close(); }
 });

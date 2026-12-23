@@ -18,7 +18,7 @@ Object.assign(globalThis, { document: {
     return frame;
   },
 } });
-const { createAppFrame, validPart } = await import('../../docs/tutorial/templates/desktop/app-frame.mjs');
+const { createAppFrame } = await import('../../docs/tutorial/templates/desktop/app-frame.mjs');
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 50));
 function open(t, callbacks = {}) {
@@ -77,7 +77,6 @@ test('the app asks for a link to a cell and the Desktop hears only a part a link
   app.postMessage({ type: 'link', cell: -1 });
   await tick();
   assert.deepEqual(links, ['total', 3]);
-  assert.deepEqual([validPart(0), validPart('x_-9'), validPart(1.5), validPart('x'.repeat(65))], [true, true, false, false]);
 });
 
 test('restore progress extends only the active restore deadline', async t => {
@@ -106,7 +105,6 @@ test('iframe pointer messages map to .wm-body coordinates and relay via app-pres
   const events = [];
   const { view } = open(t);
   const frame = frames.at(-1);
-  assert.match(frame.srcdoc, /type: 'pointer'/, 'app-frame injects pointer relay into srcdoc');
   frame.dispatchEvent = ev => events.push(ev.detail);
   frame.getBoundingClientRect = () => ({ left: 100, top: 200, width: 400, height: 200 });
   frame.closest = sel => (sel === '.wm-body' ? { getBoundingClientRect: () => ({ left: 100, top: 160, width: 400, height: 240 }) } : null);

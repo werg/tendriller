@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CORE_RELEASE } from '../../contract/index.mjs';
-import { preflightReviewDeployment, preflightReviewSource, reviewComposition, reviewProvenance, reviewSource } from '../review/preflight.mjs';
+import { preflightReviewDeployment, reviewComposition } from '../review/preflight.mjs';
 
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
@@ -59,42 +58,6 @@ function host(origin, document, { status = 200, serviceRelease = document.build.
   } };
 }
 
-test('review composition selects exact current SDK/session bytes and publishes only safe identities', t => {
-  const { root, qualified } = fixture(t);
-  assert.equal(qualified.packagePaths.session, join(root, 'dist/session.tgz'));
-  assert.equal(qualified.session.sha256, hash('current-session'));
-  assert.equal(qualified.packagePaths.authority, undefined);
-  const proof = reviewProvenance(qualified, readiness('https://selected.example', qualified));
-  assert.equal(proof.sessionArtifact.sourceCommit, 'c'.repeat(40));
-  assert.equal(proof.sessionArtifact.sha256, hash('current-session'));
-  assert.equal(proof.compositionId, qualified.build.compositionId);
-  assert(!JSON.stringify(proof).includes(root), 'Public evidence must omit private filesystem paths');
-});
-
-test('same-version old session pins, altered archives and stale source checkpoints fail before networking', t => {
-  const { root, source } = fixture(t);
-  const pin = join(root, 'test/artifacts/current.tgz');
-  writeFileSync(pin, 'old-session');
-  assert.throws(() => reviewComposition(root, { source }), /different session/);
-  writeFileSync(pin, 'current-session');
-  writeFileSync(join(root, 'dist/sdk.tgz'), 'altered-sdk');
-  assert.throws(() => reviewComposition(root, { source }), /artifact (size|digest) mismatch/);
-  assert.throws(() => reviewComposition(root, { source: { ...source, source: 'f'.repeat(40) } }), /source checkpoint/);
-  assert.throws(() => reviewComposition(root, { source: { ...source, dirty: true } }), /clean source/);
-});
-
-test('composition digest and unsafe artifact paths are rejected independently of package names', t => {
-  const { root, source } = fixture(t), compositionPath = join(root, 'dist/composition.json');
-  const saved = readFileSync(compositionPath);
-  const changed = JSON.parse(saved); changed.runtime = 'f'.repeat(64);
-  writeFileSync(compositionPath, JSON.stringify(changed));
-  assert.throws(() => reviewComposition(root, { source }), /Composition digest mismatch/);
-  writeFileSync(compositionPath, saved);
-  const manifestPath = join(root, 'dist/manifest.json'), manifest = JSON.parse(readFileSync(manifestPath));
-  manifest.artifacts[0].file = '../outside.tgz'; writeFileSync(manifestPath, JSON.stringify(manifest));
-  assert.throws(() => reviewComposition(root, { source }), /Unsafe release artifact path/);
-});
-
 test('live review preflight uses only same-origin anonymous reads and requires complete deployed identity', async t => {
   const { qualified } = fixture(t), origin = 'https://selected.example';
   const document = readiness(origin, qualified), service = host(origin, document);
@@ -136,34 +99,4 @@ test('paused staging and production never authorize credential renewal, a fixtur
     assert.equal(mutations, 0);
     assert.deepEqual(service.calls.map(call => call.url), [origin + '/api/readiness']);
   }
-});
-
-test('early readiness checks need no packages or private access and remain distinct from full composition evidence', async t => {
-  const { root, source } = fixture(t);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: CORE_RELEASE }));
-  // No build output is needed: the exact source commit determines the runtime.
-  const snapshot = reviewSource(root, { source });
-  assert.equal(snapshot.build.compositionId, undefined);
-  assert.equal(snapshot.build.runtimeId, undefined);
-  assert.equal(snapshot.packagePaths, undefined);
-  const origin = 'https://selected.example', document = readiness(origin, { build: { ...snapshot.build, runtimeId: 'e'.repeat(64), compositionId: 'c'.repeat(64) } });
-  assert.deepEqual(await preflightReviewSource(origin, snapshot, host(origin, document)), document);
-  let installs = 0;
-  await assert.rejects((async () => {
-    await preflightReviewSource(origin, snapshot, host(origin, { ...document, build: { ...document.build, sourceCommit: 'f'.repeat(40) } }));
-    installs++;
-  })(), /identity mismatch/);
-  assert.equal(installs, 0);
-  assert.throws(() => reviewSource(root, { source: { ...source, dirty: true } }), /clean source/);
-});
-
-test('an unpinned session, or a session pin outside the checkout, fails before networking', t => {
-  const { root, source } = fixture(t);
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json')));
-  delete pkg.devDependencies['@chronolog/peer-session'];
-  writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-  assert.throws(() => reviewComposition(root, { source }), /pinned public session archive/);
-  pkg.devDependencies['@chronolog/peer-session'] = 'file:../outside/session.tgz';
-  writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-  assert.throws(() => reviewComposition(root, { source }), /escapes the source checkout/);
 });

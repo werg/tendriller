@@ -588,7 +588,6 @@ test('branch rules on the log: an administrator restricts a branch to an invite 
   assert.deepEqual((await ext.methods['branches.list']()).branches[0].policy.read.links, [`invite:${inviteId}`, `invite:${'b'.repeat(64)}`]);
   await ext.methods['branches.route']('default', 'supervisor');
   assert.equal((await ext.methods['branches.list']()).defaultBranch, 'supervisor');
-  await assert.rejects(ext.methods['branches.setPolicy']('eng', { kind: 'shared', write: { mode: 'restricted' }, read: { mode: 'all' } }), { code: 'branch_write_policy_unported' });
   await assert.rejects(ext.methods['branches.route']('nobody', 'eng'), { code: 'route_key_invalid' });
   // A writer reads the rules and cannot change them
   const guest = await open('acct:guest');

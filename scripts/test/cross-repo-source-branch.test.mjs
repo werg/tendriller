@@ -1,26 +1,14 @@
-// Cross-repo integration tests spanning Chronolog (`chronolog/source` `applyFrom`), Tendriller
-// (`contract/source.mjs` `readPublicSourceTree`, Published Branch Views & on-log routing/policies),
-// and `tendriller-contrib` (bundling every official global template against this checkout's built
-// `@tendriller/kit` and `@tendriller/core` packages).
+// `chronolog/source` `applyFrom` staged commits read back through `contract/source.mjs`, and drive published
+// branch views and their on-log routing and policies.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { build } from '../lib/esbuild.mjs';
 import { encodeGitCommitPayload } from '@chronolog/peer-session/kernel';
 import { seedStandardModules } from '@chronolog/peer-session/log-service';
 import { readPublicSourceTree, SOURCE_TOPIC, SOURCE_TREE_FORMAT, SOURCE_TREE_MEDIA_TYPE } from '../../contract/source.mjs';
 import { branchExtensions, releaseFileRecord } from '../../session/publication.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
-import { tempDir } from './helpers/temp-dir.mjs';
-import { resolvePackageExport } from '../lib/package-exports.mjs';
 
-const root = resolve(import.meta.dirname, '../..');
-const contribDir = resolve(root, '../tendriller-contrib');
-const sdkDir = join(root, 'dist/sdk');
-const kitDir = join(root, 'dist/kit');
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const sha1 = bytes => createHash('sha1').update(bytes).digest('hex');
@@ -56,28 +44,6 @@ async function stageGitCommit(app, files, { parents = [], timestampSec = 1_700_0
       files: entries.length,
       bytes: totalBytes,
       treeRef: { profile: treeRef.profile, visibility: 'public', hash: treeRef.hash, bytes: treeDocBytes.byteLength, mediaType: SOURCE_TREE_MEDIA_TYPE },
-    },
-  };
-}
-
-/** Resolve `@tendriller/core` -> `dist/sdk` and `@tendriller/kit` -> `dist/kit` via their package exports. */
-async function createBuiltPackagePlugin() {
-  const sdkPkg = JSON.parse(await readFile(join(sdkDir, 'package.json'), 'utf8'));
-  const kitPkg = JSON.parse(await readFile(join(kitDir, 'package.json'), 'utf8'));
-  return {
-    name: 'resolve-built-tendriller-packages',
-    setup(buildApi) {
-      buildApi.onResolve({ filter: /^@tendriller\/(core|kit)(?:\/(.*))?$/ }, args => {
-        const match = /^@tendriller\/(core|kit)(?:\/(.*))?$/.exec(args.path);
-        const isCore = match[1] === 'core';
-        const resolved = resolvePackageExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, match[2] ?? '');
-        if (!resolved) return { errors: [{ text: `Missing export ${args.path}` }] };
-        return { path: resolved };
-      });
-      buildApi.onResolve({ filter: /^@(?:chronolog|jitl)\// }, async args => {
-        if (args.resolveDir === root) return null;
-        return buildApi.resolve(args.path, { resolveDir: root, kind: args.kind });
-      });
     },
   };
 }
@@ -197,33 +163,4 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   assert.equal(byName.get('supervisor')?.policy?.read?.mode, 'restricted');
   assert.deepEqual(byName.get('supervisor')?.policy?.read?.accounts, ['acct:boss']);
   assert.equal(byName.get('supervisor')?.policy?.read?.hidden, true);
-});
-
-test('all official tendriller-contrib global templates bundle cleanly against built @tendriller/kit and @tendriller/core', { timeout: 120_000, skip: !existsSync(join(contribDir, 'templates/index.json')) }, async t => {
-  const index = JSON.parse(await readFile(join(contribDir, 'templates/index.json'), 'utf8'));
-  const templates = Array.isArray(index.templates) ? index.templates : [];
-  assert.ok(templates.length >= 5, `expected >= 5 contrib templates, found ${templates.length}`);
-  const outRoot = tempDir(t, 'contrib-tpl-build-');
-  const builtPlugin = await createBuiltPackagePlugin();
-
-  for (const tpl of templates) {
-    const dir = join(contribDir, 'templates', tpl.name);
-    const entryPoints = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs'].map(f => join(dir, f)).filter(existsSync);
-    assert.ok(existsSync(join(dir, 'page.mjs')), `${tpl.name} must have page.mjs`);
-    assert.ok(existsSync(join(dir, 'worker.mjs')) || existsSync(join(dir, 'tendril.json')), `${tpl.name} must have tendril.json or worker.mjs`);
-    const result = await build({
-      entryPoints,
-      outdir: join(outRoot, tpl.name),
-      bundle: true,
-      format: 'esm',
-      platform: 'browser',
-      target: 'es2022',
-      conditions: ['browser', 'import', 'default'],
-      nodePaths: [join(root, 'node_modules')],
-      plugins: [builtPlugin],
-      loader: { '.wasm': 'file' },
-      logLevel: 'silent',
-    });
-    assert.equal(result.errors.length, 0, `${tpl.name} bundled without errors`);
-  }
 });
