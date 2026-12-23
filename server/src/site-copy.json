@@ -143,7 +143,7 @@
           "icon": "shield",
           "badge": "Relay host",
           "title": "Tendriller",
-          "body": "Serves the shared open boot shell and preloaded dependencies, handles sign-in and invites, and relays sealed envelopes & opaque encrypted blobs so offline devices catch up automatically. By default it also keeps a key to your private pages, so that your new devices open them at once with nothing else online. It could therefore read them; you can switch that off under **Central access**."
+          "body": "Serves the shared open boot shell and preloaded dependencies, handles sign-in and invites, and relays sealed envelopes & opaque encrypted blobs so offline devices catch up automatically. By default it also keeps a key to your private pages, so that your new devices open them at once with nothing else online. It could therefore read them; you can switch that off in Home, for Home itself and for each page."
         },
         {
           "icon": "bot",
@@ -267,7 +267,7 @@
         {
           "icon": "shield",
           "title": "Encrypted: your data, and the app too if you like",
-          "body": "Your app’s data, databases and source code are encrypted with post-quantum ML-KEM-768 keys; publish the page encrypted, and its logic, UI and confidential branches are too. By default Tendriller keeps a key too, so that your new devices open your private pages at once with nothing else online, and could therefore read them. Switch that off under **Central access**, for Home and for each page, and it sees only sign-in and membership metadata, sync timing and the app files you didn’t publish encrypted. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
+          "body": "Your app’s data, databases and source code are encrypted with post-quantum ML-KEM-768 keys; publish the page encrypted, and its logic, UI and confidential branches are too. By default Tendriller keeps a key too, so that your new devices open your private pages at once with nothing else online, and could therefore read them. Switch that off in Home, for Home itself and for each page, and it sees only sign-in and membership metadata, sync timing and the app files you didn’t publish encrypted. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
           "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM. Paranoid Mode blocks hosted MCP and central access."
         },
         {
