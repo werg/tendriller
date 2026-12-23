@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { build } from '../lib/esbuild.mjs';
-import { encodeGitCommitPayload } from '@chronolog/peer-session/kernel';
+import { contentListNodes, encodeGitCommitPayload } from '@chronolog/peer-session/kernel';
 import { seedStandardModules } from '@chronolog/peer-session/log-service';
 import { readPublicSourceTree, SOURCE_TOPIC, SOURCE_TREE_FORMAT, SOURCE_TREE_MEDIA_TYPE } from '../../contract/source.mjs';
 import { branchExtensions, releaseFileRecord } from '../../session/publication.mjs';
@@ -26,7 +26,7 @@ const decoder = new TextDecoder();
 const sha1 = bytes => createHash('sha1').update(bytes).digest('hex');
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
 
-/** Build a real Git commit + `chronolog-source-tree/v1` blob DAG in `app.content`, matching `chronolog/source` + `contract/source.mjs`. */
+/** Build a real Git commit + source directory (a content list) in `app.content`, matching `chronolog/source` + `contract/source.mjs`. */
 async function stageGitCommit(app, files, { parents = [], timestampSec = 1_700_000_000, message = 'VM commit\n' } = {}) {
   const entries = [];
   const gitEntries = [];
@@ -42,20 +42,22 @@ async function stageGitCommit(app, files, { parents = [], timestampSec = 1_700_0
   const treePayload = Buffer.concat(gitEntries);
   const gitTreeSha = sha1(Buffer.concat([Buffer.from(`tree ${treePayload.byteLength}\0`), treePayload]));
   const treeDocBytes = encoder.encode(JSON.stringify({ format: SOURCE_TREE_FORMAT, entries }));
-  const treeRef = await app.content.put(treeDocBytes, { visibility: 'public', mediaType: SOURCE_TREE_MEDIA_TYPE });
+  const textRef = await app.content.put(treeDocBytes, { visibility: 'public', mediaType: SOURCE_TREE_MEDIA_TYPE });
+  const { root, nodes } = contentListNodes(textRef, entries.map(entry => entry[3]));
+  for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
+  await app.session.publishContent([root]);
   const who = { name: 'Commons VM', email: 'vm@chronolog.local', timestampSec, tzOffset: '+0000' };
   const raw = encodeGitCommitPayload({ treeSha: gitTreeSha, parents, author: who, committer: who, message });
   const sha = sha1(Buffer.concat([Buffer.from(`commit ${raw.byteLength}\0`), raw]));
   return {
     sha,
-    treeHash: treeRef.hash,
+    treeHash: root,
     item: {
       sha,
       raw: Buffer.from(raw).toString('base64'),
-      treeHash: treeRef.hash,
       files: entries.length,
       bytes: totalBytes,
-      treeRef: { profile: treeRef.profile, visibility: 'public', hash: treeRef.hash, bytes: treeDocBytes.byteLength, mediaType: SOURCE_TREE_MEDIA_TYPE },
+      treeRef: `cas:sha256-${root}`,
     },
   };
 }
@@ -118,6 +120,7 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
 
   const op = await app.submit({
     operationId: 'vm-source-apply-1',
+    content: [cMain.treeHash, cSup.treeHash],
     updates: [
       {
         topic: 'stage',
@@ -150,6 +153,7 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   const cBad = await stageGitCommit(app, { 'index.html': '<h1>Bad</h1>\n' }, { parents: [cSup.sha], timestampSec: 1_700_000_120, message: 'Should rollback\n' });
   const badOp = await app.submit({
     operationId: 'vm-source-apply-bad',
+    content: [cBad.treeHash],
     updates: [
       {
         topic: 'stage',

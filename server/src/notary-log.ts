@@ -273,16 +273,11 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         value = await invoke();
       }
       if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
-      if (method === 'sweepUnretainedRoots') {
-        const current = await readState(store);
-        if (current?.sweep) await writeState(store, { ...current, sweep: false });
-      }
       if (state && opts.pageRpc) {
         if (method === 'deleteLog') await writeState(store, { logId: null, deleted: id });
         if (method === 'completeRestore') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
         if ((method === 'submitAuthorityFact' || method === 'selfAdmit') && (value as { ok?: boolean }).ok)
           await writeState(store, { ...state, authority: crypto.randomUUID() });
-        if (method === 'publishCheckpoint' && !state.sweep) await writeState(store, { ...state, sweep: true });
       }
       return { value, notify };
     }, onR2Stats);
@@ -335,7 +330,6 @@ interface PageState {
   lost?: string;
   deleted?: string;
   authority?: string;
-  sweep?: boolean;
   /** Device keys their person ended (`holdNotaryDevices`): their calls are refused until the log has removed them. */
   held?: readonly string[];
   /** The Home keyring those devices may know: only Home itself still acts with it, until it renewed it. */

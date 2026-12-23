@@ -10,6 +10,8 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { discoverLogTools, invokeLogTool } from '../../session/tool-discovery.mjs';
+import { execOsCmd } from '../../contract/sandbox-tools.mjs';
+import { runComputerTool } from '../../tools/cli/lib/computer-tools.mjs';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 const { createOs } = await importWasmOsModule('os.mjs');
 
@@ -110,6 +112,19 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(readOnly.accepted, true);
     assert.equal(readOnly.result?.exitCode, 0);
     assert.equal((/** @type {{ commands: unknown }} the OS topic's state */ (await app.query('os/commons', null))).commands, cmdsBeforeRead);
+
+    // The topic still holds the files of the run before: a command that writes none answers none, on the
+    // log, in a preview and in a fork
+    const read = { topic: 'os/commons', cmd: 'cat /mnt/committed.txt' };
+    assert.deepEqual((await execOsCmd(app, { ...read, domain: 'os' })).driveCommands, []);
+    const branch = await app.branch({ domain: 'os' });
+    try { assert.deepEqual((await execOsCmd(branch, { ...read, isBranch: true })).driveCommands, []); } finally { await branch.close(); }
+    const { branchId } = /** @type {{ branchId: string }} */ (await runComputerTool(/** @type {any} */ (app), 'page_branch_fork', {}));
+    for (const [cmd, writeCount] of /** @type {const} */ ([['cat /mnt/committed.txt', 0], ['echo two > /mnt/two.txt', 1], ['cat /mnt/two.txt', 0]])) {
+      const change = /** @type {{ writeCount: number }} */ (await runComputerTool(/** @type {any} */ (app), 'page_branch_run', { branchId, topic: 'os/commons', cmd }));
+      assert.equal(change.writeCount, writeCount, cmd);
+    }
+    await runComputerTool(/** @type {any} */ (app), 'page_branch_discard', { branchId });
 
     // 3c. Shared-machine fast path (`attest: 'deferred'`) commits & settles cleanly
     const deferred = await invokeLogTool(app, {

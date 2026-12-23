@@ -45,6 +45,7 @@ import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomStyle } from './page-forks';
+import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
 import { centralDue, deliverCentralIfDue } from './central-access';
@@ -1928,8 +1929,7 @@ export class Tendril extends DurableObject<Env> {
   async cleanup(): Promise<void> {
     const now = this.now();
     pruneActivity(this);
-    // The page log keeps what its store has retired until every worker runs Chronolog 0.3.7: then
-    // sweepNotaryGarbage (log-r2-store.ts) and sweepPageLogContent (log-service.ts) run here again.
+    await sweepNotaryGarbage(this.env,this.tid);
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
     await enforceVersionRetention(this).catch(() => {});
