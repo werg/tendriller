@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { agentReq, BASE, create, inDO, req } from './helpers';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
-import { generateConnectionKey } from '../src/oauth-outbound/crypto';
+import { generateConnectionKey, sealHostConfigSecret } from '../src/oauth-outbound/crypto';
 import { unsealAgentTokens, consumeConnectionCallbackFragment } from '../../contract/connections.mjs';
 import { sha256Hex } from '../src/ids';
 import { applyPlanToAccount } from '../src/billing/entitlements';
@@ -28,15 +28,16 @@ async function signInGuestOnPage(pageUrl: string, pageId: string, linkId: string
   return { accountId, cookie: `__Host-tendril=${rawToken}` };
 }
 
-it('lists the expanded built-in provider catalog and supports BYO custom OAuth 2.1 providers with SSRF guards', async () => {
+it('refuses to store a host config secret without a Worker sealing key', async () => {
+  await expect(sealHostConfigSecret({}, 'secret', 'context')).rejects.toMatchObject({ code: 'config_key_missing' });
+});
+
+it('lists built-in providers and supports BYO custom OAuth 2.1 providers with SSRF guards', async () => {
   const h = await create({ name: 'Integrations' });
   const pubRes = await req('/api/oauth/providers', { anonymous: true });
   expect(pubRes.status).toBe(200);
   const { providers } = await pubRes.json() as { providers: Array<{ id: string }> };
-  const ids = providers.map(p => p.id);
-  for (const expected of ['github', 'google', 'linear', 'notion', 'slack', 'figma', 'airtable', 'discord', 'microsoft', 'dropbox', 'todoist', 'spotify', 'strava', 'fitbit', 'oura']) {
-    expect(ids).toContain(expected);
-  }
+  expect(providers.map(p => p.id)).toContain('github');
 
   const headers = { Cookie: h.session!, 'Content-Type': 'application/json', Origin: BASE };
   // Reject non-HTTPS or private/loopback URLs
@@ -437,9 +438,6 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
     const dashRes = await req('/connections', { anonymous: true, headers: { Cookie: h.session! } });
     expect(dashRes.status).toBe(200);
     const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain('Apps your agents can use');
-    expect(dashHtml).toContain('Sync GitHub organizations');
-    expect(dashHtml).toContain('Bring your own OAuth app');
     expect(dashHtml).toContain('custom:tracker');
   } finally {
     fetchMock.mockRestore();

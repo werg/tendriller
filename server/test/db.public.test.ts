@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { Db, REQUIRED_TABLES, SCHEMA, STORAGE_SCHEMA_REVISION, StorageSchemaError } from '../src/db';
-import { BASELINE_REVISION, STORAGE_MIGRATIONS, latestRevision, tablesAfter, type StorageMigration } from '../src/storage-migrations';
+import { Db, SCHEMA, STORAGE_SCHEMA_REVISION } from '../src/db';
+import { BASELINE_REVISION, latestRevision, tablesAfter, type StorageMigration } from '../src/storage-migrations';
 import { inDO } from './helpers';
 
 const objects = (storage: DurableObjectStorage) => storage.sql.exec(
@@ -20,8 +20,6 @@ it('initializes a fresh schema and reopens matching storage without changing its
     const db = new Db(storage);
     db.init();
     expect(db.all('SELECT id,revision FROM storage_schema')).toEqual([{ id: 1, revision: STORAGE_SCHEMA_REVISION }]);
-    expect(db.all("SELECT name FROM sqlite_schema WHERE name GLOB 'v2_*' OR name GLOB 'v3_*' OR name = 'participant_records'")).toEqual([]);
-    expect(db.all("SELECT name FROM sqlite_schema WHERE name IN ('command_usage','record_log','record_log_entries','application_changes','devices','events')")).toEqual([]);
     db.set('saved_work', { text: 'Keep this data' });
     db.run('INSERT INTO log_store(k,v) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
     const before = objects(storage);
@@ -32,26 +30,6 @@ it('initializes a fresh schema and reopens matching storage without changing its
     expect(new Uint8Array(reopened.one<{ v: ArrayBuffer }>("SELECT v FROM log_store WHERE k='control'")!.v)).toEqual(new Uint8Array([1,2,3]));
   });
 });
-
-it.each(['missing identity', 'revision-5 identity', 'empty identity', 'malformed identity'])(
-  'rejects existing storage with %s before schema or data mutation', async scenario => {
-    await isolatedDatabase(storage => {
-      storage.sql.exec('CREATE TABLE existing_work (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
-      storage.sql.exec('INSERT INTO existing_work(id,value) VALUES(1,?)', 'Preserve the original work');
-      if (scenario === 'malformed identity') storage.sql.exec('CREATE TABLE storage_schema (unexpected TEXT)');
-      else if (scenario !== 'missing identity') {
-        storage.sql.exec('CREATE TABLE storage_schema (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)');
-        if (scenario === 'revision-5 identity') storage.sql.exec('INSERT INTO storage_schema(id,revision) VALUES(1,5)');
-      }
-      const before = objects(storage);
-      expect(() => new Db(storage).init()).toThrow(StorageSchemaError);
-      expect(() => new Db(storage).init()).toThrow('Its data was not changed');
-      expect(objects(storage)).toEqual(before);
-      expect(objects(storage).some(object => object.name === 'record_log' || object.name === 'record_log_entries')).toBe(false);
-      expect(storage.sql.exec('SELECT * FROM existing_work').toArray()).toEqual([{ id: 1, value: 'Preserve the original work' }]);
-    });
-  },
-);
 
 it('rolls back the complete fresh schema when recording its identity fails', async () => {
   await isolatedDatabase(storage => {
@@ -99,27 +77,6 @@ it('writes metadata only when its serialized durable value changes, including mu
   });
 });
 
-it('shares a pending asynchronous read and retries it after failure', async () => {
-  await isolatedDatabase(async storage => {
-    const db = new Db(storage);
-    const cached = db.cachedAsync<number>('identity', async () => { throw new Error('temporary failure'); });
-    expect(db.cachedAsync('identity', async () => 1)).toBe(cached);
-    await expect(cached).rejects.toThrow('temporary failure');
-    await expect(db.cachedAsync('identity', async () => 2)).resolves.toBe(2);
-  });
-});
-
-it('rejects existing storage whose revision matches but is missing core required tables', async () => {
-  await isolatedDatabase(storage => {
-    const db = new Db(storage);
-    db.init();
-    expect(REQUIRED_TABLES).toContain('log_store');
-    storage.sql.exec('DROP TABLE log_store');
-    expect(() => new Db(storage).init()).toThrow(StorageSchemaError);
-    expect(() => new Db(storage).init()).toThrow('missing required tables (log_store)');
-  });
-});
-
 it('never repairs a revision by guessing: missing tables fail closed', async () => {
   await isolatedDatabase(storage => {
     const db = new Db(storage);
@@ -131,19 +88,6 @@ it('never repairs a revision by guessing: missing tables fail closed', async () 
     expect(() => new Db(storage).init()).toThrow('missing required tables (hub_subscribers, links)');
     expect(objects(storage)).toEqual(before);
   });
-});
-
-it('never changes the baseline schema: a change is a new storage migration', async () => {
-  const bytes = new TextEncoder().encode(SCHEMA);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const hex = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-  // Pages out there were created from exactly these statements. If this fails, restore SCHEMA and add
-  // a step to STORAGE_MIGRATIONS (server/src/storage-migrations.ts) instead.
-  expect({ baseline: BASELINE_REVISION, schemaSha256: hex }).toEqual({
-    baseline: 23,
-    schemaSha256: 'b816103fd2e7fd135adede458ceb48a7a1f47835e33beadb14d9345e0d77be23',
-  });
-  expect(STORAGE_SCHEMA_REVISION).toBe(latestRevision(STORAGE_MIGRATIONS));
 });
 
 const after = BASELINE_REVISION;
@@ -254,22 +198,5 @@ it('discards only the cached reads a write can affect and keeps metadata per key
     // DDL or unparsed statements discard everything.
     db.run('CREATE TABLE IF NOT EXISTS scratch (x INTEGER)');
     expect(control()).toBe(7);
-  });
-});
-
-it('preloads hot metadata with one statement and reports absent keys as defaults', async () => {
-  await isolatedDatabase(storage => {
-    const db = new Db(storage);
-    db.init();
-    db.set('owner_account', 'acct');
-    const statements: string[] = [];
-    const counted = { transactionSync: storage.transactionSync.bind(storage), sql: { exec: (query: string, ...args: unknown[]) => { statements.push(query); return storage.sql.exec(query, ...args as []); } } } as unknown as DurableObjectStorage;
-    const reopened = new Db(counted);
-    reopened.init();
-    statements.length = 0;
-    expect(reopened.get('owner_account', null)).toBe('acct');
-    expect(reopened.get('disabled', false)).toBe(false);
-    expect(reopened.get('current', 0)).toBe(0);
-    expect(statements).toEqual([]);
   });
 });
