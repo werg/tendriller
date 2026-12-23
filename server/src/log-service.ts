@@ -35,7 +35,7 @@ import {
   type LogServiceMethod,
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
-import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom, requireNotRemoved, type Principal } from './access';
+import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom, requireNotRemoved, type PagePrincipal, type Principal } from './access';
 import { ephemeralExpiry } from './lifetime';
 import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
@@ -754,7 +754,7 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   return null;
 }
 
-async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string, principal: Principal | null = null): Promise<Response> {
+async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string, principal: PagePrincipal | null = null): Promise<Response> {
   await requireWritesOpen(tendril.env);
   await checkLogStorageBudget(tendril);
   if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
@@ -1598,7 +1598,7 @@ async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Respon
 const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonly wire: string }>();
 
 /** Sign, as the page's sign-in service, that the device a request names is `accountId`'s. `visitor`: who asks on the page itself (not from their Home). */
-async function attestDevice(tendril: Tendril, req: Request, accountId: string, visitor: Principal | null = null): Promise<Response> {
+async function attestDevice(tendril: Tendril, req: Request, accountId: string, visitor: PagePrincipal | null = null): Promise<Response> {
   requireNotRemoved(tendril, accountId);
   const left = await endedVisit(tendril, accountId);
   if (left) throw endedVisitError(left);
