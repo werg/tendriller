@@ -70,7 +70,7 @@ function read(directory, file) {
   return module;
 }
 
-const digest = (/** @type {string[]} */ ...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const digest = /** @param {...string} parts */ (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
 /**
  * A digest for each node that covers everything reachable from it, cycles included: the members of
@@ -226,7 +226,7 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
   const identity = identify([...new Set([...modules.keys()].map(unitOf))], unit =>
     unit.flatMap(file => { const { imports, lazy } = /** @type {Module} */ (modules.get(file)); return [...imports, ...lazy].map(unitOf); }),
   unit => unit.map(file => `${file}\n${/** @type {Module} */ (modules.get(file)).source}`).join('\n'));
-  const hashed = (/** @type {string} */ stem, /** @type {string} */ ...parts) =>
+  const hashed = /** @param {string} stem @param {...string} parts */ (stem, ...parts) =>
     `chunks/${stem}-${digest(...parts).slice(0, 10).toUpperCase()}.mjs`;
   const stemOf = (/** @type {string} */ file) => basename(file, '.mjs').replace(/-[A-Z0-9]{8}$/u, '');
   const groupPath = (/** @type {string[]} */ group) => hashed('group', /** @type {string} */ (identity.get(group)));

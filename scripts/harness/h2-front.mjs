@@ -102,7 +102,7 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
     if (!line) return work();
     setTimeout(work, line[way](bytes) + line.delayMs);
   };
-  const through = (/** @type {NodeJS.ReadableStream} */ from, /** @type {'up' | 'down'} */ way, /** @type {NodeJS.WritableStream} */ to) =>
+  const through = (/** @type {import('node:stream').Readable} */ from, /** @type {'up' | 'down'} */ way, /** @type {NodeJS.WritableStream} */ to) =>
     line ? from.pipe(carried(line[way])).pipe(to) : from.pipe(to);
   const server = http2.createSecureServer({ key, cert, allowHTTP1: true, settings: { maxConcurrentStreams: 1000 } });
   server.on('session', () => { counts.h2Sessions++; });
@@ -122,7 +122,7 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
         reply.pause();
         after('down', headerBytes(headers), () => {
           if (res.destroyed) return void reply.destroy();
-          res.writeHead(reply.statusCode, headers);
+          res.writeHead(reply.statusCode ?? 502, headers);
           through(reply, 'down', res);
         });
       });
