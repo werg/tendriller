@@ -9,7 +9,7 @@
       "ctaAgent": "Agent instructions",
       "ribbonLabel": "A live page you can talk to",
       "ribbon": [
-        "End-to-end encrypted",
+        "Encrypted by default",
         "Chronolog OS Unix sandbox",
         "Local SQL + vector search",
         "Multi-User & Public",
@@ -135,15 +135,15 @@
       "pieces": [
         {
           "icon": "database",
-          "badge": "Local & E2EE",
+          "badge": "Local & encrypted",
           "title": "Your devices (Chronolog)",
-          "body": "Your data lives locally on your devices, encrypted end-to-end — reopens instantly offline, searches locally, runs Chronolog OS WebAssembly sandboxes in the browser, and streams photos and files straight between devices."
+          "body": "Your data lives locally on your devices and is encrypted before it leaves them — reopens instantly offline, searches locally, runs Chronolog OS WebAssembly sandboxes in the browser, and streams photos and files straight between devices."
         },
         {
           "icon": "shield",
-          "badge": "Blind relay host",
+          "badge": "Relay host",
           "title": "Tendriller",
-          "body": "Serves the shared open boot shell and preloaded dependencies, handles sign-in and invites, and relays sealed envelopes & opaque encrypted blobs so offline devices catch up automatically — without access to your private data, app logic, schemas, bespoke UI, or keys."
+          "body": "Serves the shared open boot shell and preloaded dependencies, handles sign-in and invites, and relays sealed envelopes & opaque encrypted blobs so offline devices catch up automatically. By default it also keeps a key to your private pages, so that your new devices open them at once with nothing else online. It could therefore read them; you can switch that off under **Central access**."
         },
         {
           "icon": "bot",
@@ -266,9 +266,9 @@
       "items": [
         {
           "icon": "shield",
-          "title": "End-to-end encrypted: data, logic and UI",
-          "body": "Your app’s data, databases, source code, custom logic, bespoke UI and confidential branches are encrypted end-to-end with post-quantum ML-KEM-768 keys that never leave your devices. Tendriller sees only sign-in and membership metadata, sync timing and the shared boot shell. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
-          "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM (and blocked in Paranoid Mode)."
+          "title": "Encrypted: your data, and the app too if you like",
+          "body": "Your app’s data, databases and source code are encrypted with post-quantum ML-KEM-768 keys; publish the page encrypted, and its logic, UI and confidential branches are too. By default Tendriller keeps a key too, so that your new devices open your private pages at once with nothing else online, and could therefore read them. Switch that off under **Central access**, for Home and for each page, and it sees only sign-in and membership metadata, sync timing and the app files you didn’t publish encrypted. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
+          "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM. Paranoid Mode blocks hosted MCP and central access."
         },
         {
           "icon": "lock",
@@ -868,7 +868,7 @@
     "mcp": {
       "eyebrow": "Hosted MCP",
       "title": "Assistant page connections",
-      "lead": "Pages you opted into hosted MCP. Their keys are wrapped to your assistant’s OAuth token, so Tendriller never stores a usable key.",
+      "lead": "Pages you opted into hosted MCP. Their keys are wrapped to your assistant’s OAuth token, and Tendriller’s servers open them in memory only while they serve the assistant.",
       "empty": "No pages are opted into hosted MCP yet. Open any page and use **Page options → Agents** to opt it in."
     },
     "external": {

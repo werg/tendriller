@@ -80,7 +80,7 @@ A page log is created private and attested by default. `--access` (at `init`) an
 
 | Mode | Setting | `privateLog` | Best for | Security UX requirement |
 | --- | --- | --- | --- | --- |
-| **Private attested (default)** | The host's join attestation, owner grant, invites | `true` (E2EE) | Personal & team pages with OAuth sign-in, self-admission, and on-log org-group rules (`groupPolicy`). | Default user expectation; no warning banner needed. |
+| **Private attested (default)** | The host's join attestation, owner grant, invites | `true` (encrypted) | Personal & team pages with OAuth sign-in, self-admission, and on-log org-group rules (`groupPolicy`). | Default user expectation; no warning banner needed. |
 | **Zero-OAuth public read-only** | `--access read` (open `reader` role) | `false` | Public microsites, docs, live dashboards, embeds. | Show a "Public · Read-only (unencrypted)" banner. |
 | **Public, signed-in writes** | `--access write` (open `reader` role; signed-in accounts join as writers) | `false` | Community boards and comments where every write has an account behind it. | Show a "Public · Sign in to contribute" banner. |
 | **Zero-OAuth public open-write** | `--access write-anonymous` (anyone writes as a guest) | `false` | Guestbooks, polls, community boards (pair with `tendril page guests` topics and limits, `chronolog/rls` write predicates, and `tendril page ban` / `withdraw`). | Show an explicit warning: unencrypted public log, anyone with the link can submit signed entries. |
