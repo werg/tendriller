@@ -368,6 +368,14 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
   );
 });
 
+test('the shell keeps what a program printed when it ends, but not the screen of an editor', async () => {
+  const { printedText } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+  const ended = (/** @type {string} */ stdout) => printedText(/** @type {import('@chronolog/wasm-os/shapes').ProcRecord} */ ({ status: 'exited', stdout }));
+  assert.equal(ended('total 119999995\n'), 'total 119999995');
+  assert.equal(ended('\x1b[2K\r\x1b[32mdone\x1b[0m\r\n'), '\x1b[2K\r\x1b[32mdone\x1b[0m', 'a progress line and colours stay');
+  for (const screen of ['\x1b[?1049hGNU nano\x1b[?1049l', '\x1b[H\x1b[2Jtop', 'a\x1b[12;4Hb']) assert.equal(ended(screen), '');
+});
+
 test('sqlite3 opens its prompt in a terminal, keeps the image\'s interactive build when installed, and answers SQL once', async () => {
   const { classifyEffectCommand } = await import('@chronolog/wasm-os/effect-jobs');
   const { sqliteOnce } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
