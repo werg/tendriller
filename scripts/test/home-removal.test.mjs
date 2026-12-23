@@ -5,9 +5,10 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { membersOf, pageRoleOf } from '@chronolog/peer-session';
-import { homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
+import { deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
 import { openHomeSeal } from '../../session/log-home-keyring.mjs';
 import { accountSubject, registersOf } from '../../session/log-grants.mjs';
+import { madeBy } from '../../session/log-made-by.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { openLogPage as openPage } from '../../session/log-page.mjs';
 import * as home from '../../docs/tutorial/templates/home/domain.mjs';
@@ -24,8 +25,8 @@ const LAPTOP = 'a'.repeat(32), PHONE = 'b'.repeat(32);
 function account() {
   /** @type {Map<string, any>} */
   const pages = new Map();
-  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, afterMark: (() => void) | null }} */
-  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, afterMark: null };
+  /** @type {{ inbox: string | null, down: Set<string>, noted: (browser: string | null, page: string) => string | null, calls: number, asked: string[], afterMark: (() => void) | null }} */
+  const state = { inbox: null, down: new Set(), noted: browser => browser, calls: 0, asked: [], afterMark: null };
   const add = (/** @type {string} */ id) => {
     const identity = createLogIdentity(), service = new LogService({ identity, store: new MemoryBytesStore() });
     const handler = createLogServiceHandler(fake({ call: (/** @type {string} */ method, /** @type {any[]} */ args) => /** @type {any} */ (service)[method](...args) }), { prefix: '/_tendril/log' });
@@ -46,6 +47,7 @@ function account() {
     const as = (/** @type {Visitor} */ who) => async (/** @type {any} */ input, /** @type {RequestInit} */ init = {}) => {
       const request = new Request(input instanceof URL ? input.href : input, init), url = new URL(request.url), sub = url.pathname.replace('/_tendril/log/', '');
       if (state.down.has(id)) throw TypeError('fetch failed');
+      state.asked.push(`${id}/${sub}`);
       if (sub === 'page') return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: who.account, role: who.account === OWNER ? 'owner' : 'guest', ...(who.account === OWNER ? { homeInbox: id === HOME_ID ? null : state.inbox, homeSeal: seal.hint(), agents: [] } : {}) });
       if (sub === 'home-seal') return seal.respond(request);
       if (sub === 'attest') { const { deviceHex } = await request.json(); note(deviceHex, who); return Response.json(attest(deviceHex, who.account)); }
@@ -100,7 +102,7 @@ async function openOn(/** @type {any} */ page, /** @type {Visitor} */ who, /** @
 async function openHome(/** @type {Account} */ world, /** @type {string} */ browser, store = new MemoryBytesStore()) {
   const device = await openOn(world.pages.get(HOME_ID), { account: OWNER, browser }, {}, store);
   await device.app.sync();
-  const { methods } = homeExtensions(device.app, { identity: device.identity, backup: fake(async () => ({})), pages: homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(browser)),
+  const { methods } = homeExtensions(device.app, { identity: device.identity, ready: device.background, notes: { list: deviceNote(store, 'home-list'), cameBack: deviceNote(store, 'came-back') }, backup: fake(async () => ({})), pages: homePageRoutes(world.pages.get(HOME_ID).base, world.fromHome(browser)),
     inbox: async input => { if (input) world.state.inbox = input.wrapKeyHex; return { wrapKeyHex: world.state.inbox }; } });
   return { ...device, methods: /** @type {any} */ (methods), store };
 }
@@ -245,4 +247,25 @@ test('Home closed while it was on a page for a moment: the next opening takes th
   await until(async () => (await again.methods['homeRemoval.state']()).removals.length === 0, 'Home to finish');
   assert.deepEqual(await guests(), []);
   assert.deepEqual([await onPage(LAPTOP), await onPage(PHONE)], [false, true]);
+});
+
+test('taking a recovery code back names what it let in and what it gave to others, which stays until taken back too', { timeout: 120_000 }, async () => {
+  const { homes, devices } = await twoDevices(PHONE);
+  const { app } = devices[PHONE], admission = /** @type {any} */ (admissionExtensions(app, fake({})).methods);
+  await devices[LAPTOP].app.sync();
+  const theirs = /** @type {any} */ (admissionExtensions(devices[LAPTOP].app, fake({})).methods);
+  await theirs['admission.invite']({ role: 'writer' });
+  assert.equal((await devices[LAPTOP].app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:eve'), role: 'writer', target: 'page' }])).ok, true);
+  await app.sync();
+  // The same reading serves a device: here the laptop made both
+  const made = await madeBy(app, [devices[LAPTOP].app.publicKeyHex]);
+  assert.deepEqual([made.invites.map(i => i.role), made.grants.map(g => [g.accountId, g.role])], [['writer'], [['acct:eve', 'writer']]]);
+  assert.deepEqual((await madeBy(app, [app.publicKeyHex])).grants, []);
+  await admission['admission.takeBack'](made);
+  assert.deepEqual(await madeBy(app, [devices[LAPTOP].app.publicKeyHex]), { invites: [], grants: [], keyrings: [] });
+  assert.equal([...registersOf(app).grants.values()].some((/** @type {any} */ g) => g.subject === 'acct:eve'), false);
+  // Removing the laptop takes the invitations it made along
+  await theirs['admission.invite']({ role: 'reader' });
+  const removed = await homes[PHONE].methods['homeRemoval.start'](homes[LAPTOP].app.publicKeyHex);
+  assert.deepEqual([removed.done, removed.pages[0].invites], [true, 1]);
 });

@@ -98,7 +98,7 @@ export function mountDeviceRemovals({ root, session, onHomeRecovery = null }) {
     return el('div.card', { dataset: { kind: 'removal', key: removal.device } },
       el('b', running ? `Removing ${name}…` : `${name} still has access`),
       el('p.dv-status', { role: 'status' }, running ? `${done} of ${plural(removal.pages.length, 'page')} done. You can leave Home open and go on.`
-        : 'It is signed out, and your pages refuse it while Home works on this. It is removed for good only where no page is listed below.'),
+        : 'It is signed out. What is listed below still has it on its list, and only leaving that list is for good.'),
       removal.everyBrowser ? el('p.dv-status', 'It was not known which browser this device is, so every other browser of yours was signed out.') : null,
       homeOpen && !running ? el('p', 'Your Home still has it: ', removalReason(removal.home)) : null,
       !running && (rest.length || asks.length) ? el('div', el('b', 'Still has access to'), el('ul',
