@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util';
 /** Shipped sources: the session SDK, runtime, contract helpers, CLI and the templates/helpers pages build from. */
 export const FINALITY_SCAN_DIRS = ['session', 'runtime/src', 'contract', 'tools/cli/lib', 'collaboration', 'docs/tutorial/templates', 'docs/tutorial/shared'];
 const SOURCE = /\.(mjs|js|ts|mts)$/;
-const SKIP = /(^|\/)(test|tests|node_modules|dist)(\/|$)|\.test\.|\.spec\.|\.d\.m?ts$/;
+const SKIP = /(^|\/)(test|tests|node_modules|dist|vendor)(\/|$)|\.test\.|\.spec\.|\.d\.m?ts$/;
 const CALL = /([\w$]+(?:\([^()]*\))?(?:\??\.[\w$]+)*)?\??\.(finalized|whenFinal|queryFinal)\s*\(/;
 
 function* files(root, directory) {
