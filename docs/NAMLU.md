@@ -34,7 +34,8 @@ trips.onStatus(status => { banner.textContent = syncState(status).text; });
 work the same for both.
 
 - **A live view** asks for its rows and for changes at the same time, and asks again only when a table
-  it read has changed. Nothing is drawn again while the rows stay the same.
+  it read has changed. Nothing is drawn again while the rows stay the same,
+  and Namlu sends them only when they are others.
 - **`view.sql`** only reads. Statements asked in one go (`Promise.all`) are read in one transaction.
 - **`await trips.sql`…``** is done once it resolves: the Space has committed it, or it throws.
 - **Status:** `awaiting-admission` means the page isn't connected or wasn't allowed this Space.

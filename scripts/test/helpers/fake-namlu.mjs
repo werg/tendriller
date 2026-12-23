@@ -80,7 +80,11 @@ export function fakeNamlu() {
         }
         if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
         const answer = json(200, {
-          results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? (statement.sql.includes('namlu.extras') ? server.extraRows(statement) : server.rows[id]) })),
+          results: body.statements.map(statement => {
+            const rows = server.answer?.(statement, id) ?? (statement.sql.includes('namlu.extras') ? server.extraRows(statement) : server.rows[id]);
+            const result = { command: 'SELECT', rowCount: server.rows[id].length }, tag = createHash('sha256').update(JSON.stringify(rows)).digest('base64url').slice(0, 22);
+            return !body.readOnly ? { ...result, rows } : statement.tag === tag ? { ...result, tag } : { ...result, tag, rows };
+          }),
           ...(body.readOnly ? { tables: server.tables, at: server.listening ? server.position() : null } : {}),
         });
         await server.held.query?.();

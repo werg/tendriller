@@ -357,6 +357,36 @@ test('an answer without a position is asked for again once, when the stream is r
   assert.equal(server.count('/query'), 3);
 });
 
+test('rows it still has are not sent again', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const tags = () => server.log.filter(entry => entry.path.endsWith('/query')).map(entry => entry.body.statements[0].tag);
+  const { seen, live } = follow(t, trips);
+  await until(() => trips.status.extensions.history === 'current');
+  // Something changed at the table, and nothing this person sees: the answer has no rows, and nothing is drawn
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => tags().length === 2);
+  await settled();
+  assert.equal(tags()[0], undefined);
+  assert.equal(typeof tags()[1], 'string');
+  assert.deepEqual([seen, live.snapshot.value.length], [[1], 1]);
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => seen.at(-1) === 2);
+  // Then the tag is that of the new rows
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => tags().length === 4);
+  await settled();
+  assert.equal(tags()[2], tags()[1]);
+  assert.notEqual(tags()[3], tags()[1]);
+  assert.deepEqual([seen, live.snapshot.value.length], [[1, 2], 2]);
+  // Another person's session holds nothing of it
+  await connection.disconnect();
+  await connection.connect();
+  await until(() => tags().length === 5);
+  assert.equal(tags()[4], undefined);
+});
+
 test('a change while an answer is on its way is asked for again only if the answer lacks it', async t => {
   const { server, trips, connection } = setup(t);
   await connection.connect();

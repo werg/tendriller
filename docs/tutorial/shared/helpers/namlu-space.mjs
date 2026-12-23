@@ -17,13 +17,13 @@
 /** @typedef {import('./namlu-types.d.mts').NamluChange} NamluChange */
 /** @typedef {import('./namlu-types.d.mts').NamluView} NamluView */
 /** @typedef {import('./namlu-types.d.mts').NamluGranted} NamluGranted */
-/** @typedef {{ command?: string, rows?: Record<string, any>[], rowCount?: number }} Result */
+/** `tag` names the rows of a reading; without `rows` they are those of the tag that was sent. @typedef {{ command?: string, rows?: Record<string, any>[], rowCount?: number, tag?: string }} Result */
 /** `at` is null only while the gateway can't listen to the Space. @typedef {{ results: Result[], tables: string[] | null, at: string | null }} QueryAnswer */
 /**
  * What a Space needs of the page's connection.
  * @typedef {{
  *   granted(name: string): NamluGranted | null, connected(): boolean, refused(): NamluError | null,
- *   query(id: string, statements: readonly NamluStatement[], readOnly: boolean): Promise<QueryAnswer>,
+ *   query(id: string, statements: readonly (NamluStatement & { tag?: string })[], readOnly: boolean): Promise<QueryAnswer>,
  *   stream(id: string, signal: AbortSignal, sure: boolean): Promise<Response>,
  *   online(): boolean, hidden(): boolean, app(name: string): string, closed(): void,
  *   join(request?: { choose?: boolean }): Promise<unknown>, leave(): Promise<void>, rules(name: string): Promise<import('./namlu-types.d.mts').NamluRules>,
@@ -251,6 +251,8 @@ export function createSpaces(names, access) {
     const statusListeners = new Set();
     /** The last answer to each statement asked in a view, until a change is told of that it lacks. @type {Map<string, Answer>} */
     const answers = new Map();
+    /** The last rows of each, whatever has changed since: asked for again, they come only if they are others. @type {Map<string, { tag: string, json: string }>} */
+    const kept = new Map();
     /** @type {Stream | null} */
     let stream = null;
     /** `caughtUp`: since the stream is up, a read has shown everything heard of. `owed`: a change was told of and nothing read since. */
@@ -328,7 +330,7 @@ export function createSpaces(names, access) {
       }
       stream = wanted;
       // Asking again says that the connection is gone
-      if (!wanted || id === null) { if (changeListeners.size && !closed) session.again(); return; }
+      if (!wanted || id === null) { kept.clear(); if (changeListeners.size && !closed) session.again(); return; }
       streams.set(id, wanted);
       wanted.sessions.add(session);
       wanted.start();
@@ -352,14 +354,18 @@ export function createSpaces(names, access) {
         const held = keys.flatMap(one => { const answer = answers.get(one); return answer && answer.json !== null ? [answer] : []; });
         if (held.length === keys.length) { owed = false; setTimeout(session.check); return held; }
       }
-      const asked = clock += 1, before = writes;
+      const asked = clock += 1, before = writes, had = keys.map(one => kept.get(one));
       asking += 1;
       owed = false;
       try {
-        const { results, tables, at } = await access.query(idOf(name), statements, true);
-        return results.map(({ rows, rowCount }, i) => {
+        const { results, tables, at } = await access.query(idOf(name), statements.map((one, i) => ({ ...one, tag: had[i]?.tag })), true);
+        return results.map(({ rows, rowCount, tag }, i) => {
+          const json = rows ? JSON.stringify(rows) : had[i]?.json ?? '[]';
+          kept.delete(keys[i]);
+          if (tag) kept.set(keys[i], { tag, json });
+          if (kept.size > MAX_ANSWERS) kept.delete(kept.keys().next().value ?? '');
           // Without a position, a stream that is ready later makes it be asked again
-          const answer = { asked, at: at ?? '.0', tables, json: JSON.stringify(rows ?? []), rowCount: rowCount ?? rows?.length ?? 0 };
+          const answer = { asked, at: at ?? '.0', tables, json, rowCount: rowCount ?? rows?.length ?? 0 };
           // A write of this page's own while it was read: it may lack that before anybody tells
           remember(keys[i], before === writes ? answer : { ...answer, json: null });
           return answer;

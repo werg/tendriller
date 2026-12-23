@@ -309,7 +309,7 @@ export function openSpaces(options) {
     connected: () => Boolean(read()),
     refused: () => refused,
     async query(id, statements, readOnly) {
-      const json = { statements: statements.map(({ sql, params }) => ({ sql, params })), ...(readOnly ? { readOnly: true } : {}) };
+      const json = { statements: statements.map(({ sql, params, tag }) => ({ sql, params, tag })), ...(readOnly ? { readOnly: true } : {}) };
       return (await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly)).body;
     },
     async stream(id, signal, sure) {
