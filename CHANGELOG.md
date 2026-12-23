@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Home removes a device from all your pages.** *Remove from Home and all pages* signs a browser out
+  of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
+  Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
+  itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read

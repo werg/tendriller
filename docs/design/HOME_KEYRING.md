@@ -85,8 +85,10 @@ mode keeps none of what follows.
 - **Home publishes.** Home's Worker publishes its delegation view (`delegation`, entries
   `account:<accountId>` → `{ role }`) whenever its roster changes (`watchHomeDelegation`; a burst of
   changes is one cut; nothing is published when the list is unchanged; `homeDelegation.publish` /
-  `homeDelegation.status`). Only an owner's or administrator's device can (`bind`). It publishes
-  only what changed (`{ set, removed }`). At most 100,000 people (Chronolog's
+  `homeDelegation.status`). Only an owner's device can: pages take the list from the owners' devices
+  Home's log names, so what an administrator changes on Home reaches them once an owner has Home open.
+  When the list cannot go out, Home says so and names the pages that lag behind
+  (`homeDelegation.failure`, `homeDelegation.behind`). It publishes only what changed (`{ set, removed }`). At most 100,000 people (Chronolog's
   `MAX_DELEGATION_GRANTS`; the strongest roles are kept beyond that).
 - **Roles.** `PAGE_ROLE_OF`: a Home owner or administrator → `admin` on pages, a writer → `writer`,
   a reader → `reader`. A delegation never gives `owner`: the owner's account administers its pages
@@ -281,3 +283,24 @@ Paranoid pages and Homes have no keyrings, no inbox and no central access.
 Removing `keyring:home` (Devices and access: **Disconnect from Home**) rotates the page's keys and
 ends the link; removing `keyring:central` turns central access off; switching a page to paranoid
 mode removes every keyring.
+
+### One of the person's own devices
+
+**Remove from Home and all pages** (`homeRemoval.*`, `session/log-home-removal.mjs`) removes a device
+of one's own everywhere. A device has another key on each page, so the host notes which browser holds
+which key (`server/src/device-browsers.ts`: a random id per browser and account, told to the
+account's person alone). The host's word only finds entries; the page's log decides. An entry without
+an id, or with one that does not fit, is asked about, and nothing counts as done that is still on the log.
+
+1. The account's sign-ins on that browser end, on other people's pages too, and the host refuses its
+   keys on the person's pages from then on.
+2. The device leaves Home, and Home's inbox key is made anew.
+3. Page by page, five at a time, private pages with other people first: Home's new list, then the
+   device and the invitations it made, then a new `keyring:home` in place of the old one. A page
+   without that keyring is joined for the moment with a key of its own, marked `grp:home-visit`, which
+   leaves in the same way whatever happens.
+
+A page that approves every device is left to the person, with the way there. The record in Home's
+private directory (`removals`) outlives a closed Home: the next opening goes on by itself, and what
+could not be done stays listed with its reason and **Try again**. It costs about 15 to 20 requests a
+page, once; nothing polls.
