@@ -5,7 +5,7 @@ import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-ap
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
-import { mountAgentAsks, mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
+import { mountAgentAsks, mountCentralAccess, mountConnectedPageAccess, mountGovernance, mountHomeListNote } from '@tendriller/kit/helpers/home-access';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountRecoveryRequest, mountTrustedContacts, recoveryRequestNotices } from '@tendriller/kit/ui/trusted-contacts';
@@ -1029,6 +1029,7 @@ const navEnd = el('div.home-nav-end', navHomeLink, scopeBadge);
 navBar.append(tabList, navEnd);
 
 const setupSlot = el('div.home-bounce-card');
+const homeListSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Home’s list of people', hidden: true });
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
 // Recovery requests on Home's log that are not this device's: any live device can cancel one
 const contactsRequestSlot = el('div.home-card-stack', { role: 'region', 'aria-label': 'Recovery requests' });
@@ -1050,7 +1051,7 @@ let feedbackPanel = /** @type {ReturnType<typeof import('./feedback-triage.mjs')
 let feedbackChecked = false;
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, agentAsksSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, homeListSlot, upstreamBannerSlot, agentAsksSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -3401,6 +3402,7 @@ try {
   void refreshTeamOverview();
   // Central access for Home itself (the host keeps Home's keys for new devices; on by default unless paranoid)
   mountCentralAccess(session, { root: centralAccessSlot });
+  mountHomeListNote(session, { root: homeListSlot, pages: connectedPages, onRecover: scopeParam === 'account' ? () => manageHomeRecovery('open') : null });
   offerOrganizationApprovals();
   // Load update-check & rollback controls lazily after Home is interactive so the 3 MB
   // release-channel verifier never blocks first paint.

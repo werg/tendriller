@@ -8,6 +8,7 @@ import { miniDocument } from './helpers/mini-dom.mjs';
 const doc = miniDocument();
 Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
 Object.defineProperty(globalThis, 'Node', { configurable: true, value: doc.createElement('div').constructor });
+const { mountHomeListNote } = await import('../../docs/tutorial/shared/helpers/home-access.mjs');
 const { mountDeviceRemovals } = await import('../../docs/tutorial/shared/helpers/device-removal-view.mjs');
 
 const page = (/** @type {string} */ pageId, /** @type {object} */ more) => ({ pageId, url: `https://${pageId}.test/`, title: pageId, left: 0, ...more });
@@ -60,5 +61,28 @@ test('back with a recovery code, removing the lost device comes first; Later lea
   assert.match(text(), /can still do everything you can/u);
   await press('lost-none');
   assert.deepEqual(calls, [['homeRemoval.settled']]);
+  assert.equal(root.hidden, true);
+});
+
+test('Home says that its list does not go out, what helps, and which pages lag; the note leaves once it goes out', async t => {
+  /** @type {(message: object) => void} */
+  let emit = () => {};
+  let recovered = 0;
+  /** @type {string[]} */
+  const calls = [];
+  const root = /** @type {any} */ (doc.createElement('div'));
+  const view = mountHomeListNote(fake({ extensions: { subscribe: (/** @type {typeof emit} */ listener) => { emit = listener; return () => {}; }, call: async (/** @type {string} */ name) => { calls.push(name); return name === 'homeDelegation.behind' ? [{ pageId: 'shop' }] : null; } } }),
+    fake({ root, document: doc, pages: () => [{ id: 'shop', title: 'The shop', url: 'https://shop.test/' }], onRecover: () => { recovered += 1; } }));
+  t.after(() => view.close());
+  await settled();
+  assert.deepEqual([root.hidden, calls], [true, ['homeDelegation.failure']]);
+  emit({ topic: 'homeList', failure: { code: 'VIEW_SIGNER_REQUIRED', message: 'x' } });
+  assert.match(root.textContent, /Open Home once on the device you made it on.*has to be made anew/su);
+  const press = async (/** @type {string} */ action) => { root.querySelector(`[data-action="${action}"]`).dispatchEvent(new Event('click')); await settled(); };
+  await press('home-list-behind');
+  assert.match(root.textContent, /The shop/u);
+  await press('home-list-recover');
+  assert.equal(recovered, 1);
+  emit({ topic: 'homeList', failure: null });
   assert.equal(root.hidden, true);
 });

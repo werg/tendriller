@@ -265,6 +265,7 @@ export async function publishHomeDelegation(app, grants) {
 }
 
 /** @typedef {{ readonly get: () => Promise<string | null>, readonly set: (value: string) => Promise<unknown> }} DeviceNote A short text this device keeps. */
+/** @typedef {{ readonly code: string | null, readonly message: string }} HomeListFailure */
 /** How long after Home is ready its list is looked at: what a person waits for goes first. */
 const HOME_LIST_IDLE_MS = 2_000;
 
@@ -273,15 +274,23 @@ const HOME_LIST_IDLE_MS = 2_000;
  * change of Home's log, the grants `grantsOf()` computes are published if they changed (a short delay
  * folds a burst of changes into one cut), and its signers follow the owners' devices. The first look
  * waits until Home is `ready` and idle, and asks the host nothing when `kept` says this device last
- * left the list as it is now. Returns `{ flush, failure, stop }`; `flush()` publishes now, `failure()`
- * is why the last try did not work (null once one did): pages then keep the list they have.
+ * left the list as it is now. Returns `{ flush, failure, onFailure, stop }`; `flush()` publishes now,
+ * `failure()` is why the last try did not work (null once one did; `onFailure` hears of each change):
+ * pages then keep the list they have.
  * @param {LogApplicationSession} app
  * @param {() => DelegationGrant[]} grantsOf
  * @param {{ delayMs?: number, idleMs?: number, ready?: Promise<unknown>, kept?: DeviceNote | null }} [options]
  */
 export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOME_LIST_IDLE_MS, ready = Promise.resolve(), kept = null } = {}) {
-  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, /** @type {string | null} */ signers = null, /** @type {{ code: string | null, message: string } | null} */ failed = null, stopped = false, looked = false;
+  let /** @type {ReturnType<typeof setTimeout> | undefined} */ timer, /** @type {string | null} */ last = null, /** @type {string | null} */ signers = null, /** @type {HomeListFailure | null} */ failed = null, stopped = false, looked = false;
   let /** @type {Promise<DelegationPublication | null>} */ running = Promise.resolve(null);
+  /** @type {Set<(failure: HomeListFailure | null) => void>} */
+  const listeners = new Set();
+  const tell = (/** @type {HomeListFailure | null} */ next) => {
+    if (next?.code === failed?.code && next?.message === failed?.message) return;
+    failed = next;
+    for (const listener of listeners) listener(next);
+  };
   const flush = () => {
     running = running.then(async () => {
       if (stopped || !signsHomeList(app)) return null;
@@ -289,13 +298,13 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOM
       const owners = JSON.stringify(app.members().flatMap(m => (m.role === 'owner' && app.can('bind', m.principalHex) ? [m.principalHex] : [])).sort());
       const digest = kept ? hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${owners} ${list}`))) : null;
       if (last === null && kept && await kept.get().catch(() => null) === digest) { last = list; signers = owners; }
-      if (list === last && owners === signers) return null;
+      if (list === last && owners === signers) { tell(null); return null; }
       if (owners !== signers) { await updateHomeSigners(app); signers = owners; }
       const outcome = list === last ? null : await publishHomeDelegation(app, grants);
-      last = list; failed = null;
+      last = list; tell(null);
       if (kept && digest) await kept.set(digest).catch(() => {});
       return outcome;
-    }).catch(error => { failed = { code: /** @type {Caught} */ (error)?.code ?? null, message: messageOf(error) }; return null; });
+    }).catch(error => { tell({ code: /** @type {Caught} */ (error)?.code ?? null, message: messageOf(error) }); return null; });
     return running;
   };
   const schedule = (/** @type {number} */ ms) => {
@@ -308,7 +317,7 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOM
   void ready.catch(() => {}).then(() => { looked = true; schedule(idleMs); });
   const stop = () => { stopped = true; clearTimeout(timer); stopChange(); stopStatus(); };
   app.signal?.addEventListener('abort', stop, { once: true });
-  return { flush, failure: () => failed, stop };
+  return { flush, failure: () => failed, onFailure(/** @type {(failure: HomeListFailure | null) => void} */ listener) { listeners.add(listener); return () => { listeners.delete(listener); }; }, stop };
 }
 
 // --- The page's side ---
