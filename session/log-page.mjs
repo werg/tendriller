@@ -30,7 +30,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
 /** @typedef {import('./log-page-types.mjs').PageLogInfo} PageLogInfo */
 /** @typedef {import('./log-page-types.mjs').PageTopicBinding} PageTopicBinding */
@@ -1009,6 +1009,16 @@ export async function openLogPage({
     const signIn = async () => (attest ? attest(identity.publicKeyHex) : /** @type {Awaited<ReturnType<SignIn>>} */ (await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
     }))));
+    // What an invitation's join carries beside its token: the account, as the host attests it, so that
+    // the log knows whose device this is and lets in the person's other ones. Nobody is signed in: null.
+    // So too where the host says that the sign-in would give more than the invitation.
+    const inviteSignIn = async () => {
+      if (!page.accountId) return null;
+      try { return { accountId: page.accountId, attestation: await signIn() }; } catch (error) {
+        if (/** @type {Caught} */ (error)?.code === 'invite_without_account') return null;
+        throw error;
+      }
+    };
     // A signed-in device that is no member yet asks for its attestation while it syncs: its join
     // (or its first guest write) takes it
     let early = !warm && !created && page.accountId && !page.invite && !app.isMember() ? signIn() : null;
@@ -1178,6 +1188,7 @@ export async function openLogPage({
     const keepInStep = async (/** @type {PageLogInfo} */ info) => {
       if (info.agents) await step('agent-roles', () => syncAgentRoles(app, info.agents, info.hosted));
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
+      await step('invited-accounts', () => nameInvitedAccounts(app));
       await step('home-link', () => linkHome(info));
       await step('home-follow', followHome);
       if (info.owner && !handoverDeferred) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
@@ -1223,13 +1234,14 @@ export async function openLogPage({
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
+      await nameInvitedAccounts(app);
       await linkHome(now).catch(() => null);
       await followHome().catch(() => null);
       if (now.owner && !handoverDeferred) await giveAwayAgentCreation(app, now.owner);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, departures, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
