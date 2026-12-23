@@ -343,5 +343,23 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     // rejects the guard in schema validation before reaching the reducer.
     const op = await app.submit({ updates: [apply] });
     assert.equal((await op.materialized()).rejectionCode, 'proc:nothing_to_apply');
+
+    // A page bound when Chronolog's process tree was older gets today's on its next setup, and only then
+    const binding = () => present(app.session.authority?.latest().registers.bindings?.get('procs')), now = binding(), tree = 'chronolog/proc-tree';
+    const today = present(present(now.imports)[tree]);
+    const source = present(await app.cas.get(today.replace('cas:sha256-', '')));
+    const older = 'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode('\n// older\n')]), source.links, 'public'));
+    const back = await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: older }, config: now.config });
+    assert.notEqual(back.ok, false);
+    await app.caughtUp();
+    const setup = { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') };
+    assert.equal(present(binding().imports)[tree], older);
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(present(binding().imports)[tree], today);
+    const bound = binding();
+    await ensureProcTreeTopic(app, setup);
+    await app.caughtUp();
+    assert.equal(binding(), bound, 'nothing is bound again when nothing changed');
   } finally { await app.close(); }
 });

@@ -161,6 +161,18 @@ test('hostRoutes ceilings catch endpoint storms (e.g. redundant GET _tendril/for
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold route GET page /s/:id/_tendril/forks']);
 });
 
+test('a reopened large page may check the facts after its checkpoint once each, and none when it covers them all', () => {
+  const metric = 'mldsa65.verify:chronolog/fact/v1';
+  const run = largeResult();
+  run.scenarios['large-warm'] = scenario({ [metric]: 4 }, 800);
+  const budgets = { ...budgetsFrom(largeResult()), pinnedCounters: { 'large-warm': { [metric]: 0 } } };
+  const row = (/** @type {number} */ checkpointed) => check({ ...run, checkpoints: { bulk: { status: [{ tip: 2000, checkpointed }] } } }, budgets)
+    .find(item => item.scenario === 'large-warm' && item.metric === metric);
+  assert.equal(row(1987).ok, true);
+  assert.equal(row(1997).ok, false, 'more checks than facts are left');
+  assert.equal(row(2000).ok, false);
+});
+
 test('pinned counters hold whatever the baseline: a warm open that refolds an unchanged page fails', () => {
   // The 10-note page's warm reload ran its reducer 10 times while a device kept no fold below 32
   // facts; a baseline written from that run would have allowed it (10 x 1.35 + 15).
