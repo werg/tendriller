@@ -450,12 +450,12 @@ export async function readDirectoryText(ref, load) {
   return { bytes, parsed };
 }
 
-/** @type {WeakMap<import('@chronolog/peer-session/log-service').LogApplicationSession, { readonly wanted: Set<string>, readonly done: Promise<void> }>} */
+/** @type {WeakMap<import('./source-types.mjs').SourceLogApp, { readonly wanted: Set<string>, readonly done: Promise<void> }>} */
 const gathering = new WeakMap();
 /**
  * Fetch the named nodes, in one request with those asked for at the same moment: the folders of one
  * level of a tree are read side by side.
- * @param {import('@chronolog/peer-session/log-service').LogApplicationSession} app @param {readonly string[]} hashes
+ * @param {import('./source-types.mjs').SourceLogApp} app @param {readonly string[]} hashes
  */
 async function fetchTogether(app, hashes) {
   const absent = [];
@@ -478,7 +478,7 @@ async function fetchTogether(app, hashes) {
 /**
  * What an owner answers to `source.tree`: the text of the source directory `ref`, a content list: its nodes and its text are fetched as this
  * device lacks them, never what the list links besides.
- * @param {import('@chronolog/peer-session/log-service').LogApplicationSession} app
+ * @param {import('./source-types.mjs').SourceLogApp} app
  * @param {string} ref
  */
 export async function readSourceTreeText(app, ref) {
@@ -494,7 +494,7 @@ export async function readSourceTreeText(app, ref) {
     },
     text: async text => {
       await fetchTogether(app, contentResourceHashes([text]));
-      const held = await app.content.get(/** @type {Parameters<import('@chronolog/peer-session/log-service').LogApplicationSession['content']['get']>[0]} */ (text));
+      const held = await app.content.get(/** @type {Parameters<import('./source-types.mjs').SourceLogApp['content']['get']>[0]} */ (text));
       if (!held) throw missing(ref);
       return held;
     },
