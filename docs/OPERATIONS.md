@@ -42,15 +42,9 @@ that any deployment has run.
 ### Change the accounts database
 
 Add the next numbered file to `server/migrations/` and record its SHA-256 in `scripts/compat/account-migrations.json`.
+`scripts/test/account-schema.test.mjs` fails if a recorded file was edited, renamed or removed.
 The release that is still running uses the database while the new one is deployed, so a migration adds. Take a table or
 column away only after the deployed release has stopped using it, and say so under `dropped` in the same file.
-
-### What checks it
-
-- `scripts/test/storage-upgrade.test.mjs` builds the page and accounts databases with the code production runs, fills every
-  table, upgrades them with this checkout and compares every row.
-- It reads the deployed commit from `scripts/compat/production.json`. Update `deployed` there after each production
-  deploy. There is no setting that skips it or starts a deployment empty.
 
 ### Before and after an upgrade
 
