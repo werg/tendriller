@@ -1,7 +1,7 @@
 // Personal Home on the page log: its recovery methods.
 //
-// A Home recovery code is a 32-byte secret that derives a keyring (contract/keyring.mjs): a reader
-// member of Home's log admitted as `keyring:recovery`. Home's declared `access` group admits it
+// A Home recovery code is a 32-byte secret that derives a keyring (contract/keyring.mjs): a
+// member of Home's log admitted as `keyring:recovery`, an owner where its person is one. Home's declared `access` group admits it
 // (`home-recovery`), so members seal it Home's page key and its access key like any member's. A
 // new device of the owner's account opens Home with the code (`unlockWith`) while no other device
 // is online. The code may also be kept by the account (sealed by the host, opened only to a device
@@ -626,13 +626,14 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           }
           // Recovery counts as on (`homeRecoveryEnabled`) only once all of this has finished
           return settingUpKeyring(app, keyring.publicKeyHex, async () => {
-            // On an approval-required Home the code lets its person's new device in: its keyring is an
-            // owner (only owners admit owner devices), as the code is that person's alone there.
+            // An owner's code is an owner's keyring: it hands the signing of Home's list on to the device
+            // its person comes back with, and lets that device in where Home approves each one.
             // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
-            if (app.admissionMode === 'approval' && app.members().find(m => m.principalHex === app.publicKeyHex)?.attested) {
+            const self = app.members().find(m => m.principalHex === app.publicKeyHex);
+            if (app.admissionMode === 'approval' && self?.attested) {
               throw refused('HOME_RECOVERY_DEVICE', 'Make the recovery code on a device this Home approved: this one is in by its sign-in only, so a code made here could not let your next device in.');
             }
-            const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(app.admissionMode === 'approval' ? { role: 'owner' } : {}) });
+            const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(app.admissionMode === 'approval' || self?.role === 'owner' ? { role: 'owner' } : {}) });
             const first = await governed(app, enroll);
             if (first.applied === false) {
               // Where several approve, the code counts once they confirmed it; an earlier one stays until then
@@ -833,7 +834,7 @@ export function homeRecoveryBackup(base, fetcher = globalThis.fetch) {
 
 /**
  * A short text this device keeps in its page store.
- * @param {Pick<import('@chronolog/peer-session/log-service').BytesStore, 'get' | 'put'>} store @param {string} key
+ * @param {Pick<import('@chronolog/peer-session/kernel').BytesStore, 'get' | 'put'>} store @param {string} key
  * @returns {import('./log-home-delegation.mjs').DeviceNote}
  */
 export const deviceNote = (store, key) => ({

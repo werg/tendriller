@@ -211,6 +211,8 @@ async function twoDevices(/** @type {string} */ by, /** @type {object} */ option
 test('Home and the page were both made on the lost laptop: the phone removes it from both', { timeout: 120_000 }, async t => {
   const { homes, onPage, id } = await twoDevices(LAPTOP);
   await until(async () => { await homes[PHONE].app.sync(); return homes[PHONE].app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  // The laptop had Home open while the phone was there already
+  await until(async () => { await homes[PHONE].methods['homeDelegation.publish'](); return homes[PHONE].methods['homeDelegation.failure']() === null; }, 'the phone to sign Home’s list');
   const removed = await homes[PHONE].methods['homeRemoval.start'](homes[LAPTOP].app.publicKeyHex);
   t.diagnostic(JSON.stringify([removed.home, removed.pages]).slice(0, 600));
   assert.equal(removed.done, true);
@@ -307,6 +309,26 @@ test('a device that may not sign Home’s list yet says so, and the recovery cod
   assert.equal(phone.methods['homeDelegation.failure'](), null);
   assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null]);
   assert.equal((await phone.methods['homeRemoval.state']()).cameBack, true);
+});
+
+test('the only device is lost: a new one alone comes back with the recovery code and removes it from Home and the pages', { timeout: 120_000 }, async () => {
+  const world = account(), ids = ['privateaaaaa', 'publicaaaaaa'], seed = 'c'.repeat(64);
+  world.add(HOME_ID);
+  const laptop = await openHome(world, LAPTOP);
+  await laptop.methods['homeInbox.ensure']();
+  for (const id of ids) await (await openOn(world.add(id), { account: OWNER, browser: LAPTOP }, { privateLog: id.startsWith('private') })).app.close();
+  await laptop.methods['homeRecovery.enable'](seed);
+  await laptop.methods['homeDelegation.publish']();
+  await until(async () => { await laptop.app.sync(); return laptop.app.topic('homeAccess') !== undefined; }, 'Home’s directory');
+  world.state.closed.add(LAPTOP);
+  await laptop.app.close();
+
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeRecovery.open'](seed);
+  await until(async () => { await phone.app.sync(); return phone.app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex);
+  assert.deepEqual([removed.home, states(removed)], [{ state: 'done' }, Object.fromEntries(ids.map(id => [id, 'done']))]);
+  assert.equal(phone.app.members().some(m => m.principalHex === laptop.app.publicKeyHex), false);
 });
 
 test('a second device signs Home’s list by itself once the first has Home open', { timeout: 120_000 }, async () => {

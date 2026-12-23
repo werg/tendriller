@@ -84,7 +84,7 @@ describe('removing one of a person’s devices, at the host', () => {
       expect((await kept.home.fetcher(`${kept.home.origin}/_tendril/account/overview`)).status).toBe(200);
 
       // Its keys need no sign-in: Home's is held already, the page's from the moment Home says so
-      await expect(onHome.other.leave?.() ?? onHome.other.removeMember(onHome.made.publicKeyHex)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
+      await expect(onHome.other.removeMember(onHome.made.publicKeyHex)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
       const held = await post(kept.home, `account/t/${h.id}/log/hold-devices`, { browser: onLaptop.id, keys: [] });
       expect(held).toMatchObject({ status: 200, body: { held: [onPage.other.publicKeyHex] } });
       await expect(onPage.other.removeMember(onPage.made.publicKeyHex)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);

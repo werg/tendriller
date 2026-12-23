@@ -191,7 +191,7 @@ export function homeDelegationCutTime(host, homeLogId) {
  * nobody else, so what an administrator changes on Home reaches the pages once an owner's device has Home open.
  * @param {LogApplicationSession} app @param {string} [device]
  */
-export const signsHomeList = (app, device = app.publicKeyHex) => app.can('govern', device) && app.can('bind', device);
+export const signsHomeList = (app, device = app.publicKeyHex) => app.can('bind', device) && app.members().some(m => m.principalHex === device && m.role === 'owner');
 
 /** @typedef {{ readonly cutTimeMs: number, readonly grants: Map<string, DelegationGrant> }} KnownCut */
 /**
