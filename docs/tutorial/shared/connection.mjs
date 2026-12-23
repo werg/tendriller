@@ -24,6 +24,7 @@ const homeLink = () => import('@tendriller/core/home-link');
  * @property {unknown} [homeSharing]
  * @property {unknown} [passkeyUnlock]
  * @property {unknown} [homeUnlock]
+ * @property {boolean} [homeRecoveryEnabled] A recovery code of this person's lets the device in.
  * @property {boolean} [waitingForKeys]
  * @property {boolean} [keysNeedMember]
  * @property {number} [savedWrites]
