@@ -37,6 +37,19 @@ export function processWake(proc, now) {
   return { args, key: JSON.stringify([proc.pid, c.incarnation, c.stepId, args.deadlineMs ?? null]) };
 }
 
+/** The `pids` that `procs` holds, and all their descendants. @param {Readonly<Record<string, Partial<ProcRecord>>>} procs @param {Iterable<string>} pids */
+export function withDescendants(procs, pids) {
+  const seen = /** @type {Set<string>} */ (new Set());
+  for (const queue = [...pids]; queue.length;) {
+    const pid = /** @type {string} the queue holds one */ (queue.pop());
+    if (seen.has(pid) || !Object.hasOwn(procs, pid)) continue;
+    seen.add(pid);
+    const children = procs[pid]?.children;
+    if (Array.isArray(children)) queue.push(...children);
+  }
+  return seen;
+}
+
 /**
  * Lazy by default: the shared processes this device wakes. A device runs a process's next step only
  * while it shows the process's window or a window of one of its ancestors (`shown`, pids: a shell's
@@ -54,14 +67,7 @@ export function processWake(proc, now) {
  */
 export function wakeableHere(procs, { shown = new Set(), stepped = [], publicKeyHex = null, principal = null } = {}) {
   const all = procs ?? /** @type {Record<string, P>} */ ({});
-  const seen = /** @type {Set<string>} */ (new Set());
-  for (const queue = [...shown]; queue.length;) {
-    const pid = /** @type {string} the queue holds one */ (queue.pop());
-    if (seen.has(pid) || !Object.hasOwn(all, pid)) continue;
-    seen.add(pid);
-    const children = all[pid]?.children;
-    if (Array.isArray(children)) queue.push(...children);
-  }
+  const seen = withDescendants(all, shown);
   const out = /** @type {Record<string, P>} */ ({});
   for (const [pid, proc] of Object.entries(all)) {
     // The window's stepper runs a yielded process on; a deadline or a queued input is still woken here

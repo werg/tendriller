@@ -1,6 +1,5 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
-import { withProcessWrites } from '@tendriller/core/process-writes';
 
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads).
  * @typedef {{ type: string, pattern?: string, minimum?: number, maximum?: number, maxLength?: number, maxItems?: number, items?: Schema, enum?: string[],
@@ -11,7 +10,7 @@ import { withProcessWrites } from '@tendriller/core/process-writes';
  *   action: string, input: Record<string, unknown>, [key: string]: unknown }} ToolArgs */
 /** @typedef {{ topic: string, command: string, input: unknown }} Update */
 /** A topic's state after a submit: what the command wrote and answered.
- * @typedef {{ driveOutput?: { commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
+ * @typedef {{ driveOutput?: { opId?: string, commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
 /** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null, result?: unknown }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
 /** An in-memory fork of one log domain.
  * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
@@ -41,7 +40,7 @@ const record = { type: 'object' };
 const argv = list(str(8192));
 const branch = { branchId: handle };
 const write = { preview: flag, operationId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,95}$' } };
-const proc = { ...write, ...branch, topic: name, pid: word, drive: name };
+const proc = { ...write, ...branch, topic: name, pid: word };
 const tool = (/** @type {string} */ name, /** @type {string} */ description, /** @type {Record<string, Schema>} */ properties, /** @type {string[]} */ required = []) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
@@ -50,7 +49,7 @@ const mode = ' Preview by default. Pass preview:false and operationId for a live
 export const computerTools = [
   tool('page_branch_fork', 'Open an isolated page-log computer fork on one domain (default os). No parent writes.', { domain: name }),
   tool('page_branch_run', 'Stage one shell command on a fork with atomic VFS writes. Returns its result and changed paths.',
-    { ...branch, topic: os, drive: name, cmd: str(65536), argv, cwd: str(4096), stdin: str(262144) }, ['branchId']),
+    { ...branch, topic: os, cmd: str(65536), argv, cwd: str(4096), stdin: str(262144) }, ['branchId']),
   tool('page_branch_diff', 'Review pending facts in order, their affected topics and file operations.', branch, ['branchId']),
   tool('page_branch_discard', 'Close this fork and forget its staged writes.', branch, ['branchId']),
   tool('page_branch_publish', 'Promote the exact factIds reviewed via page_branch_diff, in order as individual parent writes. Closes the fork.',
@@ -159,18 +158,12 @@ async function promote(session, forks, id, entry, factIds) {
   return { branchId: id, synced, operations: operations.map(op => ({ operationId: op.operationId, id: op.id })) };
 }
 
-function withDrive(/** @type {string} */ topic, /** @type {string} */ command, /** @type {unknown} */ input, /** @type {string | undefined} */ drive) {
-  return [{ topic, command, input }, ...(drive ? [
-    { topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
-  ] : [])];
-}
-
 /**
  * @param {ComputerSession} session @param {string} key @param {ToolArgs} args
  * @param {ForkEntry | null} entry the fork to stage on @param {AbortSignal | undefined} signal
  */
 async function run(session, key, args, entry, signal) {
-  const { branchId, operationId, preview, drive, topic = key.startsWith('page_proc_') ? 'procs' : 'os/dev', ...input } = args;
+  const { branchId, operationId, preview, topic = key.startsWith('page_proc_') ? 'procs' : 'os/dev', ...input } = args;
   const target = entry?.log ?? session;
   if (key === 'page_builders') {
     const topic = '$builders';
@@ -192,28 +185,27 @@ async function run(session, key, args, entry, signal) {
   let updates;
   if (key === 'page_branch_run') {
     if ((input.cmd === undefined) === (input.argv === undefined) || /** @type {string[] | undefined} */ (input.argv)?.length === 0) throw invalid('Supply either cmd or a nonempty argv.');
-    updates = withDrive(topic, 'run', { command: input }, drive ?? 'vfs');
+    updates = [{ topic, command: 'run', input: { command: input } }];
   } else {
     const command = key.slice('page_proc_'.length);
-    updates = withDrive(topic, command, { command, arguments: input }, drive);
+    updates = [{ topic, command, input: { command, arguments: input } }];
   }
   signal?.throwIfAborted();
-  // A process command that names no drive still keeps the files its program writes
-  const prepare = async (/** @type {import('@tendriller/core/process-writes').Target<StagedResult>} */ on, own = {}) => key.startsWith('page_proc_') && !drive
-    ? (await withProcessWrites({ ...own, updates }, on)).submission : { ...own, updates };
   if (!entry && preview === false) {
-    const op = await session.submit({ ...await prepare(session, { operationId }), attest: true });
+    const op = await session.submit({ operationId, updates, attest: true });
     const observed = await op.materialized();
     const synced = await session.sync().then(() => true, () => false);
     return { topic, operationId, preview: false, synced, materialized: observed };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const result = entry ? await /** @type {Fork} */ (target).submit(await prepare(/** @type {Fork} */ (target))) : await /** @type {ComputerSession} */ (target).simulate({ updates });
+  const result = entry ? await /** @type {Fork} */ (target).submit({ updates }) : await /** @type {ComputerSession} */ (target).simulate({ updates });
   const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
   const state = /** @type {TopicState | undefined} */ (result.states?.[topic]);
   const out = { topic, preview: true, accepted, outcomes: result.outcomes };
   if (entry && accepted) {
-    const writes = state?.driveOutput?.commands ?? [];
+    // A run's record names its write; an OS keeps what an earlier command staged until another stages something
+    const run = key === 'page_branch_run' ? /** @type {{ opId?: string } | null | undefined} */ (result.outcomes[0]?.result) : null;
+    const writes = !run || run.opId === state?.driveOutput?.opId ? state?.driveOutput?.commands ?? [] : [];
     const change = { factId: result.factId, topic, command: updates[0].command,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length };

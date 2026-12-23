@@ -236,7 +236,6 @@ export async function openDesktopPeer({
       attest: true,
       updates: [
         { topic: 'os/desktop', command: 'exec', input: { command: 'exec', arguments: { command, cwd, operationId } } },
-        { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'os/desktop' } } },
       ],
     });
     const settled = await op.materialized();

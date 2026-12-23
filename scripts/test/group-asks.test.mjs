@@ -66,7 +66,7 @@ async function fill(/** @type {TestPage} */ owner) {
     submit: (/** @type {unknown} */ input) => owner.app.submit(input),
     query: (/** @type {string} */ topic, /** @type {unknown} */ input) => owner.app.query(topic, input),
     identity: { publicKey: owner.app.publicKeyHex },
-    extensions: { call: async (/** @type {keyof typeof source} */ name, /** @type {[string, never]} */ args) => source[name](...args) },
+    extensions: { call: async (/** @type {keyof typeof source} */ name, /** @type {unknown[]} */ args) => /** @type {(...args: unknown[]) => unknown} */ (source[name])(...args) },
   }));
   await repo.commit({ files: { 'tendril.json': new TextEncoder().encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'anchor', groups })) }, ref: 'refs/heads/main', message: 'Page' });
 }

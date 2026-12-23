@@ -113,9 +113,9 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
         const proc = state.procs[pid];
         const count = proc.step + Number(step);
         const next = { ...proc, step: count, checkpointRoot: 'checkpoint-' + count, stdout: proc.stdout + data };
-        const commands = [{ command: 'writeFile', arguments: { path: '/saved.txt', text: next.stdout } }];
+        const commands = [{ command: 'writeFile', arguments: { path: pid === '${pid}' ? '/saved.txt' : '/' + pid + '.txt', text: next.stdout } }];
         return { ok: true, state: { procs: { ...state.procs, [pid]: next },
-          driveOutput: step ? { opId: tx.opId, commands } : null } };
+          driveOutput: step ? { opId: tx.opId, commands } : null }, applies: step ? ['vfs'] : [] };
       },
       query(state, query) { return state.procs[query.arguments?.pid ?? query.pid] ?? null; },
     };`;
@@ -160,10 +160,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
       return app.simulate(submission);
     },
   });
-  assert.equal(simulations.length, 2);
+  assert.equal(simulations.length, 1);
   assert.deepEqual(simulations.at(-1), task.intent.submission);
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]),
-    [['procs', 'deliver'], ['vfs', 'applyFrom']]);
+    [['procs', 'deliver']]);
   // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)
   assert.deepEqual(task.intent.submission.assumes, []);
 
@@ -346,8 +346,8 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
       return result;
     },
   });
-  assert.equal(simulations.length, 2);
-  assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver', 'applyFrom']);
+  assert.equal(simulations.length, 1);
+  assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver']);
   const before = await app.query('vfs', { query: 'stat', arguments: { path: '/shared/.pi/session.jsonl' } });
   assert.equal(before, null);
   const ref = await app.submit({ ...task.intent.submission, attest: true });
@@ -883,9 +883,9 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const task = await planProcOperation(options);
   const { submission } = task.intent;
   assert.deepEqual(submission.assumes, []);
-  assert.deepEqual(submission.updates.map(u => u.command), ['deliver', 'assertReads', 'applyFrom']);
-  assert.equal(submission.updates[0].input.arguments.inputAfter, original.proc.lastInput ?? null);
-  const guard = submission.updates[1].input.arguments;
+  assert.deepEqual(submission.updates.map(u => u.command), ['assertReads', 'deliver']);
+  assert.equal(submission.updates[1].input.arguments.inputAfter, original.proc.lastInput ?? null);
+  const guard = submission.updates[0].input.arguments;
   assert.deepEqual(Object.keys(guard), ['basedOnReads']);
   assert.deepEqual(guard.basedOnReads, { '/shared': { version: 1 }, '/shared/saved.txt': null });
 
@@ -902,12 +902,12 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   /** @type {unknown[]} */ (broad.intent.submission.assumes).push({topic:'vfs',lastOpId:null});
   await assert.rejects(offline.send(broad), /scope mismatch/);
   const mkdir = structuredClone(task);
-  const guardUpdate = mkdir.intent.submission.updates[1];
+  const guardUpdate = mkdir.intent.submission.updates[0];
   guardUpdate.command = guardUpdate.input.command = 'mkdir';
   guardUpdate.input.arguments.path = '/shared';
   await assert.rejects(offline.send(mkdir), /scope mismatch/);
   const tampered = structuredClone(task);
-  delete tampered.intent.submission.updates[1].input.arguments.basedOnReads['/shared'];
+  delete tampered.intent.submission.updates[0].input.arguments.basedOnReads['/shared'];
   await assert.rejects(offline.send(tampered), /scope mismatch/);
   await assert.rejects(offline.send(task), /Process receipt is pending/);
   const recovered = outbox(app, storage, async saved => {
@@ -945,10 +945,10 @@ test('root saves guard the destination and accept unrelated concurrent writes', 
   assert.deepEqual(question.intent.submission.assumes, []);
   const task = await planProcOperation(options);
   assert.deepEqual(task.intent.submission.assumes, []);
-  assert.deepEqual(task.intent.submission.updates[1], vfsChange('assertReads', { basedOnReads: { '/saved.txt':null } }));
+  assert.deepEqual(task.intent.submission.updates[0], vfsChange('assertReads', { basedOnReads: { '/saved.txt':null } }));
   await peer([vfsChange('writeFile', {path:'/other.txt', text:'peer'})], 'peer.unrelated');
   const preview = await app.simulate(task.intent.submission);
-  assert.deepEqual(preview.outcomes.map(o=>o.outcome), ['accepted','accepted','accepted']);
+  assert.deepEqual(preview.outcomes.map(o=>o.outcome), ['accepted','accepted']);
   await peer([vfsChange('writeFile', { path: '/saved.txt', text: 'other' })]);
   const stale = await (await app.submit(task.intent.submission)).materialized();
   assert.equal(stale.rejectionCode, 'vfs:stale_read: /saved.txt');
@@ -972,8 +972,8 @@ test('conditional guards name the original process once and the first input afte
   };
   const { submission } = (await planProcOperation(options)).intent;
   assert.deepEqual(submission.assumes, []);
-  assert.deepEqual(submission.updates.map(u => u.command), ['resize', 'deliver', 'deliver', 'assertReads', 'applyFrom']);
-  const [resize, first, second, check] = submission.updates.map(u => u.input.arguments);
+  assert.deepEqual(submission.updates.map(u => u.command), ['assertReads', 'resize', 'deliver', 'deliver']);
+  const [check, resize, first, second] = submission.updates.map(u => u.input.arguments);
   assert.deepEqual(resize.expectedProcess, { stateRoot: 'state', incarnation: 3 });
   assert.equal(first.inputAfter, proc.lastInput);
   assert.equal(first.expectedProcess, undefined);
@@ -1346,7 +1346,7 @@ test('a guarded interaction prepares one fact without speculative RPCs or retypi
     authorTimeMs:frozenNow,ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
   const task=await plan();
   const result=/** @type {{ command: string, input: { arguments: { steps: { data: string }[], inputAfter: string, expectedProcess: { stateRoot: string } } } }[]} */ (/** @type {unknown} */ (task.intent.submission.updates));
-  assert.deepEqual(result.map(u=>u.command),['interact','applyFrom']);
+  assert.deepEqual(result.map(u=>u.command),['interact']);
   assert.deepEqual(result[0].input.arguments.steps.map(step=>step.data),['hello','?','y']);
   assert.equal(result[0].input.arguments.inputAfter,'last');
   assert.equal(result[0].input.arguments.expectedProcess.stateRoot,proc.stateRoot);
@@ -1372,10 +1372,8 @@ test('a process journal, guarded input and staged save all stay on the selected 
   const seen=[];
   const opts={scope,pid,storage:webStorage(),key:'tree',lookup:()=>null,submit:async spec=>{seen.push(spec);return {outcome:'accepted'};}};
   await createProcOutbox({...opts,topic}).send(task);
-  assert.equal(seen[0].updates[0].topic,topic);
-  assert.equal(seen[0].updates[0].input.arguments.inputAfter,'op3');
-  assert.equal(seen[0].updates[1].command,'assertReads');
-  assert.equal(seen[0].updates.at(-1).input.arguments.topic,topic);
+  assert.deepEqual(seen[0].updates.map(update=>[update.topic,update.command]),[['vfs','assertReads'],[topic,'deliver']]);
+  assert.equal(seen[0].updates[1].input.arguments.inputAfter,'op3');
   await assert.rejects(createProcOutbox({...opts,key:'wrong',topic:'proc-tree/other'}).send(task),/scope mismatch/);
   assert.equal(seen.length,1);
 });
