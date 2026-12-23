@@ -71,7 +71,12 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     await calm(page);
     if (who.terminal && await page.locator(`.wm-window[data-win-id="${who.terminal}"]`).count()) {
       const win = page.locator(`.wm-window[data-win-id="${who.terminal}"]`);
-      if (!await win.isVisible()) await page.locator(`#window-tabs [data-tab-win-id="${who.terminal}"]`).click();
+      if (!await win.isVisible()) {
+        // Several terminals share a button, which lists them
+        const several = page.locator('#window-tabs [data-stack="terminal"]');
+        if (await several.count()) { await several.click(); await page.locator(`#window-stack [data-tab-win-id="${who.terminal}"]`).click(); }
+        else await page.locator(`#window-tabs [data-tab-win-id="${who.terminal}"]`).click();
+      }
       await expect(win).toBeVisible();
       return win;
     }
@@ -112,7 +117,14 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     },
     async interrupt(who, n) { await type(who, 'sleep 30'); await who.page.waitForTimeout(400); await who.page.keyboard.press('Control+c'); await run(who, 'true', n); },
     async open(who, _n, { app }) { await calm(who.page); await launch(who.page, APPS[app]); },
-    async close(who, _n, { nth }) { await calm(who.page); await (await windowAt(who.page, nth))?.locator('.wm-titlebar [data-action="close"]').first().click(); },
+    async close(who, _n, { nth }) { 
+      await calm(who.page);
+      const id = await (await windowAt(who.page, nth))?.getAttribute('data-win-id');
+      if (!id) return;
+      const win = who.page.locator(`.wm-window[data-win-id="${id}"]`);
+      await win.locator('.wm-titlebar [data-action="close"]').first().click();
+      await expect(win, 'a closed window goes').toHaveCount(0);
+    },
     async minimise(who, _n, { nth }) { await calm(who.page); const button = (await windowAt(who.page, nth))?.locator('.wm-titlebar [data-action="minimize"]').first(); if (await button?.isVisible()) await button.click(); },
     async drag(who, _n, { nth, dx, dy }) {
       await calm(who.page);
@@ -170,8 +182,12 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
       }
       await settle(page);
       await expect.poll(() => page.evaluate(() => {
-        const windows = [...document.querySelectorAll('.wm-window[data-win-id]')].map(el => el.dataset.winId);
-        return windows.filter(id => !document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
+        const windows = [...document.querySelectorAll('.wm-window[data-win-id]')];
+        // Several terminals share a button, which counts them
+        const several = document.querySelector('#window-tabs [data-stack="terminal"] .wtab-count'), terminals = windows.filter(el => el.dataset.winKind === 'terminal');
+        if (several && Number(several.textContent) !== terminals.length) return [`${several.textContent} of ${terminals.length} terminals`];
+        return windows.filter(el => !several || !terminals.includes(el)).map(el => el.dataset.winId)
+          .filter(id => !document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
       }), { timeout: 10_000, message: `${name}: every window has its taskbar button` }).toEqual([]);
       await expect.poll(() => layoutProblems(page), { timeout: 10_000, message: `${name}: no control cut off or covered` }).toEqual([]);
       assert.equal(await page.locator('#sb-stopped').isVisible(), false, `${name}: the page did not stop`);

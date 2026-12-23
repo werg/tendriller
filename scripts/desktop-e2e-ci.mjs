@@ -159,7 +159,7 @@ export function runEnvironment(variant, out, base = process.env, spec = VARIANTS
   /** @type {NodeJS.ProcessEnv} */
   const env = { GOMAXPROCS: '4', ...base };
   for (const key of Object.keys(env)) {
-    if (key.startsWith('DESKTOP_') && !['DESKTOP_TEST_SESSION', 'DESKTOP_E2E_PORT'].includes(key)) delete env[key];
+    if (key.startsWith('DESKTOP_') && !/^DESKTOP_(TEST_SESSION|E2E_PORT|CHAOS_(SEED|STEPS|ENTRIES))$/u.test(key)) delete env[key];
   }
   delete env.TENDRIL_SANDBOX_ROOT;
   delete env.TENDRIL_SANDBOX_WASM_DIR;
