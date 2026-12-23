@@ -728,7 +728,10 @@ export function createShellWindowMounter(ctx) {
       }, 5000);
       job = { pid, view, updateJobLabel, stallTimer };
       view.fit?.();
-      if (transfer) view.focusFromShell();
+      if (transfer) {
+        view.focusFromShell();
+        view.type(term.takeTyped());
+      }
     }
 
     // The first output of a job this window started: `desktop.job.output` on the Performance timeline
