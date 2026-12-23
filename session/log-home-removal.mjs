@@ -20,7 +20,7 @@ import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.mjs';
 import { governed } from './log-governance.mjs';
-import { followHomeDelegation, homeDelegationOf, updateHomeSigners } from './log-home-delegation.mjs';
+import { HOME_DELEGATION_VIEW, followHomeDelegation, homeDelegationOf, signsHomeList } from './log-home-delegation.mjs';
 import { homeInboxId, homeKeyringIdentity, homeKeyrings, renewHomeKeyring } from './log-home-keyring.mjs';
 import { madeBy, takeBackInvites } from './log-made-by.mjs';
 import { removeDevice } from './log-removal.mjs';
@@ -42,7 +42,7 @@ import { removeDevice } from './log-removal.mjs';
  * @property {readonly OpenPage[] | null} open The pages that still had it when every page was gone through; null until then, so the next opening of Home goes on.
  * @property {number} startedAtMs
  */
-/** Why a page, or Home, still has the device. @typedef {'waiting' | 'approves' | 'quorum' | 'unclear' | 'unreachable' | 'unlinked' | 'made-here' | 'home-first' | 'refused'} OpenReason */
+/** Why a page, or Home, still has the device. @typedef {'waiting' | 'approves' | 'quorum' | 'unclear' | 'unreachable' | 'unlinked' | 'made-here' | 'new-here' | 'home-first' | 'refused'} OpenReason */
 /** An entry of a page nobody can match to a device yet. @typedef {{ readonly publicKey: string, readonly browser: string | null, readonly label: string, readonly notedAtMs: number | null }} UnclearEntry */
 /** @typedef {{ readonly pageId: string, readonly url: string | null, readonly title: string | null, readonly state: 'waiting' | 'working' | 'done' | 'open', readonly reason?: OpenReason, readonly message?: string, readonly unclear?: readonly UnclearEntry[], readonly left?: number, readonly invites?: number }} RemovalPage `left`: the person's other devices there. */
 /** @typedef {{ readonly device: string, readonly label: string, readonly startedAtMs: number, readonly running: boolean, readonly home: { readonly state: 'waiting' | 'done' | 'open', readonly reason?: OpenReason, readonly message?: string }, readonly pages: readonly RemovalPage[], readonly others: readonly ListedPage[], readonly done: boolean, readonly everyBrowser: boolean }} RemovalView `others`: other people's pages the person is on; `everyBrowser`: nobody noted which browser it is, so every other one was signed out. */
@@ -74,6 +74,7 @@ function reasonOf(/** @type {unknown} */ error) {
   const code = codeOf(error), message = String(/** @type {{ message?: unknown } | null} */ (error)?.message ?? error);
   if (/only the creator/u.test(message)) return { reason: 'made-here' };
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
+  if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };
   if (code === 'HOME_PAGE_QUORUM') return { reason: 'quorum' };
   if (code === 'HOME_PAGE_UNLINKED' || code === 'HOME_SEAL_UNKNOWN') return { reason: 'unlinked' };
@@ -279,15 +280,15 @@ export function homeRemovalExtensions(app, { ready, pages, signOut, accessHolder
     if (onHome(record.device)) {
       // It reads Home's secrets until it is out: the ones to renew are those of this moment
       if (record.inbox !== inboxSeed()) { record = { ...record, inbox: inboxSeed() }; await save('removal', input(record)); }
-      await updateHomeSigners(app, { without: record.device });
-      const outcome = await governed(app, () => removeDevice(app, record.device));
+      // The list's signing first: nothing the device signs after counts. Devices of an administrator sign none
+      const views = app.session.host && signsHomeList(app) ? [HOME_DELEGATION_VIEW] : [];
+      const outcome = await governed(app, () => removeDevice(app, record.device, undefined, views));
       if (!outcome.applied) { at.home = { state: 'open', reason: 'quorum' }; return null; }
     }
     await takeBackInvites(app, (await madeBy(app, [record.device])).invites);
     // Home's secrets are its own again: the key of its visits, and the inbox key every page's keyring is sealed to
     if (record.visit === null) { record = { ...record, visit: bytesToHex(crypto.getRandomValues(new Uint8Array(32))) }; await save('removal', input(record)); }
     if (record.inbox !== null && inboxSeed() === record.inbox) await renewInbox();
-    await updateHomeSigners(app);
     await publishList();
     at.home = { state: 'done' };
     return record;

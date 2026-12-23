@@ -29,6 +29,17 @@ test('a page whose data is unencrypted is never described as encrypted', async (
   assert.equal((await describeGovernance(session(true, 'read'))).badge, 'Public · Anyone can read');
   assert.equal((await describeGovernance(session(true, 'write-anonymous'))).title, 'Anyone can edit this page');
   const sealed = await describeGovernance(session(false));
-  assert.equal(sealed.badge, 'Private · E2EE');
+  assert.equal(sealed.badge, 'Private · Encrypted');
   assert.equal(sealed.deviatesFromDefaultPrivacy, false);
+});
+
+// The host keeps a key by default (central access), and may keep one to the Home that manages the page.
+test('a private page says the host keeps no key only where its log shows none', async () => {
+  const note = async (/** @type {object} */ state) => (await describeGovernance({ extensions: { call: async () => ({ phase: 'admitted', administrator: false, paranoid: false, canOpenAccess: false, access: 'private', members: [], ...state }) } })).securityNote;
+  assert.match(await note({ centralAccess: true, homeSharing: true }), /keeps a key to it.*could therefore read it/u);
+  assert.match(await note({}), /keeps a key to it.*could therefore read it/u, 'not known: the default');
+  assert.match(await note({ centralAccess: false, homeSharing: true }), /could still read this page through Home/u);
+  assert.match(await note({ centralAccess: false }), /could still read this page through Home/u);
+  assert.match(await note({ centralAccess: false, homeSharing: false }), /keeps no key to it\.$/u);
+  assert.match(await note({ paranoid: true, centralAccess: false, homeSharing: false }), /can’t read it/u);
 });

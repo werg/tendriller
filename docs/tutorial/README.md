@@ -94,7 +94,7 @@ A page that holds something private to a subset declares a key group beside its 
 ## Adapt the starter
 
 Device admission and publication have their own controls. To tell people when a page is
-not end-to-end encrypted or the owner's Hosted MCP is active, mount
+not encrypted or the owner's Hosted MCP is active, mount
 `mountGovernanceBanner({ root, session })` (`@tendriller/kit/helpers/governance`), which reads the
 page's `admission.state`.
 

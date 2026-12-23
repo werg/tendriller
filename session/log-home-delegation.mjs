@@ -186,25 +186,12 @@ export function homeDelegationCutTime(host, homeLogId) {
 
 // --- Home's side ---
 
-/** @typedef {{ readonly changed: boolean, readonly signers: readonly string[] }} HomeSigners */
 /**
- * Whether this device may sign Home's list: an owner's. Pages take the list from nobody else, so what
- * an administrator changes on Home reaches the pages once an owner's device has Home open.
- * @param {LogApplicationSession} app
+ * The devices that sign Home's list are the owners' (Chronolog's `viewSigners`). Pages take the list from
+ * nobody else, so what an administrator changes on Home reaches the pages once an owner's device has Home open.
+ * @param {LogApplicationSession} app @param {string} [device]
  */
-export const signsHomeList = app => app.can('bind') && app.members().some(m => m.principalHex === app.publicKeyHex && m.role === 'owner');
-/**
- * Bring the keys Home's list may be signed with up to date with Home's log. Publishing does so by
- * itself; this is for when nothing is published: a new owner's device joined, or one is about to leave
- * (`without`). Nothing happens when they are right.
- * @param {LogApplicationSession} app @param {{ readonly without?: string, readonly signer?: LogPrincipalIdentity }} [change] `signer`: a recovery code that may sign, where no signing device is left.
- * @returns {Promise<HomeSigners | null>}
- */
-export async function updateHomeSigners(app, change = {}) {
-  // Chronolog's name for it (0.3.7): the one place it stands
-  const call = /** @type {{ updateViewSigners?: (view: string, change: object) => Promise<HomeSigners> }} */ (/** @type {unknown} */ (app)).updateViewSigners;
-  return call && app.session.host && signsHomeList(app) ? call.call(app, HOME_DELEGATION_VIEW, change) : null;
-}
+export const signsHomeList = (app, device = app.publicKeyHex) => app.can('govern', device) && app.can('bind', device);
 
 /** @typedef {{ readonly cutTimeMs: number, readonly grants: Map<string, DelegationGrant> }} KnownCut */
 /**
@@ -240,8 +227,9 @@ async function latestCut(app, host) {
 }
 
 /**
- * Publish Home's view when it differs from the last cut (an owner's device does, `signsHomeList`): only what changed (`{ set, removed }`), so Home and every page that
- * follows it do work in proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
+ * Publish Home's view when it differs from the last cut (an owner's device does, `signsHomeList`):
+ * only what changed (`{ set, removed }`), so Home and every page that follows it do work in
+ * proportion to the change, not to Home's list. Returns `{ published, cutTimeMs }`;
  * `cutTimeMs` is null before the first cut.
  * @param {LogApplicationSession} app @param {readonly DelegationGrant[]} grants
  * @returns {Promise<DelegationPublication>}
@@ -295,11 +283,11 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOM
     running = running.then(async () => {
       if (stopped || !signsHomeList(app)) return null;
       const grants = grantsOf(), list = JSON.stringify(grants);
-      const owners = JSON.stringify(app.members().flatMap(m => (m.role === 'owner' && app.can('bind', m.principalHex) ? [m.principalHex] : [])).sort());
+      const owners = JSON.stringify(app.members().flatMap(m => (signsHomeList(app, m.principalHex) ? [m.principalHex] : [])).sort());
       const digest = kept ? hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${owners} ${list}`))) : null;
       if (last === null && kept && await kept.get().catch(() => null) === digest) { last = list; signers = owners; }
       if (list === last && owners === signers) { tell(null); return null; }
-      if (owners !== signers) { await updateHomeSigners(app); signers = owners; }
+      if (owners !== signers) { await app.updateViewSigners(HOME_DELEGATION_VIEW); signers = owners; }
       const outcome = list === last ? null : await publishHomeDelegation(app, grants);
       last = list; tell(null);
       if (kept && digest) await kept.set(digest).catch(() => {});

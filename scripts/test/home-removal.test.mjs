@@ -295,26 +295,39 @@ test('a device that may not sign Home’s list yet says so, and the recovery cod
   world.add(HOME_ID);
   const laptop = await openHome(world, LAPTOP), seed = 'c'.repeat(64);
   await laptop.methods['homeRecovery.enable'](seed);
-  const code = laptop.app.keyrings({ scope: 'recovery' })[0].principalHex;
   await laptop.methods['homeDelegation.publish']();
+  await laptop.app.close();
   const phone = await openHome(world, PHONE);
   /** @type {(string | null)[]} */
   const told = [];
   phone.subscribe(message => { told.push(message.failure?.code ?? null); });
-  // Stands in for Chronolog's call: only a signer it knows takes this device in
-  let signs = false;
-  /** @type {any} */ (phone.app).updateViewSigners = async (/** @type {string} */ view, /** @type {any} */ { signer = null }) => {
-    assert.equal(view, 'delegation');
-    if (signer?.publicKeyHex === code) signs = true;
-    if (!signs) throw Object.assign(Error('Not a signer yet.'), { code: 'VIEW_SIGNER_REQUIRED' });
-    return { changed: signer !== null, signers: [] };
-  };
   await phone.methods['homeDelegation.publish']();
   assert.equal(phone.methods['homeDelegation.failure']().code, 'VIEW_SIGNER_REQUIRED');
   await phone.methods['homeRecovery.open'](seed);
   assert.equal(phone.methods['homeDelegation.failure'](), null);
   assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null]);
   assert.equal((await phone.methods['homeRemoval.state']()).cameBack, true);
+});
+
+test('a second device signs Home’s list by itself once the first has Home open', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const store = new MemoryBytesStore();
+  const first = await openHome(world, LAPTOP, store);
+  await first.methods['homeDelegation.publish']();
+  await first.app.close();
+  // The phone joins while the laptop is away; later somebody opens Home on the laptop and does nothing there
+  const phone = await openHome(world, PHONE), laptop = await openHome(world, LAPTOP, store);
+  const signs = async () => { await phone.methods['homeDelegation.publish'](); return phone.methods['homeDelegation.failure']() === null; };
+  assert.equal(await signs(), false);
+  await until(signs, 'the phone to sign');
+  // It goes on without the laptop
+  await laptop.app.close();
+  await phone.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }]);
+  await phone.methods['homeDelegation.publish']();
+  assert.equal(phone.methods['homeDelegation.failure'](), null);
+  const cut = await world.pages.get(HOME_ID).service.readExportedView(phone.app.logId, 'delegation');
+  assert.equal(cut.entries.length > 0, true);
 });
 
 test('closed at any moment of a removal, Home finishes it when it opens again, and until then counts no page that still has the device', { timeout: 300_000 }, async t => {
