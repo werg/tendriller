@@ -11,8 +11,7 @@
  * on its own backoff (and its `onRetry` notice).
  */
 
-// 0: a `no-cors` fetch was led to another origin (a network's sign-in page)
-const TRANSIENT_STATUS = (/** @type {number} */ status) => status === 0 || status === 408 || status === 429 || status >= 500;
+const TRANSIENT_STATUS = (/** @type {number} */ status) => status === 408 || status === 429 || status >= 500;
 const HARD_LIMIT_CODES = new Set([
   'do_daily_quota_exceeded',
   'storage_quota_exceeded',
@@ -223,7 +222,6 @@ function wait(ms, signal) {
 
 /**
  * @typedef {object} BootRetryOptions
- * @property {RequestInit} [init] What each attempt passes to `fetch`.
  * @property {AbortSignal} [signal]
  * @property {(retry: { attempt: number, delayMs: number, error: unknown }) => void} [onRetry]
  * @property {BootNotice | null} [notice] Default: the page's boot notice; null shows none.
@@ -239,11 +237,11 @@ function wait(ms, signal) {
  * @param {BootRetryOptions} [options]
  * @returns {Promise<unknown>} the parsed JSON, whatever the host sent
  */
-export async function fetchBootJson(url, { init, signal, onRetry, notice = createBootNotice(), fetch: fetchImpl, random } = {}) {
+export async function fetchBootJson(url, { signal, onRetry, notice = createBootNotice(), fetch: fetchImpl, random } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       // Retries bypass the HTTP cache so a cached failure or partial body is never reused.
-      const value = await fetchBootJsonOnce(url, { ...init, ...(signal ? { signal } : {}), ...(attempt > 1 ? { cache: 'reload' } : {}) }, fetchImpl ? { fetch: fetchImpl } : {});
+      const value = await fetchBootJsonOnce(url, { ...(signal ? { signal } : {}), ...(attempt > 1 ? { cache: 'reload' } : {}) }, fetchImpl ? { fetch: fetchImpl } : {});
       notice?.hide();
       return value;
     } catch (error) {
@@ -270,9 +268,7 @@ export function loadPublicConfiguration({ url = new URL('./configuration.json', 
   if (privConfig && typeof privConfig === 'object' && (!href || /(?:^|\/)configuration\.json(?:[?#]|$)/u.test(href))) {
     return Promise.resolve(/** @type {PageConfiguration} */ (structuredClone(privConfig)));
   }
-  // The document preloads its own one; WebKit gives a preloaded file only to a `no-cors` fetch, else it loads it twice
-  const here = globalThis.document?.baseURI, own = here && new URL(url, here).origin === new URL(here).origin;
-  return /** @type {Promise<PageConfiguration>} */ (fetchBootJson(url, { ...(own ? { init: { mode: 'no-cors' } } : {}), ...options }));
+  return /** @type {Promise<PageConfiguration>} */ (fetchBootJson(url, options));
 }
 
 /**
