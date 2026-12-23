@@ -1,6 +1,6 @@
 # Tendriller for Google Antigravity
 
-Give Antigravity a live, private web page you can open on your phone, laptop, or tablet — backed by end-to-end encrypted local-first SQL & CRDT state (Chronolog), optional camera/microphone/GPS/hardware sensors, and private guest invites.
+Give Antigravity a live, private web page you can open on your phone, laptop, or tablet — backed by encrypted local-first SQL & CRDT state (Chronolog), optional camera/microphone/GPS/hardware sensors, and private guest invites.
 
 ## What this plugin includes
 
