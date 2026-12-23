@@ -96,7 +96,7 @@ export function fakeNamlu() {
             return { status: status === 'accepted' ? 'signed' : status, ...(status === 'approval' ? { approveUrl } : {}) };
           }
           if (name === 'money.pay') return put(given.id, { id: given.id, from: null, to: given.to, amount: given.amount, ...(given.amount <= server.allowance ? { status: 'accepted' } : waiting(given.id)) });
-          if (name === 'money.holds') return [...server.holds.values()];
+          if (name === 'money.holds') return [...server.holds.values()].filter(hold => given ? hold.reference === given && (hold.open || !args[2]) : hold.open);
           if (name === 'money.capture' || name === 'money.release') {
             const amount = name === 'money.capture' ? args[2] : 0, question = `keep-${amount}`;
             return { ...server.holds.get(given), ...put(question, waiting(question)), question };

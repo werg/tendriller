@@ -65,7 +65,8 @@ export interface NamluSpace {
 export interface NamluMoney extends Money {
   /** `to`: an account, or someone in the Space (`@ben`, their name there, or the id its rows carry). */
   pay(request: { to: string; amount: number; id?: string }): Promise<Payment>;
-  hold(request: { to: string; amount: number; until: number | Date; id?: string }): Promise<Hold>;
+  /** `for`: what it is for (the `id` when left out). It goes on the ledger as a digest, `hold.reference`. */
+  hold(request: { to: string; amount: number; until: number | Date; for?: string; id?: string }): Promise<Hold>;
   /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are answered once; `again: true` asks anew, for a click on that very button. */
   offer(terms: Offer): Promise<Offered>;
 }

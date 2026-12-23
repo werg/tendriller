@@ -849,7 +849,7 @@ export function createNamlu(options) {
       pay: request => decided('payment', space, () => ku.pay(request)),
       hold: request => decided('hold', space, async () => hold(await ku.hold(request))),
       findHold: async id => { const found = await ku.findHold(id); return found && hold(found); },
-      holds: async () => (await ku.holds()).map(hold),
+      holds: async filter => (await ku.holds(filter)).map(hold),
       allowances: async () => (await ku.allowances()).map(allowance),
       /** Asks the person to let this page spend by itself. The same terms are answered once; `again` asks anew, and looking doesn't. */
       offer: ({ again, ...terms }) => decided('allowance', space, () => ku.offer({ ...terms, again }), () => ku.offer(terms)),

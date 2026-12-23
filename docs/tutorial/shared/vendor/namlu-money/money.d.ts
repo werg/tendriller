@@ -29,6 +29,8 @@ export interface Allowance extends AllowanceState {
     /** Ends it, with everything passed on from it. */
     revoke(): Promise<Allowance>;
 }
+/** What a hold carries to say what it is for: a digest, because everyone can read the ledger. Words others could guess, they can also check. */
+export declare function holdReference(what: string): Promise<string>;
 /** An account, or a name the ledger's side can look up (`@ben`). */
 export type Party = string;
 type When = number | Date;
@@ -47,16 +49,29 @@ export interface Money {
         id?: string;
     }): Promise<Payment>;
     payment(id: string): Promise<Payment | null>;
-    /** Sets money aside for `to`, who captures it until then. */
+    /**
+     * Sets money aside for `to`, who captures it until then. `for` names what it is for, and the `id` does
+     * when it is left out. The payee compares `hold.reference` with `holdReference` of the same words, so
+     * that one hold doesn't count for two things.
+     */
     hold(p: {
         to: Party;
         amount: number;
         until: When;
+        for?: string;
         id?: string;
     }): Promise<Hold>;
     findHold(id: string): Promise<Hold | null>;
-    /** The open holds from and for this account. */
-    holds(): Promise<Hold[]>;
+    /**
+     * The open holds from and for this account. With `for`: every hold that says it is for this, also those
+     * that were taken or given back, so that nobody pays twice. Anyone may write any `for`, so look at
+     * `to`, `amount` and `until` too. Fails with `money_behind` while Namlu's copy, which knows the closed
+     * ones, has less of the ledger than this device: ask again in a moment. With `open`, only the open ones.
+     */
+    holds(filter?: {
+        for: string;
+        open?: boolean;
+    }): Promise<Hold[]>;
     /** Lets another key spend from this account, within limits the ledger counts. */
     allow(p: Omit<AllowanceTerms, "start" | "until" | "recipients"> & {
         start?: When;

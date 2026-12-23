@@ -43,4 +43,4 @@ An agent, a service or a terminal opens the ledger with `openLedger`, and calls 
 
 ## Building it for pages outside this repository
 
-`node build.mjs [folder]` writes a package: `page.js` (about 4 kB), `worker.js` (about 530 kB, with the ledger's program in it; it uses the page's own `@chronolog/peer-session`, of the same minor version), and `alone/`, the same Worker part with everything it needs beside it, to load by its address. `npm pack` the folder, or serve it. It is not published.
+`node build.mjs [folder]` writes a package: `page.js` (about 5 kB), `worker.js` (about 600 kB, with the ledger's program in it; it uses the page's own `@chronolog/peer-session`, of the same minor version), and `alone/`, the same Worker part with everything it needs beside it, to load by its address. `npm pack` the folder, or serve it. It is not published.
