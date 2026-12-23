@@ -7,7 +7,6 @@ import { topicWake } from './terminal-delivery.mjs';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { followOutput, outputLength } from '../../../dist/kit/wasm-os/src/run-output.mjs';
 import { StringDecoder } from 'node:string_decoder';
-import { preparedProcessWrites } from '@tendriller/core/process-writes';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
 import { createTypedInput, isLongInput } from '../../../dist/kit/wasm-os/src/typed-input.mjs';
@@ -138,15 +137,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         if (!dropped && text.startsWith(previous)) frame=text;
       }
     } else {
-      // A start can already write files, and end
-      try {
-        spec=await preparedProcessWrites({operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),updates:/** @type {readonly { topic: string }[]} */ (updates)},
-          {simulate:one=>session.simulate({...one,domain:'os'})});
-      } catch (error) {
-        const { outcome, message }=/** @type {Error & { outcome?: string }} */ (error);
-        if (outcome==='rejected') throw jobError(message);
-        throw error;
-      }
+      spec={operationId:'term.'+crypto.randomUUID(),updates};
     }
     signal?.throwIfAborted();
     if (frame && frame!==previous && !grid?.painted && !grid?.choosing) { paint(frame); speculative=true; }
@@ -154,7 +145,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
       const op=await session.submit({...spec,updates:/** @type {import('@chronolog/peer-session').LogSubmission['updates']} the kit's updates */ (spec.updates),domain:'os',attest:true});
       const done=await op.materialized();
       if (done.outcome!=='accepted') throw jobError(done.rejectionCode ?? 'Job refused.');
-      return {...done,savedFiles:spec.updates.length>updates.length};
+      return done;
     } catch (e) { throw Object.assign(/** @type {Error} */ (e),{operation:{operationId:spec.operationId}}); }
   }
   if (argv) {
@@ -277,7 +268,10 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         continue;
       }
       if (wake?.args || resized) gridReady=false;
-      if (wake?.args) silence.stepped(pid,await send([update(procTopic,'step',wake.args)],true));
+      if (wake?.args) {
+        await send([update(procTopic,'step',wake.args)],true);
+        silence.stepped(pid);
+      }
       else if (waitingPiece()) {
         const {update:op,resolve,reject}=/** @type {NonNullable<ReturnType<typeof waitingPiece>>} */ (waitingPiece());
         piece=null;

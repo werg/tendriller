@@ -161,8 +161,6 @@ try {
       if (!['all','shell','ls'].includes(scenario) || (scenario === 'ls' && name !== 'ls')) continue;
       const updates = [
         { topic, command:'run', input:{ command:{cmd:expected.command, cwd:'/mnt/shared'}, writes } },
-        ...['vfs', ...writes].map(topicName => ({topic:topicName, command:'applyFrom',
-          input:{command:'applyFrom',arguments:{topic}}})),
         { topic:'os/journals', command:'record', input:{command:'record', arguments:{stream}} },
       ];
       await measure(fake({name,

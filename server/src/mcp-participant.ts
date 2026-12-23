@@ -28,7 +28,7 @@ import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
 import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, unsavedFiles, validComputerInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
@@ -1089,9 +1089,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (!route || !bound) throw new HttpError(404, 'command_not_found');
           try {
             const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            const notSaved = unsavedFiles(states?.[route.topic]);
-            return json({ value: { preview: true, route: commandName, outcomes, ...(notSaved ? { notSaved } : {}),
-              accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
+            const files = writtenFiles(states?.[route.topic]);
+            const missing = files && missingFileApproval(definition, caps, route);
+            return json({ value: { preview: true, route: commandName, outcomes, ...(files ? { files } : {}),
+              ...(missing ? { refused: 'files_not_approved', message: missing } : {}),
+              accepted: !missing && outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
         });
       }
@@ -1108,8 +1110,21 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         // A retried operationId is the same write on the log (its id is derived from it)
         let op: LogOperation | null = existing ? await app.operations.get(operationId) : null;
         if (!op) {
-          try { op = await bound.command(commandName, input as never, { operationId }); }
-          catch (error) { throw mapApplicationError(error, 'command', commandName); }
+          const route = definition!.commands[commandName]!;
+          try {
+            const update = applicationCommand(route, input);
+            const missing = missingFileApproval(definition, caps, route);
+            if (missing) {
+              // It lands only where its program does what it did here
+              const view = await app.readView();
+              const assumes = view.topics.filter(topic => topic === route.topic || topic === 'vfs').map(topic => ({ topic, lastOpId: view.topicLastOpId(topic) ?? null }));
+              await view.release();
+              const { states, authorTimeMs } = await app.simulate({ updates: [update] });
+              const files = writtenFiles(states?.[route.topic]);
+              if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
+              op = await app.submit({ operationId, updates: [update], authorTimeMs, assumes });
+            } else op = await bound.command(commandName, input as never, { operationId });
+          } catch (error) { throw mapApplicationError(error, 'command', commandName); }
           requests[operationId] = { fingerprint, operationId };
           await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify(requests)));
         }

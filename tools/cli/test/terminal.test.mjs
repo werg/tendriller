@@ -232,9 +232,8 @@ test('interactive display previews pure input before materialization, suppresses
       }}}),
       submit:async spec=>{
         assert.equal(spec.updates[0].topic,procTopic);
-        if(mode==='effect') assert.equal(spec.updates.at(-1).input.arguments.topic,procTopic);
         before=screen;
-        assert.equal(spec.updates.length,mode==='effect'?2:1);
+        assert.equal(spec.updates.length,1);
         return {materialized:async()=>{accepted=mode!=='refused';return {outcome:/** @type {'accepted' | 'rejected'} */ (accepted?'accepted':'rejected')};}};
       },
     };
@@ -443,15 +442,14 @@ test('a cooked line follows its original prompt through simulation and publicati
   }
 });
 
-test('shared CLI launches Python without a describe round trip, and keeps the files its start writes',async()=>{
+test('shared CLI launches Python without a describe round trip',async()=>{
   const session={
     simulate:async(/** @type {Spec} */ spec)=>({outcomes:present(spec.updates).map(()=>({outcome:'accepted'})),states:{[present(spec.updates)[1].topic]:{procs:{},driveOutput:{commands:[{command:'writeFile'}]}}}}),
     extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
     query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
     submit:async(/** @type {object} */ spec)=>{
       const updates=present(/** @type {Spec} */ (spec).updates);
-      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow','applyFrom']);
-      assert.deepEqual([updates[3].topic,updates[3].input.arguments],['vfs',{topic:updates[1].topic}]);
+      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow']);
       assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
       assert.equal(updates[0].input.pid,updates[2].input.arguments.pid);
       assert.equal(updates[0].input.permissions.deliver,'anyone');

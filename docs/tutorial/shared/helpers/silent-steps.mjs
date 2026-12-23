@@ -20,7 +20,7 @@ export const silenceKey = (tree, pid) => `${tree.isLocal ? 'private' : 'shared'}
 /** What a program did that shows, or null for one that waits or ended. @param {Proc} proc */
 const visible = proc => proc.status !== 'yielded' ? null : JSON.stringify([
   proc.incarnation, outputLength(proc), proc.stderrBytes ?? proc.stderr?.length, proc.frame?.count, proc.children?.length,
-  proc.lastInput, proc.inbox?.length, proc.tty?.cols, proc.tty?.rows]);
+  proc.savedStep, proc.lastInput, proc.inbox?.length, proc.tty?.cols, proc.tty?.rows]);
 
 /** Steps and time since anything showed, and all the instructions the program ran. @typedef {{ steps: number, ms: number, instructions: number }} SilentCost */
 
@@ -62,15 +62,12 @@ export function createSilenceWatch({ limit = SILENT_STEPS, unseen = () => {} } =
       }
       return false;
     },
-    /** This device stepped the program. @param {string} key @param {{ readonly savedFiles?: boolean } | null | undefined} result the step's */
-    stepped(key, result) {
+    /** This device stepped the program. */
+    stepped(/** @type {string} */ key) {
       const known = programs.get(key);
       if (!known) return;
-      if (result?.savedFiles) programs.delete(key);
-      else {
-        known.steps++;
-        known.silent++;
-      }
+      known.steps++;
+      known.silent++;
     },
     paused: (/** @type {string} */ key) => programs.get(key)?.paused === true,
     /** What the program has cost since anything showed. @returns {SilentCost | null} */

@@ -9,8 +9,8 @@ import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
 const journal = (await import('data:text/javascript,' + encodeURIComponent(journalSource))).default;
 const opId = 'a'.repeat(64), factId = 'f'.repeat(64);
 const run = row => journal.reduce(null, {
-  opId, factId, operationId: 'ls-1', author: 'b'.repeat(64), payload: { command: 'record', arguments: { stream: 'term' } }, updateIndex: 2,
-  updates: [{ topic: 'os/desktop' }, { topic: 'vfs', input: { command: 'applyFrom', arguments: { topic: 'os/desktop' } } }, { topic: 'os/journals' }],
+  opId, factId, operationId: 'ls-1', author: 'b'.repeat(64), payload: { command: 'record', arguments: { stream: 'term' } }, updateIndex: 1,
+  updates: [{ topic: 'os/desktop' }, { topic: 'os/journals' }],
 }, {
   config: { topic: 'os/desktop', drive: 'vfs' },
   resultOf: i => (i === 0 ? row : null),

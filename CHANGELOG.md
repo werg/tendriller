@@ -9,6 +9,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **A program's files are saved with the step that wrote them, by the page itself.** Whatever starts or
+  continues a program names only the program; its files arrive in the same operation, with the rights of
+  whoever signed it, and a drive that refuses one refuses the step. `@tendriller/core/process-writes` is
+  gone, and nobody signs the drive's `applyFrom` any more, for shell runs neither. An MCP connection
+  limited to some commands runs a program that writes files only with a file-writing command among them
+  (`files_not_approved` names the missing one).
+
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read

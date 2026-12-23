@@ -14,9 +14,9 @@ const record = (/** @type {object} */ own = {}) => /** @type {ProcRecord} */ (/*
 test('only steps of which nothing shows count, and going on allows as many again', () => {
   const told = /** @type {[string, boolean][]} */ ([]), watch = createSilenceWatch({ limit: 3 });
   watch.onChange((key, paused) => { told.push([key, paused]); });
-  const steps = (/** @type {ProcRecord} */ proc, max = 10, result = { savedFiles: false }) => {
+  const steps = (/** @type {ProcRecord} */ proc, max = 10) => {
     let n = 0;
-    while (n < max && watch.mayStep('k', proc)) { watch.stepped('k', result); n++; }
+    while (n < max && watch.mayStep('k', proc)) { watch.stepped('k'); n++; }
     return n;
   };
   assert.equal(steps(record()), 3);
@@ -25,17 +25,15 @@ test('only steps of which nothing shows count, and going on allows as many again
   assert.equal(steps(record()), 3);
   // Whatever shows begins the count again, and ends a pause
   let last = record();
-  for (const shows of [{ stdout: 'x' }, { stderr: 'x' }, { stdout: 'end', stdoutBytes: 9_000_000 }, { lastInput: 'op' }, { inbox: [{ kind: 'stdin' }] },
+  for (const shows of [{ stdout: 'x' }, { stderr: 'x' }, { stdout: 'end', stdoutBytes: 9_000_000 }, { lastInput: 'op' }, { savedStep: 7 }, { inbox: [{ kind: 'stdin' }] },
     { frame: { count: 1 } }, { children: ['c'] }, { tty: { cols: 100, rows: 30 } }, { incarnation: 2 }]) {
     last = record(shows);
     assert.equal(steps(last), 3, JSON.stringify(shows));
   }
-  // So does a wait, and a step that saved files
+  // So does a wait
   watch.mayStep('k', record({ status: 'waiting' }));
   assert.equal(watch.paused('k'), false);
   assert.equal(steps(last), 3);
-  watch.goOn('k');
-  assert.equal(steps(last, 10, { savedFiles: true }), 10);
   assert.deepEqual(told.slice(0, 3), [['k', true], ['k', false], ['k', true]]);
 });
 
@@ -43,7 +41,7 @@ test('a pause says what the program took since anything showed', () => {
   const watch = createSilenceWatch({ limit: 2 });
   const at = (/** @type {number} */ step, own = {}) => record({ lastTimeMs: 1_000 + step * 60_000, fuelUsed: String(step * 1e9), ...own });
   let step = 0;
-  const run = () => { while (watch.mayStep('k', at(step))) { watch.stepped('k', null); step++; } return watch.cost('k'); };
+  const run = () => { while (watch.mayStep('k', at(step))) { watch.stepped('k'); step++; } return watch.cost('k'); };
   assert.deepEqual(run(), { steps: 2, ms: 120_000, instructions: 2e9 });
   watch.goOn('k');
   assert.deepEqual(run(), { steps: 4, ms: 240_000, instructions: 4e9 });
@@ -57,7 +55,7 @@ test('a pause no window shows is told once', () => {
   const watch = createSilenceWatch({ limit: 1, unseen: key => { unseen.push(key); } });
   const end = watch.onChange(key => key === 'shown');
   for (const key of ['shown', 'hidden']) {
-    for (let i = 0; i < 4; i++) if (watch.mayStep(key, record())) watch.stepped(key, null);
+    for (let i = 0; i < 4; i++) if (watch.mayStep(key, record())) watch.stepped(key);
   }
   assert.deepEqual(unseen, ['hidden']);
   end();
@@ -70,7 +68,7 @@ test('the scheduler leaves a silent program where it is, without a timer, and go
   const proc = () => record({ step, checkpointRoot: `c${step}`, pendingContinuation: { incarnation: 1, checkpointRoot: `c${step}`, stepId: `s${step}` } });
   const watch = createSilenceWatch({ limit: 5 });
   const clock = processScheduler({ onError: error => { throw error; }, set: run => timers.push(run), clear: () => {},
-    dispatch: async () => { step++; watch.stepped('p', null); update(); } });
+    dispatch: async () => { step++; watch.stepped('p'); update(); } });
   const update = () => clock.update(watch.mayStep('p', proc()) ? { p: proc() } : {});
   watch.onChange(() => queueMicrotask(update));
   const settled = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
@@ -94,7 +92,7 @@ test('the window of a silent program, or of one it started, asks: keep running o
   const tree = { shell: record({ pid: 'shell', status: 'waiting', children: ['p'] }), p: record(), other: record({ pid: 'other' }) };
   const stopped = /** @type {string[]} */ ([]), shown = /** @type {boolean[]} */ ([]);
   const notice = silenceNotice({ win, silence, tree: () => tree, stop: async pid => { stopped.push(pid); }, onChange: () => shown.push(notice.shown) });
-  const run = (/** @type {string} */ pid) => { const key = silenceKey(win, pid); while (silence.mayStep(key, tree[/** @type {'p'} */ (pid)])) silence.stepped(key, null); };
+  const run = (/** @type {string} */ pid) => { const key = silenceKey(win, pid); while (silence.mayStep(key, tree[/** @type {'p'} */ (pid)])) silence.stepped(key); };
   run('other');
   assert.equal(notice.shown, false, 'another window\'s program');
   run('p');
