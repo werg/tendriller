@@ -1,5 +1,7 @@
 // A wakeup is a request to resume a specific continuation. The replicated
 // proc-tree checks the same fence at settlement, including after takeover.
+import { stepRefusals } from '@chronolog/wasm-os/step-refusals';
+
 /** @typedef {import('@chronolog/wasm-os/shapes').ProcRecord} ProcRecord */
 /** A process as a scheduler holds it: its record, and the topic it is in when its caller says. @typedef {Partial<ProcRecord> & { procTopic?: string }} ScheduledProc */
 /** @typedef {{ pid: string | undefined, fence: { incarnation: number, expectedCheckpointRoot: string, consumedStepId: string }, deadlineMs?: number }} WakeArgs */
@@ -42,12 +44,15 @@ export function processWake(proc, now) {
  * (`ownerKey`, the signing key) or its account did (`owner`). Every other device folds the steps
  * whoever runs them signs, and runs nothing.
  *
+ * `stepped` are the pids whose windows step them here (the coprocessor in process-views.mjs): two
+ * steppers would each submit every step, and one of the two is refused.
+ *
  * @template {Partial<ProcRecord>} P
  * @param {Readonly<Record<string, P>> | null | undefined} procs
- * @param {{ shown?: Iterable<string>, publicKeyHex?: string | null, principal?: string | null }} [options]
+ * @param {{ shown?: Iterable<string>, stepped?: readonly string[], publicKeyHex?: string | null, principal?: string | null }} [options]
  * @returns {Record<string, P>}
  */
-export function wakeableHere(procs, { shown = new Set(), publicKeyHex = null, principal = null } = {}) {
+export function wakeableHere(procs, { shown = new Set(), stepped = [], publicKeyHex = null, principal = null } = {}) {
   const all = procs ?? /** @type {Record<string, P>} */ ({});
   const seen = /** @type {Set<string>} */ (new Set());
   for (const queue = [...shown]; queue.length;) {
@@ -59,6 +64,8 @@ export function wakeableHere(procs, { shown = new Set(), publicKeyHex = null, pr
   }
   const out = /** @type {Record<string, P>} */ ({});
   for (const [pid, proc] of Object.entries(all)) {
+    // The window's stepper runs a yielded process on; a deadline or a queued input is still woken here
+    if (proc?.status === 'yielded' && stepped.includes(pid)) continue;
     const own = (publicKeyHex !== null && proc?.ownerKey === publicKeyHex) || (principal !== null && proc?.owner === principal);
     if (own || seen.has(pid)) out[pid] = proc;
   }
@@ -83,14 +90,15 @@ export function processScheduler({
   set = setTimeout,
   clear = /** @type {(timer: unknown) => void} takes what the default `set` returns */ (clearTimeout),
   // A wake that was lost on the way is tried again this long after: its process's state did not
-  // change, so no update would offer it again. A refused one waits twice as long each time.
+  // change, so no update would offer it again. A refused one waits by the OS's rule (step-refusals.mjs).
   retryMs = 1000,
 }) {
   const lanes = /** @type {Map<string, ReturnType<typeof dispatchLatest>>} */ (new Map());
   let timer = /** @type {unknown} */ (undefined),
     closed = false,
     snapshot = /** @type {Readonly<Record<string, ScheduledProc>>} */ ({});
-  const retry = { ms: retryMs, set, clear, again: () => update(snapshot) };
+  const refusals = stepRefusals({ now, retryMs });
+  const retry = { refusals, now, set, clear, again: () => update(snapshot) };
   function update(/** @type {Readonly<Record<string, ScheduledProc>>} by a key of the caller's */ procs) {
     if (closed) return;
     snapshot = procs;
@@ -102,10 +110,11 @@ export function processScheduler({
         lane.close();
         lanes.delete(pid);
       }
+    refusals.keep(lanes);
     for (const [key, proc] of Object.entries(procs)) {
       const wake = processWake(proc, time);
       if (wake?.at !== undefined) at = Math.min(at, wake.at);
-      if (wake?.args && !lanes.has(key)) lanes.set(key, dispatchLatest(onError, retry));
+      if (wake?.args && !lanes.has(key)) lanes.set(key, dispatchLatest(key, onError, retry));
       lanes.get(key)?.update(wake?.key ?? null, (signal) => dispatch(/** @type {WakeArgs} a lane with a key has its wake's arguments */ (wake?.args), signal, proc.procTopic));
     }
     if (at !== Infinity) timer = set(() => update(snapshot), Math.min(2147483647, Math.max(1, at - time)));
@@ -121,24 +130,18 @@ export function processScheduler({
   };
 }
 
-/** The longest a refused wake waits before it is submitted once more. */
-const MAX_REFUSED_WAIT_MS = 300_000;
-/** The program itself makes this step fail (its output is too large, it crashed): every device refuses it, now and later. */
-export const failsAlways = (/** @type {(Error & { code?: string, reason?: string }) | null | undefined} */ error) =>
-  [error?.code, error?.reason, error?.message].some(text => /(?:^|:)proc:wasi:/u.test(String(text ?? '')));
-
 /**
- * Run only the latest keyed dispatch. A new key aborts the previous one. A failed key runs again
- * after a wait and not before, however often the page updates meanwhile: a refused step is itself a
- * write that updates the page. A key whose program always fails does not run again.
+ * Run only the latest keyed dispatch of a lane (`name`). A new key aborts the previous one. A failed
+ * key runs again after a wait and not before, however often the page updates meanwhile: a refused
+ * step is itself a write that updates the page. A key whose program always fails does not run again.
+ * @param {string} name
  * @param {(error: Error) => void} onError
- * @param {{ ms: number, set: (run: () => void, ms: number) => unknown, clear: (timer: unknown) => void, again: () => void }} retry
+ * @param {{ refusals: ReturnType<typeof stepRefusals>, now: () => number, set: (run: () => void, ms: number) => unknown, clear: (timer: unknown) => void, again: () => void }} retry
  */
-function dispatchLatest(onError, retry) {
+function dispatchLatest(name, onError, retry) {
   let active = /** @type {AbortController | null} */ (null),
     last = /** @type {string | null | undefined} */ (undefined),
     waiting = /** @type {unknown} */ (null),
-    refusals = 0,
     closed = false;
   function cancel() {
     active?.abort();
@@ -146,14 +149,23 @@ function dispatchLatest(onError, retry) {
     if (waiting !== null) retry.clear(waiting);
     waiting = null;
   }
+  function wait(/** @type {number} */ until) {
+    if (until === Infinity) return;
+    waiting = retry.set(() => {
+      waiting = null;
+      last = undefined;
+      retry.again();
+    }, Math.max(1, until - retry.now()));
+  }
   return {
     update(/** @type {string | null} */ key, /** @type {(signal: AbortSignal) => unknown} */ dispatch) {
       if (closed) return;
       if (key === last) return;
-      if (last !== undefined) refusals = 0;
       cancel();
       last = key;
       if (key === null) return;
+      const refused = retry.refusals.waits(name, key);
+      if (refused !== null) return wait(refused);
       const controller = (active = new AbortController());
       const { signal } = controller;
       void (async () => {
@@ -163,17 +175,12 @@ function dispatchLatest(onError, retry) {
           await dispatch(signal);
         } catch (e) {
           if (signal.aborted) return;
-          const error = /** @type {Error & { code?: string, outcome?: string }} */ (e);
+          const error = /** @type {Error} */ (e);
+          const until = retry.refusals.note(name, key, error);
           onError(error);
           if (closed || last !== key || active !== controller) return;
           active = null;
-          if (failsAlways(error)) return;
-          const wait = error?.outcome === 'rejected' ? Math.min(MAX_REFUSED_WAIT_MS, retry.ms * 2 ** refusals++) : retry.ms;
-          waiting = retry.set(() => {
-            waiting = null;
-            last = undefined;
-            retry.again();
-          }, wait);
+          wait(until);
         }
       })();
     },

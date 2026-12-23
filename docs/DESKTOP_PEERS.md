@@ -36,12 +36,14 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | notebook | `DESKTOP_NOTEBOOK` | merged cell edits, one shared kernel, a forked kernel |
 | chess | `DESKTOP_CHESS` | shared moves, a refused concurrent move, a verified engine move, a fork |
 | moderation | `DESKTOP_MODERATION` | who can do what, terminals for members, kick, ban with undo, unban |
+| stopped | `DESKTOP_STOPPED` | a page stopped at a command: who sees it, who may take it back |
 | anon | `DESKTOP_ANON` | anonymous collaboration, links, Invite and closing |
 | coop | `DESKTOP_COOP` | co-op, admission, replay and disconnect |
 | a11y | `DESKTOP_A11Y` | keyboard only, axe-core, 200% zoom and forced colours |
 | mobile | `DESKTOP_MOBILE` | a phone: one window at a time, swipes and the key bar |
 | direct | `DESKTOP_DIRECT` | direct previews, durable edits, reconnect |
 | shell | `DESKTOP_SHELL` | one shell across two browsers |
+| files | `DESKTOP_FILES` | what a program writes from a terminal is saved, watched, left or private |
 | life | `DESKTOP_LIFE` | Life offline, reconnect and take-over |
 | excalidraw | `DESKTOP_GUI_RECONCILE` | merged drawings and a recovered conflict |
 | nethack | `DESKTOP_DUNGEON` | a shared dungeon |

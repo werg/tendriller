@@ -66,7 +66,7 @@ it('records Google Workspace hd domains (excluding consumer gmail.com) and syncs
     throw new Error(`Unexpected fetch: ${url}`);
   });
   try {
-    const synced = await syncGitHubOrgGroups(env, '9001', acc, 'gho_token');
+    const synced = await syncGitHubOrgGroups(env, '9001', acc, 'alicegh', 'gho_token');
     expect(synced.groups.sort()).toEqual(['github-org:acme', 'github-team:acme/eng', 'github-team:acme/platform']);
     expect(synced.departed).toEqual([]);
   } finally {

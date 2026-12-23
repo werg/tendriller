@@ -1,7 +1,4 @@
-import { importSigningIdentity, signRecord, verifyRecord, type Signed, type SigningIdentity } from '@chronolog/peer-session/signing';
-
-/** Host-signed companion records (org group attestations, departures) use the portable record codec. */
-export { signRecord, verifyRecord, type Signed };
+import { importSigningIdentity, signRecord, verifyRecord, type SigningIdentity } from '@chronolog/peer-session/signing';
 import type { Env } from './env';
 import { HttpError } from './http';
 

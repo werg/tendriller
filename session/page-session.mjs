@@ -3,7 +3,9 @@
 // `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
+import { withStops } from '../contract/page-stops.mjs';
 import { pagePresence } from './presence.mjs';
+import { followRefusedWrites } from './refused-writes.mjs';
 
 /** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.mjs). */
 const PAGE_DOMAIN = 'app';
@@ -84,11 +86,13 @@ const PAGE_DOMAIN = 'app';
  * @property {() => Promise<DefinitionDescription>} describe
  * @property {(options?: { signal?: AbortSignal }) => AsyncIterable<LogChange>} changes
  * @property {RemoteLogApplication['operations']} operations
+ * @property {import('../contract/page-stops.mjs').PageStops} stopped The commands the page stands still at (contract/page-stops.mjs).
  * @property {PageSignals} signals
  * @property {RemoteLogApplication['extensions']} extensions
  * @property {PageGroups} [groups]
  * @property {PageObservations} [observations]
  * @property {PageOutbox} [outbox]
+ * @property {import('./refused-writes.mjs').RefusedWrites} refusedWrites What this device wrote and the page refused, until it was told.
  */
 /**
  * The page's session: log application session `S` with the page's fields.
@@ -97,7 +101,9 @@ const PAGE_DOMAIN = 'app';
  */
 
 /**
- * How far this device has caught up with the page, for zero-record copy and sync badges.
+ * How far this device has caught up with the page, for zero-record copy and sync badges. Before the
+ * first sync, a browser that says it is offline makes it `unknown`: Chronolog's `status.online` is
+ * whether the session means to sync, and it keeps trying (a host on this machine still answers).
  * @param {Pick<LogSession, 'isMember' | 'status'>} session
  * @param {Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online'>} [status]
  * @returns {PageStatus['extensions']['history']}
@@ -105,7 +111,7 @@ const PAGE_DOMAIN = 'app';
 export function pageHistory(session, status = session.status) {
   if (!session.isMember()) return 'awaiting-admission';
   if (status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined) return 'current';
-  return status.online ? 'catching-up' : 'unknown';
+  return status.online && globalThis.navigator?.onLine !== false ? 'catching-up' : 'unknown';
 }
 
 /**
@@ -221,11 +227,13 @@ export function describeDefinition(definition) {
  * is the page's configured application identity (the runtime selects the backend by it); it
  * defaults to the log's id. `definition` (the app's commands and queries) answers `describe()`.
  * @template {LogSession} S
- * @param {S} session
+ * @param {S} log
  * @param {{ applicationId?: string, definition?: Parameters<typeof describeDefinition>[0], extensions?: PageExtensions | null }} [options]
  * @returns {PageSession<S>}
  */
-export function pageSession(session, { applicationId = session.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (session).extensions ?? null } = {}) {
+export function pageSession(log, { applicationId = log.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (log).extensions ?? null } = {}) {
+  // No write of the page waits for ever behind a command it stopped at
+  const session = withStops(log);
   const identity = Object.freeze({ publicKey: session.publicKeyHex });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
@@ -296,6 +304,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
     send: (name, target, options = {}) => call('outbox.send', [name, target, options]),
     deliveries: target => call('outbox.deliveries', [target]),
   }) : undefined;
+  const { refusedWrites, noted } = followRefusedWrites(session, extensions);
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
   const scope = (/** @type {import('@chronolog/peer-session').LogOperationInspection} */ inspection) => (inspection && typeof inspection === 'object' ? { ...inspection, applicationId } : inspection);
@@ -305,8 +314,8 @@ export function pageSession(session, { applicationId = session.applicationId, de
     : operation);
   /** @type {PageSession['operations']} */
   const operations = {
-    get: async id => scoped(await session.operations.get(id)),
-    retry: async id => scoped(await session.operations.retry(id)),
+    get: async id => noted(scoped(await session.operations.get(id))),
+    retry: async id => noted(scoped(await session.operations.retry(id))),
     subscribe: params => {
       const source = session.operations.subscribe(params);
       return { async *[Symbol.asyncIterator]() { for await (const inspection of source) yield scope(inspection); } };
@@ -341,10 +350,12 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;
       if (property === 'describe') return describe;
+      if (property === 'refusedWrites') return refusedWrites;
       if (methods.has(property)) return methods.get(property);
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
-      const bound = value.bind(target);
+      const bound = property === 'submit' || property === 'write'
+        ? async (/** @type {unknown[]} */ ...args) => noted(await value.apply(target, args)) : value.bind(target);
       methods.set(property, bound);
       return bound;
     },

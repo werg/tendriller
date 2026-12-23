@@ -13,7 +13,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 
 | Topic | Domain | Purpose |
 | --- | --- | --- |
-| `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `bison`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
+| `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `byacc`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
 | `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
 | `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
@@ -50,6 +50,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    - `openWindows` (IDs, kinds, app names, PIDs, latest checkpoint IDs)
    - `previewStatus` (latest `/shared/app` Live Preview build diagnostics & iframe console errors!)
    - `installedPackages`, `registeredApps`, `/shared` files, and recent terminal output
+   - `stopped`: commands the page waits at because a device could not finish them. While one is listed, no write applies (`FOLD_STOPPED`), and sending it again does not help. `next` says who can take it back. If you may, ask the people first, then call `sandbox_take_back_command` with its `factId` and `confirmed: true`.
 4. **Say hello and stay listening in Room Chat:**
    - **MCP (`<pageUrl>_tendril/mcp`, Hosted `/mcp`, or `tendril mcp-stdio`):** Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out! For multi-step tool work, send a quick ack with `listenAfter: false`, run the tools, then reply with `agent_message` (`listenAfter: true`). If a listen times out, call `wait_for_messages` again immediately.
    - **CLI (`tendril os chat`):** Say hello with `tendril os chat send --handle <handle> "Hello!"` (note the returned `cursor`), then immediately launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
@@ -73,7 +74,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 - **Restyle / Redecorate the VM:** Call `setDesktopMeta` with `{ name, description, style: { wallpaper, accent, theme, chrome } }`.
 
 ### 3. Build & Convert Nix / C / C++ Packages to Wasm Inside the VM
-The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`** (`cc`, `clang`, `c++`, `ar`, `strip`, `wasm-ld`, `make`) AND **`wcc`** (349 KiB instant C compiler) plus `wasm-tools`, `curl`, `tar`, `gzip`, `xz`, `zstd`, `sed`, `gawk`, `m4`, and `bison`:
+The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`** (`cc`, `clang`, `c++`, `ar`, `strip`, `wasm-ld`, `make`) AND **`wcc`** (349 KiB instant C compiler) plus `wasm-tools`, `curl`, `tar`, `gzip`, `xz`, `zstd`, `sed`, `gawk`, `m4`, and `byacc`:
 - **Fast single-file C → WASI CLI (`wcc` or `cc`):**
   ```sh
   # Instant C compile (wcc) or full POSIX/C++ compile (cc / clang):
@@ -87,31 +88,25 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   wasm-tools validate /mnt/shared/src/<pkg>/<tool>.wasm
   ```
 - **Hot-install directly from VM VFS into `/pkg/<name>` (zero base64 round-trip!):**
-  - MCP `page_package_install` with `{ kind: "cli", name: "<tool>", vfsPath: "/mnt/shared/builds/<tool>.wasm", preview: false }`
-  - Or CLI: `tendril os pkg install --page <slug> --vfs-path /mnt/shared/builds/<tool>.wasm --name <tool>`
+  - MCP `page_env` with `{ "add": ["page:/shared/builds/<tool>.wasm"] }`
+  - Or CLI: `tendril os env add page:/shared/builds/<tool>.wasm --page <slug>`
   - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
 The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using standard Unix tools (`rg`, `sed`, `nano`, `python3`) or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit!
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the File Explorer or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh
   tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
   ```
   Or call MCP `page_build` (`pageDir: "/src"` or `"auto"`, returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
 
-### 5. Upgrade the OS Environment & Install Local Nix Packages (Admin / Owned VMs)
-When connected as an administrator on a claimed/permanent owned VM:
-- **Inspect installed environment:** `page_env_inspect` or `tendril os env inspect --page <slug>`
-- **Apply declarative `chronolog-env/v1` manifest/lock:** MCP `page_env_apply` (defaults to `preview: true`; pass `preview: false` + `operationId` to commit) or CLI:
-  ```sh
-  tendril os env diff --page <slug> --lock chronolog.lock.json
-  tendril os env apply --page <slug> --lock chronolog.lock.json
-  ```
-- **Compile & hot-install a Nix WASI binary from your local machine:**
-  ```sh
-  nix build .#autoport.wasi.<tool>
-  tendril os pkg install ./result/bin/<tool>.wasm --page <slug> --name <tool> --kind cli
-  # Or install a custom Wasm GUI app into the Apps drawer:
-  tendril os pkg install ./my-app.json --page <slug> --kind gui
-  ```
+### 5. Install packages
+```sh
+tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:nasm", "pypi:rich"] }
+```
+They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
+
+- **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
+- **As an agent that is no administrator:** the error names the `pkg add` to run. Do the same `env add` again once it is approved.
+- **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>` or MCP `desktop_install_app`.

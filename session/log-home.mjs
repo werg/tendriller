@@ -13,6 +13,7 @@ import { accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
+import { removeDevice } from './log-removal.mjs';
 import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
@@ -55,7 +56,7 @@ export { rosterDelegationSource };
  * @property {string | null} [ownerGrant]
  * @property {string | null} [defaultJoinRole]
  * @property {unknown} [openRoles]
- * @property {readonly { readonly publicKey: string, readonly role: string | null, readonly accountId: string | null, readonly keyring: string | null, readonly keyReady: boolean, readonly creator?: true }[]} [members]
+ * @property {readonly { readonly publicKey: string, readonly role: string | null, readonly accountId: string | null, readonly keyring: string | null, readonly keyReady: boolean, readonly creator?: true, readonly named?: true }[]} [members]
  * @property {readonly { readonly publicKey: string, readonly accountId: string | null, readonly requestedAtMs: number, readonly accountRole?: string, readonly throughHome?: true, readonly role: string | null }[]} [requests]
  * @property {readonly { readonly inviteId: string, readonly role: string, readonly maxUses: number, readonly uses: number, readonly expiresAtMs: number, readonly revoked: boolean, readonly email: string | null }[]} [invites]
  * @property {boolean} [homeLinked]
@@ -387,7 +388,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (self.role !== HOME_KEYRING_ROLE) throw refused('HOME_PAGE_LINK_OUTDATED', 'Open this page once on a device that manages it to renew its link to Home.');
         } catch (error) { await close(); throw error; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), /** @type {typeof fetch} */ (routes.fetch));
-        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body) });
+        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.publicKeyHex) ?? null });
         return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, close };
       })();
       open.catch(() => sessions.delete(pageId));
@@ -490,11 +491,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
     // This device's own account (the one the log binds its key to) is never removed from Home here
     const own = registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
-    const home = await governed(app, () => app.removeMember(publicKey));
+    const home = await governed(app, () => removeDevice(app, publicKey));
     const accountGone = home.applied && accountId && accountId !== own
       && !app.members().some(m => m.accountId === accountId && m.role)
-      // An owner account of Home stays on its list with no device left (homeRoster); a member the
-      // team's roster names keeps what the roster gives (pages follow the roster themselves)
+      // A member the team's roster names keeps what the roster gives (pages follow the roster themselves)
       && !roster().accounts.some(a => a.accountId === accountId && a.source === 'home');
     const pendingAccess = [];
     /** @type {string[]} */
@@ -513,12 +513,12 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (summary.logId === app.logId) continue;
           const follows = summary.homeDelegation?.sourceLogId === app.logId;
           if (follows && accountGone) followingHome.push(pageId);
-          // A page that follows Home drops the account with Home's list; only the same device key is removed by hand
-          const targets = (summary.members ?? []).filter(m => m.publicKey === publicKey || (!follows && accountGone && m.accountId === accountId && !m.creator)).map(m => m.publicKey);
+          // A page that follows Home drops the account with Home's list, unless the page names it too; else only the same device key is removed by hand
+          const targets = (summary.members ?? []).filter(m => m.publicKey === publicKey || (accountGone && (!follows || m.named) && m.accountId === accountId && !m.creator)).map(m => m.publicKey);
           if (!targets.length) continue;
           let proposed = false;
           for (const key of targets) {
-            const outcome = await actOn(pageId, ({ page }) => page.removeMember(key));
+            const outcome = await actOn(pageId, ({ page }) => (accountGone ? removeDevice(page, key, own) : page.removeMember(key)));
             proposed ||= Boolean(/** @type {{ readonly proposed?: unknown } | undefined} */ (outcome)?.proposed);
           }
           (proposed ? pendingAccess : removedFrom).push(pageId);

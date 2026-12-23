@@ -27,7 +27,14 @@ async function namluServer(namlu: any) {
     const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST, DELETE" };
     if (req.method === "OPTIONS") { res.writeHead(204, cors).end(); return; }
     const url = new URL(req.url!, origin);
-    if (url.pathname === "/oauth/authorize") {
+    // The page's Worker, which asks Namlu itself
+    if (url.pathname === "/worker") {
+      const { name, args } = JSON.parse((await readBody(req))!);
+      const answer = await namlu.session.extensions.call(name, args).then((value: unknown) => ({ value }), (error: any) => ({ error: { code: error.code, message: error.message } }));
+      res.writeHead(200, { ...cors, "content-type": "application/json" }).end(JSON.stringify(answer).replaceAll(SERVICE, origin));
+      return;
+    }
+    if (url.pathname === "/oauth/authorize" || url.pathname.startsWith("/approve/")) {
       res.writeHead(302, { location: namlu.visit(url.href, null) }).end();
       return;
     }
@@ -50,10 +57,15 @@ async function namluServer(namlu: any) {
   return started;
 }
 
-const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>Connect</button><output></output>
+const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>Connect</button><button>Allow</button><output></output>
 <script type="module">
-  import { createNamlu } from '/namlu.mjs';
-  const namlu = createNamlu({ url: '${service}', app: 'trips' });
+  import { createNamlu } from '/helpers/namlu.mjs';
+  const call = async (name, args) => {
+    const { value, error } = await (await fetch('${service}/worker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, args }) })).json();
+    if (error) throw Object.assign(new Error(error.message), error);
+    return value;
+  };
+  const namlu = createNamlu({ url: '${service}', app: 'trips', session: { extensions: { call } } });
   const out = document.querySelector('output');
   document.querySelector('button').onclick = async () => {
     try {
@@ -64,16 +76,21 @@ const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>
       trips.live\`select * from trips.bookings\`.subscribe(rows => { out.textContent = 'live ' + rows.length; });
     } catch (error) { out.textContent = 'error ' + error.code + ' ' + error.message; }
   };
+  document.querySelectorAll('button')[1].onclick = async () => {
+    const { allowance } = await namlu.connect({ allow: { perDay: 20, days: 30 } });
+    out.textContent = 'allowance ' + allowance.status;
+  };
 </script>`;
 
 async function pageServer(service: string) {
-  const helper = await readFile(new URL("../../docs/tutorial/shared/helpers/namlu.mjs", import.meta.url));
   return listen(async (req, res) => {
     const url = new URL(req.url!, "http://page");
     if (url.pathname === NAMLU_CALLBACK_PATH) {
       const response = await namluCallback(new Request(url, { method: req.method }));
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
-    } else if (url.pathname === "/namlu.mjs") res.writeHead(200, { "content-type": "text/javascript" }).end(helper);
+    } else if (/^\/(helpers|vendor)\/[\w/-]+\.m?js$/u.test(url.pathname)) {
+      res.writeHead(200, { "content-type": "text/javascript" }).end(await readFile(new URL(`../../docs/tutorial/shared${url.pathname}`, import.meta.url)));
+    }
     else res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGE(service));
   });
 }
@@ -97,3 +114,30 @@ test("connect in a window, query, and follow changes", async ({ page }) => {
     for (const { server } of [app, service]) { server.closeAllConnections(); server.close(); }
   }
 });
+
+for (const [decide, status] of [["allow", "signed"], ["deny", "declined"]] as const) {
+  test(`one window connects the page and asks for an allowance: ${status}`, async ({ page }) => {
+    const namlu = fakeNamlu(), visit = namlu.visit, visited: string[] = [];
+    namlu.visit = (href: string, browser: unknown) => {
+      visited.push(new URL(href).pathname);
+      namlu.decide = href.includes("/approve/") ? decide : "allow";
+      return visit(href, browser);
+    };
+    const service = await namluServer(namlu);
+    const app = await pageServer(service.origin);
+    try {
+      await page.goto(`${app.origin}/`);
+      let windows = 0;
+      page.on("popup", () => { windows++; });
+      const popup = page.waitForEvent("popup");
+      await page.getByRole("button", { name: "Allow" }).click();
+      const window = await popup;
+      await expect(page.locator("output")).toHaveText(`allowance ${status}`);
+      await expect.poll(() => window.isClosed()).toBe(true);
+      expect(visited).toEqual(["/oauth/authorize", "/approve/m_offer"]);
+      expect(windows).toBe(1);
+    } finally {
+      for (const { server } of [app, service]) { server.closeAllConnections(); server.close(); }
+    }
+  });
+}

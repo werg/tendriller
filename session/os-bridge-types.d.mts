@@ -11,7 +11,7 @@ export interface OsWriteOutcome {
   readonly rejectionCode?: string | null;
   readonly outcomes?: readonly { readonly outcome: string; readonly reason?: string | null }[];
 }
-export interface OsOperation { materialized(): Promise<OsWriteOutcome> }
+export interface OsOperation { materialized(options?: { readonly signal?: AbortSignal }): Promise<OsWriteOutcome> }
 /** One pinned revision of the page's topics. */
 export interface OsReadView {
   readonly revision?: { readonly stateRoot?: string };
@@ -52,6 +52,8 @@ export interface OsSession {
   submit(submission: LogSubmission & { readonly domain?: string }): Promise<OsOperation>;
   write(topic: string, command: string, input: unknown, options?: { readonly operationId?: string }): Promise<OsOperation>;
   simulate(submission: LogSubmission & { readonly domain?: string }): Promise<OsPreview>;
+  /** The writes this device sent, by id. */
+  readonly operations?: { get(operationId: string): Promise<OsOperation | null | undefined> };
   branch(options?: { readonly domain?: string; readonly follow?: boolean }): Promise<OsBranch>;
   sync?(): Promise<unknown>;
   onChange?(listener: () => void): () => void;
@@ -126,7 +128,7 @@ export interface OsRunOptions {
 export interface OsCommandResult extends SandboxCommandResult {
   readonly cwd?: string;
   readonly reads?: OsRunResult['reads'];
-  readonly readsOver?: number;
+  readonly readsOver?: number | true;
   readonly usage?: unknown;
 }
 /** An `os/<name>` topic's state after a run. */
@@ -145,10 +147,12 @@ export interface OsRunResult {
   readonly cwd: string;
   /**
    * What the run read: each drive path it looked up (`/mnt/…`) by content, null where nothing was;
-   * `readsOver` instead when it read more than the OS keeps.
+   * `readsOver` instead when it read more than the OS keeps: how many, or true when not even that is known.
    */
   readonly reads?: Readonly<Record<string, { readonly kind?: string; readonly contentRef?: string | null; readonly size?: number } | null>>;
-  readonly readsOver?: number;
+  readonly readsOver?: number | true;
+  /** Output that is not text: `stdout` / `stderr` say so in a line, and this has its size and content. */
+  readonly binary?: OsCommandResult['binary'];
   readonly reason: string | null;
   /** Whether nothing was recorded. */
   readonly ephemeral: boolean;
@@ -164,6 +168,8 @@ export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest' | 'autho
   readonly operationId?: string | null;
   /** Aborts the write while this device prepares it. */
   readonly signal?: AbortSignal;
+  /** The updates come from a planner that simulated them and applies the files they write (`planProcOperation`). */
+  readonly prepared?: boolean;
 }
 export type ProcUpdate = Pick<LogSubmission['updates'][number], 'topic' | 'command'> & { readonly input?: unknown };
 /** An input for a process; `data` other than text is sent as JSON. */

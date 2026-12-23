@@ -1718,7 +1718,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
             deepLink: `#/tools/${active.id}?path=${encodeURIComponent(path)}`,
           }),
         };
-        void opened.command('agentMessage', msgInput, { operationId: `tunnel-err-${crypto.randomUUID()}` });
+        void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` });
         if (!toolSplitChatOpen) {
           toolSplitChatOpen = true;
           renderCurrentRoute();

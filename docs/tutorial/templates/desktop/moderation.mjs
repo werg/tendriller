@@ -33,6 +33,7 @@ const KEY_RE = /^[0-9a-f]{64,3904}$/u;
  * @typedef {object} Admission
  * @property {string} [publicKey]
  * @property {boolean} [administrator]
+ * @property {boolean} [canModerate] Whether this device may ban and undo (an owner's).
  * @property {string} [phase]
  * @property {string} [access]
  * @property {string[]} [banned]
@@ -46,7 +47,7 @@ const KEY_RE = /^[0-9a-f]{64,3904}$/u;
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
 /** @typedef {{ windows?: Record<string, DesktopWindow> } | null | undefined} Wm */
 /** @typedef {ReturnType<typeof guestList>[number]} Guest */
-/** The live page. @typedef {{ session: Pick<import('./page.mjs').DesktopSession, 'submit'> & { extensions: { call(name: string, args: unknown[]): Promise<unknown> } }, people: () => { device: string, label?: string | null }[], wm: () => Wm, procs: () => Record<string, Proc> | null | undefined, onChanged?: () => unknown }} ModerationContext */
+/** The live page. @typedef {{ session: Pick<import('./page.mjs').DesktopSession, 'submit' | 'simulate'> & { extensions: { call(name: string, args: unknown[]): Promise<unknown> } }, people: () => { device: string, label?: string | null }[], wm: () => Wm, procs: () => Record<string, Proc> | null | undefined, onChanged?: () => unknown }} ModerationContext */
 
 const fingerprint = (/** @type {Key} */ key) => String(key).slice(0, 8).replace(/(.{4})/u, '$1 ');
 
@@ -120,7 +121,8 @@ export function rightsOf({ admission, names, watchOnly = [] } = {}) {
   if (guest) add('How much you can change', true,
     `Up to ${limits.perKey} changes a minute from this device, and ${limits.perLog} a minute from all guests together. More are refused until the minute ends.`);
   add('Run a command as root (sudo)', writes, writes ? 'Only with a yes from at least one other member.' : 'Members only: anyone can make a new guest, so guests do not vote.');
-  add('Kick, ban and undo guests, and set who can use the page', role === 'admin', role === 'admin' ? 'See the guest list below.' : 'Administrators only.');
+  add('Kick guests and set who can use the page', role === 'admin', role === 'admin' ? 'See the guest list below.' : 'Administrators only.');
+  add('Ban guests and undo what they did', admission?.canModerate === true, admission?.canModerate === true ? 'See the guest list below.' : 'Owners of the page only.');
   return lines;
 }
 
@@ -314,10 +316,12 @@ function act(/** @type {string} */ label, /** @type {() => Promise<string | void
   };
 }
 
+import { withProcessWrites } from '@tendriller/core/process-writes';
 import { resolveDesktopDomain } from './domain-id.mjs';
 
 async function submit(/** @type {ModerationContext['session']} */ session, /** @type {ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['wm']} */ updates, /** @type {string} */ operationId) {
-  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, attest: true, updates });
+  const { submission } = await withProcessWrites({ domain: resolveDesktopDomain(session), operationId, updates }, session);
+  const op = await session.submit({ ...submission, attest: true });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }
@@ -345,9 +349,9 @@ function adminSections(/** @type {ModerationContext} */ ctx, /** @type {{ admiss
     const facts = [g.windows.length && `${g.windows.length} window${g.windows.length === 1 ? '' : 's'}`,
       g.seats && `${g.seats} seat${g.seats === 1 ? '' : 's'}`, g.pids.length && `${g.pids.length} program${g.pids.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
     const actions = g.banned
-      ? [button('Unban', { size: 'sm', onClick: act('Unban', async () => { await call('admission.ban', { subject: g.key, banned: false }); return `${g.name} may use the page again.`; }, refresh) })]
+      ? [!admission.canModerate ? null : button('Unban', { size: 'sm', onClick: act('Unban', async () => { await call('admission.ban', { subject: g.key, banned: false }); return `${g.name} may use the page again.`; }, refresh) })]
       : [button('Kick', { size: 'sm', title: 'Close their windows and stop their programs. They can come back.', onClick: act('Kick', () => kick(ctx, g), refresh) }),
-        button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, refresh) })];
+        admission.canModerate ? button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, refresh) }) : null];
     list.append(el('li', { class: 'mod-guest' },
       el('span', { class: 'mod-who' }, el('strong', { text: g.name }),
         el('small', { text: `Device ${g.fingerprint}${g.says ? ` · calls itself “${g.says}”` : ''}${facts ? ` · ${facts}` : ''}` })),

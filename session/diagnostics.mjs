@@ -1,3 +1,4 @@
+import { summarizeStops } from '../contract/page-stops.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
 import { OUTCOME_CODE, specificNextAction } from './diagnostic-actions.mjs';
 import { goneInAnswer } from '../contract/limits.mjs';
@@ -44,7 +45,8 @@ export { transportCauseSummary } from './transport-causes.mjs';
  *   readonly capabilities: readonly string[] | null,
  *   readonly endpoints?: readonly (DiagnosticEndpoint | null)[],
  *   readonly findings: readonly DiagnosticFinding[],
- * }} DiagnosticReport
+ *   readonly stopped: readonly import('../contract/page-stops.mjs').StopSummary[],
+ * }} DiagnosticReport `stopped`: the commands the page stands still at, and who may take each back.
  */
 /**
  * What the report reads of a session: a page session, an attached owner's client (which has an
@@ -53,8 +55,10 @@ export { transportCauseSummary } from './transport-causes.mjs';
  *   readonly applicationId?: string,
  *   readonly identity?: { readonly publicKey?: string | Uint8Array, readonly publicKeyHex?: string },
  *   readonly status: object,
+ *   readonly stopped?: Pick<import('../contract/page-stops.mjs').PageStops, 'list'>,
  *   describe?(): unknown,
  *   readonly endpoint?: object | null,
+ *   readonly refusedWrites?: { list(): Promise<readonly unknown[]> },
  *   endpoints?(): Promise<readonly (object | null)[]> | readonly (object | null)[],
  * }} DiagnosableSession
  */
@@ -80,9 +84,10 @@ const actions = {
   KEYS_UNAVAILABLE: 'This device stopped reading at a write it holds no key for yet. Open the page on a device that holds the keys (or unlock a passkey) so it seals them to this device; do not generate replacement data keys.',
   DATA_UNAVAILABLE: 'Inspect the original storage failure and retained profile; do not clear or replace its data automatically.',
   READING_WAITS_FOR_CONTENT: 'This page stopped before a change whose content no source could send yet, and shows what came before it. Every sync tries again: reconnect to the host or to a device that holds the content. Do not clear this device’s store or resubmit work.',
-  READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again inspect status.interruptedFolds for the cause. Do not clear this device’s store or resubmit work.',
+  READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again, `stopped` names the change and who may take that one command back. Do not clear this device’s store or resubmit work.',
   HOST_LOG_MISSING: 'The host no longer holds this page’s log. Keep this device’s store: an administrator device holding the whole verified history gives the host its log back when it next opens the page.',
   HOST_LOG_GONE: 'The page or its log was deleted, so this device no longer syncs. What it holds stays readable here; reload the page to see what the host serves now.',
+  WRITES_REFUSED: 'The page refused writes this device made, and nobody has dealt with them yet. List them with `tendril --page PAGE refusals` or the refused_writes tool: each says why and whether sending it again can help. Dismiss one once it is dealt with.',
   SYNC_FAILED: 'This device could not sync with the page log host; local writes stay saved and are sent when it reconnects. Inspect status.syncError if it persists.',
   RECIPIENT_UNAVAILABLE: 'Inspect authorized membership and the selected recipient’s current route before retaining or redirecting the request.',
   RECIPIENT_AMBIGUOUS: 'Select one named recipient or create explicit contribution slots.',
@@ -101,6 +106,7 @@ const actions = {
 };
 /** @type {Readonly<Record<string, string>>} */
 const aliases = {
+  LOG_GONE: 'HOST_LOG_GONE',
   SESSION_CLOSED: 'OWNER_UNREACHABLE', ENDPOINT_CLOSED: 'OWNER_UNREACHABLE',
   ENDPOINT_CAPABILITY_FORBIDDEN: 'CAPABILITY_UNAVAILABLE', ENDPOINT_COMMAND_FORBIDDEN: 'CAPABILITY_UNAVAILABLE',
   ENDPOINT_QUERY_FORBIDDEN: 'CAPABILITY_UNAVAILABLE', APPLICATION_ATTACHMENT_CAPABILITY_REQUIRED: 'CAPABILITY_UNAVAILABLE',
@@ -166,7 +172,7 @@ const missingCapabilityAction = (/** @type {readonly string[]} */ names) => {
 
 /**
  * A page session's status, explained: one finding with a next action per condition. Reads the
- * session's status, its description and (on an attached owner) its endpoints; makes no host call
+ * session's status, its description, its refused writes and (on an attached owner) its endpoints; makes no host call
  * and activates nothing.
  * @param {DiagnosableSession} session
  * @param {{ mode?: 'attach' | 'own' | 'independent', signal?: AbortSignal }} [options]
@@ -194,12 +200,19 @@ export async function diagnosePageSession(session, { mode = 'own', signal } = {}
     if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
     if(status.checkpointReplaced)add('AUTHORITY_CHECKPOINT_REPLACED','warning');
   }
+  // How many refused writes wait for somebody; what they are is theirs to read (`refusals`), not a report's
+  if(session.refusedWrites&&status.phase!=='closed')try{
+    const refusedWrites=(await session.refusedWrites.list()).length;
+    if(refusedWrites){status={...status,refusedWrites};add('WRITES_REFUSED','warning');}
+  }catch(error){add(error,'warning');}
   if(typeof session.endpoints==='function'&&status.phase!=='closed'){
     try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(item=>endpointOf(/** @type {Fields} */ (item)));}
     catch(error){signal?.throwIfAborted();add(error,'warning');}
   }
+  let /** @type {DiagnosticReport['stopped']} */ stopped=[];
+  if(session.stopped&&status.readingStopped)try{stopped=await summarizeStops(await session.stopped.list());}catch(error){signal?.throwIfAborted();add(error,'warning');}
   signal?.throwIfAborted();
   return {protocol:DIAGNOSTIC_PROTOCOL,assessment:status.phase==='closed'?'unavailable':findings.some(item=>item.severity==='error')?'attention-required':'ready',
     identity:{mode,applicationId:scope.applicationId??null,publicKey:scope.publicKey??null,endpoint},
-    scope,status,definition,capabilities:endpoint?.capabilities??null,...(endpoints?{endpoints}:{}),findings};
+    scope,status,definition,capabilities:endpoint?.capabilities??null,...(endpoints?{endpoints}:{}),findings,stopped};
 }

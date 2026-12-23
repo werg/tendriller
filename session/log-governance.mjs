@@ -1,20 +1,22 @@
 // Governance on a page log: roles by default, an optional M-of-N quorum.
 //
 // Without a quorum (the default) an owner's device changes the log's governance alone. With one
-// (`setPageQuorum`: `threshold` approvals of the owners, administrators or named accounts), every change that needs `govern`
-// (owner and admin grants and removals, lifting approval, widening its scope, the owner grant, open
-// roles, org group rules, group and branch policies, routes, seals) becomes a proposal the
-// approvers endorse; it applies once `threshold` approver accounts endorsed it. `governed(app, change)`
+// (`setPageQuorum`: `threshold` approvals of the owners, administrators or named accounts), every
+// change that needs `govern` (owners, lifting approval, widening its scope, the owner grant, group
+// and branch policies, routes, seals) and every change to who holds the administrator role becomes a
+// proposal the approvers endorse; it applies once `threshold` approver accounts endorsed it. Readers
+// and writers, also by organization rules and open roles, are let in by one administrator: a quorum
+// gates capabilities, and that needs only `admit`. `governed(app, change)`
 // runs a change and turns a quorum's refusal into that proposal, so every caller (a page's devices
 // view, Home acting on a page) works the same either way.
 import { isQuorumRequired } from './log-primitives.mjs';
 import { registersOf } from './log-grants.mjs';
+import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
 /** @typedef {Awaited<ReturnType<LogApplicationSession['propose']>>} LogProposalResult */
 /** @typedef {NonNullable<LogApplicationSession['quorum']>} GatedQuorum */
-/** @typedef {Omit<GatedQuorum, 'gated'>} QuorumConfig A quorum as the page states it: Chronolog gates `govern` when it names no `gated`. */
 /** @typedef {{ name?: (key: string) => string }} DescribeOptions How the reader names a device's key. */
 /** @typedef {{ threshold?: number | string, roles?: readonly string[], accounts?: readonly string[] }} QuorumInput What the quorum settings form gives (`quorumConfig`). */
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
@@ -72,11 +74,13 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
     case 'guest_limits': return 'Change how much guests may write';
     case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
-    case 'group_member': return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
+    case 'group_member': if (a.group === REMOVED_GROUP) return a.remove ? `Let ${subject(a.member)} back in` : `Keep ${subject(a.member)} out until an administrator lets them back in`;
+      return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
     case 'admission_mode': return a.mode === 'approval' ? 'Require approval for new devices' : 'Let signed-in devices join without approval';
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
     case 'approve_join': return `Let ${name(a.principalHex)} in${a.role ? ` as ${role(a.role)}` : ' with the role its account is given'}`;
     case 'branch_policy': return `Change who reads branch ${a.branch}`;
+    case 'withdraw': return 'Take back a command this page stopped at';
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
     case 'quorum': return a.quorum ? `Require ${a.quorum.threshold} approvals for access changes` : 'Let each owner device change access alone';
     // (group_member on grp:approvers: who approves under a quorum chosen by account, above)
@@ -89,6 +93,13 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
   }
 }
 
+/**
+ * What waits for the approvers: `govern`, and giving or taking any role that holds `anchor`, which
+ * the administrator and owner roles do and no other. (No change needs `anchor` itself, so nothing
+ * else waits.)
+ */
+const GATED = Object.freeze(['anchor', 'govern']);
+
 /** The group of accounts a quorum chosen by name counts (`grp:approvers`). */
 export const APPROVERS_GROUP = 'grp:approvers';
 // Who approves, by role: the page's owners (`govern`), or its administrators too (`admit`)
@@ -97,20 +108,20 @@ const HOLDERS_OF_ROLE = { owner: 'holders:govern', admin: 'holders:admit' };
 /**
  * The quorum a settings form describes: `threshold` approvals of the owners (`roles`, the default),
  * of the administrators (`roles: ['admin']`), or of the named `accounts` (the members of
- * `grp:approvers`). Changes that need `govern` wait for it. Returns `{ quorum, members }`:
+ * `grp:approvers`). `GATED` changes wait for it. Returns `{ quorum, members }`:
  * `members`, the accounts `grp:approvers` must hold (null: the quorum counts by role).
  * @param {QuorumInput} [options]
- * @returns {{ quorum: QuorumConfig, members: string[] | null }}
+ * @returns {{ quorum: GatedQuorum, members: string[] | null }}
  */
 export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {}) {
   const n = Number(threshold);
   if (!Number.isSafeInteger(n) || n < 1) throw refused('QUORUM_THRESHOLD_INVALID', 'Choose how many approvals an access change needs (at least 1).');
   const named = [...new Set(accounts)].sort();
   if (named.length > 0 && roles.length > 0) throw refused('QUORUM_APPROVERS_ONE_KIND', 'Choose approvers by role or by account, not both.');
-  if (named.length > 0) return { quorum: { threshold: n, approvers: APPROVERS_GROUP }, members: named };
+  if (named.length > 0) return { quorum: { gated: GATED, threshold: n, approvers: APPROVERS_GROUP }, members: named };
   const byRole = roles.includes('admin') ? HOLDERS_OF_ROLE.admin : roles.includes('owner') ? HOLDERS_OF_ROLE.owner : null;
   if (byRole === null) throw refused('QUORUM_APPROVERS_REQUIRED', 'Choose who approves access changes.');
-  return { quorum: { threshold: n, approvers: byRole }, members: null };
+  return { quorum: { gated: GATED, threshold: n, approvers: byRole }, members: null };
 }
 
 /**
@@ -124,7 +135,7 @@ export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {
 export async function setPageQuorum(app, input) {
   /** @type {AuthorityAssertion[]} */
   const assertions = [];
-  let /** @type {QuorumConfig | null} */ quorum = null;
+  let /** @type {GatedQuorum | null} */ quorum = null;
   if (input !== null) {
     const config = quorumConfig(input);
     quorum = config.quorum;
@@ -154,8 +165,21 @@ export function governanceExtensions(app) {
     const approvers = app.quorumApprovers();
     return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.publicKeyHex}`);
   };
+  // The quorum as `governance.setQuorum` takes it
+  const settings = () => {
+    const quorum = app.quorum;
+    if (!quorum) return null;
+    if (quorum.approvers === APPROVERS_GROUP) {
+      const members = [...(registersOf(app)?.groupMembers.values() ?? [])].filter(m => m.group === APPROVERS_GROUP && m.member.startsWith('acct:'));
+      return { threshold: quorum.threshold, roles: [], accounts: members.map(m => m.member.slice('acct:'.length)).sort() };
+    }
+    return { threshold: quorum.threshold, roles: [quorum.approvers === HOLDERS_OF_ROLE.admin ? 'admin' : 'owner'], accounts: [] };
+  };
   const state = () => ({
     quorum: app.quorum ?? null,
+    settings: settings(),
+    /** Whether changes to who is an administrator wait for the approvers too. */
+    coversAdministrators: GATED.every(cap => app.quorum?.gated.includes(cap)),
     approvers: app.quorum ? [...app.quorumApprovers()] : [],
     /** This device's account (or this device) approves under the quorum. */
     approver: Boolean(app.quorum) && approves(),

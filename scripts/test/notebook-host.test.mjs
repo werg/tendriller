@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { ensureWarmNotebookKernel } from '@chronolog/wasm-os/notebook-kernel';
+import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
 import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
@@ -44,6 +45,7 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 const root = (pid, step) => 'cas:sha256-' + createHash('sha256').update(pid + '/' + step).digest('hex');
 function fakeDesktop({ drive = false } = {}) {
   const procs = {};
+  const blobs = /** @type {Map<string, string>} */ (new Map());
   const clock = { now: 1_000_000 };
   const log = { simulated: [], submitted: [] };
   const frame = body => '\x1echronolog-kernel/1 ' + JSON.stringify(body) + '\n';
@@ -85,13 +87,19 @@ function fakeDesktop({ drive = false } = {}) {
         proc.count = (proc.count ?? 0) + 1;
         proc.step += 1;
         proc.checkpointRoot = root(proc.pid, proc.step);
-        const outputs = request.source === 'plot'
+        const outputs = request.source === 'big' ? [{ output_type: 'stream', name: 'stdout', text: 'x'.repeat(40_000) }] : request.source === 'plot'
           ? [{ output_type: 'display_data', data: { 'image/png': PLOT, 'text/plain': '<Figure 1>' }, metadata: {} }]
           : [{ output_type: 'stream', name: 'stdout', text: request.source + ' #' + proc.count + '\n' }];
-        proc.stdoutDelta = frame({ type: 'execute_reply', id: request.id, cell: request.cell, status: 'ok', execution_count: proc.count, outputs });
+        const printed = frame({ type: 'execute_reply', id: request.id, cell: request.cell, status: 'ok', execution_count: proc.count, outputs });
+        // A step's text that is too long is kept as its end and a blob
+        const long = printed.length > 32_768 && { stdoutDeltaBytes: printed.length, stdoutDeltaRef: 'cas:sha256-' + digest(printed) };
+        if (long && opId !== 'preview') blobs.set(long.stdoutDeltaRef, printed);
+        Object.assign(proc, { stdoutDeltaRef: undefined, stdoutDeltaBytes: undefined }, long);
+        proc.stdoutDelta = printed.slice(-32_768);
         // The process tree's record of the run (kernel-runs.mjs): its fact, signer, source and reply
         proc.kernelRuns = [...(proc.kernelRuns ?? []), { id: request.id, cell: request.cell, source: digest(request.source),
-          fact: digest(opId), author: desk.author, operation, at: clock.now, reply: digest(JSON.stringify(outputs)), count: proc.count, status: 'ok' }];
+          fact: digest(opId), author: desk.author, operation, at: clock.now,
+          ...(long ? { replyRef: long.stdoutDeltaRef } : { reply: digest(JSON.stringify(outputs)), count: proc.count, status: 'ok' }) }];
         proc.stdout += proc.stdoutDelta;
         kept(proc);
         proc.stepHistory.at(-1).count = proc.count;
@@ -100,7 +108,7 @@ function fakeDesktop({ drive = false } = {}) {
     return next;
   }
   const desk = {
-    log, procs, clock, refuse: null, author: 'device-a', procsLast: null,
+    log, procs, blobs, clock, refuse: null, author: 'device-a', procsLast: null,
     deps: {
       now: () => clock.now,
       list: async () => structuredClone(procs),
@@ -935,6 +943,39 @@ test("a cell's badge reads its run's record: the signer and fact come from the p
   asked.length = 0;
   await kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'trust', pid: ada.run.pid, request: ada.run.request, outputs, source: digest('hello') });
   assert.equal(asked[0].mine, true, "the run's signer is this device");
+});
+
+test('a reply longer than a process record keeps shows, and its badge compares what the blob holds', async () => {
+  const desk = fakeDesktop();
+  const asked = [];
+  let reads = 0;
+  const deps = { ...desk.deps, trust: async (_mode, info) => { asked.push(info.output); return { state: 'signed', label: 'Signed' }; },
+    printed: () => stepOutputReader(fake({ content: { get: async (/** @type {unknown} */ hash) => {
+      reads++;
+      const text = desk.blobs.get('cas:sha256-' + hash);
+      return text === undefined ? null : new TextEncoder().encode(text);
+    } } })) };
+  const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: 'big' });
+  assert.equal(first.reply.outputs[0].text, 'x'.repeat(40_000));
+  const next = await run({ op: 'execute', cell: 'b', source: 'small', named: first.kernel });
+  assert.equal(next.reply.outputs[0].text, 'small #2\n');
+
+  // As the view writes the outputs it digests: an object's keys in order
+  const outputs = digest(JSON.stringify([{ name: 'stdout', output_type: 'stream', text: 'x'.repeat(40_000) }]));
+  const named = { op: 'trust', pid: first.run.pid, request: first.run.request, outputs, source: digest('big') };
+  // Another tab: it has read nothing yet
+  const other = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
+  const held = new Map(desk.blobs);
+  asked.length = 0;
+  desk.blobs.clear();
+  await other(named);
+  for (const [ref, text] of held) desk.blobs.set(ref, text);
+  await other(named);
+  const before = reads;
+  await other({ ...named, outputs: digest('forged') });
+  assert.deepEqual(asked, ['unchecked', 'matches', 'differs']);
+  assert.equal(reads, before, 'a long reply is read once');
 });
 
 test('a run whose record arrives after the notebook that names it: the badge is asked for again', async () => {

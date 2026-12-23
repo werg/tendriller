@@ -351,7 +351,8 @@ export function createShareModal(
   const linksVisitor = el("p", "Only the page owner can view or revoke invite links.", "muted"); linksVisitor.hidden = true;
   const orgRulesBox = el("div", undefined, "stack-sm"); orgRulesBox.hidden = true;
   const orgRulesList = el("ul", undefined, "item-list");
-  orgRulesBox.append(el("strong", "Team & org access rules"), orgRulesList);
+  orgRulesBox.append(el("strong", "Team & org access rules"), orgRulesList,
+    el("p", "Someone who leaves loses access at once if the organization's webhook is set up, otherwise at the latest after 30 days.", "muted"));
   linksPanel.append(pendingBox, orgRulesBox, linksHeader, linksList, linksEmpty, linksVisitor);
 
   const showReadyLink = (link: ShareLink) => {
@@ -517,8 +518,8 @@ export function createShareModal(
       try {
         const grpRes = await fetch(`${api.identity.base}_tendril/groups`, { credentials: "same-origin", cache: "no-store" });
         if (grpRes.ok && !disposed) {
-          const grpData = await grpRes.json() as { policy?: { payload?: { rules?: Array<{ ruleId: string; group: string; role: string; label?: string }> } } };
-          const rules = grpData.policy?.payload?.rules ?? [];
+          const grpData = await grpRes.json() as { rules?: Array<{ group: string; role: string; label?: string }> };
+          const rules = grpData.rules ?? [];
           clearChildren(orgRulesList);
           orgRulesBox.hidden = rules.length === 0;
           for (const rule of rules) {

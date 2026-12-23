@@ -53,6 +53,26 @@ The Desktop `--preset demo` also selects anonymous writing. For a private page u
 (the default for `notes`, `session`, and `project-hub`). In each case verify the
 returned page URL and try the intended access level in a fresh profile.
 
+## Install packages
+
+```sh
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # MCP: page_env {"page":"<slug>","add":["nixpkgs:figlet","pypi:rich"]}
+```
+
+Every member's terminal has them at once. `tendril os env search <words>` finds packages. A whole environment is a
+`chronolog.env.json`, applied with `tendril os env apply`:
+
+```json
+{ "format": "chronolog-env/v1", "packages": { "figlet": "nixpkgs:figlet", "rich": "pypi:rich" } }
+```
+
+All kinds of packages, own programs included, are in the
+[CLI guide](tools/CLI.md#set-up-what-a-page-has-installed).
+
+In a Shared VM's terminal, `pkg search`, `pkg add`, `pkg list` and `pkg remove` use the same catalogue. Installing
+changes the VM for everyone, so another member has to approve it: the Desktop asks them, and installs it in the browser
+that asked once they do. The request is open for two minutes. An administrator can also install at once, without the vote.
+
 ## Check an existing Desktop
 
 1. Confirm the page ID and access. Inspect `tendril --page <slug> reducers inspect`.
@@ -177,7 +197,7 @@ Pass `localSandbox: true` to `servePageWorker` (`@tendriller/kit/helpers/page-wo
 servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
 ```
 
-This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first visit, Desktop starts in a **Private Persisted Workspace**: the Worker opens a local branch owned by the browser's key and persists private VFS diffs, customization metadata (name, theme, wallpaper), and private windows across page reloads (`localSandboxExtensions`), with **zero shared log writes** and zero sign-in friction. From the topbar, Welcome window, or drawer, visitors can:
+This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). Where a person's windows open depends on the page. In a Shared VM and in your own Desktop, whoever may write opens them shared ("Open privately" is in each app's menu). Visitors of the public demo (`demoMode`), and everyone who may not write, start in a **Private Persisted Workspace**: the Worker opens a local branch owned by the browser's key and persists private VFS diffs, customization metadata (name, theme, wallpaper), and private windows across page reloads (`localSandboxExtensions`), with **zero shared log writes** and zero sign-in friction. From there, visitors can:
 
 - **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
 - **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
@@ -192,8 +212,8 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 - **Local MCP (`tendril mcp-stdio`)** works with or without a workspace: pass a
   registered page slug, a saved context name, or a public `https://…` room URL
   directly as `page` (enrolled pages auto-start the on-demand daemon on first
-  attach). Use `desktop_snapshot` or `page_env_inspect` first. Environment
-  installation, scratch branch handles, `page_presence_announce`, and
+  attach). Use `desktop_snapshot` first, and
+  `page_env {"page":"…","add":["nixpkgs:figlet"]}` to install packages. Scratch branch handles, `page_presence_announce`, and
   `page_os_preview` all run over this local attachment.
 - **Hosted MCP** uses `applicationId`. Inspect `describe_application` and
   select an approved route in `computerRoutes`. Check the advertised tools

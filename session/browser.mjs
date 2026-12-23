@@ -12,6 +12,7 @@ import { startTabRtcHost, tabLogPeers } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-forks.mjs';
 import { pageSession } from './page-session.mjs';
+import { noticeRefusedWrites } from './refused-writes.mjs';
 import { classifyLimitError, goneInAnswer, reportPageGone, reportPlatformLimit } from '../contract/limits.mjs';
 
 /** @typedef {import('./log-primitives.mjs').Caught & { readonly transient?: boolean, readonly retryAfterMs?: number }} OpenError What a failed open may carry. */
@@ -132,6 +133,7 @@ export async function openBrowserOwner(options) {
         const opened = await openOwnerOnce(configured);
         offerHomeConnection(opened.session, options.configuration);
         noticeWhenGone(opened.session);
+        noticeRefusedWrites(opened.session);
         if (handoff) handoff.complete(await opened.session.extensions.call('forks.describe', []));
         // The page's own definition, else the one its Worker serves (`app.definition`)
         const def = options.definition ?? priv?.definition ?? /** @type {ApplicationDefinition | null | undefined} */ (await opened.session.extensions?.call?.('app.definition').catch(() => null)) ?? null;

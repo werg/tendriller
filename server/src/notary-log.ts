@@ -54,19 +54,22 @@ export function serviceIdentityForPage(env: Env, pageId: string): LogPrincipalId
 // Chronolog validates signatures and freshness. A successful signed read must also consume
 // its nonce across the otherwise independent LogService instances on this isolate.
 const readNonces = new Map<string, number>();
-function rememberSignedRead(method: string, args: unknown[], tid: string, clock: () => number) {
-  type Proof = { signer?: Uint8Array; principal?: Uint8Array; issuedAtMs: number; nonce: string };
+type Proof = { signer?: Uint8Array; principal?: Uint8Array; issuedAtMs: number; nonce: string };
+/** The proof a signed read carries, if it is one. */
+function readProof(method: string, args: readonly unknown[]): Proof | undefined {
   const last = args.at(-1) as { reader?: Proof; authProof?: Proof } | undefined;
-  const proof =
-    method === 'boot'
-      ? last?.authProof
-      : ['listLockboxes', 'lockboxPresence'].includes(method)
-        ? (args[1] as Proof)
-        : method === 'authorizeSignalWatch'
-          ? (args[0] as Proof)
-          : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
-            ? last?.reader
-            : undefined;
+  return method === 'boot'
+    ? last?.authProof
+    : ['listLockboxes', 'lockboxPresence'].includes(method)
+      ? (args[1] as Proof)
+      : method === 'authorizeSignalWatch'
+        ? (args[0] as Proof)
+        : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
+          ? last?.reader
+          : undefined;
+}
+function rememberSignedRead(method: string, args: unknown[], tid: string, clock: () => number) {
+  const proof = readProof(method, args);
   const now = clock();
   if (method === 'relaySignalFrame' && args[1] instanceof Uint8Array) {
     // A frame a signal socket relays (the object's host call) authenticates itself; the same bytes again inside its freshness are a replay
@@ -166,6 +169,8 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'cas
   /** Public ancestor logs on this host whose immutable `cas/pub/` content this forked log reads through. */
   publicParents?: readonly PublicParentRef[];
 };
+/** Calls signed by whoever writes: the host judges their account, as it does a signed read's. */
+const SIGNED_WRITES = new Set(['submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'putContent', 'publishCheckpoint', 'publishExportedView', 'storeLockboxes']);
 /** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
 const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
 export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): LogServiceHost {
@@ -187,14 +192,17 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         })),
       ])
     : baseShared;
-  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
+  const open = (store: BytesStore, casStore: BytesStore, suspendedAccount = opts.suspendedAccount) =>
+    openLogServiceHost({ ...serviceOpts, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
     let wrote = null as DomainLogGenesis | null;
     const { value, notify } = await transact(env, tid, async ({ store, casStore }) => {
       wrote = null;
-      const service = open(store, casStore).service;
+      // Accounts an administrator removed, by the same copy of the log the call is judged by
+      let removal: ReturnType<typeof removalOf> | null = null;
+      const service = open(store, casStore, (logId, account) => removal?.refused(account) === true || opts.suspendedAccount?.(logId, account) === true).service;
       const notify: (() => void)[] = [];
       service.authorityListener = (...a) => {
         notify.push(() => listeners.authorityListener?.(...a));
@@ -222,8 +230,10 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
           );
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
         throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
-      const invoke = () =>
-        Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
+      const proof = readProof(method, args), reader = proof?.principal ?? proof?.signer ?? null;
+      if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader);
+      const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
+      const invoke = () => (removal ? removal.admit(apply) : apply(args));
       let value: unknown;
       const meter = id && (method === 'putContent' || (method === 'submitEntries' && (args[1] as { content?: unknown } | undefined)?.content !== undefined))
         ? await guestUploadMeter(env, tid, service, id, opts.now?.() ?? Date.now()) : null;
@@ -287,7 +297,9 @@ import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGe
 // The host may not load Chronolog's application package here (scripts/check-boundaries.mjs)
 const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
-import { cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
+import { type Level, cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
+import { removalOf } from './removed-accounts';
+import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
@@ -378,12 +390,18 @@ async function resolvePublicParents(env: Env, tid: string, firstParentId: string
  * of the log's head when it differs, so a removed member is refused on its next call.
  */
 export async function relayAuthorityMark(env: Env, tid: string): Promise<string> {
-  return (await relayPage(env, tid))?.authority_mark ?? '';
+  return (await relayPage(env, tid)) ?? '';
 }
 /** The same read for the router: null when no page of this id exists, so its object is not woken. */
-export function relayPage(env: Env, tid: string): Promise<{ authority_mark: string | null } | null> {
-  return env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<{ authority_mark: string | null }>();
+export async function relayPage(env: Env, tid: string): Promise<string | null> {
+  const row = await env.ACCOUNTS.prepare(`SELECT ${RELAY_MARK} FROM tendrils WHERE id=?1`).bind(tid, Date.now()).first<RelayMark>();
+  return row && relayMark(row);
 }
+interface RelayMark { authority_mark: string | null; ended: string | null }
+/** The mark, and the accounts whose membership of an organization ended with nothing left on the page (org-members.ts). */
+const RELAY_MARK = `authority_mark,(SELECT group_concat(account_id,' ') FROM (${ENDED_MEMBERS}) WHERE holds=0 AND held>0) AS ended`;
+/** One line for the page's object (`noteAuthorityMark`): the mark, then those accounts. */
+const relayMark = (row: RelayMark) => `${row.authority_mark ?? ''}${row.ended ? ` ${row.ended}` : ''}`;
 export async function setSignalLease(env: Env, tid: string, until: number) {
   await env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=? WHERE id=?').bind(until, tid).run();
   invalidateNotaryPage(tid);
@@ -391,15 +409,25 @@ export async function setSignalLease(env: Env, tid: string, until: number) {
 function room(env: Env, tid: string, path: string, init: RequestInit) {
   return env.TENDRIL.get(env.TENDRIL.idFromName(tid)).fetch(`https://tendril.internal/log/${path}`, init);
 }
-export async function grantedNotaryAccounts(env: Env, tid: string) {
+export async function notaryAccounts(env: Env, tid: string) {
   const { results } = await env.ACCOUNTS.prepare(
-    `SELECT 'agent:'||g.agent_id AS id FROM agent_grants g JOIN agents a ON a.id=g.agent_id WHERE g.page_id=?1 AND a.revoked_at IS NULL
-    UNION ALL SELECT 'mcp:'||m.grant_id FROM mcp_connections m JOIN integration_oauth_grants g ON g.id=m.grant_id WHERE m.page_id=?1 AND g.revoked_at IS NULL AND g.expires_at>?2`,
+    `SELECT 'agent:'||g.agent_id AS id,NULL AS held,NULL AS holds FROM agent_grants g JOIN agents a ON a.id=g.agent_id WHERE g.page_id=?1 AND a.revoked_at IS NULL
+    UNION ALL SELECT 'mcp:'||m.grant_id,NULL,NULL FROM mcp_connections m JOIN integration_oauth_grants g ON g.id=m.grant_id WHERE m.page_id=?1 AND g.revoked_at IS NULL AND g.expires_at>?2
+    UNION ALL SELECT * FROM (${ENDED_MEMBERS})`,
   )
     .bind(tid, Date.now())
-    .all<{ id: string }>();
-  const allowed = new Set(results.map((r) => r.id));
-  return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
+    .all<{ id: string; held: Level | null; holds: Level | null }>();
+  const allowed = new Set(results.filter((r) => r.held === null).map((r) => r.id));
+  const ended = new Map<string, Standing>();
+  for (const { id, held, holds } of results) if (held !== null && holds !== null) ended.set(id, { held, holds });
+  return {
+    /** An agent or connection the page no longer grants, or an account whose membership gave it what `method` asks for and ended. */
+    refused: (method: string, id: string) => (/^(?:agent|mcp):/.test(id) ? !allowed.has(id) : endedFor(ended.get(id), method)),
+    /** Whether a membership this account had ended. */
+    ended: (id: string) => ended.has(id),
+    /** Whether any account of the page is refused something. */
+    anyEnded: ended.size > 0,
+  };
 }
 const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due', 'guest-upload']);
 // Opening a log goes through the page's object (signals travel over its sockets, not log calls)
@@ -452,10 +480,10 @@ export async function handleStatelessLogRoute(
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
-    const [suspendedAccount, publicParents] = await Promise.all([
+    const [accounts, publicParents] = await Promise.all([
       method === 'getContent' || method === 'holdsContent' || isBlob
-        ? Promise.resolve(() => false)
-        : grantedNotaryAccounts(env, tid),
+        ? Promise.resolve(null)
+        : notaryAccounts(env, tid),
       index.parent_id && (isBlob || CONTENT_AWARE_METHODS.has(method))
         ? resolvePublicParents(env, tid, index.parent_id)
         : Promise.resolve([] as PublicParentRef[]),
@@ -463,8 +491,13 @@ export async function handleStatelessLogRoute(
     const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     let r2: R2TransactStats | null = null;
+    let waits = false;
     const host = openStatelessLogHost(env, tid, {
-      suspendedAccount,
+      suspendedAccount: (_logId, id) => {
+        const refused = accounts?.refused(method, id) ?? false;
+        waits ||= refused && accounts!.ended(id);
+        return refused;
+      },
       pageRpc: true,
       ...(publicParents.length > 0 ? { publicParents } : {}),
       onR2Stats: (s) => { r2 = s; },
@@ -522,7 +555,20 @@ export async function handleStatelessLogRoute(
               return null;
             }
           }
+          // Chronolog asks for the accounts of requests and entries; authority facts it judges by the log alone
+          if (m === 'submitAuthorityFact' && accounts?.anyEnded) {
+            const factAuthor = (args[1] as { author?: unknown } | undefined)?.author;
+            const account = factAuthor instanceof Uint8Array ? accountOfDevice(await host.service.authorityRegisters(id as string), bytesToHex(factAuthor)) : undefined;
+            if (account !== undefined && accounts.refused(m, account))
+              return { ok: false, code: 'PRINCIPAL_SUSPENDED', reason: 'PRINCIPAL_SUSPENDED: the membership this account administers the page by has ended' };
+          }
           const out = await host.call(m, args);
+          // A device drops a write the log refuses for good. One refused for an ended membership goes out
+          // again once the membership is back, so here the request fails and the device keeps its writes
+          if (waits && (m === 'submitEntry' || m === 'submitEntries')) {
+            const results = (Array.isArray(out) ? out : [out]) as { ok: boolean; code?: string; reason?: string }[];
+            if (results.length && results.every((r) => !r.ok && r.code === 'PRINCIPAL_SUSPENDED')) throw Error(`PRINCIPAL_SUSPENDED: ${results[0]!.reason ?? 'the membership this account had on the page has ended'}`);
+          }
           const author = m === 'selfAdmit' ? (args[1] as { joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
           if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
           if (m === 'publishExportedView' && (out as { viewName?: string })?.viewName === 'delegation')
@@ -531,6 +577,7 @@ export async function handleStatelessLogRoute(
             await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
               .bind(m === 'deleteLog' ? null : id, tid)
               .run();
+            if (m === 'deleteLog') await env.ACCOUNTS.prepare('DELETE FROM page_org_members WHERE page_id=?').bind(tid).run();
             invalidateNotaryPage(tid);
           }
           return out;
@@ -559,7 +606,8 @@ export async function handleStatelessLogRoute(
         try {
           const genesis = await cachedGenesis(host.service, effectiveLogId);
           const participants = participantStatements(env.ACCOUNTS, tid, memberAccountIds(genesis, before), memberAccountIds(genesis, after), Date.now());
-          if (participants.length) await env.ACCOUNTS.batch(participants);
+          const statements = [...participants, ...orgMemberStatements(env.ACCOUNTS, tid, genesis, before, after, Date.now())];
+          if (statements.length) await env.ACCOUNTS.batch(statements);
         } catch (err) {
           console.error('page participants mirror failed', tid, err);
         }
@@ -593,15 +641,15 @@ export async function handleStatelessLogRoute(
     // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
     if (notify !== null) {
       const deliverNotice = async () => {
-        const row = await env.ACCOUNTS.prepare('SELECT signal_listeners_until,event_watch_until,authority_mark FROM tendrils WHERE id=?')
-          .bind(tid)
-          .first<{ signal_listeners_until: number | null; event_watch_until: number | null; authority_mark: string | null }>();
+        const row = await env.ACCOUNTS.prepare(`SELECT signal_listeners_until,event_watch_until,${RELAY_MARK} FROM tendrils WHERE id=?1`)
+          .bind(tid, Date.now())
+          .first<{ signal_listeners_until: number | null; event_watch_until: number | null } & RelayMark>();
         // Someone has the page open, or an assistant waits to hear of messages (mcp-events.ts)
         if (Math.max(row?.signal_listeners_until ?? 0, row?.event_watch_until ?? 0) <= Date.now()) return;
-        const mark = authorityMark ?? row?.authority_mark ?? null;
+        const mark = relayMark({ authority_mark: authorityMark ?? row?.authority_mark ?? null, ended: row?.ended ?? null });
         await room(env, tid, 'push-signal', {
           method: 'POST',
-          headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
+          headers: { 'x-tendril-id': tid, ...(mark !== '' ? { 'x-tendril-authority': mark } : {}) },
           body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
         });
       };

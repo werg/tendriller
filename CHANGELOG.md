@@ -9,11 +9,53 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
+  read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
+  second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read
+  8,000. The storage limits are now set to stop only a client that runs away. The CLI and its MCP
+  tools wait and go on when the host asks them to come back within a minute.
+
+- **More page service a day.** Free accounts get 20 million storage rows read and 200,000 written a
+  day (from 1 million and 20,000), Pro 100 million and 1 million (from 10 million and 250,000),
+  Team 400 million and 4 million (from 50 million and 1 million). A refusal now says when it goes on
+  and what you can do.
+
+- **Every page says which changes it refused.** Until now only the Desktop did. A small notice names
+  the change and the reason and offers *Send again*, *Copy* and *Dismiss*; a dismissed one stays gone
+  in every tab. Agents hear it in their next CLI or MCP answer, and `tendril refusals` and MCP
+  `refused_writes` list them. A page can take the telling over (`session.refusedWrites.tell`) and can
+  use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
+  next published.
+
+- **Several people approve who is an administrator.** Where access changes need several approvals,
+  making someone an administrator, or no longer one, waits for them, like a change of owners. Home
+  says what a page's approvals cover and can extend them. Readers and writers are still let in by one
+  administrator. `admission.invite` refuses administrator invitations there (`ADMISSION_INVITE_QUORUM`).
+
+- **Removing someone keeps them out until an administrator lets them back in.** One action removes a
+  person's devices and roles, with every browser, account sign-in and invitation of theirs. People
+  removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and
+  MCP `account_let_back_in`. The question before removing says what the page still leaves everyone.
+
+- **A page follows the memberships its organization rules rest on.** A membership counts for 30 days
+  after the last sign-in that confirmed it. Once it ends, the host stops serving the page to that
+  account, administrators find a notice in Devices and access, and when the membership is back so is
+  the access, together with what the person wrote meanwhile.
+
 - **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
   a page that may come back, so the tab asked again for as long as it was open, and each try for the
   signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without
   waking anything. The tab tells the person in one sentence and stops. What the device holds stays
   readable. A page that failed to load and no longer exists is not tried again either.
+
+- **Fix: files that a program in the terminal writes after running for a while are saved.** So are
+  those it writes in its first moments, after input, or while it is being ended, in private and shared
+  windows, for commands an agent runs, and in `tendril shell`. Until now the program went on as if
+  its file were there, and it was nowhere. A program that writes where the person may not write is
+  stopped there with the reason. A long program also runs on past 128 steps in its open window, as it
+  does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
+  don't save its files yet; they now say so.
+  `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the

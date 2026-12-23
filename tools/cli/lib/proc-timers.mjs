@@ -4,6 +4,7 @@
 // (docs/TIME_AND_FINALITY.md): the step's fence (incarnation, checkpoint,
 // consumed step) makes a step that another continuation overtook a no-op.
 import { createHash } from 'node:crypto';
+import { withProcessWrites } from '@tendriller/core/process-writes';
 
 /** A process as the tree's queries answer it.
  * @typedef {{ pid: string, lifecycle?: string, status?: string, waitReason?: string, nextDeadlineMs?: number, inboxLen?: number, inbox?: unknown[],
@@ -98,28 +99,23 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
         const authorTimeMs = live.session.nextAuthorTime(/** @type {string} a timer's topic has a domain */ (live.session.domainOfTopic(topic)));
         if (at > authorTimeMs) continue;
         active.throwIfAborted();
-        /** @type {{ topic: string, command: string, input: object }[]} */
-        const updates = [{ topic, command: 'step', input: { command: 'step', arguments: args } }];
         // A quantum can exit with a file delta. Only the agent's own process
         // may apply it with this agent's signing authority, in the same fact.
-        const preview = await live.simulate({ updates, authorTimeMs });
-        const state = /** @type {{ drive?: string, procs?: Record<string, { ownerKey?: string }>, driveOutput?: { commands?: unknown[] } } | undefined} the tree's state */ (preview.states[topic]);
-        if (preview.outcomes[0]?.outcome !== 'accepted') {
+        const { submission, refused: no, preview } = await withProcessWrites({ updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], authorTimeMs, operationId }, live);
+        const state = /** @type {{ drive?: string, procs?: Record<string, { ownerKey?: string }> } | undefined} the tree's state */ (preview?.states[topic]);
+        if (no !== null) {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
           continue;
         }
-        if (state?.driveOutput?.commands?.length) {
-          if (!live.publicKeyHex || state.procs?.[args.pid]?.ownerKey !== live.publicKeyHex ||
-              state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic)) {
-            refused.add(operationId);
-            report({ state: 'proc_timer_drive_denied' });
-            continue;
-          }
-          updates.push({ topic: state.drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
+        if (submission.updates.length > 1 && (!live.publicKeyHex || state?.procs?.[args.pid]?.ownerKey !== live.publicKeyHex ||
+            state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
+          refused.add(operationId);
+          report({ state: 'proc_timer_drive_denied' });
+          continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ updates, authorTimeMs, operationId, target: 'log', attest: true });
+        const op = await live.submit({ ...submission, target: 'log', attest: true });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.
         const result = await op.materialized();

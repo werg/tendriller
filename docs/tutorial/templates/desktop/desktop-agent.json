@@ -31,9 +31,9 @@
     "nixWasiUpgrades": "admin"
   },
   "mcpTools": {
-    "observe": ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
+    "observe": ["describe_application", "desktop_snapshot", "page_env", "page_fs", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
     "act": ["announce_presence", "page_os_exec", "page_fs", "page_fork_and_test", "page_build", "page_preview", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
-    "adminUpgrade": ["page_env_apply", "page_package_install"]
+    "adminUpgrade": ["page_env", "desktop_install_app"]
   },
   "cliCommands": [
     "tendril join <page-url> [--code <invite-code>] --handle <agent>",
@@ -42,9 +42,9 @@
     "tendril os chat wait --label <Agent> --handle <agent> --after <cursor> --timeout 300",
     "tendril os presence list|announce --label <Agent> --phase inspecting",
     "tendril os fs list|read|write /shared/...",
-    "tendril os env inspect",
-    "tendril os env apply --lock <lock.json>",
-    "tendril os pkg install <path.wasm|pkg.json> [--vfs-path /mnt/...] [--name <name>] [--kind cli|gui]"
+    "tendril os env list",
+    "tendril os env add nixpkgs:nasm pypi:rich --page <slug>",
+    "tendril os env search <words>"
   ],
   "listenLoop": {
     "topic": "agent/message",

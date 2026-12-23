@@ -3,6 +3,8 @@
  * Reusable in-browser `/src` rebuild, sandboxed `srcdoc` Live Preview, WASI `/api/*` request
  * bridge, and branch preview/publish helpers for any self-hosted Tendriller page.
  */
+import { followOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
+import { withProcessWrites } from '@tendriller/core/process-writes';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'chronolog-live-preview/v1';
 export const VIRTUAL_PORTS_DIR = '/var/run/ports';
@@ -510,7 +512,7 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
       mode: 'resident-error',
     };
   }
-  const prevStdout = String(before.stdout ?? '');
+  const seen = followOutput(null, before);
   const line = JSON.stringify({
     method: String(req?.method || 'GET').toUpperCase(),
     url: String(req?.url || '/'),
@@ -518,16 +520,17 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
     body: typeof req?.body === 'string' ? req.body : '',
   }) + '\n';
   const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-  const op = await /** @type {import('@chronolog/peer-session').LogApplicationSession} a resident port takes writes */ (session).submit(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
+  const app = /** @type {import('@chronolog/peer-session').LogApplicationSession} a resident port takes writes */ (session);
+  const { submission } = await withProcessWrites(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
     domain,
     operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
-    attest: true,
     updates: [{
       topic: procsTopic,
       command: 'deliver',
       input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
     }],
-  }));
+  }), app);
+  const op = await app.submit({ ...submission, attest: true });
   const mat = await op.materialized();
   if (mat?.outcome !== 'accepted') {
     return {
@@ -539,8 +542,8 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
     };
   }
   const after = /** @type {ProcRecord | null} */ (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null));
-  const nextStdout = String(after?.stdout ?? '');
-  const delta = nextStdout.startsWith(prevStdout) ? nextStdout.slice(prevStdout.length) : nextStdout;
+  // An answer longer than the record keeps is whole in the blob beside it
+  const delta = after?.stdoutDeltaRef ? await readStepOutput(/** @type {import('@chronolog/peer-session').LogApplicationSession} as above */ (session), after) : followOutput(seen, after).added;
   const lastLine = delta.trim().split('\n').filter(Boolean).at(-1) || '{}';
   const ms = Math.round(performance.now() - started);
   try {

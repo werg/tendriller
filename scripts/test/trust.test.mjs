@@ -224,6 +224,7 @@ test('what a run read lists each path it looked up, a missing one as not there',
   assert.equal(summary, 'It read 3 paths from the drive and looked for 1 that was not there.');
   assert.deepEqual(rows.map(r => [r.path, r.found, r.text]), [
     ['/mnt/shared', true, 'folder'], ['/mnt/shared/cur', true, 'link to hello.c'], ['/mnt/shared/hello.c', true, 'file, 1.5 KB'], ['/mnt/shared/hello.h', false, 'not there']]);
+  assert.deepEqual(describeReads(null, { readsOver: true }), { summary: 'It read more drive paths than the OS counts or keeps a list of.', rows: [] });
   assert.deepEqual(describeReads(null, { readsOver: 70 }), { summary: 'It read 70 drive paths, more than the OS keeps a list of.', rows: [] });
   assert.equal(describeReads(undefined).summary, 'This run kept no list of what it read.');
   assert.equal(describeReads({}).summary, 'It read nothing from the drive.');

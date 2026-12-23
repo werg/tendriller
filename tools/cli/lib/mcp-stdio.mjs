@@ -6,7 +6,7 @@ import { computerTools, isComputerTool, runComputerTool } from './computer-tools
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.mjs';
 import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
-import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
+import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool, summarizeStops } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import {
   WAIT_MESSAGES_TOOL,
@@ -21,6 +21,7 @@ import {
   shouldListenAfter,
 } from '@tendriller/core/agent-listen';
 import { ANNOUNCE_PRESENCE_PROPERTIES, parsePresenceArgs } from '@tendriller/core/page-mcp';
+import { refusedWritesOf } from './session.mjs';
 import { stashLocalFeedback } from './feedback.mjs';
 import { publicServiceOrigin } from './guide.mjs';
 
@@ -301,52 +302,6 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'page_env_apply',
-    description: 'Diff or apply a declarative chronolog-env/v1 manifest or lock (WASI packages, VFS seeds, SQL migrations, policy) to os/desktop or os/dev (admin required to apply). Defaults to preview: true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        page: PAGE,
-        lock: { type: 'object' },
-        topic: { type: 'string', maxLength: 128 },
-        drive: { type: 'string', maxLength: 64 },
-        sqlTopic: { type: 'string', maxLength: 64 },
-        domain: { type: 'string', maxLength: 64 },
-        prune: { type: 'boolean' },
-        preview: { type: 'boolean' },
-        operationId: { type: 'string', minLength: 1, maxLength: 128 },
-      },
-      required: ['page', 'lock'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'page_package_install',
-    description: 'Install or upgrade a WASI CLI binary (kind: "cli" -> /pkg/<name>, either from an in-VM compiled vfsPath or local wasmBase64) or a versioned Wasm GUI app (kind: "gui" -> wm.installPackage) with verifiable CAS provenance (admin required to apply). Defaults to preview: true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        page: PAGE,
-        kind: { type: 'string', enum: ['cli', 'gui'] },
-        name: { type: 'string', minLength: 1, maxLength: 64 },
-        title: { type: 'string', maxLength: 80 },
-        description: { type: 'string', maxLength: 240 },
-        vfsPath: { type: 'string', maxLength: 512 },
-        wasmBase64: { type: 'string' },
-        packageBase64: { type: 'string' },
-        strip: { type: 'boolean' },
-        base: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-        remove: { type: 'boolean' },
-        topic: { type: 'string', maxLength: 128 },
-        domain: { type: 'string', maxLength: 64 },
-        preview: { type: 'boolean' },
-        operationId: { type: 'string', minLength: 1, maxLength: 128 },
-      },
-      required: ['page', 'name'],
-      additionalProperties: false,
-    },
-  },
-  {
     name: 'pages_search',
     description: 'Search every account page this agent can see (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
     inputSchema: { type: 'object', properties: {
@@ -452,6 +407,15 @@ const TOOL_SPECS = [
       type: 'object',
       properties: { operationId: { type: 'string', minLength: 1, maxLength: 512 } },
       required: ['operationId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'refused_writes',
+    description: 'Writes of this agent that the page refused, also after they looked saved: what each was, why, and what to do. dismiss takes one off the list once it is dealt with; sendAgain makes the same change now, as a new write.',
+    inputSchema: {
+      type: 'object',
+      properties: { dismiss: { type: 'string', minLength: 1, maxLength: 512 }, sendAgain: { type: 'string', minLength: 1, maxLength: 512 } },
       additionalProperties: false,
     },
   },
@@ -599,7 +563,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_moderate',
-    description: 'Moderate guests (administrator only). `ban`: a guest key (hex) or an account (`account:<id>`) stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
+    description: 'Moderate guests (needs an owner\'s device). `ban`: a guest key (hex) or an account (`account:<id>`) that can do no more here than this device stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
     inputSchema: { type: 'object', properties: {
       ban: { type: 'string', minLength: 1, maxLength: 4000 }, lift: { type: 'boolean' },
       withdraw: { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{64}$' }, minItems: 1, maxItems: 1024 },
@@ -613,13 +577,18 @@ const TOOL_SPECS = [
   },
   {
     name: 'device_remove',
-    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. Administrator only.',
+    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. A person\'s last device removes the person, as account_remove does. Administrator only.',
     inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' } }, required: ['publicKey'], additionalProperties: false },
   },
   {
     name: 'account_remove',
-    description: 'Remove every device of one account (its role ends; a new device of it is no longer admitted automatically) and rotate the page key. Administrator only.',
+    description: 'Remove a person: every device and role of one account, and rotate the page key. The account stays out, whatever else would let it in, until account_let_back_in. Administrator only; somebody who can do more here than you, only an owner removes.',
     inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
+  },
+  {
+    name: 'account_let_back_in',
+    description: 'Let a removed account (page_devices lists them as removed) back in, as a writer unless `role` says otherwise. Administrator only; somebody an owner removed (`needsOwner`), only an owner.',
+    inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['accountId'], additionalProperties: false },
   },
   {
     name: 'page_observations',
@@ -745,7 +714,7 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  *   replyToUser: unknown, role: string, since: string, sinceCore: string, source: string, sourceFiles: Record<string, string>, sourcePage: string,
  *   stopOnError: boolean, tag: string, url: string, helper: string, space: string, sql: string, params: unknown[], target: string, spaces: string[], ttl: number, kind: string,
  *   release: string, commit: string, apps: string[], cursor: string, app: string, description: string, text: string, timeoutMinutes: number, timeoutMs: number, timeoutSeconds: number, title: string, to: string | string[],
- *   topic: string, topics: unknown, treeRoot: string, ttlMs: number, wait: 'stored' | 'materialized' | 'finalized', withdraw: unknown, withdrawBy: string }>} ToolArguments
+ *   topic: string, topics: unknown, dismiss: string, sendAgain: string, treeRoot: string, ttlMs: number, wait: 'stored' | 'materialized' | 'finalized', withdraw: unknown, withdrawBy: string }>} ToolArguments
  * @typedef {{ command: string, input: unknown, operationId: string }} ToolCommand
  * @typedef {import('@chronolog/peer-session').LogOperation} ToolOperation
  */
@@ -754,7 +723,7 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  * The session as the sandbox tools read it: every session opened here is a log application session.
  * @param {unknown} session
  */
-const toolSession = session => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession} */ (session);
+const toolSession = session => /** @type {import('../../../contract/sandbox-tools.mjs').SandboxSession & import('@chronolog/peer-session').LogApplicationSession} */ (session);
 /** @typedef {import('../../../contract/source.mjs').SourceSession} SourceSession */
 
 /** @param {AttachedSession} session @param {string} operationId */
@@ -762,10 +731,12 @@ async function observationOf(session, operationId) {
   const operation = await session.operations.get(operationId);
   return { operationId, operation: operation ? await operation.inspect() : null };
 }
-/** @param {ToolOperation} operation @param {ToolArguments['wait']} wait @param {AbortSignal} signal */
-async function observeSubmission(operation, wait, signal) {
+/** @param {AttachedSession} session @param {ToolOperation} operation @param {ToolArguments['wait']} wait @param {AbortSignal} signal */
+async function observeSubmission(session, operation, wait, signal) {
   if (wait !== undefined && wait !== 'stored') await operation[wait]({ signal });
-  return { operationId: operation.operationId, .../** @type {{ materialized?: { outcome?: string } | null }} the inspection names the same id */ (await operation.inspect()) };
+  const inspected = /** @type {{ materialized?: { outcome?: string } | null }} the inspection names the same id */ (await operation.inspect());
+  if (inspected.materialized?.outcome === 'rejected') await session.refusedWrites.dismiss(operation.operationId); // This answer tells it
+  return { operationId: operation.operationId, ...inspected };
 }
 
 /** @param {string} message */
@@ -819,6 +790,8 @@ function validateArguments(name, raw, tools) {
   }
   if (name === 'operation_inspect' && (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512))
     throw invalid('Supply the original operationId');
+  if (name === 'refused_writes' && [args.dismiss, args.sendAgain].filter(value => value !== undefined).some(value => typeof value !== 'string' || !value.trim() || value.length > 512))
+    throw invalid('Name a refused write by its operationId');
   if (name === 'state_query' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 128)) throw invalid('Supply a query name');
   if (name === 'signal_send') {
     if (typeof args.topic !== 'string' || !args.topic.trim() || args.topic.length > 128) throw invalid('Supply a signal topic');
@@ -856,7 +829,7 @@ function validateArguments(name, raw, tools) {
   if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{3904}$/u.test(args.publicKey)))
     throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
   if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(/** @type {string} */ (args.role))) throw invalid('role must be reader, writer or admin');
-  if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
+  if ((name === 'account_remove' || name === 'account_let_back_in') && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
   if (args.wait !== undefined && !['stored', 'materialized', 'finalized'].includes(/** @type {string} */ (args.wait))) throw invalid('wait must be stored, materialized or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
 }
@@ -1038,6 +1011,33 @@ async function listenForLocalMessages(/** @type {{ session: AttachedSession, pag
  * @param {RpcFrame} message one JSON-RPC frame from the client, checked field by field below
  */
 export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
+  /** @type {{ session: AttachedSession | null }} */
+  const used = { session: null };
+  const response = await answerFrame(pages, message, signal, used);
+  return used.session ? withRefused(response, used.session) : response;
+}
+
+/** The refusals already told in an answer, by session. @type {WeakMap<AttachedSession, Set<string>>} */
+const toldRefusals = new WeakMap();
+/**
+ * A tool's answer, with the agent's own writes the page refused since the last one: told once here,
+ * and listed by `refused_writes` until they are dismissed.
+ * @template R @param {R} response @param {AttachedSession} session @returns {Promise<R>}
+ */
+async function withRefused(response, session) {
+  const result = /** @type {{ result?: { structuredContent?: unknown, content?: unknown[] } }} */ (response).result;
+  if (!plain(result?.structuredContent) || 'refusedWrites' in result.structuredContent) return response;
+  const told = toldRefusals.get(session) ?? new Set();
+  toldRefusals.set(session, told);
+  const refusedWrites = (await refusedWritesOf(session).catch(() => [])).filter(write => !told.has(write.operationId));
+  if (!refusedWrites.length) return response;
+  for (const { operationId } of refusedWrites) told.add(operationId);
+  return { ...response, result: { ...result, structuredContent: { ...result.structuredContent, refusedWrites },
+    content: [...(result.content ?? []), { type: 'text', text: `The page refused ${refusedWrites.length === 1 ? 'an earlier write' : `${refusedWrites.length} earlier writes`} of yours (see refused_writes): ${JSON.stringify(refusedWrites)}` }] } };
+}
+
+/** @param {McpPages} pages @param {RpcFrame} message @param {AbortSignal | undefined} signal @param {{ session: AttachedSession | null }} used the session the answer read */
+async function answerFrame(pages, message, signal, used) {
   const id = message?.id ?? null;
   const ok = (/** @type {unknown} */ result) => ({ jsonrpc: '2.0', id, result });
   const err = (/** @type {number} */ code, /** @type {string} */ msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
@@ -1149,6 +1149,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       }
       const owned = await pages.open(/** @type {string} the tool's schema requires it */ (args.page), { signal });
       const { session } = owned;
+      used.session = session;
       /** @returns {Promise<Roster>} */
       const getRoster = async () => typeof owned.roster === 'function'
         ? /** @type {Roster} */ (await owned.roster({ signal }))
@@ -1178,6 +1179,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
           agents: roster.agents,
           mode: 'attach',
           status: session.status,
+          stopped: await summarizeStops(await session.stopped.list()),
           definition: await session.describe().catch(() => null),
           tools,
           ...(jets !== null ? { jets } : {}),
@@ -1195,7 +1197,8 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
         return toolOk(await handleMcpBuildTool({ name, args, session, pages, signal }));
       }
       if (isSandboxMcpTool(name)) {
-        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, { deviceKey: session.publicKeyHex ?? null }) });
+        return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, {
+          deviceKey: session.publicKeyHex ?? null, envKit: async () => (await import('./page-env-kit.mjs')).localPageEnvKit(toolSession(session), { signal }) }) });
       }
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });
@@ -1267,7 +1270,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
               operationId,
               updates: [{ topic: 'agent/message', command: 'agentMessage', input: { command: 'agentMessage', arguments: input } }],
             });
-          posted = await observeSubmission(op, args.wait ?? 'materialized', signal);
+          posted = await observeSubmission(session, op, args.wait ?? 'materialized', signal);
         } catch (error) {
           return toolOk(await uncertain(session, operationId, error));
         }
@@ -1357,10 +1360,16 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
       if (name === 'operation_inspect') {
         return toolOk(await observationOf(session, /** @type {string} the tool's schema requires it */ (args.operationId)));
       }
+      if (name === 'refused_writes') {
+        if (args.dismiss !== undefined) await session.refusedWrites.dismiss(args.dismiss);
+        const again = args.sendAgain === undefined ? null
+          : await observeSubmission(session, /** @type {ToolOperation} */ (await session.refusedWrites.sendAgain(args.sendAgain)), 'materialized', signal);
+        return toolOk({ ...(again ? { sentAgain: again } : {}), refusedWrites: await refusedWritesOf(session) });
+      }
       if (name === 'command_submit') {
         try {
           const op = await session.command(/** @type {string} validated above */ (args.command), args.input, { operationId: args.operationId });
-          return toolOk(await observeSubmission(op, args.wait, signal));
+          return toolOk(await observeSubmission(session, op, args.wait, signal));
         } catch (error) {
           return toolOk(await uncertain(session, /** @type {string} the tool's schema requires it */ (args.operationId), error));
         }
@@ -1373,7 +1382,7 @@ export async function handleStdioMcpMessage(pages, message, /** @type {{ signal?
           if (signal.aborted) break;
           try {
             const op = await session.command(item.command, item.input, { operationId: item.operationId });
-            const observed = await observeSubmission(op, args.wait, signal);
+            const observed = await observeSubmission(session, op, args.wait, signal);
             results.push({ ...observed, command: item.command });
             if (args.stopOnError === true && observed.materialized?.outcome === 'rejected') break;
           } catch (error) {
