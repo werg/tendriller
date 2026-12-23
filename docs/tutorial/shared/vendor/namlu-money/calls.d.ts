@@ -11,14 +11,17 @@
  * - `accepted`: the ledger here took it, and it may still change.
  * - `final`: it can no longer change. Ship goods now.
  * - `refused`: it did not happen and never will. `reason` says why.
- * - `declined`: the person said no in Namlu's window, or never answered.
+ * - `declined`: the person said no in Namlu's window.
+ * - `expired`: nobody answered there within a day.
  */
-export type Status = "approval" | "accepted" | "final" | "refused" | "declined";
+export type Status = "approval" | "accepted" | "final" | "refused" | "declined" | "expired";
 export interface Standing {
     status: Status;
     /** Why it was refused; or, while `accepted`, why the ledger would refuse it as things stand here. */
     reason?: string;
     approveUrl?: string;
+    /** What the person was asked about a hold or an allowance that is there already. Pass it on to follow the answer. */
+    question?: string;
 }
 export interface PaymentState extends Standing {
     /** The command id: the same id is the same payment, however often it is sent. */
@@ -123,8 +126,8 @@ export interface MoneyCalls {
         id: string;
         retry: boolean;
     }): Promise<HoldState>;
-    /** By its id or the command id it was placed under. */
-    findHold(id: string): Promise<HoldState | null>;
+    /** By its id or the command id it was placed under. With a question: how that stands. */
+    findHold(id: string, question?: string): Promise<HoldState | null>;
     holds(): Promise<HoldState[]>;
     capture(hold: string, amount: number): Promise<HoldState>;
     /** The payee gives it back early, or anyone returns it after its time. */
@@ -133,7 +136,7 @@ export interface MoneyCalls {
         id: string;
         retry: boolean;
     }): Promise<AllowanceState>;
-    findAllowance(id: string): Promise<AllowanceState | null>;
+    findAllowance(id: string, question?: string): Promise<AllowanceState | null>;
     allowances(): Promise<AllowanceState[]>;
     revoke(allowance: string): Promise<AllowanceState>;
     /** Proof of a payment, to check without this ledger or Namlu (`checkReceipt`). */

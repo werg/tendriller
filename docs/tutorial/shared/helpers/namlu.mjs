@@ -33,6 +33,8 @@ import { forgetMoney, pageMoney } from './namlu-money.mjs';
 /** @typedef {import('./namlu-types.d.mts').NamluExtras} NamluExtras */
 /** @typedef {import('./namlu-types.d.mts').NamluSpace} NamluSpace */
 /** @typedef {import('./namlu-types.d.mts').NamluMoney} NamluMoney */
+/** @typedef {import('../vendor/namlu-money/page.js').Hold} Hold */
+/** @typedef {import('../vendor/namlu-money/page.js').Allowance} Allowance */
 /** @typedef {import('./namlu-types.d.mts').NamluAllow} NamluAllow */
 /** @typedef {import('./namlu-types.d.mts').NamluAllowance} NamluAllowance */
 /** @typedef {import('./namlu-types.d.mts').NamluSession} NamluSession */
@@ -722,7 +724,7 @@ export function createNamlu(options) {
    * Goes on in the window that connected the page: to Namlu's screen for this allowance, or it closes.
    * @param {NamluWindow} popup @param {string} state @param {NamluAllow} allow @returns {Promise<NamluAllowance>}
    */
-  async function allowanceIn(popup, state, { space = spaces()[0]?.id, unit, ...terms }) {
+  async function allowanceIn(popup, state, { space = spaces()[0]?.id, unit, again, ...terms }) {
     const go = (/** @type {string | null} */ url) => {
       if (!p.BroadcastChannel) return; // then the window closed by itself
       const channel = new p.BroadcastChannel(CHANNEL);
@@ -730,7 +732,7 @@ export function createNamlu(options) {
       channel.close();
     };
     try {
-      const ku = purse(space, unit), offered = await ku.offer(terms);
+      const ku = purse(space, unit), offered = await ku.offer({ ...terms, again });
       if (offered.status !== 'approval' || !offered.approveUrl) { go(null); return { status: offered.status }; }
       const answered = async () => { const now = await ku.offer(terms); return now.status === 'approval' ? null : now; };
       try { await inWindow(popup, approvalAddress(offered.approveUrl), isApproval(approvalId(offered.approveUrl)), answered, go); }
@@ -770,11 +772,11 @@ export function createNamlu(options) {
    * Makes `state` of money: what `send` answers, once the person decided about it when they had to.
    * Closing Namlu's window without an answer leaves it at `approval`.
    * @template {{ status: string, approveUrl?: string, id?: string, command?: string | null }} T
-   * @param {'payment' | 'hold' | 'allowance'} kind @param {string} space
-   * @param {() => Promise<T>} send @param {(state: T) => Promise<T | null | undefined>} again
+   * @param {'payment' | 'hold' | 'capture' | 'allowance'} kind @param {string} space
+   * @param {() => Promise<T>} send @param {(state: any) => Promise<T>} [again] How to look at it again
    * @returns {Promise<T>}
    */
-  function decided(kind, space, send, again) {
+  function decided(kind, space, send, again = state => state.refresh()) {
     if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
     const redirect = wantsRedirect();
     const early = !redirect && p.strictPopups() ? openBlank() : null;
@@ -786,7 +788,7 @@ export function createNamlu(options) {
         const url = approvalAddress(state.approveUrl), id = approvalId(state.approveUrl);
         if (!redirect) popup ??= openBlank();
         if (!popup) return await redirectTo(url, { type: kind, id, space, command: state.command ?? state.id });
-        const now = async () => await again(state) ?? state;
+        const now = () => again(state);
         const answered = async () => { const found = await now(); return found.status === 'approval' ? null : found; };
         try {
           const outcome = await inWindow(popup, url, isApproval(id), answered);
@@ -825,13 +827,32 @@ export function createNamlu(options) {
    */
   function money(space, unit) {
     const ku = purse(space, unit);
+    // Whoever a hold is for, and whoever gave an allowance, may have to say so in Namlu's window too
+    /** @param {Hold} found @returns {Hold} */
+    const hold = found => ({
+      ...found,
+      settled: async options => hold(await found.settled(options)),
+      refresh: async () => hold(await found.refresh()),
+      capture: amount => decided('capture', space, async () => hold(await found.capture(amount))),
+      release: () => decided('capture', space, async () => hold(await found.release())),
+    });
+    /** @param {Allowance} found @returns {Allowance} */
+    const allowance = found => ({
+      ...found,
+      settled: async options => allowance(await found.settled(options)),
+      refresh: async () => allowance(await found.refresh()),
+      revoke: () => decided('allowance', space, async () => allowance(await found.revoke())),
+    });
     /** @type {NamluMoney} */
     const asking = {
       ...ku,
-      pay: request => decided('payment', space, () => ku.pay(request), state => ku.payment(state.id)),
-      hold: request => decided('hold', space, () => ku.hold(request), state => ku.findHold(state.command ?? '')),
-      /** Asks the person to let this page spend by itself. The same terms are asked once. */
-      offer: terms => decided('allowance', space, () => ku.offer(terms), () => ku.offer(terms)),
+      pay: request => decided('payment', space, () => ku.pay(request)),
+      hold: request => decided('hold', space, async () => hold(await ku.hold(request))),
+      findHold: async id => { const found = await ku.findHold(id); return found && hold(found); },
+      holds: async () => (await ku.holds()).map(hold),
+      allowances: async () => (await ku.allowances()).map(allowance),
+      /** Asks the person to let this page spend by itself. The same terms are answered once; `again` asks anew, and looking doesn't. */
+      offer: ({ again, ...terms }) => decided('allowance', space, () => ku.offer({ ...terms, again }), () => ku.offer(terms)),
     };
     return Object.freeze(asking);
   }
