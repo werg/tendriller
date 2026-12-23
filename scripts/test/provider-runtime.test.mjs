@@ -127,12 +127,15 @@ test('a failed wake is tried again after its wait, and a closed scheduler tries 
       if (refuse) throw new Error('deadline_not_due');
     },
     onError: (error) => errors.push(error.message),
-    set: ((cb, ms) => {
+    // As a browser's timers, which throw "Illegal invocation" when called as an object's method
+    set: function (/** @type {() => void} */ cb, /** @type {number} */ ms) {
+      assert.equal(this, undefined);
       const timer = { cb, ms, cleared: false };
       timers.push(timer);
       return timer;
-    }),
-    clear: (/** @type {any} one of `set`'s fake timers */ timer) => {
+    },
+    clear: function (/** @type {any} one of `set`'s fake timers */ timer) {
+      assert.equal(this, undefined);
       if (timer) timer.cleared = true;
     },
     retryMs: 250,
