@@ -68,7 +68,7 @@ export async function checkPrograms(page, { launch, launchPrivately }) {
   const total = mine.locator('.cterm-screen').filter({ hasText: /(?:^|\n)total 119999995\s/u });
   let pauses = 0, counted = 0;
   for (;;) {
-    await expect(notice.or(total).first()).toBeVisible({ timeout: TURN });
+    await expect(notice.filter({ visible: true }).or(total).first()).toBeVisible({ timeout: TURN });
     if (!await notice.isVisible()) break;
     pauses++;
     // A step already on its way when the limit is reached still runs and is counted
