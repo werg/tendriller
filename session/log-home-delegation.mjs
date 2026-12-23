@@ -253,7 +253,7 @@ export async function publishHomeDelegation(app, grants) {
 }
 
 /** @typedef {{ readonly get: () => Promise<string | null>, readonly set: (value: string) => Promise<unknown> }} DeviceNote A short text this device keeps. */
-/** @typedef {{ readonly code: string | null, readonly message: string }} HomeListFailure */
+/** @typedef {import('./log-home-types.mjs').HomeListFailure} HomeListFailure */
 /** How long after Home is ready its list is looked at: what a person waits for goes first. */
 const HOME_LIST_IDLE_MS = 2_000;
 
