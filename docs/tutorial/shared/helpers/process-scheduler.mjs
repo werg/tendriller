@@ -82,22 +82,15 @@ export function processScheduler({
   delay = 0,
   set = setTimeout,
   clear = /** @type {(timer: unknown) => void} takes what the default `set` returns */ (clearTimeout),
-  // A wake that failed (refused, or lost on the way) is tried again on the next tick, this long
-  // after: its process's state did not change, so no update would offer it again.
+  // A wake that was lost on the way is tried again this long after: its process's state did not
+  // change, so no update would offer it again. A refused one waits twice as long each time.
   retryMs = 1000,
 }) {
   const lanes = /** @type {Map<string, ReturnType<typeof dispatchLatest>>} */ (new Map());
   let timer = /** @type {unknown} */ (undefined),
-    retryTimer = /** @type {unknown} */ (null),
     closed = false,
     snapshot = /** @type {Readonly<Record<string, ScheduledProc>>} */ ({});
-  function retry() {
-    if (closed || retryTimer !== null) return;
-    retryTimer = set(() => {
-      retryTimer = null;
-      update(snapshot);
-    }, retryMs);
-  }
+  const retry = { ms: retryMs, set, clear, again: () => update(snapshot) };
   function update(/** @type {Readonly<Record<string, ScheduledProc>>} by a key of the caller's */ procs) {
     if (closed) return;
     snapshot = procs;
@@ -122,27 +115,42 @@ export function processScheduler({
     close() {
       closed = true;
       clear(timer);
-      if (retryTimer !== null) clear(retryTimer);
       for (const lane of lanes.values()) lane.close();
       lanes.clear();
     },
   };
 }
 
-// Run only the latest keyed dispatch. A new key aborts the previous one; a failed one is forgotten,
-// so the same key runs again when `retry` offers it.
-function dispatchLatest(/** @type {(error: Error) => void} */ onError, /** @type {() => void} */ retry) {
+/** The longest a refused wake waits before it is submitted once more. */
+const MAX_REFUSED_WAIT_MS = 300_000;
+/** The program itself makes this step fail (its output is too large, it crashed): every device refuses it, now and later. */
+export const failsAlways = (/** @type {(Error & { code?: string, reason?: string }) | null | undefined} */ error) =>
+  [error?.code, error?.reason, error?.message].some(text => /(?:^|:)proc:wasi:/u.test(String(text ?? '')));
+
+/**
+ * Run only the latest keyed dispatch. A new key aborts the previous one. A failed key runs again
+ * after a wait and not before, however often the page updates meanwhile: a refused step is itself a
+ * write that updates the page. A key whose program always fails does not run again.
+ * @param {(error: Error) => void} onError
+ * @param {{ ms: number, set: (run: () => void, ms: number) => unknown, clear: (timer: unknown) => void, again: () => void }} retry
+ */
+function dispatchLatest(onError, retry) {
   let active = /** @type {AbortController | null} */ (null),
     last = /** @type {string | null | undefined} */ (undefined),
+    waiting = /** @type {unknown} */ (null),
+    refusals = 0,
     closed = false;
   function cancel() {
     active?.abort();
     active = null;
+    if (waiting !== null) retry.clear(waiting);
+    waiting = null;
   }
   return {
     update(/** @type {string | null} */ key, /** @type {(signal: AbortSignal) => unknown} */ dispatch) {
       if (closed) return;
       if (key === last) return;
+      if (last !== undefined) refusals = 0;
       cancel();
       last = key;
       if (key === null) return;
@@ -155,12 +163,17 @@ function dispatchLatest(/** @type {(error: Error) => void} */ onError, /** @type
           await dispatch(signal);
         } catch (e) {
           if (signal.aborted) return;
-          onError(/** @type {Error} */ (e));
-          if (last === key && active === controller) {
-            active = null;
+          const error = /** @type {Error & { code?: string, outcome?: string }} */ (e);
+          onError(error);
+          if (closed || last !== key || active !== controller) return;
+          active = null;
+          if (failsAlways(error)) return;
+          const wait = error?.outcome === 'rejected' ? Math.min(MAX_REFUSED_WAIT_MS, retry.ms * 2 ** refusals++) : retry.ms;
+          waiting = retry.set(() => {
+            waiting = null;
             last = undefined;
-            retry();
-          }
+            retry.again();
+          }, wait);
         }
       })();
     },

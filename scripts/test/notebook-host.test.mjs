@@ -605,6 +605,29 @@ test('notebookKernels pushes live kernel-status with streams and auto-coprocesse
   assert.equal(desk.procs[pid].status, 'waiting', 'auto-coprocessor stepped yielded shared kernel cleanly');
 });
 
+test('a shared kernel whose next step always fails is stepped once, however often the page updates', async () => {
+  const desk = fakeDesktop(), submit = desk.deps.submit;
+  let steps = 0;
+  const host = kernels({ ...desk.deps, autoCoprocess: true, submit: async (/** @type {Parameters<typeof submit>} */ ...args) => {
+    if (args[1].some(update => update.command === 'step')) {
+      steps++;
+      throw Object.assign(Error('proc:wasi:output_too_large'), { outcome: 'rejected' });
+    }
+    return submit(...args);
+  } });
+  const { kernel: { pid } } = await host({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: 'x = 1' });
+  desk.procs[pid] = { ...desk.procs[pid], status: 'yielded', step: desk.procs[pid].step + 1 };
+  const leave = host.subscribeStatus('shared', pid, () => {});
+  for (let i = 0; i < 4; i++) { await new Promise(r => setTimeout(r, 15)); host.notifyProcessChange(pid); }
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(steps, 1);
+  desk.procs[pid] = { ...desk.procs[pid], step: desk.procs[pid].step + 1 };
+  host.notifyProcessChange(pid);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(steps, 2, 'its next state is stepped');
+  leave();
+});
+
 test('notebookKernels warmTemplate boots once with write-protected permissions and O(1) forks for subsequent notebooks', async () => {
   const desk = fakeDesktop();
   const host = kernels({ ...desk.deps, who: () => 'Ada' });
