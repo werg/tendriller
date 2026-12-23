@@ -63,7 +63,7 @@ async function mounted(t, state, called = () => {}, options = {}) {
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
   t.after(() => { for (const name of Object.keys(globals)) Reflect.deleteProperty(globalThis, name); });
   const root = node();
-  const view = mountDevices({ root: /** @type {any} any: a deliberately partial DOM */ (root), session: fake({ extensions: { call: async (/** @type {string} */ name, /** @type {unknown[]} */ args) => { called(name, args); return state; } } }), ...options });
+  const view = mountDevices({ root: /** @type {any} any: a deliberately partial DOM */ (root), session: fake({ extensions: { call: async (/** @type {string} */ name, /** @type {readonly unknown[]} */ args = []) => { called(name, [...args]); return state; } } }), ...options });
   await new Promise(resolve => setImmediate(resolve));
   t.after(() => view.close());
   return root;
