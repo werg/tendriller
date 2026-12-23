@@ -596,6 +596,7 @@ export async function prepareProcTree(app, { apps = [], artifactsDir = null, was
   return { std, module: await putProcTreeProgram(app.cas), registeredApps: putApps.filter(Boolean) };
 }
 
+const PROC_TREE = 'chronolog/proc-tree';
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding(/** @type {{ topic: string, domain: string, module: string, std: Record<string, string>, descriptors: string[], allowPublicWrite: boolean }} */ { topic, domain, module, std, descriptors, allowPublicWrite }) {
   return { domain, topic, module, imports: std, ...(descriptors.length > 0 ? { config: { allowPublicWrite, ...(topic === 'proc-tree' ? {instanceCommands:['spawn','applyFrom']} : {}), derive: { descriptors } } } : {}) };
@@ -632,7 +633,8 @@ export async function ensureProcTreeTopic(app, {
     const config = /** @type {BindingConfig | undefined} */ (existing.config);
     const currentDescs = Array.isArray(config?.derive?.descriptors) ? config.derive.descriptors : [];
     const missingDescs = descriptors.filter(d => !currentDescs.includes(d));
-    if (missingDescs.length > 0 || existing.module !== module) {
+    // The process tree itself is Chronolog's, imported by the OS's module: either may be newer. The state stays.
+    if (missingDescs.length > 0 || existing.module !== module || existing.imports?.[PROC_TREE] !== std[PROC_TREE]) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
         domain: resolvedDomain,
