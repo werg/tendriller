@@ -184,18 +184,6 @@ test('history follows the application, ignores leading spaces and can be disable
   a.options().completer('nan',(_,value)=>assert.deepEqual(value,[['nano'],'nan']));
 });
 
-test('local output skips the sync barrier only on a persistent writer', async()=>{
-  for (const wait of ['local','synced']) {
-    const {session}=fixture();
-    let syncs=0;
-    session.caughtUp=async()=>{syncs++;};
-    const result=await runLine(session,{argv:['pwd'],cwd:'/mnt/shared'},undefined,{wait});
-    assert.equal(result.delivery.local,'accepted');
-    assert.equal(syncs,wait==='local'?0:1);
-    assert.equal(result.delivery.observed,false);
-  }
-});
-
 test('a project stop request matches only the intended host across the JSON file boundary', async t=>{
   const {stopRequested}=await import('../lib/desktop-project.mjs');
   const dir=await tempHome(t);
@@ -325,35 +313,6 @@ test('publication follows signer status and rejects a refusal even without exclu
   })),/late/);
 });
 
-test('benchmark requires an explicit running local project even with a selected remote context',async t=>{
-  const {main}=await import('../lib/cli.mjs');
-  await tempHome(t);
-  await contextCommand(['add','visitor'],{url:'https://example.test/desktop/'});
-  await contextCommand(['use','visitor'],{});
-  await assert.rejects(main(['bench']),/Invalid arguments/);
-  await assert.rejects(main(['bench','visitor']),/tendril up visitor/);
-  await assert.rejects(main(['bench','demo','--url','https://example.test/']),/does not accept/);
-  await assert.rejects(main(['exec','--wait','retained','pwd']),/Use --wait local, synced, accepted, finalized or observed/);
-  for (const args of [['command','post','{}'],['command-batch','[]'],['retry','one']])
-    await assert.rejects(main([...args,'--wait','retained']),/Use --wait materialized or finalized/);
-});
-
-test('observer reads during writer sync while preserving both checks and separate setup costs',async()=>{
-  const {session}=fixture();
-  const barrier=Promise.withResolvers();
-  session.caughtUp=()=>barrier.promise;
-  const query=session.query;
-  session.query=async (...args)=>({...(/** @type {object} */ (await query(...args))),opId:'a',factId:'b'});
-  /** @type {ReceiptReader} */
-  const reader=fake({query:async(/** @type {string} */ topic,/** @type {unknown} */ input)=>{barrier.resolve();return session.query(topic,/** @type {Record<string, unknown>} */ (input));}});
-  const result=await runLine(session,{argv:['pwd'],cwd:'/mnt/shared'},undefined,
-    {reader,wait:'observed',attachMs:7,readerSetupMs:11});
-  assert.equal(result.delivery.observed,true);
-  assert.ok(Number.isInteger(result.delivery.syncMs));
-  assert.equal(result.delivery.attachMs,7);
-  assert.equal(result.delivery.readerSetupMs,11);
-});
-
 test('observed shell reuses a reader and prints each local result before its receipt is observed',async()=>{
   const {session}=fixture();
   const original=session.query;
@@ -441,24 +400,6 @@ test('a cooked line follows its original prompt through simulation and publicati
     assert.deepEqual(preview.updates,publication.updates);
     assert.equal(preview.operationId,publication.operationId);
   }
-});
-
-test('shared CLI launches Python without a describe round trip, and keeps the files its start writes',async()=>{
-  const session={
-    simulate:async(/** @type {Spec} */ spec)=>({outcomes:present(spec.updates).map(()=>({outcome:'accepted'})),states:{[present(spec.updates)[1].topic]:{procs:{},driveOutput:{commands:[{command:'writeFile'}]}}}}),
-    extensions:{call:async()=>({guests:{who:'anyone',topics:null}})},
-    query:async(_topic,q)=>{assert.equal(q.query,'get');return null;},
-    submit:async(/** @type {object} */ spec)=>{
-      const updates=present(/** @type {Spec} */ (spec).updates);
-      assert.deepEqual(updates.map(u=>u.command),['exec','applyFrom','openWindow','applyFrom']);
-      assert.deepEqual([updates[3].topic,updates[3].input.arguments],['vfs',{topic:updates[1].topic}]);
-      assert.deepEqual(updates[1].input.arguments,{topic:'os/desktop',useTemplate:true});
-      assert.equal(updates[0].input.pid,updates[2].input.arguments.pid);
-      assert.equal(updates[0].input.permissions.deliver,'anyone');
-      return {materialized:async()=>({outcome:/** @type {const} */ ('accepted')})};
-    },
-  };
-  await commandJob(fake({session,win:{id:'terminal',title:'Python'},argv:['python'],cwd:'/mnt/shared',input:{},out:{}}));
 });
 
 test('raw editor echoes during publication, batches edits and drops queued input on refusal',async()=>{

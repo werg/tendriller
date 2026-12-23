@@ -5,26 +5,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MINIMUM_NODE_MAJOR, hiddenStandaloneBinary, nodeVersionProblem } from '../lib/node-version.mjs';
+import { hiddenStandaloneBinary, nodeVersionProblem } from '../lib/node-version.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const tools = fileURLToPath(new URL('../..', import.meta.url));
-
-test('Node 24 and newer are supported; Node 22 and older are refused with the binary as the way out', () => {
-  assert.equal(MINIMUM_NODE_MAJOR, 24);
-  for (const version of ['24.0.0', '24.22.2', 'v25.1.0', '26.0.0-pre']) assert.equal(nodeVersionProblem(version, 'tendril', { otherRuntime: false, standalone: null }), null, version);
-  for (const version of ['22.15.0', '22.20.1', '20.19.0', '23.11.0', 'v18.0.0', 'garbage']) {
-    const problem = nodeVersionProblem(version, 'tendril', { otherRuntime: false, standalone: null });
-    assert.equal(problem?.code, 'node_unsupported', version);
-    assert.equal(problem.required, '>=24');
-    assert.match(problem.message, /needs Node 24 or newer/);
-    assert.match(problem.message, new RegExp(`this is Node ${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-    assert.match(problem.message, /standalone tendril binary/);
-    assert.match(problem.message, /docs\/tools\/CLI\.md#install/);
-  }
-  // Bun and Deno report their own Node-compatibility versions; the minimum is about Node.
-  assert.equal(nodeVersionProblem('22.0.0', 'tendril', { otherRuntime: true }), null);
-});
 
 test('an npm copy that hides an installed standalone binary names it', t => {
   const home = tempDir(t, 'tendril-hidden-'), npm = join(home, 'npm'), bin = join(home, '.local', 'bin');

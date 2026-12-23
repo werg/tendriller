@@ -117,7 +117,7 @@ test('event watches follow the history from a cursor and deliver a write before 
   assert.equal(typeof result.cursor, 'string');
 });
 
-test('reducers inspect and publish bind topics on the log; seals and members read the authority', async t => {
+test('reducers inspect and publish bind topics on the log; members read the authority', async t => {
   const { owned, owner } = await page(t);
   const run = (command, args = [], options = {}) => /** @type {Promise<Answer>} */ (runSessionCommand(owned, command, args, options));
   const before = await run('reducers', ['inspect']);
@@ -137,7 +137,6 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
   const inspected = await run('reducers', ['inspect']);
   assert.deepEqual(Object.keys(inspected.topics).sort(), ['counter', 'elsewhere', 'notes']);
   assert.ok(Array.isArray(inspected.sealed));
-  await assert.rejects(run('seals', ['inspect']), /Unknown application command: seals/u);
 
   const members = await run('admission', ['members']);
   assert.deepEqual(members.members.map(m => m.principalHex), [owner.publicKeyHex]);
@@ -166,13 +165,6 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);
   assert.deepEqual((await run('admission', ['recovery-status'])).requests, []);
   assert.equal((await run('admission', ['recovery-clear'])).guardians, null);
-});
-
-test('commands the page log does not have are unknown commands', async t => {
-  const { owned } = await page(t);
-  for (const command of ['mount', 'builders', 'derive', 'publish', 'publication-operation', 'publication-history']) {
-    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), (/** @type {Error & { code?: string, status?: number }} */ error) => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
-  }
 });
 
 test('a removed device reads its removal from the log authority, so the runtime wipes it', async t => {

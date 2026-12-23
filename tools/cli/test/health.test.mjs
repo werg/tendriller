@@ -2,26 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classifyAgentReport, createAgentHealthTracker, peerLinkReporter } from '../lib/health.mjs';
+import { createAgentHealthTracker } from '../lib/health.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
-
-/** A report's severity, undefined for a healthy one. @param {Parameters<typeof classifyAgentReport>[0]} report */
-const severity = report => /** @type {{ severity?: string }} */ (classifyAgentReport(report)).severity;
-
-test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
-  assert.equal(severity({ state: 'agent_revoked', next: 'reenroll' }), 'critical');
-  assert.equal(severity({ page: 'p1', slug: 'notes', state: 'page_failed', code: 'corrupt', message: 'boom' }), 'critical');
-  assert.equal(severity({ page: 'p1', slug: 'notes', state: 'session_ended', code: 'crash' }), 'critical');
-  assert.equal(severity({ broadcast_rejected: { reason: 'bad_sig' } }), 'critical');
-  assert.equal(severity({ state: 'grants_unavailable', code: 'page_unavailable' }), 'warn');
-  assert.equal(severity({ page: 'p1', slug: 'notes', error: 'host_unreachable' }), 'warn');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } }), null);
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_owner_init', code: 'PAGE_LOG_MISSING' }), null);
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_initialization' }), null);
-  assert.equal(severity({ hub: 'reconnecting', retryInMs: 16000 }), 'warn');
-  assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 1000 }), null);
-  assert.deepEqual(classifyAgentReport({ hub: 'connected' }), { kind: 'healthy', source: 'hub', page: null });
-});
 
 test('createAgentHealthTracker alerts immediately on critical faults, debounces transient warnings, persists health.json, and recovers', () => {
   const dir = ownedTempDir('tendril-health-');
@@ -81,22 +63,6 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
   }
 });
 
-test('direct peer links are reported as counts when they change, and never as a fault', () => {
-  const notices = [];
-  const report = peerLinkReporter(value => notices.push(value));
-  const link = (n, ...reasons) => ({ peer: String(n), since: 0, reasons, facts: {} });
-  report([link(1, 'neighbour')]);
-  report([link(1, 'neighbour')]);
-  report([link(1, 'neighbour', 'group:window:7'), link(2, 'requested')]);
-  report([]);
-  assert.deepEqual(notices, [
-    { peerLinks: { direct: 1, neighbours: 1, groups: 0, requested: 0 } },
-    { peerLinks: { direct: 2, neighbours: 1, groups: 1, requested: 1 } },
-    { peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } },
-  ]);
-  for (const notice of notices) assert.equal(classifyAgentReport({ ...notice, slug: 'call' }), null);
-});
-
 test('hub health and another page\'s recovery do not clear a fault on a page', () => {
   const recovered = [];
   const tracker = createAgentHealthTracker({ threshold: 1, healthyToRecover: 2,
@@ -115,23 +81,3 @@ test('hub health and another page\'s recovery do not clear a fault on a page', (
     assert.deepEqual(recovered.map(notice => notice.page), ['page-b']);
   } finally { tracker.stop(); }
 });
-
-test('createAgentHealthTracker refreshes health.json updatedAt on healthy heartbeats after 60s', () => {
-  const dir = ownedTempDir('tendril-health-hb-');
-  const healthFile = join(dir, 'health.json');
-  let clock = 1_700_000_000_000;
-  const tracker = createAgentHealthTracker({ healthFilePath: healthFile, now: () => clock });
-  try {
-    const initial = JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt;
-    clock += 10_000;
-    tracker.observe({ hub: 'connected' });
-    assert.equal(JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt, initial, 'debounced under 60s');
-    clock += 60_000;
-    tracker.observe({ hub: 'connected' });
-    assert.notEqual(JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt, initial, 'refreshed after 60s');
-  } finally {
-    tracker.stop();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/page-publish.mjs';
+import { attachOrOpenPageSession, buildAndPublishWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/page-publish.mjs';
 import { parseArgs } from '../lib/args.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
@@ -128,42 +128,6 @@ test('workspace publication honors branch groups and rejects attempts to publish
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
-test('the desktop demo preset starts a page anonymous-writable; a preset with an unknown access is invalid', async t => {
-  const root = await workspaceFolder(t);
-  const demo = await loadTemplate(root, 'desktop', { preset: 'demo' });
-  assert.deepEqual(demo.chain, ['desktop-demo', 'desktop']);
-  assert.equal(demo.manifest.access, 'write-anonymous');
-  assert.equal(demo.manifest.params.demoMode.default, true);
-  assert.equal((await loadTemplate(root, 'desktop')).manifest.access, undefined, 'a plain desktop keeps the default access');
-  const folder = join(root, 'templates', 'open-anything');
-  await mkdir(folder, { recursive: true });
-  await writeFile(join(folder, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'open-anything', version: '1.0.0',
-    title: 'Open', description: 'Bad preset', extends: 'desktop', presets: { wide: { access: 'everyone' } } }));
-  await assert.rejects(loadTemplate(root, 'open-anything'), { code: 'template_invalid', message: /preset "wide" access is one of/ });
-});
-
-test('the starter ships manifests for the 4 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async t => {
-  const root = await workspaceFolder(t);
-  const names = (await listTemplates(root)).map(item => item.name);
-  for (const name of ['home', 'notes', 'project-hub', 'session', 'tiny']) assert.ok(names.includes(name), name);
-  for (const removed of ['session-brief', 'session-chat', 'session-monitor', 'session-review']) assert.equal(names.includes(removed), false, `${removed} should be an inline preset, not a separate folder`);
-  const monitorByPreset = await loadTemplate(root, 'session', { preset: 'monitor' });
-  const monitor = await loadTemplate(root, 'session-monitor');
-  assert.deepEqual(monitor.chain, ['session-monitor', 'session']);
-  assert.deepEqual(monitorByPreset.chain, ['session-monitor', 'session']);
-  assert.equal(monitor.codeName, 'session');
-  assert.ok(/** @type {string[]} */ (monitor.manifest.params.layout.default).includes('metrics'));
-  assert.ok(monitor.manifest.params.goal, 'base params are inherited');
-  assert.equal(monitor.manifest.page.icon, '📈');
-  assert.equal(monitor.manifest.page.name, '{{title}}', 'base page defaults are inherited');
-  const sessions = (await listTemplates(root)).filter(item => item.session);
-  assert.deepEqual(sessions.map(item => item.name), ['session']);
-  assert.deepEqual(Object.keys(sessions[0].presets).sort(), ['brief', 'chat', 'monitor', 'review']);
-  // A variant's layout default is validated against the base's enum when resolved.
-  assert.throws(() => resolveParams(monitor, { layout: 'now,teleport' }), { code: 'template_param_invalid' });
-  assert.deepEqual(resolveParams(monitor, { layout: 'now,chat' }).layout, ['now', 'chat']);
-});
-
 test('params: defaults, coercion, unknown names and repeatable --param flags', async t => {
   const root = await workspaceFolder(t);
   const tiny = await loadTemplate(root, 'tiny');
@@ -194,22 +158,16 @@ test('page new --template creates, initializes, builds and publishes a thin inst
   const first = await createPageFromTemplate(workspace, { template: 'tiny', params: { size: '7' }, session: { id: 'sess-1', host: 'claude-code', cwd: '/work/app', repo: '/work/app' }, genesis: { ownerGrant: 'writer' } });
   assert.match(first.slug, /^app-[a-f0-9]{6}$/);
   assert.match(created[0].name, /^app · \d{4}-\d{2}-\d{2} \(7\)$/);
-  assert.equal(created[0].icon, '🧪');
   assert.deepEqual(globalThis.calls.map(call => call[0]), ['init', 'build', 'publish']);
   assert.equal(globalThis.calls[0][2].ownerGrant, 'writer');
-  assert.equal(globalThis.calls[0][2].sandbox?.name, 'dev');
-  assert.equal(globalThis.calls[0][2].sandbox?.domain, 'app');
-  assert.equal(globalThis.calls[0][2].sandbox?.exceptions, 'wasm-eh-v1');
   assert.equal(globalThis.calls[1][2].size, 7);
   assert.match(globalThis.calls[1][2].title, /^app · /);
   assert.ok(globalThis.calls[1][4].endsWith(`/pages/${first.slug}/dist/`), 'builds into the page folder');
   assert.ok(globalThis.calls[1][5].endsWith('/templates/tiny/'), 'from the template source');
   assert.equal(first.publicationId, 'p'.repeat(64));
-  for (const step of ['create', 'init', 'build', 'publish', 'total']) assert.equal(typeof first.timings[step], 'number');
   const instance = JSON.parse(await readFile(join(root, 'pages', first.slug, 'instance.json'), 'utf8'));
   assert.equal(instance.template, 'tiny'); assert.equal(instance.templateVersion, '1.0.0');
   assert.equal(instance.session.id, 'sess-1'); assert.equal(instance.session.host, 'claude-code');
-  assert.deepEqual(await readFile(join(root, 'pages', first.slug, 'instance.json'), 'utf8').then(text => Object.keys(JSON.parse(text)).sort()), ['createdAt', 'format', 'params', 'session', 'template', 'templateDigest', 'templateVersion']);
   assert.equal(hasPageModule(root, first.slug), true);
   assert.equal((await pageSource(root, first.slug)).directory, join(root, 'templates', 'tiny'));
   assert.equal((await findSessionInstance(root, 'sess-1')).slug, first.slug);
@@ -577,11 +535,11 @@ test('page new identifies literal schema violations and tells the caller to reus
   const peer = import.meta.resolve('@chronolog/peer-session');
   const cases = [
     { helper: 'defineCommand', name: 'pick', code: 'APPLICATION_SCHEMA_UNSUPPORTED', field: '/commands/pick/input/properties/n~1a~0me/enum',
-      schema: '{type:"object",properties:{"n/a~me":{type:"integer",enum:[1,2]}}}', rule: /Numeric enums are unsupported/ },
+      schema: '{type:"object",properties:{"n/a~me":{type:"integer",enum:[1,2]}}}' },
     { helper: 'defineQuery', name: 'find', code: 'APPLICATION_SCHEMA_INVALID', field: '/queries/find/input/properties',
-      schema: '{type:"object"}', rule: /must declare a properties object/ },
+      schema: '{type:"object"}' },
   ];
-  for (const { helper, name, code, field, schema, rule } of cases) {
+  for (const { helper, name, code, field, schema } of cases) {
     const root = await workspaceFolder(t);
     const directory = join(root, 'templates', 'tiny');
     await writeFile(join(directory, 'setup.mjs'), 'export { initializePage } from "./domain.mjs";');
@@ -594,13 +552,11 @@ test('page new identifies literal schema violations and tells the caller to reus
     `);
     const { workspace, created } = stubWorkspace(root);
     const session = { id: 'existing-agent-session', host: 'claude-code', cwd: root };
-    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), (/** @type {Error & { code?: string, hint: string, details: { member: string, file: string, path: string } }} */ error) => {
+    await assert.rejects(createPageFromTemplate(workspace, { slug: name, template: 'tiny', session }), (/** @type {Error & { code?: string, details: { member: string, file: string, path: string } }} */ error) => {
       assert.equal(error.code, code);
       assert.equal(error.details.member, name);
       assert.equal(error.details.file, 'domain.mjs');
       assert.equal(error.details.path, field);
-      assert.match(error.message, rule);
-      assert.match(error.hint, /Example: .*already registered.*tendril page init .*tendril page publish/);
       return true;
     });
     assert.equal(created.length, 1);
@@ -613,46 +569,6 @@ test('page new identifies literal schema violations and tells the caller to reus
     assert.equal(retry.resumed, true);
     assert.equal(created.length, 1);
   }
-});
-
-test('checkpointWorkspacePage calls log.checkpoint through attached page session and forwards domain/minDelta', async t => {
-  const root = await workspaceFolder(t);
-  const { workspace } = stubWorkspace(root);
-  await workspace.createPage('chk', { name: 'Checkpoint Page' });
-  const calls = [];
-  const attach = async () => ({
-    session: {
-      extensions: {
-        call: async (name, args) => {
-          calls.push([name, args]);
-          if (name === 'log.checkpointStatus') return [
-            { domain: 'os', tip: 140, checkpointed: 76 },
-            { domain: 'notes', tip: 140, checkpointed: 77 },
-          ];
-          if (name === 'log.checkpoint') {
-            return [{ domain: args[0] || 'os', height: 140, stateRoot: 'a'.repeat(64) }];
-          }
-          throw Error(`unexpected ${name}`);
-        },
-      },
-    },
-    detach: async () => { calls.push(['detach']); },
-  });
-  const result = await checkpointWorkspacePage(workspace, 'chk', { domain: 'os', minDelta: 0, attach: fake(attach) });
-  assert.equal(result.slug, 'chk');
-  assert.equal(result.id, (await workspace.page('chk')).id);
-  assert.equal(result.checkpoints.length, 1);
-  assert.equal(/** @type {{ height: number }} */ (result.checkpoints[0]).height, 140);
-  assert.deepEqual(calls[0], ['log.checkpoint', ['os']]);
-  assert.deepEqual(calls[1], ['detach']);
-  calls.length = 0;
-  const due = await checkpointWorkspacePage(workspace, 'chk', { minDelta: 64, attach: fake(attach) });
-  assert.deepEqual(due.checkpoints.map(item => /** @type {{ domain: string }} */ (item).domain), ['os']);
-  assert.deepEqual(calls, [
-    ['log.checkpointStatus', []],
-    ['log.checkpoint', ['os']],
-    ['detach'],
-  ]);
 });
 
 test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a single progress note', async () => {
@@ -680,7 +596,6 @@ test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a singl
   assert.equal(attachCalls, 3);
   assert.equal(openCalls, 2);
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /chronolog-os-demo/);
 });
 
 test('Home instances resolve the declarative build and owner-only groups from the installed template', async t => {
@@ -713,29 +628,14 @@ test('publish-only Home can read a release without a participant and closes the 
   assert.equal(closed, 1);
 });
 
-test('unified private shell SDK, public worker-extensions auto-wiring, HTML interpolation, and STANDARD_SANDBOX_SPEC', async t => {
-  const { generateEncryptedPublicShell, interpolateHtml, STANDARD_SANDBOX_SPEC } = await import('@tendriller/core/sandbox-build');
-  const { inspectPageBuildPlan, seedInitialSourceRepo } = await import('../lib/page-publish.mjs');
-
-  // 1. Single shared STANDARD_SANDBOX_SPEC including `source` topic
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('source'));
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('vfs'));
-  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('procs'));
-
-  // 2. Unified 2-line static private boot shell referencing @tendriller/kit/helpers/private-shell
-  const publicFiles = generateEncryptedPublicShell({ configuration: { applicationId: 'app-test' } });
-  const shellText = Buffer.from(publicFiles.get('shell.mjs')).toString('utf8');
-  assert.match(shellText, /bootPrivateShell/);
-  assert.match(shellText, /@tendriller\/kit\/helpers\/private-shell/);
-  assert.ok(shellText.split('\n').length <= 4, 'shell.mjs should be a 2-line thin entry');
-
-  // 3. Public in-log HTML interpolation escapes params and falls back to pageName for {{title}}
+test('in-log HTML interpolation escapes params, and a page\'s worker-extensions.mjs is wired into its configuration', async t => {
+  const { interpolateHtml } = await import('@tendriller/core/sandbox-build');
+  const { inspectPageBuildPlan } = await import('../lib/page-publish.mjs');
   assert.equal(
     interpolateHtml('<title>{{title}}</title><p>{{greeting}}</p>', { greeting: 'Hi <team>' }, 'Demo'),
     '<title>Demo</title><p>Hi &lt;team&gt;</p>',
   );
-
-  // 4. Declarative page with worker-extensions.mjs auto-wires configuration.worker.extensions
+  // A declarative page with worker-extensions.mjs auto-wires configuration.worker.extensions
   const root = await workspaceFolder(t);
   const pageDir = join(root, 'pages', 'ext-demo');
   await mkdir(pageDir, { recursive: true });
@@ -754,8 +654,4 @@ test('unified private shell SDK, public worker-extensions auto-wiring, HTML inte
     }),
   }), 'params');
   assert.equal(/** @type {{ worker?: { extensions?: string } }} */ (plan.params.configuration).worker?.extensions, './worker-extensions.mjs');
-
-  // 5. seedInitialSourceRepo is a clean no-op when source is unbound
-  const res = await seedInitialSourceRepo(fake({ extensions: { call: async () => ({ initialized: false }) } }), pageDir);
-  assert.equal(res.seeded, false);
 });

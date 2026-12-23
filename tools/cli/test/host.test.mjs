@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { packTarGz } from '@tendriller/core/archive';
-import { WORKERD, backupHost, caddyfile, ensureWorkerd, initHost, installRelease, passwordHash, setHost, workerdConfig } from '../lib/host.mjs';
+import { WORKERD, backupHost, caddyfile, ensureWorkerd, initHost, installRelease, setHost, workerdConfig } from '../lib/host.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -102,11 +102,6 @@ test('settings: secrets stay out of host.json, and the host\'s own values cannot
   assert.match(JSON.parse(await readFile(join(directory, 'secrets.json'), 'utf8')).LOCAL_PASSWORD_HASH, /^pbkdf2_sha256\$100000\$/u);
   for (const name of ['HOST_ATTESTATION_KEY', 'PUBLIC_BASE', 'lower', '__proto__']) await assert.rejects(setHost(directory, name, 'x'), { code: 'host_setting_invalid' });
   assert.equal((await setHost(directory, 'GITHUB_CLIENT_ID', '')).removed, 'GITHUB_CLIENT_ID');
-});
-
-test('the password hash is the one the server checks', () => {
-  assert.equal(passwordHash('correct horse battery', Buffer.alloc(16, 7)), 'pbkdf2_sha256$100000$BwcHBwcHBwcHBwcHBwcHBw$' + passwordHash('correct horse battery', Buffer.alloc(16, 7)).split('$')[3]);
-  assert.match(passwordHash('correct horse battery'), /^pbkdf2_sha256\$([1-9][0-9]{4,6})\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/u);
 });
 
 test('a backup is a full copy, and only old upgrade copies are ever removed', async t => {

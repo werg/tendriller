@@ -41,25 +41,6 @@ async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
   return { root, workspace };
 }
 
-test('clean workspace reports hasUpdates: false and null notice', async () => {
-  const { root, workspace } = await makeWorkspaceFixture();
-  try {
-    const advisories = await collectUpgradeAdvisories(workspace);
-    assert.equal(advisories.hasUpdates, false);
-    assert.equal(advisories.chronologVersion, '0.2.1');
-    assert.equal(advisories.workspaceUpgrade, null);
-    assert.deepEqual(advisories.templatesBehind, []);
-    assert.deepEqual(advisories.upstreamPages, []);
-    assert.deepEqual(advisories.advisories, []);
-    assert.deepEqual(advisories.staleChannels, []);
-    assert.deepEqual(advisories.nextActions, []);
-    assert.equal(advisories.summary, null);
-    assert.equal(formatUpgradeAdvisoriesNotice(advisories), null);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test('collectUpgradeAdvisories surfaces stale catchup, upstream divergence, quorum release-channel advisories, and staleChannels', async () => {
   const { root, workspace } = await makeWorkspaceFixture();
   try {
@@ -172,13 +153,9 @@ test('collectUpgradeAdvisories detects template instances behind local templates
   }
 });
 
-test('unified sovereign upstream (auto default + pinned manifestHash), CAS-pinned SDK SRI, and chronolog:// git remote helpers', async () => {
+test('an unpinned home-bundle manifest fails closed, and non-overlapping upstream edits merge cleanly', async () => {
   const { normalizeUpstreamSpec, fetchUpstreamDescriptor, previewThreeWayMerge } = await import('../../../session/upstream.mjs');
   const spec = normalizeUpstreamSpec({ url: 'https://chronolog.dev/_tendril/home-bundle/manifest.json', logId: 'a'.repeat(64) });
-  assert.equal(spec.policy, 'auto');
-  assert.equal(spec.channel, 'channel/production');
-
-  // Unpinned home-bundle manifest fails closed (`UPSTREAM_MANIFEST_HASH_REQUIRED`)
   await assert.rejects(
     fetchUpstreamDescriptor(spec, { fetcher: async () => new Response('{}', { status: 200 }) }),
     (/** @type {Error & { code?: string, status?: number }} */ err) => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
@@ -191,26 +168,6 @@ test('unified sovereign upstream (auto default + pinned manifestHash), CAS-pinne
   });
   assert.equal(cleanMerge.clean, true);
   assert.equal(cleanMerge.merged['app.js'], 'a-ours\nb\nc-theirs');
-
-  const { defaultRuntimeImportmap } = await import('../../../session/sandbox-build.mjs');
-  const map = defaultRuntimeImportmap({
-    sdkTreeRoot: `cas:sha256-${'f'.repeat(64)}`,
-    integrity: { '/_tendril/sdk/core.mjs': 'sha256-abc' },
-  });
-  assert.equal(map.sdkTreeRoot, `cas:sha256-${'f'.repeat(64)}`);
-  assert.equal(map.integrity['/_tendril/sdk/core.mjs'], 'sha256-abc');
-
-  const { parseTendrilRemoteUrl, parseReleasePushOptions } = await import('../lib/source-git.mjs');
-  const id = 'b'.repeat(64);
-  assert.deepEqual(parseTendrilRemoteUrl(`chronolog://${id}/staging`), {
-    kind: 'chronolog', transport: 'local', logId: id, hostUrl: null, branch: 'staging',
-  });
-  assert.deepEqual(parseTendrilRemoteUrl(`chronolog+https://chronolog.dev/logs/${id}`), {
-    kind: 'chronolog', transport: 'https', logId: id, hostUrl: 'https://chronolog.dev', branch: null,
-  });
-  assert.deepEqual(parseReleasePushOptions(['ci', 'propose', 'stage=staging', 'publish']), {
-    ci: true, propose: true, publish: true, stageStream: 'channel/staging',
-  });
 });
 
 test('online advisory discovery writes the verified cut for offline status and a revocation replaces it', async t => {

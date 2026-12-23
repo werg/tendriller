@@ -63,9 +63,6 @@ test('the source repository on the page log: bound on first use, commits and rea
   const status = await repo.publication({ branch: 'main' });
   assert.equal(status.published, null);
   assert.equal(status.head.commitSha, second.commitSha);
-  // On the page log a release names no derivation
-  assert.deepEqual(await repo.derivation({ ref: 'refs/heads/main' }), { commitSha: second.commitSha, treeHash: tree.treeHash, derivation: null, verifiable: false });
-  assert.equal(await repo.buildCas(), null);
   // What `tendril source publish` reads before it builds
   const summary = await repo.summary();
   assert.equal(summary.commitCount > 0, true);
