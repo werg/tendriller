@@ -106,3 +106,40 @@ test('a document that keeps failing shows a page that retries by itself, then op
   mock.faults.set('_publications/3/', 0);
   await expect(page.locator('#app')).toHaveText('Page ready', { timeout: 60_000 });
 });
+
+test('a page that no longer exists says so and is not asked for again', async ({ page }) => {
+  await page.clock.install();
+  const fixture = mock.create({ html }); fixture.files = files;
+  // The entry script fails for good; the third try asks for the document
+  mock.faults.set(`_publications/${fixture.version}/page.mjs`, 1_000);
+  await mock.prepareBrowser(page, fixture);
+  await page.goto(mock.url(fixture));
+  await expect(page.getByRole('status')).toContainText(/Opening retries in \d+ s/);
+  mock.pages.delete(fixture.id);
+  await expect(async () => {
+    await page.clock.runFor(5_000);
+    await expect(page.getByRole('status')).toHaveText('This page is no longer here.', { timeout: 200 });
+  }).toPass({ timeout: 20_000 });
+  const asked = mock.requests.length;
+  await page.clock.runFor(10 * 60_000);
+  expect(mock.requests.length).toBe(asked);
+});
+
+test('an open tab says in one sentence that its page was deleted, whatever else it had to report', async ({ page }) => {
+  const fixture = mock.create({ html }); fixture.files = files;
+  await mock.prepareBrowser(page, fixture);
+  await page.goto(mock.url(fixture));
+  await page.waitForFunction(() => !!window.tendril);
+  await page.evaluate(() => window.tendril.ready());
+  const report = (type: string, detail: unknown) => page.evaluate(([name, value]) => { dispatchEvent(new CustomEvent(name as string, { detail: value })); }, [type, detail] as const);
+  const quota = { kind: 'hard-quota', code: 'do_daily_quota_exceeded', metric: 'do_daily_requests' };
+  await report('tendril:limit', quota);
+  await report('tendril:page-gone', 'page');
+  await report('tendril:limit', quota);
+  // The notice's root is closed to page scripts: read what a screen reader gets
+  const session = await page.context().newCDPSession(page);
+  const { nodes } = await session.send('Accessibility.getFullAXTree');
+  const alert = nodes.filter(node => node.role?.value === 'StaticText').map(node => String(node.name?.value)).join(' ');
+  expect(alert).toContain('This page was deleted, and what you see is the copy on this device.');
+  expect(alert).not.toContain('quota');
+});

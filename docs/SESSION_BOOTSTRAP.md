@@ -56,6 +56,12 @@ the page never starts another log. An administrator's device or the agent that h
 verified history gives the host its log back (`app.restoreHost()`); any other device that kept it
 opens offline with `awaitingRestore`, and one that did not gets `PAGE_LOG_AWAITING_RESTORE`.
 
+For a page that no longer exists, or a log its administrators deleted, the host answers `LOG_GONE`
+(HTTP 410), on the log service, on its signal stream and on `log/page`. A page's object is not woken
+for it. An open session then goes off the network (`app.network`, `stopWhenGone`), its tab says so in
+one sentence, and what the device holds stays readable. An archived, held or suspended page exists: it
+answers 403 `disabled`, and its devices keep trying, ever less often.
+
 The agent program does the same through `openNativePage` (`shared/native-page.mjs`), under the
 agent's shared signing and wrap keys, with its page API routes for page info, attestation and
 opening the log.

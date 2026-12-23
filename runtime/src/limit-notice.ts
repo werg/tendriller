@@ -9,6 +9,8 @@ import {
   formatLimitNotice,
   LIMIT_BROADCAST_CHANNEL,
   LIMIT_EVENT,
+  PAGE_GONE_EVENT,
+  pageGoneText,
   QUOTA_WARNING_EVENT,
   type ClassifiedLimit,
   type LimitNoticeInput,
@@ -32,7 +34,7 @@ export function installLimitNotice(cfg: TendrilConfig): LimitNoticeHandle {
   const isOwner = cfg.viewerRole === "owner";
   const managementUrl = new URL(cfg.base + "_tendril/manage", location.href).href;
   let holder: HTMLDivElement | null = null;
-  let activeKind: "hard" | "warning" | null = null;
+  let activeKind: "hard" | "warning" | "gone" | null = null;
   let activeKey = "";
 
   const removeBanner = () => {
@@ -42,28 +44,30 @@ export function installLimitNotice(cfg: TendrilConfig): LimitNoticeHandle {
     activeKey = "";
   };
 
-  const render = (kind: "hard" | "warning", key: string, info: LimitNoticeInput, onDismiss?: () => void) => {
-    if (activeKind === "hard" && kind === "warning") return;
+  const render = (kind: "hard" | "warning" | "gone", key: string, info: LimitNoticeInput | "page" | "log", onDismiss?: () => void) => {
+    // A deleted page has no quota to speak of
+    if ((activeKind === "hard" && kind === "warning") || (activeKind === "gone" && kind !== "gone")) return;
     if (activeKind === kind && activeKey === key && holder?.isConnected) return;
     removeBanner();
-    const copy = formatLimitNotice(info, { isOwner, warning: kind === "warning" });
+    const copy = typeof info === "string" ? { title: "", body: pageGoneText(info), actionLabel: null, actionUrl: null }
+      : formatLimitNotice(info, { isOwner, warning: kind === "warning" });
     const el = document.createElement("div");
     const root = el.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
-    const hardCss = kind === "hard"
+    const hardCss = kind !== "warning"
       ? ".n{background:#fef2f2;color:#7f1d1d;border-color:#fca5a5}@media (prefers-color-scheme:dark){.n{background:#3b1414;color:#fecaca;border-color:#991b1b}}"
       : ".n{background:#fff7e6;color:#3d2a00;border-color:#e0b252}@media (prefers-color-scheme:dark){.n{background:#3a2c0c;color:#ffe9b8;border-color:#8a6a1f}}";
     style.textContent = `:host{all:initial}.n{position:fixed;inset:12px 12px auto 12px;z-index:2147483647;max-width:42rem;margin:0 auto;display:flex;gap:.75rem;align-items:flex-start;padding:.75rem 1rem;border-radius:10px;border:1px solid;font:14px/1.4 system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.22)}${hardCss}.copy{flex:1;min-width:0}strong{display:block;font-weight:600;margin-bottom:.15rem}p{margin:0}.acts{display:flex;gap:.5rem;align-items:center;flex-shrink:0}a,button{font:inherit;font-size:13px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:6px;padding:.2rem .6rem;cursor:pointer;text-decoration:none;white-space:nowrap}`;
     const box = document.createElement("div");
     box.className = "n";
-    box.setAttribute("role", kind === "hard" ? "alert" : "status");
+    box.setAttribute("role", kind !== "warning" ? "alert" : "status");
     const copyWrap = document.createElement("div");
     copyWrap.className = "copy";
     const title = document.createElement("strong");
     title.textContent = copy.title;
     const body = document.createElement("p");
     body.textContent = copy.body;
-    copyWrap.append(title, body);
+    copyWrap.append(...(copy.title ? [title] : []), body);
     const acts = document.createElement("div");
     acts.className = "acts";
     if (copy.actionLabel && copy.actionUrl) {
@@ -108,10 +112,15 @@ export function installLimitNotice(cfg: TendrilConfig): LimitNoticeHandle {
     });
   };
 
+  const onGoneEvent = (ev: Event) => {
+    const what = (ev as CustomEvent<unknown>).detail === "log" ? "log" : "page";
+    render("gone", what, what);
+  };
   const onLimitEvent = (ev: Event) => showLimit((ev as CustomEvent<ClassifiedLimit>).detail);
   const onWarnEvent = (ev: Event) => showWarning((ev as CustomEvent<QuotaWarning>).detail);
   window.addEventListener(LIMIT_EVENT, onLimitEvent);
   window.addEventListener(QUOTA_WARNING_EVENT, onWarnEvent);
+  window.addEventListener(PAGE_GONE_EVENT, onGoneEvent);
 
   let channel: BroadcastChannel | null = null;
   try {
@@ -131,6 +140,7 @@ export function installLimitNotice(cfg: TendrilConfig): LimitNoticeHandle {
     dispose() {
       window.removeEventListener(LIMIT_EVENT, onLimitEvent);
       window.removeEventListener(QUOTA_WARNING_EVENT, onWarnEvent);
+      window.removeEventListener(PAGE_GONE_EVENT, onGoneEvent);
       try { channel?.close(); } catch {}
       channel = null;
       removeBanner();

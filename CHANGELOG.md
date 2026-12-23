@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: an open tab stops asking for a page that was deleted.** The host answered 403 or 404, as for
+  a page that may come back, so the tab asked again for as long as it was open, and each try for the
+  signal stream woke the page's object. The host now says that the page is gone (HTTP 410), without
+  waking anything. The tab tells the person in one sentence and stops. What the device holds stays
+  readable. A page that failed to load and no longer exists is not tried again either.
+
 - **Fix: a new device shows every write.** When the page's saved state for its access rules was newer
   than the one for its content (Chronolog 0.2.5 to 0.3.4), a device that opened the page for the first
   time left out the writes made between the two, and an administrator's device could then save that

@@ -26,9 +26,9 @@ import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame, signalKeyId }
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
-import { createPureR2LogStore } from '../src/notary-log';
+import { createPureR2LogStore, invalidateNotaryPage, setNotaryPageState } from '../src/notary-log';
 import type { Env } from '../src/env';
-import { create, inDO, req } from './helpers';
+import { apiJson, create, inDO, req } from './helpers';
 
 it('serves complete signed log RPCs without obtaining a page DO stub', async () => {
   const h = await create(),
@@ -960,4 +960,58 @@ it('a failed anchoring run stays owed and retries, ever less often; a page witho
     const ran = await runAnchorDutyIfDue(t, null, failing as never, 'k');
     return [ran, anchorDutyDue(t)];
   })).toEqual([0, null]);
+});
+
+it('a deleted page tells its devices that it is gone without waking its object; an archived one does not say so', async () => {
+  const pageWithLog = async () => {
+    const h = await create(), owner = createLogIdentity();
+    const { logId } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
+      creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
+    });
+    return { h, logId };
+  };
+  const woken: string[] = [];
+  const e = { ...env, TENDRIL: { idFromName: (id: string) => id, get: (id: string) => {
+    woken.push(id);
+    return env.TENDRIL.get(env.TENDRIL.idFromName(id));
+  } } } as unknown as Env;
+  const ask = (url: URL, init?: RequestInit) => route(new Request(url, init), e);
+  const upgrade = { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } };
+
+  const { h, logId } = await pageWithLog(), archived = await pageWithLog();
+  const bases = [new URL('_tendril/log/', h.page_url), new URL('/_tendril/log/', h.page_url)];
+  expect(await connectLogService(bases[0]!.href, { signals: false, fetch: (url, init) => ask(new URL(url), init) }).genesisOf(logId)).toMatchObject({ logId });
+  expect((await req(`${h.page_url}_tendril/manage`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'action=delete-page&confirm=DELETE' })).status).toBe(200);
+  await apiJson(archived.h, 'POST', 'archive', undefined, 200);
+  invalidateNotaryPage(h.id); invalidateNotaryPage(archived.h.id);
+
+  woken.length = 0;
+  for (const base of bases) {
+    const host = connectLogService(base.href, { signals: false, fetch: (url, init) => ask(new URL(url), init) });
+    await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_GONE: this page was deleted$/u);
+    await expect(host.boot({ logId })).rejects.toThrow(/^LOG_GONE/u);
+    expect((await ask(new URL('signals', base), upgrade)).status).toBe(410);
+  }
+  expect(woken).toEqual([]);
+  // Opening the page asks its object, which knows no link of it any more
+  const page = await ask(new URL('page', bases[0]));
+  expect([page.status, await page.json()]).toEqual([410, { error: 'LOG_GONE: this page was deleted' }]);
+
+  const kept = connectLogService(new URL('_tendril/log', archived.h.page_url).href, { signals: false, fetch: (url, init) => ask(new URL(url), init) });
+  await expect(kept.pullAfter(archived.logId, 'feed', '')).rejects.toThrow(/^disabled/u);
+  // A database that does not answer says nothing about the page
+  const broken = { ...e, ACCOUNTS: { prepare: () => { throw Error('D1 unavailable'); } } } as unknown as Env;
+  await expect(route(new Request(new URL('pullAfter?a=[]', bases[0])), broken).then(r => r.status, () => 500)).resolves.not.toBe(410);
+});
+
+it('a log its administrators deleted is gone; one the host lost can still be restored', async () => {
+  const h = await create(), owner = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { signals: false, fetch: req });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
+  await setNotaryPageState(env, h.id, { logId: null, lost: logId });
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=NULL WHERE id=?').bind(h.id).run();
+  invalidateNotaryPage(h.id);
+  await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_NOT_FOUND/u);
+  await setNotaryPageState(env, h.id, { logId: null, deleted: logId });
+  await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_GONE: this log was deleted$/u);
 });

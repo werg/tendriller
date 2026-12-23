@@ -51,6 +51,8 @@ export const QUOTA_WARNING_HEADER = 'X-Tendril-Quota-Warning';
 export const LIMIT_EVENT = 'tendril:limit';
 export const QUOTA_WARNING_EVENT = 'tendril:quota-warning';
 export const LIMIT_BROADCAST_CHANNEL = 'tendril:limits';
+/** DOM event: the page this tab shows, or its log, was deleted (`reportPageGone`). */
+export const PAGE_GONE_EVENT = 'tendril:page-gone';
 
 /**
  * Non-transient hard quota codes that must stop retry loops and surface immediately.
@@ -299,4 +301,29 @@ export function reportPlatformLimit(limit) {
 export function reportQuotaWarning(warning) {
   if (!warning) return;
   broadcastLimit(QUOTA_WARNING_EVENT, warning);
+}
+
+/**
+ * What the host says is gone for good, from the text of its answer (`LOG_GONE: …`, HTTP 410): the
+ * page, or the page's log alone. Null for any other answer, a log the host lost included.
+ * @param {unknown} text
+ * @returns {'page' | 'log' | null}
+ */
+export function goneInAnswer(text) {
+  if (typeof text !== 'string' || !/^LOG_GONE\b/u.test(text)) return null;
+  return /\bthis log\b/u.test(text) ? 'log' : 'page';
+}
+
+/** @param {'page' | 'log'} what */
+export const pageGoneText = what => what === 'log'
+  ? 'The data of this page was deleted; reload to see the page as it is now.'
+  : 'This page was deleted, and what you see is the copy on this device.';
+
+/** Tell this tab's runtime that the page, or its log, was deleted. @param {'page' | 'log'} what */
+export function reportPageGone(what) {
+  try {
+    if (typeof globalThis.dispatchEvent === 'function' && typeof globalThis.CustomEvent === 'function') {
+      globalThis.dispatchEvent(new CustomEvent(PAGE_GONE_EVENT, { detail: what }));
+    }
+  } catch { /* Non-DOM realm. */ }
 }
