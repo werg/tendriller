@@ -116,11 +116,20 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
       who.files.set(path, tokens);
     },
     async interrupt(who, n) { await type(who, 'sleep 30'); await who.page.waitForTimeout(400); await who.page.keyboard.press('Control+c'); await run(who, 'true', n); },
-    async open(who, _n, { app }) { await calm(who.page); await launch(who.page, APPS[app]); },
+    async open(who, _n, { app }) {
+      await calm(who.page);
+      const windows = () => who.page.locator('.wm-window[data-win-id]:not([data-win-id="welcome"])').evaluateAll(list => list.map(el => el.dataset.winId)), before = await windows();
+      await launch(who.page, APPS[app]);
+      // Files is one window, open or not; a terminal is a new one, which then takes the stage
+      if (app === 0) await expect(who.page.locator('.wm-window[data-win-kind="file-explorer"]'), 'Files is open').toBeVisible({ timeout: 30_000 });
+      else await expect.poll(async () => (await windows()).some(id => !before.includes(id)), { timeout: 60_000, message: 'the new terminal is there' }).toBe(true);
+    },
     async close(who, _n, { nth }) { 
       await calm(who.page);
-      const id = await (await windowAt(who.page, nth))?.getAttribute('data-win-id');
-      if (!id) return;
+      const chosen = await windowAt(who.page, nth), id = await chosen?.getAttribute('data-win-id');
+      // Someone else's window closes for an administrator (ada) only; bob's own close for bob
+      const own = !id || who.name === 'ada' || id === who.terminal || await chosen.evaluate(el => !el.matches('.shared'));
+      if (!id || (!own && await chosen.locator('[data-action="close"]').first().isDisabled())) return;
       const win = who.page.locator(`.wm-window[data-win-id="${id}"]`);
       await win.locator('.wm-titlebar [data-action="close"]').first().click();
       await expect(win, 'a closed window goes').toHaveCount(0);

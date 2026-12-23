@@ -721,21 +721,22 @@ const boot = async () => {
   // job, or someone may have closed it and opened a new window with the same ID.
   const procRunning = (/** @type {{ status?: string } | null | undefined} */ proc) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
   const myPrincipal = () => names?.account || session?.publicKeyHex;
+  // What the room may know this person by: a member admitted by device key owns windows as that key, signed in or not
+  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   function closeRestriction(/** @type {PageWindow} */ win) {
     if (win.isLocal) return '';
     if (!canWrite()) return 'You need write access to close a shared window';
     if (administrator) return '';
     if (win.pinned) return 'Only a room administrator can close a pinned window';
     if (win.guests === 'read' && !member) return 'Guests can only watch this window';
-    if (!snapshot.wm?.demoMode && win.owner && win.owner !== myPrincipal())
+    if (!snapshot.wm?.demoMode && win.owner && !myKeys().has(win.owner))
       return 'Only the person who opened this window or a room administrator can close it';
     return '';
   }
   function ownsWindowAndJob(/** @type {PageWindow} */ win) {
     const proc = procOf(win);
-    const me = myPrincipal();
-    return Boolean(me && win.owner === me && proc &&
-      (proc.owner === me || proc.ownerKey === session.publicKeyHex));
+    const mine = myKeys();
+    return Boolean(mine.has(win.owner) && proc && (mine.has(proc.owner) || proc.ownerKey === session.publicKeyHex));
   }
   async function closeWindowAndProcess(/** @type {PageWindow} */ clicked) {
     const plan = windowClosePlan(allWindows(), clicked.id, procOf, procRunning);
@@ -1404,7 +1405,6 @@ const boot = async () => {
       if (id) inputAt.set(id, performance.now());
     }, true);
   }
-  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   const ownWindow = (/** @type {PageWindow} */ win) => win.isLocal || !win.owner || myKeys().has(win.owner);
   const playingIn = (/** @type {PageWindow | null | undefined} */ win) => Array.isArray(win?.seats) && win.seats.some(seat => seat && myKeys().has(seat.author));
   // One notice at a time: arrivals while it shows join it ("Ada opened Chess and 1 more")
@@ -2026,7 +2026,7 @@ const boot = async () => {
         const restriction = closeRestriction(win);
         entry.closeBtn.disabled = Boolean(restriction);
         // The job may still be syncing when the terminal first appears.
-        const leavesJob = win.pid ? !ownsWindowAndJob(win) : win.kind === 'terminal' && win.owner !== myPrincipal();
+        const leavesJob = win.pid ? !ownsWindowAndJob(win) : win.kind === 'terminal' && !myKeys().has(win.owner);
         entry.closeBtn.title = restriction || (win.isLocal ? 'Close window'
           : leavesJob
             ? 'Close shared window for everyone. Any running job stays in Process Manager.'
