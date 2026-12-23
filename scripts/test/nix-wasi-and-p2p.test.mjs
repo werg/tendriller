@@ -105,7 +105,7 @@ test('a page can import every kit module that runs in a browser', async () => {
       'helpers/daemon-health', 'helpers/kit-content', 'helpers/native-jets', 'helpers/page-data', 'helpers/prepare-host', 'helpers/wasm-os-setup',
       'media/call-agent', 'media/inference-peer', 'media/provider-openai', 'observation/native'],
     'reducer code': ['helpers/connections'],
-    'parts of another kit module': ['helpers/agent-asks-view', 'helpers/chess-lens', 'helpers/demand-session', 'helpers/demand-worker', 'helpers/excalidraw-lens', 'helpers/format-lens',
+    'parts of another kit module': ['helpers/agent-asks-view', 'helpers/approval-words', 'helpers/chess-lens', 'helpers/demand-session', 'helpers/demand-worker', 'helpers/device-removal-view', 'helpers/excalidraw-lens', 'helpers/format-lens',
       'helpers/ipynb-lens', 'helpers/predictive-echo', 'helpers/proc-operation', 'helpers/shared-os-image', 'helpers/terminal-announcer',
       'helpers/terminal-focus', 'ui/public-starter-bar', 'ui/showcase'],
   };
