@@ -315,22 +315,48 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   /**
    * Open Home on this device with a recovery code: take the keys sealed to its keyring. On a Home that
    * approves each device the code (its person's alone there: the host keeps no copy) lets this one in
-   * first; where several approve it is its person's confirmation, and Home opens once the others confirm.
+   * first; where several approve it is its person's confirmation, and Home opens by itself once the
+   * others confirm (`openOnceIn`).
    * @param {unknown} seed
    * @returns {Promise<{ recovered: true, keys: number } | { recovered: false, approval: import('./log-admission.mjs').ApprovalNeeded | null }>}
    */
   async function open(seed) {
-    return withCode(seed, async (_bytes, keyring) => {
+    return withCode(seed, async (bytes, keyring) => {
       const codes = app.keyrings({ scope: RECOVERY_SCOPE });
       if (codes.length === 0) throw off();
       if (!codes.some(k => k.principalHex === keyring.publicKeyHex)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
-      if (!app.isMember() && !await approveWithCode(keyring)) return { recovered: false, approval: approvalNeeded(app) };
+      if (!app.isMember() && !await approveWithCode(keyring)) {
+        openOnceIn(bytes);
+        return { recovered: false, approval: approvalNeeded(app) };
+      }
       const keys = await app.unlockWith(keyring);
       // Where no device is left that may sign Home's list, the code hands that on to this one
       if (app.session.host && await app.updateViewSigners(HOME_DELEGATION_VIEW, { signer: keyring }).then(() => true, () => false)) await delegation.flush();
       await cameBack.set('1').catch(() => {});
       return { recovered: true, keys };
     });
+  }
+  /** Ends the wait of a code used on this device, if one is waiting. */
+  let endWait = () => {};
+  /**
+   * Take the keys as soon as the other approvers let this device in: those the owners alone hold only
+   * the code can hand on, whoever confirms last. The code stays in this session's memory until then.
+   * @param {Uint8Array<ArrayBuffer>} bytes
+   */
+  function openOnceIn(bytes) {
+    endWait();
+    const kept = Uint8Array.from(bytes);
+    let opening = false;
+    const check = () => {
+      if (opening || !app.isMember()) return;
+      opening = true;
+      // A code that was taken back is of no use; anything else (the network) is tried again at the next change
+      open(kept).then(end, error => { opening = false; if (String(error?.code ?? '').startsWith('HOME_RECOVERY_')) end(); });
+    };
+    const stops = [app.onChange(check), app.onStatus(check)];
+    const end = () => { for (const stop of stops) stop(); kept.fill(0); if (endWait === end) endWait = () => {}; };
+    endWait = end;
+    check();
   }
   const notTheirs = () => refused('HOME_RECOVERY_APPROVAL', 'This recovery code cannot let this device in: it belongs to somebody else, or this Home did not approve the device it was made on. Approve this device from another Home device.');
   /** Let this waiting device in with the code's keyring; false while other approvers have to confirm still. @param {LogPrincipalIdentity} keyring */
