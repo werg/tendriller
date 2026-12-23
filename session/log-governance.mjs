@@ -77,6 +77,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
     case 'approve_join': return `Let ${name(a.principalHex)} in${a.role ? ` as ${role(a.role)}` : ' with the role its account is given'}`;
     case 'branch_policy': return `Change who reads branch ${a.branch}`;
+    case 'withdraw': return 'Take back a command this page stopped at';
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
     case 'quorum': return a.quorum ? `Require ${a.quorum.threshold} approvals for access changes` : 'Let each owner device change access alone';
     // (group_member on grp:approvers: who approves under a quorum chosen by account, above)

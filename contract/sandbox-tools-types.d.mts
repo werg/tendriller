@@ -96,7 +96,14 @@ export interface SandboxCommandResult {
   readonly exitCode?: number;
   readonly stdout?: string;
   readonly stderr?: string;
+  /** The output's blob, where it is large or not text: `stdout` / `stderr` are read from it. */
+  readonly stdoutRef?: string;
+  readonly stderrRef?: string;
+  /** Output that is not text, by stream: `stdout` / `stderr` say so in a line instead. */
+  readonly binary?: { readonly stdout?: BinaryOutput; readonly stderr?: BinaryOutput };
 }
+/** Output that is not text: its content and size. */
+export interface BinaryOutput { readonly ref: string; readonly size: number }
 /** A drive write a program staged (`driveOutput.commands`). */
 export interface DriveCommand {
   readonly command: string;

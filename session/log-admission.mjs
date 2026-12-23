@@ -4,6 +4,7 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
+import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from './log-primitives.mjs';
@@ -807,7 +808,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 
 /**
  * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
- * `recovery.*`, `observations.*` and `outbox.*` methods and, when the
+ * `recovery.*`, `observations.*`, `outbox.*` and `page.*` (a command the page stopped at) methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  * `observations` is the page's declaration of verified observations (exports, connections,
@@ -838,6 +839,7 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const observed = observationExtensions(app, { declared: observations, store, verifier });
+  const stops = stopExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
     async 'log.checkpoint'(/** @type {string | undefined} */ domain) {
@@ -878,8 +880,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
     subscribe: (/** @type {(message: unknown) => void} */ emit) => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
     /** The observation declaration applied (exports defined, connections followed). */
     observationsReady: observed.ready,

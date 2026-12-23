@@ -39,6 +39,10 @@ const contractCodecImports = new Map([
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
   // An own program is held to the runtime's admission check before it is installed
   ['contract/page-env.mjs', new Set(['@chronolog/peer-session/kernel'])],
+  // A page stopped at a command: Chronolog OS says which one, loaded only once a page stopped
+  ['contract/page-stops.mjs', new Set(['@chronolog/wasm-os/stopped'])],
+  // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
+  ['contract/sandbox-tools.mjs', new Set(['@chronolog/wasm-os/run-output'])],
   // Types only
   ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],

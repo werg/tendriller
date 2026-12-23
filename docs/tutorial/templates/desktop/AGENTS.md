@@ -50,6 +50,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    - `openWindows` (IDs, kinds, app names, PIDs, latest checkpoint IDs)
    - `previewStatus` (latest `/shared/app` Live Preview build diagnostics & iframe console errors!)
    - `installedPackages`, `registeredApps`, `/shared` files, and recent terminal output
+   - `stopped`: commands the page waits at because a device could not finish them. While one is listed, no write applies (`FOLD_STOPPED`), and sending it again does not help. `next` says who can take it back. If you may, ask the people first, then call `sandbox_take_back_command` with its `factId` and `confirmed: true`.
 4. **Say hello and stay listening in Room Chat:**
    - **MCP (`<pageUrl>_tendril/mcp`, Hosted `/mcp`, or `tendril mcp-stdio`):** Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out! For multi-step tool work, send a quick ack with `listenAfter: false`, run the tools, then reply with `agent_message` (`listenAfter: true`). If a listen times out, call `wait_for_messages` again immediately.
    - **CLI (`tendril os chat`):** Say hello with `tendril os chat send --handle <handle> "Hello!"` (note the returned `cursor`), then immediately launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):

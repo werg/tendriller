@@ -3,6 +3,7 @@
 // `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
+import { withStops } from '../contract/page-stops.mjs';
 import { pagePresence } from './presence.mjs';
 
 /** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.mjs). */
@@ -84,6 +85,7 @@ const PAGE_DOMAIN = 'app';
  * @property {() => Promise<DefinitionDescription>} describe
  * @property {(options?: { signal?: AbortSignal }) => AsyncIterable<LogChange>} changes
  * @property {RemoteLogApplication['operations']} operations
+ * @property {import('../contract/page-stops.mjs').PageStops} stopped The commands the page stands still at (contract/page-stops.mjs).
  * @property {PageSignals} signals
  * @property {RemoteLogApplication['extensions']} extensions
  * @property {PageGroups} [groups]
@@ -221,11 +223,13 @@ export function describeDefinition(definition) {
  * is the page's configured application identity (the runtime selects the backend by it); it
  * defaults to the log's id. `definition` (the app's commands and queries) answers `describe()`.
  * @template {LogSession} S
- * @param {S} session
+ * @param {S} log
  * @param {{ applicationId?: string, definition?: Parameters<typeof describeDefinition>[0], extensions?: PageExtensions | null }} [options]
  * @returns {PageSession<S>}
  */
-export function pageSession(session, { applicationId = session.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (session).extensions ?? null } = {}) {
+export function pageSession(log, { applicationId = log.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (log).extensions ?? null } = {}) {
+  // No write of the page waits for ever behind a command it stopped at
+  const session = withStops(log);
   const identity = Object.freeze({ publicKey: session.publicKeyHex });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });

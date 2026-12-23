@@ -1,3 +1,4 @@
+import { summarizeStops } from '../contract/page-stops.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
 import { OUTCOME_CODE, specificNextAction } from './diagnostic-actions.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
@@ -43,7 +44,8 @@ export { transportCauseSummary } from './transport-causes.mjs';
  *   readonly capabilities: readonly string[] | null,
  *   readonly endpoints?: readonly (DiagnosticEndpoint | null)[],
  *   readonly findings: readonly DiagnosticFinding[],
- * }} DiagnosticReport
+ *   readonly stopped: readonly import('../contract/page-stops.mjs').StopSummary[],
+ * }} DiagnosticReport `stopped`: the commands the page stands still at, and who may take each back.
  */
 /**
  * What the report reads of a session: a page session, an attached owner's client (which has an
@@ -52,6 +54,7 @@ export { transportCauseSummary } from './transport-causes.mjs';
  *   readonly applicationId?: string,
  *   readonly identity?: { readonly publicKey?: string | Uint8Array, readonly publicKeyHex?: string },
  *   readonly status: object,
+ *   readonly stopped?: Pick<import('../contract/page-stops.mjs').PageStops, 'list'>,
  *   describe?(): unknown,
  *   readonly endpoint?: object | null,
  *   endpoints?(): Promise<readonly (object | null)[]> | readonly (object | null)[],
@@ -79,7 +82,7 @@ const actions = {
   KEYS_UNAVAILABLE: 'This device stopped reading at a write it holds no key for yet. Open the page on a device that holds the keys (or unlock a passkey) so it seals them to this device; do not generate replacement data keys.',
   DATA_UNAVAILABLE: 'Inspect the original storage failure and retained profile; do not clear or replace its data automatically.',
   READING_WAITS_FOR_CONTENT: 'This page stopped before a change whose content no source could send yet, and shows what came before it. Every sync tries again: reconnect to the host or to a device that holds the content. Do not clear this device’s store or resubmit work.',
-  READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again inspect status.interruptedFolds for the cause. Do not clear this device’s store or resubmit work.',
+  READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again, `stopped` names the change and who may take that one command back. Do not clear this device’s store or resubmit work.',
   HOST_LOG_MISSING: 'The host no longer holds this page’s log. Keep this device’s store: an administrator device holding the whole verified history gives the host its log back when it next opens the page.',
   SYNC_FAILED: 'This device could not sync with the page log host; local writes stay saved and are sent when it reconnects. Inspect status.syncError if it persists.',
   RECIPIENT_UNAVAILABLE: 'Inspect authorized membership and the selected recipient’s current route before retaining or redirecting the request.',
@@ -195,8 +198,10 @@ export async function diagnosePageSession(session, { mode = 'own', signal } = {}
     try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(item=>endpointOf(/** @type {Fields} */ (item)));}
     catch(error){signal?.throwIfAborted();add(error,'warning');}
   }
+  let /** @type {DiagnosticReport['stopped']} */ stopped=[];
+  if(session.stopped&&status.readingStopped)try{stopped=await summarizeStops(await session.stopped.list());}catch(error){signal?.throwIfAborted();add(error,'warning');}
   signal?.throwIfAborted();
   return {protocol:DIAGNOSTIC_PROTOCOL,assessment:status.phase==='closed'?'unavailable':findings.some(item=>item.severity==='error')?'attention-required':'ready',
     identity:{mode,applicationId:scope.applicationId??null,publicKey:scope.publicKey??null,endpoint},
-    scope,status,definition,capabilities:endpoint?.capabilities??null,...(endpoints?{endpoints}:{}),findings};
+    scope,status,definition,capabilities:endpoint?.capabilities??null,...(endpoints?{endpoints}:{}),findings,stopped};
 }

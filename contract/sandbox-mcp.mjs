@@ -15,6 +15,7 @@ import {
   runSourceCheck,
 } from './sandbox-tools.mjs';
 import { pageEnv } from './page-env.mjs';
+import { summarizeStops, withStops } from './page-stops.mjs';
 import { runSandboxTestSuite } from './sandbox-test-runner.mjs';
 import { runSpeculativeMachineForks } from './machine-fork-compare.mjs';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.mjs';
@@ -49,6 +50,7 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_test',
   'page_machine_fork',
   'page_proc_debug',
+  'sandbox_take_back_command',
 ]);
 
 /** @param {string} name */
@@ -193,6 +195,18 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
     },
     required: ['pid'],
   },
+  {
+    name: 'sandbox_take_back_command',
+    description: 'Take back the one command a page stopped at, so that the changes waiting behind it go on. Only for members who may moderate the page. It is dropped for everyone and cannot be undone: call it with factId alone first, tell the person what it asks, and pass confirmed: true once they agree. factId is in `stopped` of desktop_snapshot, app_discover or describe_application.',
+    scope: 'applications:write',
+    readOnly: false,
+    administers: true,
+    properties: {
+      factId: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+      confirmed: { type: 'boolean', description: 'The person agreed to what the call without it asked.' },
+    },
+    required: ['factId'],
+  },
 ]));
 
 /** The strings of a list argument. @param {unknown} v @returns {string[]} */
@@ -244,6 +258,12 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
   const str = (key) => (typeof p[key] === 'string' ? /** @type {{ [P in K]?: string }} */ ({ [key]: p[key] }) : {});
   /** @type {{ attest?: boolean | 'deferred' }} */
   const attest = typeof p.attest === 'boolean' || p.attest === 'deferred' ? { attest: p.attest } : {};
+
+  if (name === 'sandbox_take_back_command') {
+    if (typeof p.factId !== 'string') throw Object.assign(new Error('sandbox_take_back_command requires factId.'), { code: 'invalid_arguments' });
+    const { factId, what, stopped, proposed } = await withStops(session).stopped.takeBack(p.factId, { confirmed: p.confirmed === true });
+    return { factId, what, takenBack: proposed ? proposed.applied : true, ...(proposed ? { proposed } : {}), stopped: await summarizeStops(stopped) };
+  }
 
   if (name === 'page_tool_run') {
     if (typeof p.topic !== 'string' || !p.topic.trim() || p.topic.length > 128) {

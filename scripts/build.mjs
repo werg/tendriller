@@ -137,7 +137,14 @@ export async function buildPublicArtifacts() {
   ].join('\n'));
   const runtimeExports = { "./kernel": { types: "./types/kernel.d.ts", default: "./assets/kernel.mjs" }, "./voice": { types: "./types/voice/index.d.ts", default: "./assets/voice.mjs" }, "./manifest": "./assets/manifest.json", "./assets/*": "./assets/*" };
   writeJson(join(runtime, "package.json"), { name: "@tendriller/runtime", version: CORE_RELEASE, type: "module", description: "Tendriller browser composition, sensors and explicit voice", exports: runtimeExports, files: ["assets", "types", "inputs.json", "build-metrics.json"], tendriller: { contract: CONTRACT_VERSION, runtime: id } });
-  for (const file of readdirSync(join(root, "contract"))) if (/\.(mjs|mts|json)$/.test(file) && !["tsconfig.json", "engine.d.mts", "testing.d.mts", "signatures.mjs"].includes(file)) copyFileSync(join(root, "contract", file), join(sdk, file));
+  // The portable parts of Chronolog OS that core uses ship as standalone modules: SDK consumers do not install the OS
+  const osModules = (source, base) => source.replaceAll(/'@chronolog\/wasm-os\/(stopped|run-output)'/gu, (_, name) => `'${base}wasm-os-${name}.mjs'`);
+  for (const name of ['stopped', 'run-output']) {
+    const built = await build({ entryPoints: [join(root, 'node_modules/@chronolog/wasm-os/src', name + '.mjs')], outfile: join(sdk, `wasm-os-${name}.mjs`),
+      bundle: true, platform: 'browser', format: 'esm', target: 'es2022', metafile: true });
+    if (Object.values(built.metafile.outputs).some(module => module.imports.length)) throw new Error(`SDK wasm-os-${name} must be a zero-import standalone module`);
+  }
+  for (const file of readdirSync(join(root, "contract"))) if (/\.(mjs|mts|json)$/.test(file) && !["tsconfig.json", "engine.d.mts", "testing.d.mts", "signatures.mjs"].includes(file)) writeFileSync(join(sdk, file), osModules(readFileSync(join(root, "contract", file), "utf8"), "./"));
   // Broadcast verification is part of the ordinary SDK/browser contract. Inline only
   // the portable ML-DSA primitive so SDK consumers need no separate crypto package.
   const broadcasts = await build({
@@ -156,7 +163,7 @@ export async function buildPublicArtifacts() {
         .replaceAll("'../contract/", "'../").replaceAll('"../contract/', '"../')
         .replace("'@chronolog/wasm-os/browser'", "'./os-run-modifying.mjs'")
         .replace("'@chronolog/wasm-os/preview'", "'./wasm-os-preview.mjs'");
-      writeFileSync(join(sdk, folder, file), source);
+      writeFileSync(join(sdk, folder, file), osModules(source, '../'));
     }
   }
   // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
