@@ -38,6 +38,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-23-invited-devices",
+      "date": "2026-12-23",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Fix: people who were invited can open the page on their other devices too",
+      "summary": "Whoever accepts an invitation to write on a private page now opens it on their other devices by signing in, with nobody else online. A new private page opens on the owner's other devices from its first moment.",
+      "body": "Until now the page knew only the device that accepted the invitation, and refused the person's next one. This applies to invitations accepted from now on, by e-mail or by link, on pages and on Home. Somebody invited only to read still needs an invitation for each device.\n\nA page's keys are now with the service as soon as the page exists. Before, a page closed right after it was made could keep the owner's other devices waiting until the first one opened it again. Making a page also takes fewer requests.",
+      "docs_path": "/docs/SECURITY_SCENARIOS.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-22-signed-in-on-public-pages",
       "date": "2026-12-22",
       "category": "feature",
