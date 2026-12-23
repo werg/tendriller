@@ -1,6 +1,0 @@
-{
-  "note": "The commit production runs. Update it with each production deploy: every later deploy must upgrade the page and account databases it holds (scripts/test/storage-upgrade.test.mjs). Its storage revision is read from the commit. Production's `/.well-known/tendriller.json` names the source its build came from (`firstApp.release`).",
-  "deployed": {
-    "tendriller": "452c01b8db8a08b43674783217c3898e83581b99"
-  }
-}

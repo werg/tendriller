@@ -350,7 +350,7 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/domains/subdomains/check' && m === 'GET') {
     const name = url.searchParams.get('name') ?? '';
     const tendrilId = url.searchParams.get('tendril_id');
-    return json(await checkSubdomainAvailability(t.env, name, tendrilId && TENDRIL_ID_RE.test(tendrilId) ? tendrilId : null), 200, HEADERS);
+    return json(await checkSubdomainAvailability(t.env, accountId, name, tendrilId && TENDRIL_ID_RE.test(tendrilId) ? tendrilId : null), 200, HEADERS);
   }
   if (sub === 'account/domains' && m === 'POST') {
     const body = await readJson(req, 4096);

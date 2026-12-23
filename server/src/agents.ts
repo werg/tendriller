@@ -203,10 +203,10 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
   }
   if (path === '/api/agent/subdomains/check') {
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
-    await authenticateAgentRequest(env, req);
+    const { account_id: accountId } = await authenticateAgentRequest(env, req);
     const name = url.searchParams.get('name') ?? '';
     const pageId = url.searchParams.get('page_id');
-    return json(await checkSubdomainAvailability(env, name, pageId && TENDRIL_ID_RE.test(pageId) ? pageId : null));
+    return json(await checkSubdomainAvailability(env, accountId, name, pageId && TENDRIL_ID_RE.test(pageId) ? pageId : null));
   }
   if (path === '/api/agent/home') {
     const agent = await authenticateAgentRequest(env, req);
