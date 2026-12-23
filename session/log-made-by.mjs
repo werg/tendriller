@@ -86,8 +86,8 @@ export async function takeBackInvites(app, invites) {
  * @returns {Promise<{ readonly devices: string[], readonly invites: MadeInvite[], readonly grants: MadeGrant[] }>}
  */
 export async function throughKeyring(app, keyring) {
-  // `returned` names the keyring each device came back with (Chronolog 0.3.7)
-  const returned = /** @type {{ readonly returned?: ReadonlyMap<string, { readonly keyringHex: string }> } | null} */ (/** @type {unknown} */ (registersOf(app)))?.returned ?? new Map();
+  // `returned` names the keyring each device came back with
+  const returned = registersOf(app)?.returned ?? new Map();
   const keys = new Set([keyring]);
   for (let size = 0; size !== keys.size;) { size = keys.size; for (const [device, via] of returned) if (keys.has(via.keyringHex)) keys.add(device); }
   const { invites, grants } = await madeBy(app, [...keys]);
