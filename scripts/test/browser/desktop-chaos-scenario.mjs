@@ -49,7 +49,7 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
   console.log(`DESKTOP_CHAOS seed ${seed}, ${given ? `${given.length} given entries` : `${steps} steps`}`);
 
   const watch = (name, page) => {
-    page.on('pageerror', error => errors.push(`${name}: ${error.message}`));
+    page.on('pageerror', error => errors.push(`${name}: ${error.stack || error.message}`));
     page.on('crash', () => errors.push(`${name}: the tab crashed`));
   };
   /** `files`: path → the tokens it must hold, in order; `maybe`: tokens of writes whose tab was closed before they answered. */
