@@ -7,7 +7,7 @@ import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
 import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
 import { commandJob } from './terminal-job.mjs';
-import { asksForRoot, ROOT_VOTE_ENV } from '../../../contract/root-vote.mjs';
+import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 
 
 const topic = 'os/desktop';

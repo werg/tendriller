@@ -24,6 +24,7 @@ export {
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
 export { pageEnv } from '../contract/page-env.mjs';
+export { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
 export {
   DEVBOX_MCP_TOOL_SPECS,
   SANDBOX_MCP_TOOL_NAMES,
