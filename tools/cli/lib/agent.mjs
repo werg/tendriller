@@ -3,7 +3,7 @@ import { declaresConversation, monitorConversationDelivery } from './conversatio
 // The only long-running local program: one hub connection, one Chronolog session per
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
-import { reseedPublication } from './page-lifecycle.mjs';
+import { ownerRestores, reseedPublication } from './page-lifecycle.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
@@ -625,13 +625,13 @@ export async function runAgent(workspace, {
         report: context.report, signal: pageSignal,
       });
       // The host copy was deleted and the page restored: opening the page gave the host its log
-      // back from this workspace's copy (`openLogPage` restores it as an administrator holding the
-      // whole history); re-send the current release's files from the build output or retained blobs.
-      if (reseeding.has(id) && owner.awaitingRestore) {
-        report({ page: id, slug: entry.slug, state: 'reseed_waiting', next: 'This workspace cannot restore the page log (it lacks the whole history or the administrator role); open the page on a device that holds it.' });
-      } else if (reseeding.has(id)) {
+      // back from this workspace's copy, where the agent governs the page (`openLogPage`); re-send
+      // the current release's files from the build output or retained blobs.
+      if (reseeding.has(id)) {
+        // A log the agent may not give back waits for a device of an owner, which needs the page's files to open it
+        const waits = Boolean(owner.awaitingRestore);
         void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: (/** @type {Record<string, unknown>} */ value) => report({ page: id, slug: entry.slug, ...value }) })
-          .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
+          .then(result => { if (!waits) reseeding.delete(id); report({ page: id, slug: entry.slug, state: waits ? 'reseed_waiting' : 'reseeded', republished: result.republished, ...(waits ? { next: ownerRestores(context.page.pageUrl) } : {}) }); },
             error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(/** @type {Error | undefined} */ (error)?.message ?? error).slice(0, 300) }));
       }
       // Only a session opened with an application definition names one; a joined page without a scaffold has none
@@ -756,6 +756,11 @@ export async function runAgent(workspace, {
       } else {
         archived.delete(event.page);
         if (data?.reseed === 'required') reseeding.add(event.page);
+        else if (reseeding.delete(event.page) && pages.get(event.page)?.owner?.awaitingRestore) {
+          // An owner's device gave the log back: the page opens anew, online
+          report({ page: event.page, state: 'reseeded' });
+          await closePage(event.page, 'log_restored');
+        }
         scheduleRescan();
       }
     } else if (event.kind === 'revoked' || event.kind === 'page-deleted') {
