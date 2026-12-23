@@ -100,3 +100,20 @@ jobs:
           path: .results/load-comparison/
           include-hidden-files: true
           if-no-files-found: ignore
+
+  shell-probe:
+    name: Desktop shell probe (temporary)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory '*'
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+          flavor: playwright-v1.65.0-noble
+      - run: npm run build && npm run build:tools
+      - run: node scripts/bench/tmp-shell-probe.mjs
