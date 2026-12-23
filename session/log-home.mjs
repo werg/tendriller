@@ -688,6 +688,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
             }
             const enrollment = await recoveryEnrollmentId(keyring.publicKeyHex);
             await saveCopies(bytes, enrollment, { hosted, passkey });
+            void delegation.flush(); // The code signs Home's list too, before this device may be gone
             return { enrollment };
           });
         });
