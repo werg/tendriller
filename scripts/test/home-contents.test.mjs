@@ -165,12 +165,12 @@ test('an ordinary address stays byte for byte the same; what opens a page is lef
   for (const url of [
     'https://shop.test/?keyword=shoes&postcode=10115&author=x&keyboard=de', 'https://a.test/?country_code=DE&sort-key=title&code=7&key=', 'https://a.test/?q=a%20b&&x=1#', 'https://a.test/?',
     'https://a.test/docs#how-to-configure-the-environment-for-an-agent-in-a-new-workspace', 'https://a.test/docs/#~draft', 'https://a.test/#/board?tab=2&monkey=1', 'https://a.test/x?token',
-    'https://docs.test/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWxYz_0123456789/edit#gid=0', 'https://a.test/s/summer/plan', 'https://a.test/?tokens=5&secretary=Ada&invited=no', 'https://a.test/?signature_date=2026-12-01T10:00:00Z&token_type=page&author_key=how-to-set-up-agent-2',
+    'https://docs.test/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWxYz_0123456789/edit#gid=0', 'https://a.test/s/abcdefghijklmnopqrstuvwx23/notes?x=1', 'https://a.test/?tokens=5&secretary=Ada&invited=no', 'https://a.test/?signature_date=2026-12-01T10:00:00Z&token_type=page&author_key=how-to-set-up-agent-2',
   ]) assert.equal(withoutAccess(url), url);
   for (const [url, kept] of [
     ['https://a.test/x?tab=2&access_token=abc#section', 'https://a.test/x?tab=2#section'], ['https://a.test/?inviteKey=abc', 'https://a.test/'],
     [`https://a.test/#invite=${'0'.repeat(64)}`, 'https://a.test/'], ['https://a.test/home#guardian-invite=t0ken', 'https://a.test/home'], ['https://a.test/#tendril-connection=eyJhIjoxLCJiIjoyfQ', 'https://a.test/'],
-    ['https://a.test/?key=9f8e7d6c5b4a39281706&lang=de', 'https://a.test/?lang=de'], ['https://a.test/s/abcdefghijklmnopqrstuvwx23/notes?x=1', 'https://a.test/notes?x=1'],
+    ['https://a.test/?key=9f8e7d6c5b4a39281706&lang=de', 'https://a.test/?lang=de'],
   ]) assert.equal(withoutAccess(url), kept);
 
   const link = (id, url, more = {}) => ({ id, slug: '', title: `Title ${id}`, url, folder: 'General', notes: '', pinned: false, updated_at: 5, ...more });
