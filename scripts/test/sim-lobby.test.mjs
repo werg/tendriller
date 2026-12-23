@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
-  LIFE_STAMPS, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges, seatsItself, stampCells,
+  LIFE_STAMPS, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, openCanvasSeatsItself, seatChanges, seatsItself, stampCells,
   stampInput, touchVector,
 } from '../../docs/tutorial/templates/desktop/sim-lobby.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
@@ -76,6 +76,13 @@ test('the page seats a writer when the window opens or when it gains write acces
   assert.equal(seatsItself({ canWrite: true, could: true }), false, 'a watcher joins only by pressing Join');
   assert.equal(seatsItself({ canWrite: true, could: false, stopped: true }), false, 'Stop playing is final until Join');
   assert.equal(seatsItself({ canWrite: true, mounting: true, playing: true }), false, 'a player is already playing');
+});
+
+test('a canvas seats the device that opened it, and otherwise only the first to find it empty', () => {
+  const taken = [holder(BOB, 'tab'), null];
+  assert.equal(openCanvasSeatsItself({ openedBy: ADA, seats: taken }, ADA), true, 'the opener, though someone sat first');
+  assert.equal(openCanvasSeatsItself({ openedBy: ADA, seats: taken }, DEE), false, 'anyone else sits by drawing');
+  assert.equal(openCanvasSeatsItself({ openedBy: ADA, seats: [null, null] }, DEE), true, 'an empty board seats whoever finds it');
 });
 
 test('a gated match holds its clock only before its first input, until everyone playing is ready', () => {
