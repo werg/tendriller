@@ -12,7 +12,6 @@
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
 import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
-import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.mjs';
@@ -21,9 +20,7 @@ import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
-import { storeContents } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
 import { withHostedUpstreams } from './source-upstreams';
@@ -35,9 +32,6 @@ import { createSourceRepo } from '../../contract/source.mjs';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
   discoverLogTools,
-  encodeBase64Bytes,
-  inspectPageAstOnSandbox,
-  runSandboxPageBuild,
 } from '../../contract/sandbox-tools.mjs';
 import {
   dispatchSandboxMcpTool,
@@ -893,123 +887,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         });
         const behind = readsBehind(app);
         return json({ value: { applicationId, ...out, ...(behind === null ? {} : { behind }) } });
-      });
-    }
-
-    if (method === 'page_build') {
-      const publishBranch = typeof params.publishBranch === 'string' && params.publishBranch.trim() ? string(params.publishBranch, 128, /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u) : null;
-      const preview = params.preview !== false;
-      const needsWrite = !preview || publishBranch !== null;
-      await checkGrant(needsWrite ? 'applications:write' : 'applications:read');
-      if (needsWrite) await requireWritesOpen(t.env);
-      if (!(needsWrite ? caps.write : caps.read)) throw new HttpError(403, needsWrite ? 'write_not_permitted' : 'read_not_permitted');
-      requireRawAccess(needsWrite ? 'write' : 'read');
-      meterCall();
-      return hosted(async ({ app }) => {
-        if (typeof params.astPath === 'string' && params.astPath.trim()) {
-          const astOut = await inspectPageAstOnSandbox(app, {
-            ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-            ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-            path: string(params.astPath, 256),
-          });
-          return json({ value: { applicationId, ...astOut } });
-        }
-        const prepareEntries = async (entries: Array<{ path: string; bytes: Uint8Array; type: string }>) => {
-          const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-          const files: Array<{ path: string; hash: string; size: number; type: string }> = [];
-          const assets = new Map<string, { hash: string; bytes: string }>();
-          const tree: Record<string, string> = {};
-          for (const { path, bytes, type } of sorted) {
-            const hash = await sha256Hex(bytes);
-            files.push({ path, hash, size: bytes.byteLength, type });
-            if (!assets.has(hash)) assets.set(hash, { hash, bytes: encodeBase64Bytes(bytes) });
-            tree[path] = `cas:sha256-${computeBlobDagHash(bytes)}`;
-          }
-          const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries: tree });
-          return {
-            files,
-            assets: [...assets.values()],
-            tree: node,
-            blobs: sorted.map(e => e.bytes),
-            treeRoot: `cas:sha256-${computeCasHash(node.bytes, node.links)}`,
-          };
-        };
-        const isPrivate = (app.session.domains ?? []).some(d => /^[0-9a-f]{64}$/u.test(domainLabel(d)));
-        const built = await runSandboxPageBuild(app, {
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          ...(typeof params.pageDir === 'string' ? { pageDir: params.pageDir } : {}),
-          ...(typeof params.outDir === 'string' ? { outDir: params.outDir } : {}),
-          ...(typeof params.importmapPath === 'string' ? { importmapPath: params.importmapPath } : {}),
-          ...(typeof params.minify === 'boolean' ? { minify: params.minify } : {}),
-          ...(typeof params.lint === 'boolean' ? { lint: params.lint } : {}),
-          ...(typeof params.lintOnly === 'boolean' ? { lintOnly: params.lintOnly } : {}),
-          ...(isPlainObject(params.sourceFiles) ? { sourceFiles: params.sourceFiles } : {}),
-          preview,
-        }, {
-          prepareEntries,
-          persistCas: !preview && !isPrivate
-            ? async (pub) => {
-                for (const blob of pub.blobs) await putBlobDag(app.cas, blob, 'public');
-                await app.cas.put(pub.tree.bytes, pub.tree.links, 'public');
-              }
-            : null,
-        });
-        let published: { branch: string; stored: number; treeRoot: string; encrypted?: boolean } | null = null;
-        if (publishBranch !== null && built.ok === true && Array.isArray(built.entries) && typeof built.treeRoot === 'string') {
-          if (!app.can('bind')) {
-            throw new HttpError(403, 'bind_required', 'Publishing a release requires bind capability on this page.');
-          }
-          const pageLimit = ent.quotas.pageStorageBytes ?? undefined;
-          let stored = 0;
-          if (isPrivate) {
-            const [{ packageEncryptedSandboxBuild }, { publishPrivateRelease }] = await Promise.all([
-              import('../../contract/sandbox-package.mjs'),
-              import('../../contract/private-publication.mjs'),
-            ]);
-            const packaged = await packageEncryptedSandboxBuild(built, {
-              configuration: { applicationId },
-              paranoid: await pageLogParanoid(t),
-            });
-            const hasPublicShell = Boolean(app.releases?.()?.main?.files?.['shell.mjs']);
-            if (publishBranch === 'main' || !hasPublicShell) {
-              const shellEntries = [...packaged.publicFiles.entries()].map(([path, bytes]) => ({
-                path,
-                bytes,
-                type: path.endsWith('.html') ? 'text/html; charset=utf-8' : path.endsWith('.json') ? 'application/json' : 'text/javascript',
-              }));
-              const shellPub = await prepareEntries(shellEntries);
-              await storeContents(t, shellEntries.map(entry => ({ body: entry.bytes.slice().buffer, type: entry.type })), { pageLimit });
-              stored += shellEntries.length;
-              const shellRecord = Object.fromEntries(shellPub.files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]));
-              await app.publishRelease({ branch: 'main', treeRoot: shellPub.treeRoot, entry: 'index.html', files: shellRecord });
-            }
-            const priv = await publishPrivateRelease(app, {
-              files: packaged.encryptedFiles,
-              entry: packaged.entry,
-              css: packaged.css,
-              params: packaged.encryptedParams,
-              branch: publishBranch,
-            });
-            published = { branch: publishBranch, stored, treeRoot: priv.treeRoot, encrypted: true };
-          } else {
-            const entries = built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>;
-            await storeContents(t, entries.map(entry => ({ body: entry.bytes.slice().buffer, type: entry.type })), { pageLimit });
-            stored += entries.length;
-            const fileRecord = Object.fromEntries(
-              (built.files as Array<{ path: string; hash: string; size: number; type: string }>).map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]),
-            );
-            await app.publishRelease({
-              branch: publishBranch,
-              treeRoot: built.treeRoot,
-              entry: typeof built.html === 'string' ? built.html : 'index.html',
-              files: fileRecord,
-            });
-            published = { branch: publishBranch, stored, treeRoot: built.treeRoot };
-          }
-        }
-        const { assets: _omitAssets, entries: _omitEntries, ...summary } = built;
-        return json({ value: { applicationId, ...summary, ...(published ? { published } : {}) } });
       });
     }
 
