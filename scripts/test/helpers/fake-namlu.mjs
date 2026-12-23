@@ -23,6 +23,8 @@ export function fakeNamlu() {
     connection: 'connection-1', money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
     allowance: 0, worker: [], holds: new Map(), ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [], authorizeUrls: [],
     /** Where Namlu says it is, and how it counts changes. */
+    /** Whether answers say their position. */
+    listening: true,
     gateway: GATEWAY, run: 'run1', changes: 0, position() { return `${server.run}.${server.changes}`; },
     /** Awaited before a request is answered, and once its answer is read (`held`), by the end of its path. */
     before: {}, held: {},
@@ -77,7 +79,7 @@ export function fakeNamlu() {
         if (server.failQuery) return json(server.failQuery.status, server.failQuery.body);
         const answer = json(200, {
           results: body.statements.map(statement => ({ command: 'SELECT', rowCount: server.rows[id].length, rows: server.answer?.(statement, id) ?? (statement.sql.includes('namlu.extras') ? server.extraRows(statement) : server.rows[id]) })),
-          ...(body.readOnly ? { tables: server.tables, at: server.position() } : {}),
+          ...(body.readOnly ? { tables: server.tables, at: server.listening ? server.position() : null } : {}),
         });
         await server.held.query?.();
         return answer;

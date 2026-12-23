@@ -300,6 +300,29 @@ test('a change between the answer and the stream is not lost', async t => {
   assert.deepEqual(drawn, [2], 'current only once it shows that row');
 });
 
+test('an answer without a position is asked for again once, when the stream is ready', async t => {
+  const { server, namlu } = setup(t);
+  await namlu.connect();
+  const stream = gate(), trips = namlu.space('Trips');
+  server.before.changes = stream.wait;
+  server.listening = false;
+  const { seen } = follow(t, trips);
+  await until(() => seen.length === 1);
+  await settled();
+  assert.equal(server.count('/query'), 1);
+  assert.equal(trips.status.extensions.history, 'catching-up');
+  stream.open();
+  await until(() => trips.status.extensions.history === 'current');
+  await settled();
+  // The second one came without a position too, but after the stream was ready it can't lack anything
+  assert.equal(server.count('/query'), 2);
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), 3);
+});
+
 test('a change while an answer is on its way is asked for again only if the answer lacks it', async t => {
   const { server, namlu } = setup(t);
   await namlu.connect();

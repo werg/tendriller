@@ -348,7 +348,8 @@ export function createSpaces(access) {
       try {
         const { results, tables, at } = await access.query(access.resolve(key), statements, true);
         return results.map(({ rows, rowCount }, i) => {
-          const answer = { asked, at, tables, json: JSON.stringify(rows ?? []), rowCount: rowCount ?? rows?.length ?? 0 };
+          // Without a position, a stream that is ready later makes it be asked again
+          const answer = { asked, at: at ?? '.0', tables, json: JSON.stringify(rows ?? []), rowCount: rowCount ?? rows?.length ?? 0 };
           // A write of this page's own while it was read: it may lack that before anybody tells
           remember(names[i], before === writes ? answer : { ...answer, json: null });
           return answer;
