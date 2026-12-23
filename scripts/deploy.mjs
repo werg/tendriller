@@ -86,10 +86,6 @@ run('npx', [
   'immediate',
 ]);
 
-if (!values['skip-images']) {
-  run(process.execPath, ['scripts/fill-shared-images.mjs', target.url]);
-}
-
 run(process.execPath, [
   'scripts/check-deployment.mjs',
   target.url,
@@ -103,3 +99,6 @@ run(process.execPath, [
   '--runtime-id',
   manifest.runtime,
 ]);
+
+// After the check: until the new version answers, the old one names its own images as all there are
+if (!values['skip-images']) run(process.execPath, ['scripts/fill-shared-images.mjs', target.url]);

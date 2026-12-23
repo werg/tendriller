@@ -606,11 +606,6 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.staging.jsonc
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
-      # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
-        timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       - if: steps.current.outputs.current == 'true'
         id: smoke
         run: |
@@ -618,6 +613,12 @@ jobs:
             --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID" \
             --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # After the check above: until the new version answers, the old one names its own images as all there are
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'
@@ -719,16 +720,17 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.production.jsonc
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
-      # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
-        timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://tendriller.dev
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/check-deployment.mjs https://tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # After the check above: until the new version answers, the old one names its own images as all there are
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://tendriller.dev
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
       # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'
