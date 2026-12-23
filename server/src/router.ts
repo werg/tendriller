@@ -276,14 +276,15 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   timing.add("route", Date.now() - started);
   const preview = isBranchPreview(env);
   if (onPagesDomain || preview) {
-    const headers = new Headers(res.headers);
-    timing.applyTo(headers);
+    // Made from the response itself, which keeps how its body is encoded: a body already
+    // compressed would otherwise be compressed a second time.
+    const out = res.status === 101 ? new Response(null, { status: 101, headers: res.headers, webSocket: res.webSocket }) : new Response(res.body, res);
+    timing.applyTo(out.headers);
     if (onPagesDomain && reqUrl.protocol === "https:") {
-      headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+      out.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
     }
-    if (preview) headers.set("X-Robots-Tag", "noindex, nofollow");
-    if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    if (preview) out.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return out;
   }
   if (res.status >= 400 && (req.method === "GET" || req.method === "POST") && req.headers.get("Sec-Fetch-Dest") === "document" &&
       (res.headers.get("Content-Type") ?? "").includes("application/json")) {

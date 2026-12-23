@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { hostedMcpTools } from '../src/mcp-gateway';
 import { route } from '../src/router';
@@ -17,6 +17,33 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     for (const name of ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'report_feedback']) {
       expect(hostedMcpTools.find(t => t.name === name), `hostedMcpTools advertises ${name}`).toBeDefined();
     }
+  });
+
+  it('sends the build\'s brotli copy of a module to a browser that takes it, and the module itself to one that does not', async () => {
+    const origin = env.PUBLIC_BASE ?? 'https://tendriller.dev';
+    const get = (accept: string, headers: Record<string, string> = {}, url = `${origin}/_tendril/sdk/kit-page-worker.mjs`) =>
+      route(new Request(url, { headers: { 'Accept-Encoding': accept, ...headers } }), env);
+    const plain = await get('gzip');
+    expect([plain.status, plain.headers.get('Content-Encoding'), plain.headers.get('Vary')]).toEqual([200, null, 'Accept-Encoding']);
+    const module = await plain.text();
+
+    for (const url of [`${origin}/_tendril/sdk/kit-page-worker.mjs`, `https://abcdefghijkl.tendriller.site/s/${'a'.repeat(26)}/_tendril/sdk/kit-page-worker.mjs`]) {
+      const small = await get('gzip, deflate, br, zstd', {}, url);
+      expect([small.status, small.headers.get('Content-Encoding'), small.headers.get('Vary'), small.headers.get('Content-Type')])
+        .toEqual([200, 'br', 'Accept-Encoding', 'text/javascript; charset=utf-8']);
+      expect(small.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      const bytes = new Uint8Array(await small.arrayBuffer());
+      expect(bytes.length).toBeLessThan(module.length / 2);
+      expect(await (await exports.default.fetch(url, { headers: { 'Accept-Encoding': 'br' } })).text()).toBe(module);
+      // Its own validator: a revalidation is answered, and the plain module's tag is another
+      const tag = small.headers.get('ETag')!;
+      expect(tag).not.toBe(plain.headers.get('ETag'));
+      expect((await get('br', { 'If-None-Match': tag }, url)).status).toBe(304);
+    }
+    // Named with no weight is a refusal
+    const refused = await get('gzip, br;q=0');
+    expect(refused.headers.get('Content-Encoding')).toBeNull();
+    expect(await refused.text()).toBe(module);
   });
 
   it('serves pre-bundled /_tendril/sdk/importmap.json, ESM entrypoints, and immutable chunks on service and page origins', async () => {

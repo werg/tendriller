@@ -9,6 +9,7 @@ import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build } from "esbuild";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
+import { precompress } from "./lib/precompress.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -674,6 +675,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
+  // The files the host sends compressed (server/src/runtime-assets.ts, COMPRESSED_RUNTIME_FILE)
+  if (!watching) await precompress(readdirSync(sdkOut, { recursive: true, encoding: 'utf8' })
+    .filter(name => name.endsWith('.mjs')).map(name => join(sdkOut, name)));
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's

@@ -92,3 +92,12 @@ it('varies immutable chunks by coding and respects an explicit gzip opt-out afte
     expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(hex);
   }
 });
+
+it('compresses a chunk once on a page address too', async () => {
+  const { env, exports } = await import('cloudflare:workers');
+  const text = 'shared desktop page '.repeat(400), bytes = new TextEncoder().encode(text);
+  const hex = await sha256Hex(bytes);
+  await env.FILES.put('cas/sha256/' + hex, bytes);
+  const response = await exports.default.fetch(`https://abcdefghijkl.tendriller.site/_tendril/cas/sha256-${hex}`, { headers: { 'Accept-Encoding': 'gzip' } });
+  expect(await response.text()).toBe(text);
+});
