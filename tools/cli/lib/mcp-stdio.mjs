@@ -136,7 +136,7 @@ const TOOL_SPECS = [
         topic: { type: 'string', minLength: 1, maxLength: 128 },
         domain: { type: 'string', minLength: 1, maxLength: 64 },
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
-        expectedVersion: { type: ['string', 'integer'], minLength: 1, maxLength: 128 },
+        expectedVersion: { type: ['string', 'integer', 'null'], minLength: 1, maxLength: 128, description: 'For write: the version a read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
       },
       required: ['page', 'op'],
       additionalProperties: false,

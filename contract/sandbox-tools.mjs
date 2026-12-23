@@ -1494,7 +1494,10 @@ export async function pageFsOp(session, {
       if (expectedVersion !== undefined && expectedVersion !== null && expected === null) {
         throw Object.assign(new Error('expectedVersion for this path is the SHA-256 a read returned as its version.'), { code: 'invalid_write' });
       }
-      const guard = expected
+      // null: written only if there is no file yet
+      const guard = expectedVersion === null
+        ? `if [ -e ${shellQuote(clean)} ]; then echo ${shellQuote(`${clean} exists already`)} >&2; exit ${WRITE_CONFLICT_EXIT}; fi; `
+        : expected
         ? `if [ "$(sha256sum ${shellQuote(clean)} 2>/dev/null)" != ${shellQuote(`${expected}  ${clean}`)} ]; then echo ${shellQuote(`${clean} changed since it was read`)} >&2; exit ${WRITE_CONFLICT_EXIT}; fi; `
         : '';
       const run = await invokeLogTool(session, {
@@ -1503,8 +1506,8 @@ export async function pageFsOp(session, {
         stdin: content,
         ...(typeof operationId === 'string' && operationId ? { operationId } : {}),
       });
-      if (expected && run.accepted && run.result?.exitCode === WRITE_CONFLICT_EXIT) {
-        throw Object.assign(new Error(`${clean} changed since it was read: read it again and redo the change.`), { code: 'write_conflict', path: clean });
+      if (guard && run.accepted && run.result?.exitCode === WRITE_CONFLICT_EXIT) {
+        throw Object.assign(new Error(expected ? `${clean} changed since it was read: read it again and redo the change.` : `${clean} exists already: read it before you change it.`), { code: 'write_conflict', path: clean });
       }
       if (!run.accepted || run.result?.exitCode !== 0) {
         throw Object.assign(new Error(run.result?.stderr?.trim() || `Write refused (${run.rejectionCode ?? 'error'}): ${clean}`), { code: run.rejectionCode ?? 'write_refused' });
@@ -1589,9 +1592,10 @@ export async function pageFsOp(session, {
       const st = /** @type {DriveStat | null} */ (await session.query(drive, { query: 'stat', arguments: { path: parent } }).catch(() => null));
       if (!st) updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
     }
-    // `expectedVersion` (the version a read returned): written only if the file is still that version
+    // `expectedVersion` (the version a read returned): written only if the file is still that version;
+    // null: only if there is no file yet
     const version = typeof expectedVersion === 'string' && /^\d+$/u.test(expectedVersion) ? Number(expectedVersion) : expectedVersion;
-    const guard = version !== undefined && version !== null ? { expectedVersion: version, onConflict: 'reject' } : {};
+    const guard = version !== undefined ? { expectedVersion: version, onConflict: 'reject' } : {};
     updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes), ...guard } } });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
     const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
