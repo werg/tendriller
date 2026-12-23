@@ -759,6 +759,10 @@ export async function openLogPage({
   // The device's identity: its keys alone. The account it signs in as is the page's, which the
   // host names in its answer (`page.accountId`); the session never needs it to open.
   const [kept, identity] = await Promise.all([keptAtOpen, deviceIdentity]);
+  // A new device has the app's programs in the code it runs: they go into its store while the host
+  // is asked for the page, so the log is asked only for programs this build does not carry
+  const programs = kept || !imports ? null : contentImports(new ContentAddressedStore({ store }), imports);
+  programs?.catch(() => {});
   // The warm open: a device that kept the page's log opens it from its store (IndexedDB restore,
   // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
@@ -970,6 +974,7 @@ export async function openLogPage({
     warming = null;
   } else {
     await dropWarm();
+    await programs;
     app = await openSessionInstance(genesis, identity, anonymousColdBoot);
   }
   stopWhenGone(app);

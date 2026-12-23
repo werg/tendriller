@@ -41,6 +41,31 @@ test('fresh public access is set in one authority request and survives a cold re
   assert.equal(accessOf(cold.app), 'write-anonymous');
 });
 
+test('a new device takes the programs its own code carries from there, and fetches only others', async t => {
+  const host = pageHost(), builtins = createBuiltinRuntime();
+  const options = { base: BASE, topics, privateLog: false, builtins, syncIntervalMs: 0 };
+  const owner = await openLogPage({ ...options, imports, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  t.after(() => owner.app.close());
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } })).finalized();
+  /** @param {string | null} account @param {Readonly<Record<string, string>>} carried */
+  const join = async (account, carried) => {
+    /** @type {string[]} */
+    const asked = [];
+    const local = host.fetchAs(account);
+    const { app } = await openLogPage({ ...options, imports: carried, store: new MemoryBytesStore(), fetch: (/** @type {string} */ url, /** @type {RequestInit | undefined} */ init) => {
+      asked.push(/** @type {string} */ (new URL(url).pathname.split('/').at(-1)));
+      return local(url, init);
+    } });
+    t.after(() => app.close());
+    assert.deepEqual(app.topic('notes').map(n => n.text), ['hello']);
+    return asked.filter(method => method === 'getContent' || method === 'getBlob').length;
+  };
+  assert.equal(await join('acct:guest', imports), 0);
+  // Another build's programs do not match the log's: those the log names are fetched and run
+  const others = Object.fromEntries(Object.entries(imports).map(([name, source]) => [name, `${source}\n// another build`]));
+  assert.ok(await join('acct:other', others) > 0);
+});
+
 test('the owner creates the page log, a second device of the account joins, a visitor cannot', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
@@ -766,7 +791,9 @@ test('Desktop readers follow shared writes without publishing and can subsequent
     cacheModes.push({method, verb:init?.method, cache:init?.cache});
     return guest(url,init);
   };
-  const {app:reader}=await openLogPage({...options,store:new MemoryBytesStore(),fetch,derive:'submitters'});
+  // Another build than the owner's: it reads the log's programs from the host
+  const carried=Object.fromEntries(Object.entries(imports).map(([name,source])=>[name,`${source}\n// another build`]));
+  const {app:reader}=await openLogPage({...options,imports:carried,store:new MemoryBytesStore(),fetch,derive:'submitters'});
   t.after(()=>reader.close());
   const write=async(app,text)=>{
     const op=await app.write('notes','add',{command:'add',arguments:{text}});

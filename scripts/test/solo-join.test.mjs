@@ -22,10 +22,10 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 /**
  * Log-service requests a visitor's device makes from opening the page until its first write is
  * accepted on the device (the write reaches the host afterwards, from the outbox). The page
- * response carries the genesis. Guests need boot, two pulls and at most three content reads.
- * A signed-in joiner has four more requests for admission and synchronization.
+ * response carries the genesis. A guest needs `boot` alone: the app's programs come from
+ * the code the device runs. A signed-in joiner also asks to be admitted and pulls three times.
  */
-const SOLO_JOIN_LOG_REQUESTS = { guest: 6, joined: 10 };
+const SOLO_JOIN_LOG_REQUESTS = { guest: 1, joined: 5 };
 
 /** A public page its owner made, set to `access`, then closed: the host is the only one left. */
 async function ownerGone(access) {
