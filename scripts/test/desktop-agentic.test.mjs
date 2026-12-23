@@ -4,8 +4,7 @@ import {
   desktopDrawExcalidraw,
   desktopOpenApp,
   desktopSnapshot,
-  pageEnvApply,
-  pagePackageInstall,
+  desktopInstallApp,
 } from '../../contract/sandbox-tools.mjs';
 import { directAgentPrompt } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
@@ -33,7 +32,7 @@ test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyO
   assert.ok(input('setDesktopMeta').properties?.style, 'setDesktopMeta declares style schema');
 });
 
-test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and pagePackageInstall work end-to-end on a mock session', async () => {
+test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw and desktopInstallApp work end-to-end on a mock session', async () => {
   const submitted = [];
   const storedCas = new Map();
   const mockSession = {
@@ -60,9 +59,6 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and 
       if (topic === 'vfs' && req.query === 'stat') return null;
       if (topic === 'os/journals') {
         return [{ id: 'term-1', rows: [{ command: { cmd: 'ls', cwd: '/mnt/shared' }, result: { stdout: 'app\nnotes.txt\n', stderr: '', exitCode: 0 }, at: 100 }] }];
-      }
-      if (topic === 'os/desktop' && req.query === 'environment') {
-        return { revision: 3, packages: { jq: 'cas:sha256-' + '1'.repeat(64) } };
       }
       return null;
     },
@@ -111,56 +107,15 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and 
   assert.equal(drawn.addedCount, 3, 'rectangle + bound text + arrow = 3 elements');
   assert.equal(submitted.at(-1).updates[0].command, 'saveGui');
 
-  // 4. pageEnvApply preview defaults to dry-run and commits when preview: false
-  const envLock = {
-    format: 'chronolog-env/v1',
-    packages: { jq: 'cas:sha256-' + '1'.repeat(64), cmark: 'cas:sha256-' + '2'.repeat(64) },
-    seeds: { '/mnt/shared/welcome.txt': 'hello\n' },
-  };
-  const prevCount = submitted.length;
-  const plan = await pageEnvApply(mockSession, { lock: envLock, topic: 'os/desktop' });
-  assert.equal(plan.preview, true);
-  assert.equal(plan.changed, true);
-  assert.equal(plan.addedPackages.length, 1);
-  assert.equal(plan.addedPackages[0].name, 'cmark');
-  assert.equal(submitted.length, prevCount, 'preview: true must not submit');
-
-  const applied = await pageEnvApply(mockSession, { lock: envLock, topic: 'os/desktop', preview: false, operationId: 'env-op-1' });
-  assert.equal(applied.applied, true);
-  assert.equal(submitted.length, prevCount + 1);
-  assert.equal(submitted.at(-1).updates[0].command, 'applyEnv');
-
-  // 5. pagePackageInstall preview & commit for WASI CLI binary (valid ABI + rejects invalid ABI)
-  // Minimal valid WASI CLI module: exports `memory` (1 page) and `_start` (noop func).
-  const validWasiWasm = Uint8Array.from([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,             // type section: () -> ()
-    0x03, 0x02, 0x01, 0x00,                         // func section: 1 func of type 0
-    0x05, 0x03, 0x01, 0x00, 0x01,                   // memory section: min 1 page
-    0x07, 0x13, 0x02,                               // export section: 2 exports
-      0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, // "memory" -> mem 0
-      0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, // "_start" -> func 0
-    0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,             // code section: empty body
-  ]);
-  const validWasmB64 = Buffer.from(validWasiWasm).toString('base64');
-  const emptyWasmB64 = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]).toString('base64');
-  await assert.rejects(
-    pagePackageInstall(mockSession, { kind: 'cli', name: 'badtool', wasmBase64: emptyWasmB64, topic: 'os/desktop' }),
-    /WASI ABI invalid/u,
-  );
-  const pkgPreview = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: validWasmB64, topic: 'os/desktop' });
-  assert.equal(pkgPreview.preview, true);
-  assert.equal(pkgPreview.targetPath, '/pkg/mytool');
-  assert.equal(pkgPreview.abi?.format, 'wasi-proc-v3');
-  const pkgInstalled = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: validWasmB64, topic: 'os/desktop', preview: false });
-  assert.equal(pkgInstalled.installed, true);
-  assert.ok(pkgInstalled.ref.startsWith('cas:sha256-'));
-
-  // Rejected invalid GUI package name
-  await assert.rejects(
-    pagePackageInstall(mockSession, { kind: 'gui', name: 'INVALID NAME!', packageBase64: validWasmB64 }),
-    /Invalid GUI package name/u,
-  );
+  // 4. desktopInstallApp stores the app in the drive and names its build, in one write; a preview writes nothing
+  const app = { name: 'clock', title: 'Clock', packageBase64: Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]).toString('base64') };
+  const before = submitted.length;
+  const planned = await desktopInstallApp(mockSession, { ...app, preview: true });
+  assert.equal(submitted.length, before);
+  await desktopInstallApp(mockSession, app);
+  assert.deepEqual(submitted.at(-1).updates.map(u => u.command), ['writeFile', 'installPackage']);
+  assert.equal(submitted.at(-1).updates[1].input.arguments.build, planned.build);
+  await assert.rejects(desktopInstallApp(mockSession, { ...app, name: 'INVALID NAME!' }), { code: 'invalid_package' });
 });
 
 test('directAgentPrompt builds 1-paste prompts for sandbox, chat-only, and invite flows', () => {

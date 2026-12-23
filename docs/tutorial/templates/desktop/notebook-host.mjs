@@ -5,17 +5,19 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // Peers see the recorded outputs in the shared notebook and may re-execute the
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
-import { KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelRunReply, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
 import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
-import { failsAlways } from '@tendriller/kit/helpers/process-scheduler';
+import { failsAlways } from '@chronolog/wasm-os/step-refusals';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import { downloadProgress } from './download-progress.mjs';
 import { friendlyError } from './friendly-failures.mjs';
 
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProc} KernelProc */
-/** A run as the process tree records it: `source` and `reply` are digests (Chronolog OS kernel-runs.mjs, which it does not export).
- * @typedef {{ id: string, operation: string | null, author: string, fact: string, source: string, reply?: string }} RecordedRun */
+/** A run as the process tree records it: `source` and `reply` are digests, `replyRef` in place of `reply` the blob of a long
+ * one (Chronolog OS kernel-runs.mjs, which it does not export).
+ * @typedef {{ id: string, operation: string | null, author: string, fact: string, source: string, reply?: string, replyRef?: string }} RecordedRun */
+/** Answers a process with all its last step printed (Chronolog OS `stepOutputReader`). @typedef {ReturnType<typeof import('@chronolog/wasm-os/run-output').stepOutputReader>} OutputReader */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelProcs} KernelProcs */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelName} KernelName */
 /** @typedef {import('@chronolog/wasm-os/notebook-kernel').KernelUpdate} KernelUpdate */
@@ -185,11 +187,12 @@ export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = s
  *   permissions()                  process permissions for a new shared kernel
  *   writeFiles(mode, files)        write { path, bytes, mediaType } files to the shared drive
  *   readFile(mode, path)           a drive file's bytes (fetched from a peer when need be), or null
+ *   printed(mode)                  answers a process with all its last step printed, for a reply longer than its record keeps
  *   who(mode)                      the display name of the person running cells here
  *   trust(mode, { signerKey, factId, mine, output })  the Desktop's trust badge of a signed run: { state, label, tone?, detail? }.
  *                                  The run is the process tree's record of it (kernel-runs.mjs), never the notebook's
  *                                  word; `output` compares the cell with the run's reply: matches, earlier, differs,
- *                                  unchecked (a plot is not on the drive) or pending (no reply yet)
+ *                                  unchecked (some of it is not on this device) or pending (no reply yet)
  *   checks                         { costs(), onChecked(fn), delayMs? }: what this browser has checked (`demand.costs`) and when a Verify or
  *                                  proof check ends; the notebook is told to ask for its trust badges again when that changes
  *   now()                          the time, for "as of" (Date.now)
@@ -210,6 +213,7 @@ const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: n
  * @param {(mode: Mode, pid: unknown, topic: string) => unknown} [options.onTree]
  * @param {((mode: Mode, files: { path: string, bytes: Uint8Array, mediaType: string }[]) => unknown) | null} [options.writeFiles]
  * @param {((mode: Mode, path: string) => Promise<unknown>) | null} [options.readFile]
+ * @param {(mode: Mode) => OutputReader} [options.printed]
  * @param {(mode: Mode) => string | null | undefined | Promise<string | null | undefined>} [options.who]
  * @param {((mode: Mode, run: RunEvidence) => Promise<{ state: unknown, label: unknown, tone?: unknown, detail?: unknown, signer?: unknown } | null | undefined>) | null} [options.trust]
  * @param {{ costs: () => unknown, onChecked?: (fn: () => void) => unknown, delayMs?: number } | null} [options.checks]
@@ -224,7 +228,7 @@ const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: n
  * @param {number} [options.leaseMs]
  */
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
-  writeFiles = null, readFile = null, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
+  writeFiles = null, readFile = null, printed = () => async proc => proc, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
   onError = (error, operation) => console.warn(operation, error),
   onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500 }) {
   // The operations this tab signed: its device ran them.
@@ -241,6 +245,25 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   const runOf = async (/** @type {Mode} */ mode, /** @type {string} */ pid, /** @type {string} */ request) => {
     const runs = /** @type {{ kernelRuns?: RecordedRun[] } | null | undefined} */ ((await read(mode, pid))?.proc)?.kernelRuns;
     return (Array.isArray(runs) ? runs : []).find(item => item?.id === request) ?? null;
+  };
+  /** @type {Map<Mode, OutputReader>} */
+  const outputs = new Map();
+  const outputOf = (/** @type {Mode} */ mode) => {
+    const reader = outputs.get(mode) ?? printed(mode);
+    outputs.set(mode, reader);
+    return reader;
+  };
+  // The digests of long replies, which are read from their blobs
+  /** @type {Map<string, string>} by `${replyRef}:${request}` */
+  const longReplies = new Map();
+  const replyOf = async (/** @type {Mode} */ mode, /** @type {RecordedRun} */ run) => {
+    const key = `${run.replyRef}:${run.id}`;
+    const reply = longReplies.get(key) ?? await kernelRunReply(run, outputOf(mode));
+    if (run.replyRef !== undefined && reply !== null) {
+      longReplies.set(key, reply);
+      if (longReplies.size > AWAITED_RUNS_KEPT) longReplies.delete(/** @type {string} not empty */ (longReplies.keys().next().value));
+    }
+    return reply;
   };
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).
   /** @type {Map<string, LocalRun>} by `${mode}:${pid}` or `${mode}:win:${winId}` */
@@ -633,8 +656,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
 
   /** @returns {Required<KernelTransport>} */
   function transport(/** @type {Mode} */ mode, /** @type {SignedRun[] | null} */ runs = null, /** @type {OnKernelProgress | null} */ onProgress = null, /** @type {Template | null} */ template = null) {
+    const whole = async (/** @type {KernelProc | null} */ proc, options = {}) => (await outputOf(mode)(proc, options)) ?? null;
+    const wholeOf = async (/** @type {KernelProcs} */ procs, /** @type {unknown} */ selected, options = {}) => {
+      const pid = String(selected);
+      const proc = await whole(procs[pid] ?? null, options);
+      return proc === (procs[pid] ?? null) ? procs : { ...procs, [pid]: /** @type {KernelProc} */ (proc) };
+    };
     return {
-      async get(pid) { return (await read(mode, pid)).proc ?? null; },
+      async get(pid) { return whole((await read(mode, pid)).proc ?? null); },
       async apply(updates, { check, expected = null, signal = null }) {
         const args = updates[0].input.arguments;
         const topic = topicFor(mode, args.pid);
@@ -698,7 +727,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           if (refused(preview)) throwRefused(preview);
         }
         const procs = preview?.states?.[topic]?.procs ?? {};
-        check(procs);
+        // A preview may keep no blob: a long reply is then read once the run is written
+        check(await wholeOf(procs, selectProcess.pid, { localOnly: true }));
         // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
         if (signal?.aborted) throw interrupted();
         try {
@@ -726,7 +756,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         catch (error) { onError(error, 'Tracking the committed kernel'); }
         // Both shared and local branches reuse the exact previewed fold under the same authorTimeMs,
         // so `procs` matches the committed state directly without a redundant round-trip query.
-        return procs;
+        return wholeOf(procs, selectProcess.pid);
       },
       // A cell that fetches (`%pip install`) waits for the owner's HTTP receipt; the owner's
       // device delivers it, and that step finishes the cell. If another peer owns the kernel,
@@ -750,7 +780,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
             onProgress?.(stuck);
           }
           // Waiting for the owner's HTTP receipt or for its processes, which this device's scheduler steps.
-          if (!kernelPending(proc)) return proc;
+          if (!kernelPending(proc)) return whole(proc);
           if (signal?.aborted) throw interrupted();
           await new Promise(resolve => setTimeout(resolve, 250));
         }
@@ -1082,8 +1112,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           detail: 'The notebook names a run its kernel does not record (it may not have reached this browser yet).' };
         const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
         const mine = signedHere.has(run.operation) || (myKey !== null && run.author === myKey);
-        const output = typeof run.reply !== 'string' ? 'pending' : request.outputs === null ? 'unchecked'
-          : request.outputs !== run.reply ? 'differs' : request.source !== run.source ? 'earlier' : 'matches';
+        const reply = await replyOf(mode, run);
+        const output = run.reply === undefined && run.replyRef === undefined ? 'pending' : request.outputs === null || reply === null ? 'unchecked'
+          : request.outputs !== reply ? 'differs' : request.source !== run.source ? 'earlier' : 'matches';
         return badge({ signerKey: run.author, factId: typeof run.fact === 'string' ? run.fact : null, mine, output });
       }
       if (request.op === 'status') {

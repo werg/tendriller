@@ -7,7 +7,6 @@ type Routes = {
 };
 
 export const hostedComputerTools = [
-  { name: 'page_env_inspect', kind: 'query', operation: 'environment', topicKind: 'os', description: 'Read the approved environment view on os/dev or a named OS.' },
   { name: 'page_proc_list', kind: 'query', operation: 'tree', topicKind: 'procs', description: 'List the process tree through an approved page query.' },
   { name: 'page_proc_spawn', kind: 'command', operation: 'spawn', topicKind: 'procs', description: 'Start a process with the page’s declared spawn input.' },
   { name: 'page_proc_deliver', kind: 'command', operation: 'deliver', topicKind: 'procs', description: 'Deliver a message or stdin to a process.' },
@@ -22,7 +21,6 @@ type ComputerTool = (typeof hostedComputerTools)[number];
 type Access = { commands: string[] | null; queries: string[] | null };
 
 const TOPIC_SPEC: Record<ComputerTool['topicKind'], { defaultTopic: string; pattern: RegExp }> = {
-  os: { defaultTopic: 'os/dev', pattern: /^os\/[a-z0-9][a-z0-9._-]{0,63}$/u },
   procs: { defaultTopic: 'procs', pattern: /^procs?(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
   vfs: { defaultTopic: 'vfs', pattern: /^vfs(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
 };

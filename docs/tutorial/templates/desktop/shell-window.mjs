@@ -9,6 +9,7 @@ import { launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { toast } from './desktop-design.mjs';
 import { displayTitle } from './desktop-icons.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
+import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import { registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failures.mjs';
 import { keyName } from './trust-ui.mjs';
@@ -643,7 +644,7 @@ export function createShellWindowMounter(ctx) {
         // Both are hex; an identity's key may be typed as bytes elsewhere
         return /** @type {string[]} */ ([activeSession?.publicKeyHex, activeSession?.identity?.publicKey].filter(Boolean));
       };
-      const progressSigOf = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.httpRequest?.id ?? ''}`;
+      const progressSigOf = (/** @type {ProcRecord | null | undefined} */ proc) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${outputLength(proc)}:${proc?.httpRequest?.id ?? ''}`;
       const checkJobHealth = (/** @type {ProcRecord | null | undefined} */ proc) => {
         const sig = progressSigOf(proc);
         if (sig !== lastProgressSig) {
@@ -766,7 +767,7 @@ export function createShellWindowMounter(ctx) {
       reportedExited.add(pid);
       // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
       // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
-      const out = typeof proc.stdout === 'string' ? proc.stdout.replace(/\r?\n$/u, '') : '';
+      const out = followOutput(null, proc).text.replace(/\r?\n$/u, '');
       const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
       if (out) {
         term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, error: Boolean(proc.exitCode), meta: 'job' });

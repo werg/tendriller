@@ -4,9 +4,11 @@ import { createInterface } from 'node:readline';
 import { recoveryStore } from './terminal-pending.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
+import { followOutput } from '../../../dist/kit/wasm-os/src/run-output.mjs';
 import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
 import { commandJob } from './terminal-job.mjs';
+import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 
 
 const topic = 'os/desktop';
@@ -156,7 +158,7 @@ export async function runLine(session,options,stream,tracking) {
     },
   };
   try {
-    const run = await runOnOs(adapter,{...options,name:'desktop',writes:['mail','sudo'],operationId,ephemeral:'never',attest:true});
+    const run = await runOnOs(adapter,{...options,...(asksForRoot(options.cmd, options.argv) ? {env:{...ROOT_VOTE_ENV}} : {}),name:'desktop',writes:['mail','sudo'],operationId,ephemeral:'never',attest:true});
     if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
     tracking?.onResult?.(/** @type {NonNullable<typeof run.result>} it has an exit code */ (run.result));
     const [delivery] = await Promise.all([tracker?.finish(/** @type {NonNullable<typeof operation>} the run submitted it */ (operation),resultRow),publishing]);
@@ -224,20 +226,21 @@ export async function terminalCommand(session,cmd,args,flags,/** @type {{ signal
     const leaveInterest=await session.interests?.join?.(address.topic);
     const wake=flags.follow && topicWake(session,address.topic,signal);
     try {
-      let previous='';
+      /** @type {import('../../../dist/kit/wasm-os/src/run-output.mjs').FollowedOutput | null} */
+      let seen=null;
       for (;;) {
         signal?.throwIfAborted();
         const p=/** @type {Process | null} */ (await session.query(address.topic,{query:'get',arguments:{pid:address.pid}}));
         if (!p) throw Error('Unknown job. Run tendril ps --all for process IDs.');
         const {pid,status,step,exitCode,waitReason,fuelUsed,tty,parentPid} = p, maxFuel=p.halt?.maxFuel;
         if (cmd==='inspect') { json({pid,status,step,exitCode,waitReason,fuelUsed,maxFuel,tty,parentPid});return 0; }
-        const text=p.stdout ?? '';
-        if (text!==previous) {
-          const reset=!text.startsWith(previous);
-          const delta=reset ? text : text.slice(previous.length);
-          if (flags.json) json({pid,step,reset,stdout:delta});
-          else output(out,delta);
-          previous=text;
+        const shown=seen?.text.length ?? 0;
+        seen=followOutput(seen,p);
+        const {text,added,restart:reset,missing,dropped}=seen;
+        if (added || reset) {
+          // `missing`: the page did not keep what came before this
+          if (flags.json) json({pid,step,reset,...(missing ? {missing} : {}),stdout:added});
+          else output(out,reset ? text : text.slice(shown-dropped));
         }
         if (!flags.follow || ['exited','killed'].includes(status)) return 0;
         await /** @type {Exclude<typeof wake, false | '' | undefined>} */ (wake).wait(500);

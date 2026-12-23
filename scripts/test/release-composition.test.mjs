@@ -247,7 +247,7 @@ test('different package bytes produce a different complete composition identity'
   assert.notEqual(f.prepare().composition.id, original);
 });
 
-const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64), 'b'.repeat(64)], osImageBuilds: ['c'.repeat(64)] });
+const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64), 'b'.repeat(64)], osImageBuilds: ['c'.repeat(64)], nixCatalogue: ['d'.repeat(64)] });
 
 test('deployment sealing restores all qualified bytes and rejects tampering and extra served files', async t => {
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');

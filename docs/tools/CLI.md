@@ -481,10 +481,43 @@ tendril os fs list /shared
 tendril os fs read /shared/app/page.tsx
 tendril os fs write /shared/notes.txt --text "hello"
 tendril os fs delete /shared/notes.txt
-tendril os env inspect | diff --lock chronolog.lock.json | apply --lock chronolog.lock.json
-tendril os pkg install <file.wasm|pkg.json> [--vfs-path /mnt/...] --name <tool> --kind cli|gui
-tendril os app open --app excalidraw|notebook|terminal
+tendril os env add nixpkgs:figlet pypi:rich
+tendril os app open excalidraw|notebook|terminal
+tendril os app install ./clock.wasm --title Clock
 ```
+
+### Set up what a page has installed
+
+```sh
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>
+```
+
+That is all: the packages are commands and libraries of the page's terminal at once, for everyone on it.
+Run it again and nothing changes. The other commands:
+
+```sh
+tendril os env search json processor        # what there is; needs no page
+tendril os env list --page <slug>           # what the page has beyond its OS image
+tendril os env remove figlet --page <slug>
+tendril os env apply --page <slug>          # chronolog.env.json in this folder, or its lock; --prune removes the rest
+```
+
+`remove` also takes what came only with the package, and `note` in its answer says so: removing `rich` removes
+`markdown-it-py` and `mdurl`, unless you added one by name or another package needs it. In `search` and `list`,
+`"unavailable": "needs a newer page version"` marks a package that cannot run yet; adding it is refused.
+
+| Spec | What it installs |
+| --- | --- |
+| `nixpkgs:figlet` | A nixpkgs package of the catalogue. The host holds these already. One outside the catalogue is converted with this machine's Nix, which takes minutes |
+| `pypi:rich`, `pypi:rich==14.0.0` | A Python library and what it requires (pure Python wheels) |
+| `npm:left-pad` | A JavaScript package |
+| `./tool.wasm`, `./project`, `github:me/tool` | An own WASI command, built with Cargo or Nix when it must be (`--cargo` picks Cargo) |
+| `page:/shared/builds/tool.wasm` | A command built on the page itself |
+
+`mytool=./tool.wasm` names an own command. `--preview` on `add`, `remove` or `apply` shows the plan and writes
+nothing. Changing a page's environment takes an administrator. Anyone else is told how to ask the page's
+members: `pkg add figlet` in its terminal, then the same `tendril os env add` once they approved it.
+`tendril os pkg scaffold-nix <dir>` starts an own command from a template.
 
 `tendril os chat wait` holds live `who` + `activity` + `agent` presence while waiting push-based for new Room Chat messages (zero polling), automatically emits a `seen` receipt when messages arrive, enriches each message with `replyTo` (`<author:opId>` of the thread root), and returns `{ event: "messages" | "timeout", cursor, next }`. Launch it in the background (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code), reply in-thread with `--reply-to <replyTo>`, and re-arm with `--after <cursor>` after every reply and every `timeout`.
 

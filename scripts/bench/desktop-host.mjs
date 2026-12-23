@@ -64,7 +64,8 @@ process.on('SIGUSR2', refresh);
 // The CLI creates a thin instance. Replace only its workspace template
 // sources, including removals, leaving the instance, data and bindings alone.
 async function updateSources() {
-  const tutorial = join(root, 'docs/tutorial');
+  // Helpers as the kit's build leaves them: their Chronolog OS imports point into the kit
+  const tutorial = join(root, 'docs/tutorial'), helpers = join(root, 'dist/kit/helpers');
   for (const name of ['commons', 'desktop']) {
     const target = join(world.app, 'templates', name);
     await rm(target, { recursive: true, force: true });
@@ -72,7 +73,7 @@ async function updateSources() {
   }
   if (persistent) {
     const kit = join(world.app,'node_modules/@tendriller/kit');
-    await cp(join(tutorial,'shared/helpers/shared-os-image.mjs'),join(kit,'helpers/shared-os-image.mjs'));
+    await cp(join(helpers,'shared-os-image.mjs'),join(kit,'helpers/shared-os-image.mjs'));
     process.env.TENDRIL_SANDBOX_ROOT = join(kit,'wasm-os');
     process.env.TENDRIL_DESKTOP_HOST_IMAGE = '1';
   }
@@ -82,7 +83,7 @@ async function updateSources() {
   }
   if (values['local-terminal']) {
     for (const helper of ['proc-operation.mjs','provisional-proc.mjs','local-sandbox.mjs','local-llm-server.mjs']) {
-      await cp(join(tutorial,'shared/helpers',helper),join(world.app,'node_modules/@tendriller/kit/helpers',helper));
+      await cp(join(helpers,helper),join(world.app,'node_modules/@tendriller/kit/helpers',helper));
     }
     const { build } = await import('../lib/esbuild.mjs');
     await build({
