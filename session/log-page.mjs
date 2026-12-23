@@ -512,17 +512,27 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   const owning = (/** @type {string} */ accountId) => accountId === app.genesis.creatorAccountId && grantsTo(regs, accountSubject(accountId)).includes('owner');
   /** @type {AuthorityAssertion[]} */
   const assertions = [];
+  // Under a quorum that covers administrators, an agent's change to or from that role is proposed
+  /** @type {AuthorityAssertion[][]} */
+  const proposed = [];
+  const change = (/** @type {AuthorityAssertion[]} */ changes) => {
+    if (changes.length === 0) return;
+    if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
+    else assertions.push(...changes);
+  };
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
     const subject = accountSubject(accountId), held = grantsTo(regs, subject);
-    for (const role of roles) if (!held.includes(role)) assertions.push({ relation: 'grant', subject, role, target: PAGE });
-    for (const role of held) if (!roles.includes(role)) assertions.push({ relation: 'revoke_grant', subject, role, target: PAGE });
+    change([
+      ...roles.filter(role => !held.includes(role)).map(role => ({ relation: /** @type {const} */ ('grant'), subject, role, target: PAGE })),
+      ...held.filter(role => !roles.includes(role)).map(role => ({ relation: /** @type {const} */ ('revoke_grant'), subject, role, target: PAGE })),
+    ]);
   }
   // An agent or connection the host no longer grants: its account's grants go (its devices below)
   const gone = new Set(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:')).map(g => g.subject.slice('acct:'.length))
     .filter(accountId => (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)) && !want.has(accountId) && !owning(accountId)));
   for (const accountId of [...gone].sort()) {
-    for (const role of grantsTo(regs, accountSubject(accountId))) assertions.push({ relation: 'revoke_grant', subject: accountSubject(accountId), role, target: PAGE });
+    change(grantsTo(regs, accountSubject(accountId)).map(role => ({ relation: /** @type {const} */ ('revoke_grant'), subject: accountSubject(accountId), role, target: PAGE })));
   }
   // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
   const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
@@ -537,6 +547,10 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     const res = await app.session.submitAuthority(assertions);
     if (res.ok !== true) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
   }
+  // Once each: every opening asks this, and the approvers may take their time
+  const roleChanges = (/** @type {readonly AuthorityAssertion[]} */ list) => list.map(a => ('role' in a && 'subject' in a ? `${a.relation} ${a.subject} ${a.role}` : a.relation)).sort().join('\n');
+  const waiting = new Set(proposed.length ? app.proposals().map(p => roleChanges(p.assertions)) : []);
+  for (const changes of proposed) if (!waiting.has(roleChanges(changes))) await app.propose(changes);
   let removed = 0;
   for (const member of await app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;

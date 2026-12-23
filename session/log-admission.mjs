@@ -6,7 +6,7 @@
 import { perfCounters } from '@chronolog/peer-session/log-service';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
-import { domainLabel } from './log-primitives.mjs';
+import { domainLabel, isQuorumRequired } from './log-primitives.mjs';
 import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
@@ -590,7 +590,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{1,63}$/u.test(email)) throw refused('ADMISSION_EMAIL_INVALID', 'Enter the invitee\'s email address');
       if (email !== null && !inviteEmail) throw refused('ADMISSION_EMAIL_UNAVAILABLE', 'This page cannot bind invites to an email address');
       const { max = 0 } = binding, maxUses = binding.kind === 'public' ? (Number.isSafeInteger(max) && max > 0 ? max : 1000) : 1;
-      const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs });
+      const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs }).catch(error => {
+        // An invite is a secret its maker hands out, so it cannot wait for others' approval
+        if (isQuorumRequired(error)) throw refused('ADMISSION_INVITE_QUORUM', 'Several people approve a new administrator here. Invite them as a writer first; making them an administrator then waits for the approvers.');
+        throw error;
+      });
       const fragment = `invite=${invite.token}`;
       // An email invite opens through the service's invite route, which checks the signed-in address
       // (the host keeps the binding; the log keeps role, uses and expiry). Withdraw it if binding fails.
