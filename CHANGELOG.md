@@ -13,6 +13,9 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
   Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
   itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+  A Home recovery code can do everything an owner's device can on Home, managing devices included, so
+  that it works when your only device is gone. The same goes for the copy Tendriller keeps if you chose
+  *Automatic*.
 
 - **Fix: what we say about who can read a private page.** The front page, Home and the pages
   themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
