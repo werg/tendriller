@@ -18,7 +18,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 - **Home saves its contents to a file, and takes them in from one.** *Contents of this Home* (page
   menu, and Account & billing) writes your links with folders, notes and pins to a private file, made
-  and read on your device and without keys. Added to a Home, links keep their identity, ones changed
+  and read on your device and without your keys. Added to a Home, links keep their identity, ones changed
   there later stay, and the same file twice changes nothing. The file also names what a new Home
   needs again, in order: recovery, devices, access to pages, agents. *Export host archive* is now
   *Download host archive*, beside it: what the service stores, which nobody can read your links in.

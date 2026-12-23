@@ -86,7 +86,7 @@ export function mountHomeContents({ session, around, onChanged = () => {} }) {
     el('a', { href: url, download: `home-contents-${new Date().toISOString().slice(0, 10)}.json` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     say(
-      el('p', el('strong', `Saved: ${numbers(countContents(inFile.links))}.`), ' Every link with its folder, notes and pin. Keep the file private.'),
+      el('p', el('strong', `Saved: ${numbers(countContents(inFile.links))}.`), ' Every link with its folder, notes and pin. Keep the file private: whoever has it can read them and open pages by their private address.'),
       inFile.unreadable ? el('p.home-contents-error', `${count(inFile.unreadable, 'entry', 'entries')} could not be written in a form that can be added again.`) : null,
       accessNote(inFile.links.filter(link => link.accessLeftOut), 'The page itself is in the file.'),
       leftOutList(notIncluded, 'Not in the file: what you set up again in a new Home'),
@@ -128,6 +128,6 @@ export function mountHomeContents({ session, around, onChanged = () => {} }) {
   session.signal?.addEventListener('abort', () => stop.abort(), { once: true });
 
   return el('div.home-contents', { dataset: { homeContents: '' } },
-    el('p.ds-muted', { style: 'margin:0' }, 'Your links with their folders, notes and pins, as a private file. It is made and read on this device and holds no keys.'),
+    el('p.ds-muted', { style: 'margin:0' }, 'Your links with their folders, notes and pins, as a private file. It is made and read on this device and holds none of your keys.'),
     el('div.home-contents-actions', saveBtn, addBtn, input), status);
 }

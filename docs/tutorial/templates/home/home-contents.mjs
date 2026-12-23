@@ -7,7 +7,7 @@
 // same file goes on where it stopped.
 
 export const FORMAT = 'tendriller-home-contents/v1';
-const PRIVATE = 'Private: this file lists the pages you keep in Home, with your own notes. Keep it as you would keep those. It holds no keys, no recovery codes and no sign-in, and opening it gives nobody access to a page.';
+const PRIVATE = 'Private: this file lists the pages you keep in Home, with your own notes. Some pages have a private address (it contains /s/), and whoever has this file can open those pages with it. It holds none of your keys, no recovery codes and no sign-in.';
 /** Entries sent before their results are read. */
 const BATCH = 50;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -51,7 +51,8 @@ function opens(part) {
 
 /**
  * `url` without an invitation or key it carries: whoever holds such a link gets in, so it stays out
- * of the file. Any other address is returned as it is, byte for byte.
+ * of the file. Any other address is returned as it is, byte for byte: also a page's private address
+ * (`/s/<key>/`), without which a guest of that page does not find back to it.
  * @param {string} url
  */
 export function withoutAccess(url) {
@@ -63,8 +64,6 @@ export function withoutAccess(url) {
     const parts = address.slice(queryAt + 1).split('&'), kept = parts.filter(part => !opens(part));
     if (kept.length < parts.length) address = `${address.slice(0, queryAt)}${kept.length ? `?${kept.join('&')}` : ''}`;
   }
-  // A page's private address: /s/<key>/ (server/src/urls.ts)
-  address = address.replace(/^(https?:\/\/[^/]+)\/s\/[a-z2-7]{26}(?=\/|$)/u, '$1');
   // An invitation or handoff in the fragment is there alone, or beside what only it needs
   return hashAt < 0 || fragment.split(/[?&]/u).some(opens) ? address : `${address}#${fragment}`;
 }
