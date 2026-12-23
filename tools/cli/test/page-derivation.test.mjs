@@ -262,6 +262,15 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: asRunner(createRuntimePageRunner()) } } });
   assert.equal(replay.outputRef, await putOutputTree(scratchCas(), built));
   await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: /** @type {any} a deliberately empty executor */ ({}) }), { code: 'page_build_unsupported' });
+  // What a page works with besides its log goes into its configuration; without that, nothing does
+  const configured = files => JSON.parse(Buffer.from(files.get('configuration.json')).toString());
+  assert.deepEqual(['sources', 'namlu'].filter(key => key in configured(built)), []);
+  const club = { space: 'club', why: 'Who has booked the room' }, namlu = 'https://namlu.example';
+  put('tendril.json', JSON.stringify({ ...manifest, configuration: { namlu }, sources: { club } }));
+  const { sources, namlu: service } = configured((await buildPublicSnapshot(snapshot)).built);
+  assert.deepEqual({ sources, service }, { sources: { club: { ...club, rights: 'read' } }, service: namlu });
+  put('tendril.json', JSON.stringify({ ...manifest, sources: { club } }));
+  await assert.rejects(buildPublicSnapshot(snapshot), { code: 'page_sources_invalid' });
   for (const [key, path, code] of [
     ['entry', '../outside.ts', 'source_path_invalid'], ['worker', '/src/main.ts', 'page_build_unsupported'],
     ['entry', 'src/data.json', 'page_build_unsupported'], ['html', 'views/missing.html', 'page_build_entry_missing'],

@@ -236,6 +236,7 @@ async function folderBuildPlan(workspace, slug, context, pageDir) {
       ...(source.manifest?.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
       ...(effectiveWorkerConfig ? { worker: effectiveWorkerConfig } : {}),
       ...resolveConfigTokens(source.manifest?.configuration),
+      ...(source.manifest?.sources !== undefined ? { sources: source.manifest.sources } : {}),
     },
     template, params,
   });

@@ -7,15 +7,20 @@ own store: **Space data is online only**, and nothing is queued.
 
 ## In a page
 
+`tendril.json` says which Spaces the page works with, by names of its own:
+
+```json
+"configuration": { "namlu": "https://namlu.example" },
+"sources": { "trips": { "space": "trips", "rights": "write", "why": "Who has booked what" } }
+```
+
 ```js
 import { createLiveView } from '@chronolog/peer-session/live-view';
-import { openSpaces } from '@tendriller/kit/helpers/namlu';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { syncState } from '@tendriller/kit/helpers/persisted-view';
+import { openSources } from '@tendriller/kit/helpers/sources';
 
-const { spaces: { trips }, connection } = openSpaces({
-  url: 'https://namlu.example',
-  sources: { trips: { space: 'trips', rights: 'write', why: 'Who has booked what' } },
-});
+const { trips } = openSources(await loadPublicConfiguration());
 joinButton.onclick = () => trips.join();         // from a click: it opens Namlu's window
 
 const rows = await trips.sql`select * from trips.bookings where trip_id = ${tripId}`;
@@ -42,9 +47,10 @@ work the same for both.
   `trips.join()` from a click asks for it. `unknown` means offline.
 - `trips.close()` ends its live views. The connection stays.
 
-`sources` says which Spaces the page works with, by names of its own. `space` is an app's name, one
-Space's id, or `*` for any. `rights` is `read` (also when left out) or `write`, and Namlu sees to it
-that a page with `read` changes nothing. **The person picks the Space** for each and reads `why`.
+**A source** has `space`: an app's name, one Space's id, or `*` for any. `rights` is `read` (also when
+left out) or `write`, and Namlu sees to it that a page with `read` changes nothing. **The person picks
+the Space** for each and reads `why`. `openSources` answers at once, before the person has allowed
+anything. Each source opens by itself, so one that is slow or not allowed holds up no other.
 
 Interpolated values are always parameters, never SQL text. What the person can read or write in a
 Space is decided there, not by the page. Errors are `NamluError` with a `code`; the codes are listed
@@ -54,7 +60,7 @@ in the helper's type declarations.
   left out waits, and the others work.
 - **A refusal** is in `trips.status.error` until they allow it.
 - **Asking again** passes straight through when nothing is new. `join({ choose: true })` shows the choice.
-- **Phones and blocked windows** go to Namlu and back instead; `await connection.ready` says what happened.
+- **Phones and blocked windows** go to Namlu and back instead. The status then says what happened, as after a window.
 - **Extra values** that need no table: `trips.extras.set('notes', key, value)`, `.get`, `.list`,
   `.remove` and `.share(collection, key, person)`, where `person` is their id in that Space (the alias id
   a row's `nml_owner` holds).

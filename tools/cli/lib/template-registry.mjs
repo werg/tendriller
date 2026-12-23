@@ -61,7 +61,7 @@ export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
  *   worker?: string | { derive?: import('@tendriller/core/log-page').OpenLogPageOptions['derive'], [key: string]: unknown },
  *   publication?: string | PublicationOptions, sharedRuntime?: boolean, compactPage?: boolean, compactWorker?: boolean, publicLogOnly?: boolean,
  *   sandbox?: false | Record<string, unknown>, starter?: unknown, upstreamUrl?: string, upstream?: unknown, configuration?: Record<string, unknown>,
- *   groups?: unknown, observations?: unknown }} PageManifest
+ *   groups?: unknown, observations?: unknown, sources?: unknown }} PageManifest
  */
 /**
  * Where a page's source is and what it was made from.

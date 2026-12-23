@@ -76,6 +76,36 @@ function pageLinkKey(/** @type {string | null | undefined} */ pageUrl) {
   try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(/** @type {string} no URL throws into the catch */ (pageUrl)).pathname)?.[1] ?? null; } catch { return null; }
 }
 
+const SOURCE_FIELDS = new Set(['space', 'rights', 'why']);
+
+/**
+ * The other places a page works with, by the page's own names for them (docs/NAMLU.md). Namlu checks the same.
+ * @param {unknown} sources
+ * @param {unknown} namlu The service that has the Spaces: `configuration.namlu`.
+ * @returns {import('@tendriller/core/source').PageSources}
+ */
+export function pageSources(sources, namlu) {
+  const invalid = (/** @type {string} */ message) => { throw failure('page_sources_invalid', `tendril.json "sources": ${message}`); };
+  if (!sources || typeof sources !== 'object' || Array.isArray(sources)) invalid('write an object, with a name of yours for each source.');
+  const entries = Object.entries(/** @type {Record<string, unknown>} */ (sources));
+  if (entries.length < 1 || entries.length > 20) invalid('name 1 to 20 sources, or leave the field out.');
+  let service;
+  try { service = new URL(String(namlu)); } catch {}
+  if (!service || service.origin !== namlu || !/^https?:$/u.test(service.protocol)) invalid('"configuration" needs "namlu", the address of the Namlu service that has the Spaces, e.g. "https://namlu.example".');
+  return Object.freeze(Object.fromEntries(entries.map(([name, value]) => {
+    if (!/^[a-z][A-Za-z0-9_]{0,31}$/u.test(name)) invalid(`"${name}" is no name for a source. Start with a small letter, then letters, digits and _ (at most 32).`);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) invalid(`"${name}" must be an object with "space", "rights" and "why".`);
+    const source = /** @type {Record<string, unknown>} */ (value);
+    const unknown = Object.keys(source).find(field => !SOURCE_FIELDS.has(field));
+    if (unknown !== undefined) invalid(`"${name}" has a field "${unknown}". There are "space", "rights" and "why".`);
+    const { space, rights = 'read', why } = source;
+    if (typeof space !== 'string' || !(space === '*' || /^[a-z0-9][a-z0-9-]{0,62}$/u.test(space))) invalid(`"${name}" needs "space": the app its Space has, the Space's id, or "*" for any Space.`);
+    if (rights !== 'read' && rights !== 'write') invalid(`"${name}" has "rights" that are neither "read" nor "write".`);
+    if (typeof why !== 'string' || why.trim() !== why || !why || why.length > 200 || /[\p{C}\p{Zl}\p{Zp}]/u.test(why)) invalid(`"${name}" needs "why": one line for the person who is asked, at most 200 characters.`);
+    return [name, Object.freeze(/** @type {import('@tendriller/core/source').PageSources[string]} checked above */ ({ space, rights, why }))];
+  })));
+}
+
 /**
  * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
  * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
@@ -99,6 +129,7 @@ export async function pageConfiguration(context, { configuration = {}, template,
     pageId: context.page.id,
     ...(['page', 'off'].includes(/** @type {string} */ (passkey)) ? { passkey } : {}),
     ...configuration,
+    ...(configuration.sources !== undefined ? { sources: pageSources(configuration.sources, configuration.namlu) } : {}),
     ...(template ? { template: { name: template.name, version: template.version } } : {}),
     ...(Object.keys(params).length ? { params } : {}),
   }, { secrets: [pageLinkKey(context.page.pageUrl)] });

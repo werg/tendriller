@@ -91,6 +91,8 @@ export interface SourceRequestRecord { readonly opId: string; readonly ref: stri
 export interface SourceRecoveryReview { readonly body: Readonly<Record<string, string>>; readonly message: string }
 /** Who approves changes to `main`. */
 export interface MainApproval { readonly mode: 'dual' | 'server'; readonly owner: string; readonly server: string; readonly recovery: string; readonly topic: string; readonly revision: string }
+/** What a page works with besides its own log, by the page's own names. `space`: an app the Space has, its id, or `*`. */
+export type PageSources = Readonly<Record<string, Readonly<{ space: string; rights: 'read' | 'write'; why: string }>>>;
 export interface PageManifest {
   readonly format: 'tendriller-page/v1';
   readonly name: string;
@@ -110,6 +112,8 @@ export interface PageManifest {
   readonly groups?: object;
   readonly sandbox?: false | object;
   readonly configuration?: Readonly<Record<string, unknown>>;
+  /** As written; the build checks them (`PageSources`). */
+  readonly sources?: unknown;
   readonly icon?: string;
   readonly themeColor?: string;
   readonly kit?: string;
