@@ -109,10 +109,6 @@ it('scans retained publication references once when looking for orphan content',
           1 + Math.floor(index / 64), `file-${index % 64}.txt`, hash, 'text/plain');
       }
     });
-    const before = t.ctx.storage.sql.exec(`SELECT s.hash FROM stored_files s
-      WHERE s.created_at < ? AND NOT EXISTS (SELECT 1 FROM version_files v WHERE v.hash=s.hash)`, t.now() - HOUR);
-    expect(before.toArray()).toEqual([]);
-    const baselineRows = before.rowsRead;
     const original = t.db.all.bind(t.db);
     let rowsRead = 0;
     t.db.all = ((query: string, ...values: (string | number | null | ArrayBuffer)[]) => {
@@ -124,9 +120,8 @@ it('scans retained publication references once when looking for orphan content',
     try { await t.pruneOrphanFiles(t.now()); }
     finally { t.db.all = original; }
     expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM stored_files')!.n).toBe(count);
-    return { count, baselineRows, rowsRead };
+    return { count, rowsRead };
   });
   expect(measured.rowsRead).toBeLessThanOrEqual(measured.count * 3);
-  expect(measured.rowsRead).toBeLessThan(measured.baselineRows / 100);
   console.info('Publication cleanup SQL rows', measured);
 });

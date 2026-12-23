@@ -41,6 +41,12 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = Object.freeze([
       window_at INTEGER NOT NULL DEFAULT 0, window_count INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX mcp_event_subscriptions_due ON mcp_event_subscriptions(due);`,
   },
+  {
+    revision: 25,
+    summary: 'Find a release file\'s references by its hash',
+    readableFrom: 23,
+    sql: 'CREATE INDEX version_files_hash ON version_files(hash);',
+  },
 ]);
 
 const IDENTIFIER = '["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?';
