@@ -42,6 +42,8 @@ const USAGE = `Usage: npm run bench -- [options]
   --throttle          4x CPU (CDP, page main thread) + 150 ms RTT injected at the host
   --cpu N             CPU slowdown factor (overrides --throttle's 4)
   --latency MS        injected RTT in ms (overrides --throttle's 150)
+  --bandwidth KBPS    a slow line during the measurements: kbit/s each way, shared by all the browser's
+                      traffic (Worker requests included), with --latency applied on it (not with --h1)
   --root DIR          checkout whose built dist/ + server/public are measured (default this repo;
                       e.g. a clean git worktree built with npm run build)
   --port N            loopback HTTPS port (default 8795)
@@ -69,14 +71,14 @@ const USAGE = `Usage: npm run bench -- [options]
   --side a|b          this run's side of the turns
   --turn-start 0|1    which side measures first (0: a)`;
 /** The parsed flags: switches are booleans, everything else a string (the large-page flags are read by `largeOptionsFromFlags`).
- * @typedef {Record<'turns' | 'side' | 'turn-start' | 'runs' | 'ops' | 'scenarios' | 'large-runs' | 'large-gap' | 'large-phone-cpu' | 'items' | 'small-items' | 'shape' | 'cpu' | 'latency' | 'port' | 'root' | 'out' | 'rate-limit' | 'write-block', string>
+ * @typedef {Record<'turns' | 'side' | 'turn-start' | 'runs' | 'ops' | 'bandwidth' | 'scenarios' | 'large-runs' | 'large-gap' | 'large-phone-cpu' | 'items' | 'small-items' | 'shape' | 'cpu' | 'latency' | 'port' | 'root' | 'out' | 'rate-limit' | 'write-block', string>
  *   & Partial<Record<'help' | 'skip-cold-object' | 'heap-snapshot' | 'throttle' | 'headed' | 'keep' | 'cpu-profile' | 'h1' | 'frames', boolean>> & { [flag: string]: string | boolean | undefined }} Flags */
 const values = /** @type {Flags} */ (parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
   'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' }, 'heap-snapshot': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
-  throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
+  throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' }, bandwidth: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
   turns: { type: 'string' }, side: { type: 'string' }, 'turn-start': { type: 'string', default: '0' },
   help: { type: 'boolean' },
@@ -91,9 +93,11 @@ for (const scenario of scenarios) if (!ALL.includes(scenario)) throw Error(`Unkn
 const largePlan = scenarios.includes('large') ? planLargePage(largeOptionsFromFlags(values, 'large-')) : null;
 const shape = values.shape;
 if (!['plain', 'email'].includes(shape)) throw Error(`Unknown --shape ${shape}. ${USAGE}`);
-const throttle = { cpu: values.cpu ? Number(values.cpu) : values.throttle ? 4 : 1, latencyMs: values.latency ? Number(values.latency) : values.throttle ? 150 : 0 };
+const throttle = { cpu: values.cpu ? Number(values.cpu) : values.throttle ? 4 : 1, latencyMs: values.latency ? Number(values.latency) : values.throttle ? 150 : 0,
+  ...(values.bandwidth ? { kbps: int('bandwidth') } : {}) };
+if (throttle.kbps && values.h1) throw Error(`--bandwidth needs the HTTP/2 front, so not --h1. ${USAGE}`);
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const outPath = resolve(values.out ?? join(root, 'test-results/bench', `${stamp}${throttle.cpu > 1 || throttle.latencyMs ? '-throttled' : ''}.json`));
+const outPath = resolve(values.out ?? join(root, 'test-results/bench', `${stamp}${throttle.cpu > 1 || throttle.latencyMs || throttle.kbps ? '-throttled' : ''}.json`));
 
 const measured = resolve(values.root ?? root);
 const profileDir = values['cpu-profile'] ? outPath.replace(/\.json$/, '') + '-profiles' : null;
@@ -242,7 +246,10 @@ try {
     log(`bench: ${slug} page has ${count} notes (create ${created} ms, seed ${result.setup[slug].seedMs} ms)`);
   }
   result.server.setup = aggregateRoutes(await hostLog.since(0));
-  if (throttle.latencyMs) await hostLog.setLatency(throttle.latencyMs);
+  // With a line, its latency is part of it; without one the host adds it.
+  const hostLatency = throttle.kbps ? 0 : throttle.latencyMs;
+  if (throttle.kbps) front.setLine({ kbps: throttle.kbps, latencyMs: throttle.latencyMs });
+  if (hostLatency) await hostLog.setLatency(hostLatency);
   const scenarioSeq = await hostLog.seq();
 
   // A failing scenario is recorded and later scenarios still run; results are
@@ -636,7 +643,7 @@ setInterval(() => {
       await world.host.restart();
       hostRestarted = true;
       const restartMs = Date.now() - restartStarted;
-      if (throttle.latencyMs) await hostLog.setLatency(throttle.latencyMs);
+      if (hostLatency) await hostLog.setLatency(hostLatency);
       log(`bench: host restarted in ${restartMs} ms; large page visit on a cold page object`);
       const page = await keep.context.newPage();
       await throttlePage(page, { cpu: throttle.cpu });

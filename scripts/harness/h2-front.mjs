@@ -19,6 +19,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { join } from 'node:path';
 import tls from 'node:tls';
+import { Transform } from 'node:stream';
 import { promisify } from 'node:util';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
@@ -51,10 +52,41 @@ function upstreamHeaders(headers, authority) {
 }
 
 /**
+ * One direction of a line of `bytesPerMs`: `book(bytes)` reserves the line after what is already
+ * queued and says in how many ms those bytes have arrived.
+ */
+function direction(bytesPerMs) {
+  let free = 0;
+  return (/** @type {number} */ bytes) => {
+    const now = performance.now();
+    free = Math.max(free, now) + bytes / bytesPerMs;
+    return free - now;
+  };
+}
+
+/** A stream that passes its bytes on as the line delivers them, taking turns with the others slice by slice. */
+const carried = (/** @type {(bytes: number) => number} */ book) => new Transform({
+  transform(chunk, _encoding, done) {
+    let at = 0;
+    const next = () => {
+      if (at >= chunk.length) return done();
+      const slice = chunk.subarray(at, at += 4096);
+      setTimeout(() => { this.push(slice); next(); }, book(slice.length));
+    };
+    next();
+  },
+});
+
+/**
  * Start the front on `port` (0: any free port) forwarding to the host's port `upstreamPort`, over TLS
  * unless `plain` (standalone workerd listens in HTTP). `certificate` is made here when left out.
  * Returns { port, certificatePin, stats(), close() }. `stats()` counts sessions by protocol and the
  * bytes carried each way (`bytesToHost`, `bytesFromHost`).
+ *
+ * `setLine({ kbps, latencyMs })` puts one slow line between the browsers and the host, shared by
+ * everything that passes from then on: `kbps` kilobits per second each way, and `latencyMs` of round
+ * trip, half before a request reaches the host and half before its reply starts. Connection setup
+ * and packet loss are not modelled. `setLine(null)` takes it away.
  */
 export async function startH2Front(/** @type {{ upstreamPort: number, port?: number, host?: string, plain?: boolean, certificate?: { key: string, cert: string } }} */ { upstreamPort, port = 0, host = '127.0.0.1', plain = false, certificate }) {
   const { key, cert } = certificate ?? await localhostCertificate();
@@ -63,26 +95,44 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
   // Bytes carried: request and response bodies and WebSocket tunnels (headers and TLS left out)
   const counts = { h2Sessions: 0, h1Requests: 0, h2Requests: 0, upgrades: 0, errors: 0, bytesToHost: 0, bytesFromHost: 0 };
   const meter = (stream, key) => stream.on('data', chunk => { counts[key] += chunk.length; });
+  /** @type {{ delayMs: number, up: (bytes: number) => number, down: (bytes: number) => number } | null} */
+  let line = null;
+  /** Run `work` once `bytes` of headers and the one-way delay have passed; at once without a line. */
+  const after = (/** @type {'up' | 'down'} */ way, /** @type {number} */ bytes, /** @type {() => void} */ work) => {
+    if (!line) return work();
+    setTimeout(work, line[way](bytes) + line.delayMs);
+  };
+  const through = (/** @type {NodeJS.ReadableStream} */ from, /** @type {'up' | 'down'} */ way, /** @type {NodeJS.WritableStream} */ to) =>
+    line ? from.pipe(carried(line[way])).pipe(to) : from.pipe(to);
   const server = http2.createSecureServer({ key, cert, allowHTTP1: true, settings: { maxConcurrentStreams: 1000 } });
   server.on('session', () => { counts.h2Sessions++; });
+  // Headers cross compressed; a few dozen bytes each is what a request costs beside its body.
+  const headerBytes = (/** @type {object} */ headers) => Math.ceil(JSON.stringify(headers).length / 2);
   server.on('request', (req, res) => {
     const authority = req.headers[':authority'] ?? req.headers.host ?? `localhost:${upstreamPort}`;
     if (req.httpVersionMajor === 2) counts.h2Requests++; else counts.h1Requests++;
-    const upstream = client.request(/** @type {https.RequestOptions} */ ({ host: '127.0.0.1', port: upstreamPort, servername: authority.replace(/:\d+$/, ''), agent,
-      method: req.method, path: req.url, headers: upstreamHeaders(req.headers, authority) }), reply => {
-      const headers = {};
-      for (const [name, value] of Object.entries(reply.headers)) if (!HOP.has(name)) headers[name] = value;
-      res.writeHead(reply.statusCode, headers);
-      meter(reply, 'bytesFromHost');
-      reply.pipe(res);
-      reply.on('error', () => res.destroy());
+    after('up', headerBytes(req.headers), () => {
+      if (req.aborted || res.destroyed) return;
+      const upstream = client.request(/** @type {https.RequestOptions} */ ({ host: '127.0.0.1', port: upstreamPort, servername: authority.replace(/:\d+$/, ''), agent,
+        method: req.method, path: req.url, headers: upstreamHeaders(req.headers, authority) }), reply => {
+        const headers = {};
+        for (const [name, value] of Object.entries(reply.headers)) if (!HOP.has(name)) headers[name] = value;
+        meter(reply, 'bytesFromHost');
+        reply.on('error', () => res.destroy());
+        reply.pause();
+        after('down', headerBytes(headers), () => {
+          if (res.destroyed) return void reply.destroy();
+          res.writeHead(reply.statusCode, headers);
+          through(reply, 'down', res);
+        });
+      });
+      upstream.on('information', info => { if (info.statusCode === 103 && typeof res.writeEarlyHints === 'function') {
+        const link = info.headers.link; if (link) after('down', link.length, () => { try { res.writeEarlyHints({ link }); } catch {} }); } });
+      upstream.on('error', () => { counts.errors++; if (!res.headersSent) { res.writeHead(502); res.end(); } else res.destroy(); });
+      req.on('aborted', () => upstream.destroy());
+      meter(req, 'bytesToHost');
+      through(req, 'up', upstream);
     });
-    upstream.on('information', info => { if (info.statusCode === 103 && typeof res.writeEarlyHints === 'function') {
-      const link = info.headers.link; if (link) try { res.writeEarlyHints({ link }); } catch {} } });
-    upstream.on('error', () => { counts.errors++; if (!res.headersSent) { res.writeHead(502); res.end(); } else res.destroy(); });
-    req.on('aborted', () => upstream.destroy());
-    meter(req, 'bytesToHost');
-    req.pipe(upstream);
   });
   // HTTP/1.1 WebSocket upgrades: one raw TLS tunnel each (the host speaks the protocol).
   server.on('upgrade', (req, socket, head) => {
@@ -94,7 +144,7 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
       upstream.write(lines.join('\r\n') + '\r\n\r\n');
       if (head?.length) { counts.bytesToHost += head.length; upstream.write(head); }
       meter(upstream, 'bytesFromHost'); meter(socket, 'bytesToHost');
-      upstream.pipe(socket); socket.pipe(upstream);
+      through(upstream, 'down', socket); through(socket, 'up', upstream);
     };
     const upstream = plain ? net.connect({ host: '127.0.0.1', port: upstreamPort }, open)
       : tls.connect({ host: '127.0.0.1', port: upstreamPort, servername: authority.replace(/:\d+$/, ''), rejectUnauthorized: false }, open);
@@ -107,6 +157,9 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
     port: /** @type {net.AddressInfo} */ (server.address()).port,
     certificatePin: spkiPin(cert),
     stats: () => ({ ...counts }),
+    setLine: (/** @type {{ kbps: number, latencyMs: number } | null} */ next) => {
+      line = next ? { delayMs: next.latencyMs / 2, up: direction(next.kbps / 8), down: direction(next.kbps / 8) } : null;
+    },
     close: () => new Promise((/** @type {(value?: unknown) => void} */ resolve) => { agent.destroy(); server.close(() => resolve()); setTimeout(resolve, 2_000).unref?.(); }),
   };
 }
