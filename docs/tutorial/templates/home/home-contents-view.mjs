@@ -58,6 +58,8 @@ const leftOutList = (list, intro) => (list.length ? el('details.home-contents-le
   el('ol', list.map(entry => el('li', el('strong', entry.what), el('span', ` ${entry.again}`), el('ul', entry.now.map(name => el('li', name))))))) : null);
 const nameList = (/** @type {string} */ summary, /** @type {readonly { title: string }[]} */ links) => (links.length ? el('details.home-contents-left', el('summary', summary), el('ul', links.map(link => el('li', link.title)))) : null);
 
+const accessNote = (/** @type {readonly { title: string }[]} */ links, /** @type {string} */ then) => nameList(`In ${count(links.length, 'link')} an invitation or key was left out of the address. ${then}`, links);
+
 /**
  * @param {{ session: HomeSession, around: () => Around, onChanged?: () => unknown }} options
  * @returns {HTMLElement}
@@ -86,6 +88,7 @@ export function mountHomeContents({ session, around, onChanged = () => {} }) {
     say(
       el('p', el('strong', `Saved: ${numbers(countContents(inFile.links))}.`), ' Every link with its folder, notes and pin. Keep the file private.'),
       inFile.unreadable ? el('p.home-contents-error', `${count(inFile.unreadable, 'entry', 'entries')} could not be written in a form that can be added again.`) : null,
+      accessNote(inFile.links.filter(link => link.accessLeftOut), 'The page itself is in the file.'),
       leftOutList(notIncluded, 'Not in the file: what you set up again in a new Home'),
     );
   });
@@ -103,6 +106,7 @@ export function mountHomeContents({ session, around, onChanged = () => {} }) {
       result.holds ? el('p', el('strong', `This Home now has ${numbers(result.holds)}.`), facts.length ? ` ${facts.join(', ')}.` : '') : null,
       result.stopped ? el('p.home-contents-error', `Stopped before the end: ${result.stopped.message} ${count(result.missing, 'link')} of the file ${result.missing === 1 ? 'is' : 'are'} not in this Home yet.`) : null,
       goOn,
+      accessNote(result.withoutAccess, 'Ask for access again where a page does not open.'),
       nameList(`${count(result.newer.length, 'link')} changed here since the file was saved: kept as ${result.newer.length === 1 ? 'it is' : 'they are'} here`, result.newer),
       nameList(`${count(result.noRoom.length, 'link')} did not fit: a Home holds at most 2,000. Remove some, then add the file again`, result.noRoom),
       result.unreadable ? el('p.home-contents-error', `${count(result.unreadable, 'entry', 'entries')} of the file could not be used and ${result.unreadable === 1 ? 'was' : 'were'} left out.`) : null,

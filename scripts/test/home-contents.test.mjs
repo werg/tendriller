@@ -161,9 +161,29 @@ test('nothing secret of a Home is in its file, and what it cannot carry is named
   for (const held of [code, invitation, ...entries, ...keys]) assert.equal(source.includes(held), false);
 });
 
-test('an address keeps what names a place and loses what opens it', () => {
-  assert.equal(withoutAccess('https://a.test/x?tab=2&token=abc#section'), 'https://a.test/x?tab=2#section');
-  assert.equal(withoutAccess(`https://a.test/#invite=${'0'.repeat(64)}`), 'https://a.test/');
-  assert.equal(withoutAccess('https://a.test/?code=1'), 'https://a.test/');
-  assert.equal(withoutAccess('https://a.test/docs/#~draft'), 'https://a.test/docs/#~draft');
+test('an ordinary address stays byte for byte the same; what opens a page is left out, and said', async () => {
+  for (const url of [
+    'https://shop.test/?keyword=shoes&postcode=10115&author=x&keyboard=de', 'https://a.test/?country_code=DE&sort-key=title&code=7&key=', 'https://a.test/?q=a%20b&&x=1#', 'https://a.test/?',
+    'https://a.test/docs#how-to-configure-the-environment-for-an-agent-in-a-new-workspace', 'https://a.test/docs/#~draft', 'https://a.test/#/board?tab=2&monkey=1', 'https://a.test/x?token',
+    'https://docs.test/document/d/1A2b3C4d5E6f7G8h9I0jKlMnOpQrStUvWxYz_0123456789/edit#gid=0', 'https://a.test/s/summer/plan', 'https://a.test/?tokens=5&secretary=Ada&invited=no', 'https://a.test/?signature_date=2026-12-01T10:00:00Z&token_type=page&author_key=how-to-set-up-agent-2',
+  ]) assert.equal(withoutAccess(url), url);
+  for (const [url, kept] of [
+    ['https://a.test/x?tab=2&access_token=abc#section', 'https://a.test/x?tab=2#section'], ['https://a.test/?inviteKey=abc', 'https://a.test/'],
+    [`https://a.test/#invite=${'0'.repeat(64)}`, 'https://a.test/'], ['https://a.test/home#guardian-invite=t0ken', 'https://a.test/home'], ['https://a.test/#tendril-connection=eyJhIjoxLCJiIjoyfQ', 'https://a.test/'],
+    ['https://a.test/?key=9f8e7d6c5b4a39281706&lang=de', 'https://a.test/?lang=de'], ['https://a.test/s/abcdefghijklmnopqrstuvwx23/notes?x=1', 'https://a.test/notes?x=1'],
+  ]) assert.equal(withoutAccess(url), kept);
+
+  const link = (id, url, more = {}) => ({ id, slug: '', title: `Title ${id}`, url, folder: 'General', notes: '', pinned: false, updated_at: 5, ...more });
+  const file = readHomeFile(writeHomeFile({ links: [link('plain', 'https://plain.test/'), link('invited', 'https://invited.test/?invite=abc')] }));
+  assert.deepEqual(file.links.filter(l => l.accessLeftOut).map(l => l.title), ['Title invited']);
+  /** @type {any[]} */
+  let held = [];
+  const home = { links: async ({ after = '' }) => ({ links: held.filter(l => l.id > after), total: held.length, limit: 9 }),
+    upsert: async input => { held = [...held.filter(l => l.id !== input.id), { ...input, updated_at: 9 }].sort((a, b) => (a.id < b.id ? -1 : 1)); return { materialized: async () => ({ outcome: 'accepted' }) }; } };
+  assert.deepEqual((await takeIn(home, file)).withoutAccess.map(l => l.title), ['Title invited'], 'a Home that takes it in says so too');
+  // A Home that still has the access keeps it when the file brings a newer note
+  held = [link('invited', 'https://invited.test/?invite=abc', { updated_at: 1 })];
+  const newer = readHomeFile(writeHomeFile({ links: [link('invited', 'https://invited.test/?invite=abc', { notes: 'later' })] }));
+  assert.equal((await takeIn(home, newer)).updated, 1);
+  assert.deepEqual([held[0].url, held[0].notes], ['https://invited.test/?invite=abc', 'later']);
 });

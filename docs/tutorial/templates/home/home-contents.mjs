@@ -14,7 +14,7 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
 const DAY = 24 * 60 * 60 * 1000;
 
-/** A link as the file holds it. @typedef {{ id: string, slug: string, title: string, url: string, folder: string, notes: string, pinned: boolean, updatedAt: number }} FileLink */
+/** A link as the file holds it. @typedef {{ id: string, slug: string, title: string, url: string, folder: string, notes: string, pinned: boolean, updatedAt: number, accessLeftOut?: true }} FileLink `accessLeftOut`: its address carried an invitation or key, which the file does not. */
 /** A link as Home's `links` query answers it (./domain.mjs). @typedef {{ id: string, slug: string, title: string, url: string, folder: string, notes: string, pinned: number | boolean, updated_at: number }} HomeLink */
 /** What the file cannot carry: its name, what is there now, and how the person gets it back. @typedef {{ what: string, now: string[], again: string }} LeftOut */
 /** @typedef {{ savedAt: string, links: FileLink[], unreadable: number, notIncluded: LeftOut[] }} HomeFile */
@@ -34,23 +34,48 @@ export function originOfLink(url) {
   return /^(?:https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?|http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5})$/iu.test(origin) ? origin : null;
 }
 
-const ACCESS_PARAMETER = /(?:invite|token|key|secret|code|connection|auth|password|signature|unlock|resume)[^=]*=|^sig=/iu;
-/** `url` without an invitation or key it carries: a link that opens a page for whoever holds it stays out of the file. @param {string} url */
+// A parameter that opens something says so in the last word of its name (`access_token`, `inviteKey`;
+// not `keyword`, `postcode`, `token_type`). Some of those words name ordinary things as well
+// (`country_code=DE`, `sort-key=title`): they count beside one of the others, or with a value only a key has.
+const OPENS = new Set(['invite', 'invitation', 'token', 'secret', 'password', 'passwd', 'pwd', 'apikey', 'credential', 'credentials']);
+const MAY_OPEN = new Set(['key', 'code', 'auth', 'signature', 'sig', 'connection', 'unlock', 'resume']);
+/** A run of letters and digits as keys have, words do not. @param {string} value */
+const keyLike = value => (value.match(/[A-Za-z\d]{12,}/gu) ?? []).some(run => /\d/u.test(run) || (/[a-z]/u.test(run) && /[A-Z]/u.test(run)));
+/** @param {string} part One `name=value` of an address. */
+function opens(part) {
+  const at = part.indexOf('=');
+  if (at < 1 || at === part.length - 1) return false;
+  const words = part.slice(0, at).replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u), last = words[words.length - 1];
+  return OPENS.has(last) || (MAY_OPEN.has(last) && (words.some(word => OPENS.has(word)) || keyLike(part.slice(at + 1))));
+}
+
+/**
+ * `url` without an invitation or key it carries: whoever holds such a link gets in, so it stays out
+ * of the file. Any other address is returned as it is, byte for byte.
+ * @param {string} url
+ */
 export function withoutAccess(url) {
-  const [rest, ...hash] = url.split('#');
-  const fragment = hash.join('#');
-  const [address, ...query] = rest.split('?');
-  const kept = query.join('?').split('&').filter(part => part && !ACCESS_PARAMETER.test(part));
-  const held = fragment && !fragment.split(/[&?]/u).some(part => ACCESS_PARAMETER.test(part)) && !/[\w-]{43,}/u.test(fragment);
-  return `${address}${kept.length ? `?${kept.join('&')}` : ''}${held ? `#${fragment}` : ''}`;
+  const hashAt = url.indexOf('#');
+  const fragment = hashAt < 0 ? '' : url.slice(hashAt + 1);
+  let address = hashAt < 0 ? url : url.slice(0, hashAt);
+  const queryAt = address.indexOf('?');
+  if (queryAt >= 0) {
+    const parts = address.slice(queryAt + 1).split('&'), kept = parts.filter(part => !opens(part));
+    if (kept.length < parts.length) address = `${address.slice(0, queryAt)}${kept.length ? `?${kept.join('&')}` : ''}`;
+  }
+  // A page's private address: /s/<key>/ (server/src/urls.ts)
+  address = address.replace(/^(https?:\/\/[^/]+)\/s\/[a-z2-7]{26}(?=\/|$)/u, '$1');
+  // An invitation or handoff in the fragment is there alone, or beside what only it needs
+  return hashAt < 0 || fragment.split(/[?&]/u).some(opens) ? address : `${address}#${fragment}`;
 }
 
 /** @param {HomeLink} link @returns {FileLink} */
-const fileLink = link => ({
-  id: link.id, slug: link.slug, title: link.title, url: withoutAccess(link.url), folder: link.folder || 'General', notes: link.notes,
-  pinned: Boolean(link.pinned), updatedAt: Number(link.updated_at),
-});
-const content = (/** @type {FileLink} */ { id: _id, updatedAt: _at, ...rest }) => JSON.stringify([rest.slug, rest.title, rest.url, rest.folder, rest.notes, rest.pinned]);
+const fileLink = link => {
+  const url = withoutAccess(link.url);
+  return { id: link.id, slug: link.slug, title: link.title, url, folder: link.folder || 'General', notes: link.notes,
+    pinned: Boolean(link.pinned), updatedAt: Number(link.updated_at), ...(url === link.url ? {} : { accessLeftOut: /** @type {const} */ (true) }) };
+};
+const content = (/** @type {FileLink} */ rest) => JSON.stringify([rest.slug, rest.title, rest.url, rest.folder, rest.notes, rest.pinned]);
 
 /** How many links and folders. @param {readonly { folder: string }[]} links */
 export const countContents = links => ({ links: links.length, folders: new Set(links.map(link => link.folder || 'General')).size });
@@ -78,13 +103,13 @@ const text = (value, max) => typeof value === 'string' && value.length <= max &&
 /** One entry of a file, every field checked, or null. @param {unknown} raw @param {number} now @returns {FileLink | null} */
 function checkedLink(raw, now) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { id, slug = '', title, url, folder = 'General', notes = '', pinned = false, updatedAt } = /** @type {Record<string, unknown>} */ (raw);
+  const { id, slug = '', title, url, folder = 'General', notes = '', pinned = false, updatedAt, accessLeftOut } = /** @type {Record<string, unknown>} */ (raw);
   if (!text(id, 64) || !text(slug, 80) || !text(title, 200) || !text(folder, 64) || !text(notes, 2000) || typeof url !== 'string' || typeof pinned !== 'boolean') return null;
   const link = /** @type {FileLink} */ ({ id, slug, title, url, folder, notes, pinned, updatedAt });
   if (!link.id || link.id !== link.id.trim() || !link.title.trim() || !originOfLink(url)) return null;
   // A time ahead of now would win over every change made here
   if (!Number.isSafeInteger(updatedAt) || link.updatedAt < 0 || link.updatedAt > now + DAY) return null;
-  return { ...link, title: link.title.trim(), folder: link.folder.trim() || 'General' };
+  return { ...link, title: link.title.trim(), folder: link.folder.trim() || 'General', ...(accessLeftOut === true ? { accessLeftOut } : {}) };
 }
 
 /**
@@ -129,7 +154,8 @@ export function planTakeIn(file, { links, limit }) {
     if (!here) plan.add.push(link);
     else if (content({ ...link, url: withoutAccess(link.url) }) === content(fileLink(here))) plan.same.push(link);
     else if (here.id !== link.id || here.updated_at > link.updatedAt) plan.newer.push(link);
-    else plan.update.push(link);
+    // Its address here may still carry the access the file leaves out
+    else plan.update.push(withoutAccess(here.url) === link.url ? { ...link, url: here.url } : link);
   }
   plan.add.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
   plan.noRoom = plan.add.splice(Math.max(0, limit - links.length));
@@ -151,7 +177,7 @@ export async function takeIn(home, file, { onProgress = () => {}, signal } = {})
     while (done < work.length) {
       signal?.throwIfAborted();
       const sent = [];
-      for (const { updatedAt: _at, ...link } of work.slice(done, done + BATCH)) {
+      for (const { updatedAt: _at, accessLeftOut: _cut, ...link } of work.slice(done, done + BATCH)) {
         sent.push(await home.upsert({ ...link, origin: /** @type {string} */ (originOfLink(link.url)) }, { operationId: `home-file.${run}.${link.id}` }));
       }
       for (const operation of sent) {
@@ -168,6 +194,8 @@ export async function takeIn(home, file, { onProgress = () => {}, signal } = {})
     stopped, holds: after ? countContents(after.links) : null,
     added: plan.add.length - (left?.add.length ?? plan.add.length), updated: plan.update.length - (left?.update.length ?? plan.update.length),
     missing: left ? left.add.length + left.update.length : work.length,
+    // Added without the access their address had: such a page asks for it again
+    withoutAccess: plan.add.filter(link => link.accessLeftOut),
     same: plan.same.length, newer: plan.newer, noRoom: plan.noRoom, unreadable: file.unreadable,
   };
 }
