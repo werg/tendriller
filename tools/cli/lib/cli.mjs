@@ -187,7 +187,8 @@ Workspace (one agent credential and signing key for many pages):
                                         accounts Home's list does not name); --inherit: its role follows its account's
                                         sources (Home's list), the default for listed accounts on pages that follow Home
   page remove-device <slug> <public-key>  Remove a device or agent (or deny a pending one) and rotate the page key
-  page remove-account <slug> <account-id>  Remove every device of an account (its role ends) and rotate the page key
+  page remove-account <slug> <account-id>  Remove a person: every device and role of the account; it stays out until let back in
+  page let-back-in <slug> <account-id> [--role reader|writer|admin]  Let a removed account back in (writer unless --role)
   page access <slug> [private|read|write|write-anonymous]   Who reads and writes without an invite: read = anyone reads,
                                         write = signed-in visitors write as guests (no join), write-anonymous = no sign-in
                                         needed; changeable any time
@@ -277,6 +278,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   command <name> <json> --operation ID [--author-time MS] [--wait materialized|finalized]
   command-batch <json-array> [--wait materialized|finalized]
   operation <id> | retry <id> [--wait materialized|finalized]
+  refusals [list | dismiss <id> | send-again <id>]   Writes of this agent the page refused, and why
   events [--cursor CURSOR] [--topics JSON] [--limit N]
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
@@ -312,7 +314,7 @@ agent run; detaching never stops it, and attach failure never opens a second sig
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
 every write; a timed out waiter keeps its original operation and author time.`;
 
-const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
+const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry', 'refusals',
   'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
@@ -322,7 +324,7 @@ const flagsByCommand = {
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
   shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
-  'command-batch': ['wait'], operation: [],
+  'command-batch': ['wait'], operation: [], refusals: ['wait'],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
   logs: ['topics', 'latest'],
   signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'resolution', 'operation', 'author-time', 'wait'],
@@ -1736,7 +1738,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'let-back-in', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
     if (action === 'purge-rooms' && args.length === 2) return purgeTransitoryRooms(workspace, slug, { signal });
@@ -2289,7 +2291,7 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
 /**
  * What the `admission.*` methods answer: the members read here.
  * @typedef {Partial<Record<'phase' | 'paranoid' | 'ownerGrant' | 'administrator' | 'members' | 'keyrings' | 'pending' | 'invites' | 'role' | 'binding' | 'expiresAtMs', unknown>> &
- *   { access?: string, guests?: { limits?: Record<string, number> }, inviteId?: string, link?: string, fragment?: string }} AdmissionAnswer
+ *   { access?: string, guests?: { limits?: Record<string, number> }, inviteId?: string, link?: string, fragment?: string, removed?: unknown }} AdmissionAnswer
  */
 /** The chat program's `agentFeed` answer. @typedef {{ messages?: ChatMessage[], rooms?: unknown } | null} ChatFeed */
 /** A log session's own presence has `start`; an owner's client may not. @typedef {{ start?(): unknown }} OwnPresence */
@@ -2317,7 +2319,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, removed: state.removed, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 3904-hex public key (see page devices)`);
@@ -2328,6 +2330,11 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   if (action === 'remove-account') {
     if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page remove-account requires the account id (see page devices)');
     return call('admission.removeAccount', value);
+  }
+  if (action === 'let-back-in') {
+    if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page let-back-in requires the account id (see page devices)');
+    if (flags.role !== undefined && !['reader', 'writer', 'admin'].includes(String(flags.role))) throw invalid('--role takes reader, writer or admin');
+    return call('admission.letBackIn', value, flags.role ?? 'writer');
   }
   if (action === 'paranoid') {
     if (value !== undefined && !['on', 'off'].includes(value)) throw invalid('page paranoid takes on or off');
@@ -2543,7 +2550,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const [min, max] = jobLogs ? [1,1] : arity[cmd];
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   // Refused before anything is submitted
-  if (['command','command-batch','retry'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
+  if (['command','command-batch','retry','refusals'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
     throw invalid('Use --wait materialized or finalized.');
   if (cmd === 'watch' && !flags.events && /** @type {const} */ (['cursor', 'topics', 'limit']).some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');

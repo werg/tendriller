@@ -34,7 +34,7 @@ import {
   type LogServiceMethod,
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
-import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom } from './access';
+import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom, requireNotRemoved } from './access';
 import { ephemeralExpiry } from './lifetime';
 import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
@@ -49,7 +49,9 @@ import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { admitPageTraffic } from './traffic-budget';
-import { accountVerifiedGroups, GROUP_ID_RE, type GroupRole, type PageGroupRule } from './groups/org-groups';
+import { isLogAdministrator } from './branch-delivery';
+import { accountVerifiedGroups, GROUP_ID_RE, handleDepartures, invitedAccounts, namedOrgGroups, noteLetIn, type GroupRole, type PageGroupRule } from './groups/org-groups';
+import { endedMemberships, noteInvited } from './groups/org-members';
 
 /** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
 const ATTESTED_GROUPS_MAX = 64;
@@ -58,13 +60,14 @@ import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
+import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
 import { centralAccessOffer, centralAccessStatus, centralKeysFor, handleCentralAccess, noteCentralAuthority } from './central-access';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
+import { LEVEL, PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -153,7 +156,7 @@ async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
   noteLogAuthorityChange(tendril, { releases: new Map(), routes: new Map() }, regs);
   noteMemberAccounts(tendril, genesis, regs);
   noteOpenRoles(tendril, openRolesOf(regs));
-  noteOrgGroupRules(tendril, orgGroupGrantsOf(regs));
+  noteOrgGroupRules(tendril, regs);
   noteCentralAuthority(tendril, regs);
   await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), logId);
 }
@@ -168,14 +171,23 @@ const opening = new WeakSet<Tendril>();
 
 /** How long the relay host trusts its copy of the log's head before reading it again from R2: less than the grace its files keep once replaced (Chronolog, 10 minutes). */
 const SIGNAL_HEAD_TTL_MS = 8 * 60_000;
-interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal> }
+interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal>; removed?: ReadonlySet<string> }
 const signalHosts = new WeakMap<Tendril, SignalHost>();
 /** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
 const authorityMarks = new WeakMap<Tendril, string>();
 
-/** A Worker request or notice named the authority it last committed. */
-export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
-  if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
+/** The accounts a Worker request last named whose membership of an organization ended, with nothing left on the page. */
+const endedAccounts = new WeakMap<Tendril, ReadonlySet<string>>();
+/** Whom the relay serves nothing: accounts named so, and accounts an administrator removed (`SignalHost.removed`). */
+const outOfRelay = (tendril: Tendril, relay: SignalHost, accountId: string | undefined): boolean =>
+  accountId !== undefined && (endedAccounts.get(tendril)?.has(accountId) === true || relay.removed?.has(accountId) === true);
+
+/** A Worker request or notice named the authority it last committed, and the accounts the relay serves no more (`relayAuthorityMark`). */
+export function noteAuthorityMark(tendril: Tendril, named: string | null): void {
+  if (named === null) return;
+  const [mark = '', ...ended] = named.split(' ');
+  endedAccounts.set(tendril, new Set(ended));
+  if (mark === '' || authorityMarks.get(tendril) === mark) return;
   authorityMarks.set(tendril, mark);
   const held = signalHosts.get(tendril);
   if (held !== undefined && held.mark !== mark) signalHosts.delete(tendril);
@@ -223,9 +235,12 @@ function heldSignalHost(tendril: Tendril): SignalHost | null {
  * when a Worker request names another authority mark (`noteAuthorityMark`), or when the object
  * itself writes an authority change (`dropSignalHost`). Accepted frames go to the page's ring.
  */
-function signalHost(tendril: Tendril): SignalHost {
-  const held = heldSignalHost(tendril);
-  if (held !== null) return held;
+async function signalHost(tendril: Tendril, logId: string): Promise<SignalHost> {
+  const relay = heldSignalHost(tendril) ?? openSignalHost(tendril);
+  relay.removed ??= removedAccountsOf(await relay.host.service.authorityRegisters(logId));
+  return relay;
+}
+function openSignalHost(tendril: Tendril): SignalHost {
   const cache = new Map<string, Uint8Array | null>();
   const host = openLogServiceHost({
     identity: serviceIdentityForPage(tendril.env, tendril.tid),
@@ -234,7 +249,7 @@ function signalHost(tendril: Tendril): SignalHost {
     casStore: createPureR2LogStore(tendril.env, tendril.tid, 'casStore'),
     now: () => tendril.now(),
     autoAnchor: false,
-    suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
+    suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || outOfRelay(tendril, next, accountId),
   });
   const next: SignalHost = { host, loadedAt: tendril.now(), mark: authorityMarks.get(tendril), appended: new WeakMap() };
   host.service.signalListener = (logId, signal) => {
@@ -413,9 +428,12 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
       if (signal.topic === '$log') await endSignalLease(tendril).catch(() => undefined);
       return;
     }
-    const relay = signalHost(tendril);
+    const relay = await signalHost(tendril, logId).catch(() => null);
+    if (relay === null) { views = listeners.map(() => null); break; } // The log is gone
     const checked = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
-    if (signalHosts.get(tendril) === relay) views = checked;
+    // An account whose membership ended still reads by the log: the host stops telling it anything
+    const regs = await relay.host.service.authorityRegisters(logId);
+    if (signalHosts.get(tendril) === relay) views = checked.map((view, i) => outOfRelay(tendril, relay, accountOfDevice(regs, listeners[i]!.key)) ? null : view);
   }
   if (views === null) return; // the authority kept changing: listeners catch up from the ring on their next read
   // Share an encoding only for identical views returned by the authority check.
@@ -434,6 +452,19 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
         ws.send(wire);
       }
     } catch { /* a closing socket cannot block delivery to the remaining listeners */ }
+  }
+}
+
+/** Close the signal sockets of accounts whose membership of an organization ended, with nothing left on the page. */
+export async function closeEndedSignals(tendril: Tendril): Promise<void> {
+  noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
+  const ended = endedAccounts.get(tendril), logId = pageLogId(tendril);
+  const sockets = tendril.ctx.getWebSockets(SIGNAL_TAG);
+  if (!ended?.size || logId === null || !sockets.length) return;
+  const regs = await (await signalHost(tendril, logId)).host.service.authorityRegisters(logId);
+  for (const ws of sockets) {
+    const signer = signalSocketState(tendril, ws)?.signerHex;
+    if (signer !== undefined && ended.has(accountOfDevice(regs, signer) ?? '')) closeLogSignalSocket(tendril, ws, 4003, 'Organization membership ended');
   }
 }
 
@@ -535,7 +566,9 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   try {
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
-    const { service } = signalHost(tendril).host;
+    // The router named the ended memberships when it opened the socket; an object that slept since asks again
+    if (!endedAccounts.has(tendril)) noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
+    const { service } = (await signalHost(tendril, request.logId)).host;
     const { signerHex, signerId } = await service.authorizeSignalWatch(request);
     // Soft simultaneous participant cap: returning signers within the rejoin grace window
     // and additional tabs of an already-connected signer are always admitted.
@@ -604,9 +637,9 @@ async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string 
 
 /** A frame a signal socket relays, by the relay host: it goes to the page's ring and the sockets it is for. */
 async function relayFrame(tendril: Tendril, args: readonly unknown[]): Promise<{ ring: string; seq: number }> {
-  const { host, appended } = signalHost(tendril);
   const logId = pageLogId(tendril);
   if (logId === null || args[0] !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
+  const { host, appended } = await signalHost(tendril, logId);
   const frame = args[1];
   await host.call('relaySignalFrame', args);
   const item = frame instanceof Uint8Array ? appended.get(frame) : undefined;
@@ -1043,23 +1076,27 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   // The log's own members and their page roles, from its grants: the account's, `@signed-in`'s, an
   // organization group's, an open page's `@anyone`, and what delegations (Home's list) give
   const roles = new Map(pageMembers(genesis, regs).map(m => [m.publicKey, m.role]));
+  // What an account whose membership ended no longer gets from it (groups/org-members.ts)
+  const ended = new Map((namedOrgGroups(tendril).length ? await endedMemberships(tendril.env.ACCOUNTS, tendril.tid, tendril.now()) : []).map(m => [m.accountId, m]));
+  const isAdministrator = (key: string) => administers(roles.get(key)) && (ended.get(accountOfDevice(regs, key) ?? '')?.holds ?? LEVEL.administer) === LEVEL.administer;
   // A member's record carries the organization groups its join attestation named (`joinGroups`,
   // verified against the host key when the log recorded the join): a branch read rule by group
   // (`read.groups`, `branchAttestedGroups`) reads them there
   const record = (key: string) => {
-    const accountId = accountOfDevice(regs, key), groups = regs.joinGroups?.get(key) ?? [];
+    const accountId = accountOfDevice(regs, key), over = ended.get(accountId ?? '')?.groups;
+    const groups = (regs.joinGroups?.get(key) ?? []).filter(group => !over?.includes(group));
     const attested = {
       ...(accountId ? { accountId } : {}),
       ...(groups.length > 0 ? { attestation: { payload: { publicKey: key, groups } } } : {}),
     };
-    return { publicKey: key, administrator: administers(roles.get(key)), ...(Object.keys(attested).length > 0 ? { attested } : {}) };
+    return { publicKey: key, administrator: isAdministrator(key), ...(Object.keys(attested).length > 0 ? { attested } : {}) };
   };
   const members = () => [...roles.keys()];
   return {
     kind: 'log',
     pub: { defaultBranch: regs.routes.get('default') ?? DEFAULT_BRANCH, branches, routes },
     admission: {
-      isAdministrator: key => administers(roles.get(key)),
+      isAdministrator,
       member: key => (roles.has(key) ? record(key) : undefined),
       visit: visit => { for (const key of members()) if (visit(record(key), key)) return; },
     },
@@ -1081,25 +1118,33 @@ function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
 }
 
 /**
- * Keep the page's org group rules (`onlog_group_rules`, read by host access and org departures)
- * equal to the log's grants to `org:<group>` on the page.
+ * Keep the page's org group rules (`onlog_group_rules`, read by host access) equal to the log's
+ * grants to `org:<group>` on the page, and the groups the log names at all (`onlog_org_groups`: also
+ * on a topic, in a group of the log or in a branch's read rule), whose ended memberships the host
+ * looks up (groups/org-members.ts).
  */
-function noteOrgGroupRules(tendril: Tendril, rules: ReadonlyMap<string, string>): void {
-  const next: PageGroupRule[] = [...rules].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({
+function noteOrgGroupRules(tendril: Tendril, regs: AuthorityRegisters): void {
+  const next: PageGroupRule[] = [...orgGroupGrantsOf(regs)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({
     ruleId: group.replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+/u, '').slice(0, 64) || 'group',
     group,
     // The host serves each role by what it gives on the page: an owner's as an administrator's, a
     // key courier's (`read` and `courier`, no `write`) as a reader's
     role: (role === 'owner' || role === 'admin' ? 'admin' : role === 'writer' ? 'writer' : 'reader') as GroupRole,
   }));
-  if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [])) tendril.db.set('onlog_group_rules', next);
+  const named = [...groupsNamedBy(regs)].sort();
+  if (JSON.stringify(named) !== JSON.stringify(namedOrgGroups(tendril))) tendril.db.set('onlog_org_groups', named);
+  if (JSON.stringify(next) === JSON.stringify(tendril.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [])) return;
+  tendril.db.set('onlog_group_rules', next);
+  // A member a new rule names may be here on an invitation of its own, which only this object knows
+  const invited = next.length && tendril.env.ACCOUNTS ? invitedAccounts(tendril) : [];
+  if (invited.length) tendril.ctx.waitUntil(noteInvited(tendril.env.ACCOUNTS, tendril.tid, invited).catch(err => console.error('invited members mirror failed', tendril.tid, err)));
 }
 
 /**
  * Keep `member_account_ids` (read by `accountIsPageMember`) equal to the signed-in accounts whose
  * devices are members of the page log now (a device whose grants stopped, such as one whose account
  * Home's list dropped on a page that grants `@signed-in` nothing, counts for nothing), plus the
- * accounts its delegations list, which may sign in before their first device joins. That is the
+ * accounts its delegations list or its grants name, which may sign in before their first device joins. That is the
  * account's host access by the page's plain URL.
  */
 function noteMemberAccounts(tendril: Tendril, genesis: DomainLogGenesis, regs: AuthorityRegisters): void {
@@ -1110,8 +1155,16 @@ function noteMemberAccounts(tendril: Tendril, genesis: DomainLogGenesis, regs: A
     if (accountId !== null && !accountId.includes(':')) accounts.add(accountId);
   }
   for (const account of listed) if (!account.includes(':')) accounts.add(account);
+  // An account the page gives a role by name may sign in before its first device joins
+  for (const g of regs.grants.values()) {
+    const account = g.target === 'page' && g.subject.startsWith('acct:') ? g.subject.slice('acct:'.length) : '';
+    if (account && !account.includes(':') && accountPageRole(regs, account) !== null) accounts.add(account);
+  }
   const next = [...accounts].sort();
   if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<string[]>('member_account_ids', []))) tendril.db.set('member_account_ids', next);
+  // Whom an administrator removed (session/log-removal.mjs), who stays out whatever else would let them in
+  const removed = [...removedAccountsOf(regs)].sort();
+  if (JSON.stringify(removed) !== JSON.stringify(tendril.db.get<string[]>('removed_account_ids', []))) tendril.db.set('removed_account_ids', removed);
 }
 
 /** The page log's authority registers (members, roles, releases, routes, admission mode), or null before the page has a log. */
@@ -1254,6 +1307,11 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     if (req.method !== 'GET') await requireWritesOpen(tendril.env);
     return handleFinalitySetting(tendril, req, logId !== null);
   }
+  if (rest === 'log/departures') {
+    if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    if (!agent.manage) throw new HttpError(403, 'forbidden', 'Seeing whose membership ended needs the host:manage scope');
+    return handleDepartures(tendril);
+  }
   if (rest === 'log/invite-email') {
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Email invites need the host:manage scope');
     await requireWritesOpen(tendril.env);
@@ -1315,7 +1373,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
-      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
+      suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || endedAccounts.get(tendril)?.has(accountId) === true,
       // The heavy builtins the page's programs use (log-builtins.ts): devices load them beside the boot
       prefetch: () => [...knownPageBuiltins(tendril)],
     });
@@ -1327,7 +1385,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       dropSignalHost(tendril);
       noteLogAuthorityChange(tendril, change.before, change.after);
       noteOpenRoles(tendril, openRolesOf(change.after));
-      noteOrgGroupRules(tendril, orgGroupGrantsOf(change.after));
+      noteOrgGroupRules(tendril, change.after);
       // Members need the genesis (the page's roles and rules): read once per isolate
       const genesis = knownGenesis(logId);
       if (genesis) noteMemberAccounts(tendril, genesis, change.after);
@@ -1628,6 +1686,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     await requireWritesOpen(tendril.env);
     return handleInviteEmail(tendril, req);
   }
+  // Members whose organization membership ended (groups/org-groups.ts), for an administrator's device
+  if (subPath === '/departures') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' && !isLogAdministrator(tendril, await logBranchState(tendril), principal)) throw new HttpError(403, 'forbidden', 'Only administrators see whose membership ended');
+    return handleDepartures(tendril);
+  }
   // The name the signed-in person shows on this page, and their choice (page-names.ts)
   if (subPath === '/name') {
     const principal = await pagePrincipal(tendril, req);
@@ -1639,6 +1704,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
     const principal = await pagePrincipal(tendril, req);
     if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to join this log');
+    requireNotRemoved(tendril, principal.accountId);
     // Owner requests already paid at pagePrincipal; preserve the signed-in guest attestation charge.
     await admitPageTraffic(tendril.env, tendril.tid, principal.role === 'owner' ? null : tendril.db.get<string | null>('owner_account', null));
     await requireWritesOpen(tendril.env);
@@ -1652,6 +1718,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     // The account's verified organization groups ride along: the log's org group rules read them
     const groups = (await accountVerifiedGroups(tendril.env, principal.accountId).catch(() => [] as string[]))
       .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
+    await noteLetIn(tendril, principal.accountId, groups);
     return json(host.service.issueJoinAttestation(logId, {
       deviceHex: body.deviceHex,
       accountId: principal.accountId,
@@ -1798,6 +1865,8 @@ export async function pageAccessSummary(tendril: Tendril) {
     publicKey: m.publicKey, role: m.role, accountId: m.accountId,
     keyring: m.keyringScope === null ? null : m.keyringScope.replace(/^invite:.*/u, 'invite'),
     keyReady: regs.wrapKeys.has(m.publicKey),
+    /** The page gives its account a role by name, beside any list it follows. */
+    ...(m.accountId !== null && accountPageRole(regs, m.accountId) !== null ? { named: true } : {}),
     ...(m.publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}),
   }));
   // The role a signed-in account the page names no other way holds: the page's grant to `@signed-in`
@@ -1920,17 +1989,18 @@ export async function refreshNotaryProjection(t: Tendril) {
   const unmirrored = !!t.env.ACCOUNTS && t.db.get<string | null>(D1_MEMBERSHIP_KEY, null) !== state.logId;
   if (!stale && !unmirrored) return;
   // The mark first: registers read after it reflect every change committed before it
-  const mark = unmirrored ? await relayAuthorityMark(t.env, t.tid) : '';
+  const mark = unmirrored ? (await relayAuthorityMark(t.env, t.tid)).split(' ')[0]! : '';
   const service = logServiceHost(t).service;
   const [regs, genesis] = await Promise.all([service.authorityRegisters(state.logId), cachedGenesis(service, state.logId)]);
   if (stale) {
-    noteMemberAccounts(t,genesis,regs); noteOpenRoles(t,openRolesOf(regs)); noteOrgGroupRules(t,orgGroupGrantsOf(regs));
+    noteOrgGroupRules(t,regs);
+    noteMemberAccounts(t,genesis,regs); noteOpenRoles(t,openRolesOf(regs));
     t.db.set('notary_projection',state.authority);
   }
   if (unmirrored) {
     try {
       const db = t.env.ACCOUNTS!;
-      await db.batch(reconcileMembershipStatements(db, t.tid, mark, registersParanoid(regs), memberAccountIds(genesis, regs), t.now()));
+      await db.batch([...reconcileMembershipStatements(db, t.tid, mark, registersParanoid(regs), memberAccountIds(genesis, regs), t.now())]);
       t.db.set(D1_MEMBERSHIP_KEY, state.logId);
     } catch (err) {
       // The page still serves; the next request tries again
@@ -1995,7 +2065,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
       t.db.set('log_releases_dirty',true); await serveSettledReleases(t);
       noteMemberAccounts(t,await cachedGenesis(logServiceHost(t).service,pageLogId(t)!),regs);
       noteOpenRoles(t,openRolesOf(regs));
-      noteOrgGroupRules(t,orgGroupGrantsOf(regs));
+      noteOrgGroupRules(t,regs);
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
       // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with

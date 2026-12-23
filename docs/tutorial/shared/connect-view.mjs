@@ -37,8 +37,9 @@ export function mountConnectionView(container, { hideWhenConnected = true } = {}
     render(/** @type {import('./connection.mjs').ConnectionState} */ state) {
       current = state;
       // A connected device that is still catching up on existing records (`syncing`) or waiting for
-      // an older key another member shares (`waitingForOlderKey`) stays visible.
-      card.dataset.phase = state.phase; card.hidden = hideWhenConnected && state.phase === 'connected' && state.syncing !== true && state.waitingForOlderKey !== true;
+      // an older key another member shares (`waitingForOlderKey`), or whose membership the host asks
+      // it to confirm (`membershipEnded`), stays visible.
+      card.dataset.phase = state.phase; card.hidden = hideWhenConnected && state.phase === 'connected' && state.syncing !== true && state.waitingForOlderKey !== true && state.membershipEnded !== true;
       titleText.textContent = state.title; detail.textContent = state.detail ?? '';
       action.hidden = !state.action; if (state.action) action.textContent = state.action.label;
       technical.hidden = !state.technical; technical.textContent = state.technical ?? '';

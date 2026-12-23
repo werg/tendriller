@@ -207,3 +207,14 @@ test('first-open browser-first log creation shows clear setup status and PAGE_LO
   assert.match(waitingOwner.detail, /owner of Daily Anchor needs to open this page once/);
   assert.equal(waitingOwner.retry, true);
 });
+
+test('a member the host serves nothing until its membership is confirmed keeps the page and is asked to sign in again', () => {
+  const error = 'PRINCIPAL_SUSPENDED: Principal 0b9c9a119c59';
+  const member = describeAdmissionStatus({ canAuthor: true, keyState: 'ready', extensions: { history: 'catching-up' } }, { phase: 'admitted', error, members: [{ self: true, writer: true }] });
+  assert.equal(member.phase, 'connected');
+  assert.equal(member.membershipEnded, true);
+  assert.match(member.title, /Sign in again/);
+  assert.equal(describeAdmissionStatus({ canAuthor: false }, { phase: 'waiting-admission', error }).phase, 'key-required');
+  assert.equal(describeConnectionError(Error(error)).action, 'sign-in');
+  assert.equal(describeAdmissionStatus({ canAuthor: true, keyState: 'ready' }, { phase: 'admitted', error: null, members: [{ self: true, writer: true }] }).membershipEnded, undefined);
+});

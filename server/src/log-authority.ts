@@ -3,18 +3,23 @@
 // (open roles, organization group rules, member accounts) into its own tables for routing.
 import {
   ANYONE,
+  AuthorityRegisters,
   PAGE,
+  SIGNED_IN,
+  authorityStateOf,
+  capable,
+  holdsAnywhere,
   grantKey,
   membersOf,
   pageRoleOf,
   deviceSubjectOf,
-  type AuthorityRegisters,
+  type AuthorityGenesis,
 } from '@chronolog/peer-session';
 import type { DomainLogGenesis } from '@chronolog/peer-session/log-service';
 
 // The rest of the host takes Chronolog's grant vocabulary from here: the dev line exports it only
 // from the package root, and this module is the host's one reader of page authority.
-export { PAGE, SIGNED_IN, guestContentStanding, isJoined, type AuthorityRegisters } from '@chronolog/peer-session';
+export { PAGE, SIGNED_IN, guestContentStanding, isJoined, type AuthorityGenesis, type AuthorityRegisters } from '@chronolog/peer-session';
 
 type Grants = Pick<AuthorityRegisters, 'grants' | 'timeMs'>;
 
@@ -189,4 +194,80 @@ export async function cachedGenesis(service: { genesisOf(logId: string): Promise
   if (genesisCache.size >= 256) genesisCache.delete(genesisCache.keys().next().value!);
   genesisCache.set(logId, genesis);
   return genesis;
+}
+
+/** What an account may do on a page, from least to most. */
+export const LEVEL = { none: 0, read: 1, write: 2, administer: 3 } as const;
+export type Level = (typeof LEVEL)[keyof typeof LEVEL];
+
+export interface OrgMember {
+  /** What the account holds by grants that name it otherwise (and by what is open to everyone). */
+  readonly without: Level;
+  /** What any signed-in account the host lets in holds. */
+  readonly signedIn: Level;
+  /** What it holds by each group alone. */
+  readonly groups: ReadonlyMap<string, Level>;
+}
+
+const strongest = (...levels: Level[]) => Math.max(...levels) as Level;
+
+/** The organization groups the log names: in grants on any target, in groups of the log, in branch read rules. */
+export function groupsNamedBy(regs: AuthorityRegisters): Set<string> {
+  const out = new Set<string>();
+  const add = (subject: string) => { if (subject.startsWith('org:')) out.add(subject.slice('org:'.length)); };
+  for (const g of regs.grants.values()) if (current(g.untilMs, regs.timeMs)) add(g.subject);
+  for (const m of regs.groupMembers.values()) if (current(m.untilMs, regs.timeMs)) add(m.member);
+  for (const policy of regs.branchPolicies.values()) for (const group of (policy as { read?: { groups?: readonly string[] } }).read?.groups ?? []) out.add(group);
+  return out;
+}
+
+function levelOf(genesis: AuthorityGenesis, regs: AuthorityRegisters, devices: readonly string[]): Level {
+  if (devices.some(hex => capable(genesis, regs, hex, 'admit') || capable(genesis, regs, hex, 'govern'))) return LEVEL.administer;
+  const state = authorityStateOf(genesis, regs);
+  const any = (cap: string) => devices.some(hex => holdsAnywhere(state, deviceSubjectOf(hex), cap, regs.timeMs));
+  return any('write') ? LEVEL.write : any('read') ? LEVEL.read : LEVEL.none;
+}
+
+/** The registers with only `group` attested to anyone (null: none), and without what `@signed-in` holds unless `signedIn`. */
+function registersWith(regs: AuthorityRegisters, group: string | null, signedIn: boolean): AuthorityRegisters {
+  const next = new AuthorityRegisters(regs);
+  const attested = next.joinGroups as Map<string, readonly string[]>, grants = next.grants as Map<string, unknown>, members = next.groupMembers as Map<string, unknown>;
+  for (const [hex, groups] of regs.joinGroups) if (group !== null && groups.includes(group)) attested.set(hex, [group]); else attested.delete(hex);
+  if (!signedIn) {
+    for (const [key, g] of regs.grants) if (g.subject === SIGNED_IN) grants.delete(key);
+    for (const [key, m] of regs.groupMembers) if (m.member === SIGNED_IN) members.delete(key);
+  }
+  return next;
+}
+
+/** The accounts whose devices were attested for a group the log names, judged by the log's own rules. */
+export function orgMembersOf(genesis: AuthorityGenesis, regs: AuthorityRegisters): Map<string, OrgMember> {
+  const out = new Map<string, OrgMember>();
+  if (regs.joinGroups.size === 0) return out;
+  const named = groupsNamedBy(regs), groupsOf = new Map<string, Set<string>>();
+  for (const [hex, groups] of regs.joinGroups) {
+    const account = accountOfDevice(regs, hex);
+    // Agents and hosted connections (`agent:`, `mcp:`) belong to no organization
+    if (account === undefined || account.includes(':') || regs.revoked.has(hex)) continue;
+    for (const group of groups) if (named.has(group)) groupsOf.set(account, (groupsOf.get(account) ?? new Set()).add(group));
+  }
+  if (groupsOf.size === 0) return out;
+  const devices = new Map<string, string[]>();
+  for (const hex of new Set([...regs.accounts.keys(), ...regs.settledJoins.keys()])) {
+    const account = accountOfDevice(regs, hex)!;
+    if (groupsOf.has(account)) devices.set(account, [...(devices.get(account) ?? []), hex]);
+  }
+  // On a page not open to read, `@signed-in` holds a role because the host lets in only whom the page
+  // invited: it is no reason of its own to serve an account whose membership let it in
+  const open = openReads(openRolesOf(regs)), rules = orgGroupGrantsOf(regs);
+  const signedIn = registersWith(regs, null, true), without = open ? signedIn : registersWith(regs, null, false);
+  const byGroup = new Map([...new Set([...groupsOf.values()].flatMap(g => [...g]))].map(group => [group, registersWith(regs, group, open || rules.has(group))]));
+  for (const [account, groups] of groupsOf) {
+    const keys = devices.get(account) ?? [];
+    out.set(account, {
+      without: levelOf(genesis, without, keys), signedIn: levelOf(genesis, signedIn, keys),
+      groups: new Map([...groups].map(group => [group, levelOf(genesis, byGroup.get(group)!, keys)])),
+    });
+  }
+  return out;
 }

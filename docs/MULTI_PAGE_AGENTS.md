@@ -174,7 +174,7 @@ my-pages/
   Check `tendril page sync-template <slug> --dry-run` before updating an instance. Omitting the slug can update multiple pages. See [update scope](AGENT_RESTART.md#choose-the-update). Templates and
   per-session companion pages: [Session pages](SESSION_PAGES.md).
 - `tendril page grant <slug> <page-id>` / `tendril page list` / `tendril status`.
-- `tendril page devices|approve|remove-device|remove-account|paranoid|owner-grant|invite|revoke-invite <slug>`
+- `tendril page devices|approve|remove-device|remove-account|let-back-in|paranoid|owner-grant|invite|revoke-invite <slug>`
   run admission actions inside the running agent program's page owner.
 - `tendril agent run` is the one optional local program: one hub
   connection, one page-log session per initialized page (each with its own log

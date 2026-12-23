@@ -179,6 +179,15 @@ export function accountIsPageMember(t: Tendril, accountId: string | null | undef
   return typeof accountId === "string" && accountId.length > 0 && t.db.get<string[]>("member_account_ids", []).includes(accountId);
 }
 
+/** An administrator removed this account from the page (`removed_account_ids`: the log's `grp:removed`, kept with `member_account_ids`): nothing but an open page lets it in. */
+export function accountIsRemoved(t: Tendril, accountId: string): boolean {
+  return t.db.get<string[]>("removed_account_ids", []).includes(accountId) && accountId !== t.db.get<string | null>("owner_account", null);
+}
+/** Refuse a sign-in to an account an administrator removed. */
+export function requireNotRemoved(t: Tendril, accountId: string): void {
+  if (accountIsRemoved(t, accountId)) throw new HttpError(403, "account_removed", "An administrator removed you from this page. Ask them to let you back in.");
+}
+
 function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "name">, key?: string): PagePrincipal | null {
   if (t.db.get("disabled", false)) return null;
   const link = t.db.cached(`access:link:${identity.linkId}`, () =>
@@ -198,6 +207,7 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
     if (!session || session.account_id !== identity.accountId || session.role !== identity.role || session.expires_at <= t.now()) return null;
     if (identity.role === "owner" && identity.accountId !== t.db.get("owner_account", null)) return null;
     if (identity.role === "guest") {
+      if (identity.accountId !== null && accountIsRemoved(t, identity.accountId)) return null;
       const targetLink = link.role === "owner" ? "__org__" : identity.linkId;
       if (!(link.role === "owner" && accountIsPageMember(t, identity.accountId)) && !t.db.cached(`access:guest:${JSON.stringify([identity.accountId, targetLink])}`, () =>
         t.db.one("SELECT 1 FROM guest_accounts WHERE account_id=? AND link_id=? AND approved=1", identity.accountId, targetLink), ['guest_accounts'])) return null;

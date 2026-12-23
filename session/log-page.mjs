@@ -664,7 +664,7 @@ export function lendSandbox(sandbox) {
  */
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
-  identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
+  identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }) {
@@ -694,6 +694,8 @@ export async function openLogPage({
   const inviteEmail = givenInviteEmail ?? (async (/** @type {Parameters<import('./log-admission.mjs').InviteEmail>[0]} */ body) => /** @type {{ readonly link: string }} */ (await readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))));
+  // Whose membership of an organization ended (`admission.state`'s `departures`), for administrators
+  const departures = givenDepartures ?? (async () => /** @type {Awaited<ReturnType<import('./log-admission.mjs').FetchDepartures>>} */ (await readJson(await pageFetch(new URL('_tendril/log/departures', base)))));
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(signals !== undefined ? { signals } : {}) });
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
@@ -967,7 +969,7 @@ export async function openLogPage({
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail, names, background: Promise.resolve({ failures: [] }) };
+        bindTopics: noop, refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
     // A device that kept this very log and is a member opens from its own store, with no round trip
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
@@ -1037,7 +1039,9 @@ export async function openLogPage({
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
-        await app.join({ accountId: account, attestation: await attestation(), ...(displayName !== undefined ? { displayName } : {}) });
+        // Somebody an administrator removed joins no more; on an open page they read like anyone
+        const signedIn = await attestation().catch((/** @type {{ code?: string }} */ error) => { if (error?.code === 'account_removed') return null; throw error; });
+        if (signedIn) await app.join({ accountId: account, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }
@@ -1208,7 +1212,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
