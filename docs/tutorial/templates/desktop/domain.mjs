@@ -159,9 +159,7 @@ function normalize(state) {
 function derivedResult(ctx,tx){
       // What the run before it in this write answered: its record, as the OS's program made it
       const os=ctx.topic('os/desktop'), row=ctx.resultOf(0);
-      if(tx.updateIndex!==2 || tx.updates.length!==3 || tx.updates[0].topic!=='os/desktop' ||
-         tx.updates[1].topic!=='vfs' || tx.updates[1].input?.command!=='applyFrom' ||
-         tx.updates[1].input?.arguments?.topic!=='os/desktop' ||
+      if(tx.updateIndex!==1 || tx.updates.length!==2 || tx.updates[0].topic!=='os/desktop' ||
          !os || row?.opId!==tx.opId)
         return null;
       return {os,row};
@@ -1286,9 +1284,7 @@ export default {
     const row = ctx.resultOf(0);
     const updates = tx.updates;
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
-        tx.updateIndex !== updates.length - 1 || updates.length < 3 || updates[0].topic !== ctx.config.topic ||
-        updates[1].topic !== ctx.config.drive || updates[1].input?.command !== 'applyFrom' ||
-        updates[1].input?.arguments?.topic !== ctx.config.topic ||
+        tx.updateIndex !== 1 || updates.length !== 2 || updates[0].topic !== ctx.config.topic ||
         row?.opId !== tx.opId || typeof row.command?.cmd !== 'string') return {ok:false,code:'journal:unmatched'};
     const streams = state ?? [];
     const rows = streams.find(s=>s.id===stream)?.rows ?? [];

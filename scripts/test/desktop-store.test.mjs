@@ -222,7 +222,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
     },
     async submit(sub) {
       submitted.push(sub);
-      const shouldFail = failFirstUndeclared && !sub.updates.some(u => u.topic === 'mail');
+      const shouldFail = failFirstUndeclared && !sub.updates[0].input.writes?.includes('mail');
       return {
         async materialized() {
           return shouldFail ? { outcome: 'rejected', rejectionCode: 'os:undeclared_write' } : { outcome: 'accepted' };
@@ -235,7 +235,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
   assert.equal(res1.ok, true);
   assert.equal(submitted.length, 1);
-  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals'], 'must omit mail and sudo applyFrom');
+  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'os/journals']);
 
   // Fallback when an unhinted binary actually writes to an undeclared topic:
   submitted.length = 0;
@@ -243,8 +243,8 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   const res2 = await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
   assert.equal(res2.ok, true);
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals']);
-  assert.deepEqual(submitted[1].updates.map(u => u.topic), ['os/desktop', 'vfs', 'mail', 'sudo', 'os/journals']);
+  assert.deepEqual(submitted.map(s => s.updates.map(u => u.topic)), [['os/desktop', 'os/journals'], ['os/desktop', 'os/journals']]);
+  assert.deepEqual(submitted.map(s => s.updates[0].input.writes), [undefined, ['mail', 'sudo']]);
 });
 
 test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker without running commands, and cancels pending idle warm', async () => {

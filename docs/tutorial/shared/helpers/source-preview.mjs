@@ -4,7 +4,6 @@
  * bridge, and branch preview/publish helpers for any self-hosted Tendriller page.
  */
 import { followOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
-import { withProcessWrites } from '@tendriller/core/process-writes';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'chronolog-live-preview/v1';
 export const VIRTUAL_PORTS_DIR = '/var/run/ports';
@@ -521,7 +520,7 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
   }) + '\n';
   const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
   const app = /** @type {import('@chronolog/peer-session').LogApplicationSession} a resident port takes writes */ (session);
-  const { submission } = await withProcessWrites(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
+  const op = await app.submit(/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ ({
     domain,
     operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
     updates: [{
@@ -529,8 +528,8 @@ async function dispatchResidentVirtualPort(session, svc, req, started) {
       command: 'deliver',
       input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
     }],
-  }), app);
-  const op = await app.submit({ ...submission, attest: true });
+    attest: true,
+  }));
   const mat = await op.materialized();
   if (mat?.outcome !== 'accepted') {
     return {

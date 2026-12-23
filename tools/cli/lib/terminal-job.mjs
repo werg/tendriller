@@ -7,8 +7,9 @@ import { topicWake } from './terminal-delivery.mjs';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { followOutput, outputLength } from '../../../dist/kit/wasm-os/src/run-output.mjs';
 import { StringDecoder } from 'node:string_decoder';
-import { preparedProcessWrites } from '@tendriller/core/process-writes';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
+import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
+import { createTypedInput, isLongInput } from '../../../dist/kit/wasm-os/src/typed-input.mjs';
 import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 
 /**
@@ -43,6 +44,7 @@ import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissi
  * @property {AbortSignal} [signal]
  * @property {() => void} [onReady]
  * @property {(request: PendingExit) => boolean} [onPending]
+ * @property {number} [silentSteps] steps in a row of which nothing shows before the program pauses
  */
 /** @typedef {import('../../../dist/kit/helpers/provisional-proc.mjs').ProvisionalOp} ProvisionalOp */
 
@@ -69,19 +71,19 @@ function jobError(/** @type {string} */ reason) {
  * @param {JobOptions} options
  * @returns {Promise<{ exitCode?: number, detached?: boolean, pending?: boolean }>}
  */
-export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,onPending}) {
+export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,silentSteps}) {
   const pid=argv ? 'term-'+crypto.randomUUID().slice(0,12) : win.pid;
   const procTopic=argv ? processTreeTopic(pid) : win.procTopic ?? processTreeTopic(pid);
   const leaveInterest=await session.interests?.join?.(procTopic);
   try {
-    return await runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,pid,procTopic});
+    return await runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,silentSteps,pid,procTopic});
   } finally {
     leaveInterest?.();
   }
 }
 
 /** @param {JobOptions & { pid: string, procTopic: string }} options */
-async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,pid,procTopic}) {
+async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,silentSteps,pid,procTopic}) {
   const get=()=>/** @type {Promise<Process | null>} */ (session.query(procTopic,{query:'get',arguments:{pid}}));
   const size=()=>({cols:bounds(out.columns,20,80),rows:bounds(out.rows,5,24)});
   let previous='', speculative=false;
@@ -135,15 +137,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         if (!dropped && text.startsWith(previous)) frame=text;
       }
     } else {
-      // A start can already write files, and end
-      try {
-        spec=await preparedProcessWrites({operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),updates:/** @type {readonly { topic: string }[]} */ (updates)},
-          {simulate:one=>session.simulate({...one,domain:'os'})});
-      } catch (error) {
-        const { outcome, message }=/** @type {Error & { outcome?: string }} */ (error);
-        if (outcome==='rejected') throw jobError(message);
-        throw error;
-      }
+      spec={operationId:'term.'+crypto.randomUUID(),updates};
     }
     signal?.throwIfAborted();
     if (frame && frame!==previous && !grid?.painted && !grid?.choosing) { paint(frame); speculative=true; }
@@ -151,6 +145,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
       const op=await session.submit({...spec,updates:/** @type {import('@chronolog/peer-session').LogSubmission['updates']} the kit's updates */ (spec.updates),domain:'os',attest:true});
       const done=await op.materialized();
       if (done.outcome!=='accepted') throw jobError(done.rejectionCode ?? 'Job refused.');
+      return done;
     } catch (e) { throw Object.assign(/** @type {Error} */ (e),{operation:{operationId:spec.operationId}}); }
   }
   if (argv) {
@@ -200,6 +195,21 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
     proc.status==='waiting' && proc.waitReason==='stdin';
   const changes=topicWake(session,procTopic,signal);
   const decoder=new StringDecoder('utf8');
+  const silence=createSilenceWatch({limit:silentSteps});
+  // A process takes only so much input at once. A long text goes in pieces, one after the other, and
+  // so does what the process had no room for. What is typed meanwhile stays behind it.
+  /** @type {{ update: { opKind: 'stdin', data: string } | { opKind: 'signal', signal: string }, resolve: (value?: unknown) => void, reject: (error: unknown) => void } | null} */
+  let piece=null;
+  /** @type {unknown} */
+  let inputError;
+  const waitingPiece=()=>piece;
+  const deliver=(/** @type {NonNullable<typeof piece>['update']} */ update)=>new Promise((resolve,reject)=>{piece={update,resolve,reject};changes.notify();});
+  const typed=createTypedInput({
+    send:data=>deliver({opKind:'stdin',data}),
+    interrupt:()=>deliver({opKind:'signal',signal:'SIGINT'}),
+    getProc:()=>proc,
+    onStop:error=>{inputError=error;changes.notify();},
+  });
   function receive(/** @type {string | Buffer} */ data) {
     const text=typeof data==='string'?data:decoder.write(data);
     if (text.includes('\x1d')) {
@@ -213,6 +223,8 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
     if (detached) changes.notify();
   }
   function enqueue(/** @type {string} */ text) {
+    if (silence.paused(pid) && /^[\r\n]+$/u.test(text)) { silence.goOn(pid); changes.notify(); return; }
+    if (typed.busy) { typed.type(text); return; }
     const now=Date.now();
     if (gridReady && !resized && (!queued.length || deadline) && /** @type {NonNullable<typeof grid>} */ (grid).predict(text)) {
       if (!queued.length) { beginDraft(); burst=now; }
@@ -242,14 +254,32 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         speculative=false;
       }
       if (finished(proc)) return {exitCode:proc.exitCode??1};
+      typed.changed();
+      if (inputError) throw inputError;
       projection=undefined;
-      const wake=processWake(proc,Date.now());
+      const due=processWake(proc,Date.now());
+      const paused=silence.paused(pid);
+      const wake=due?.args && !silence.mayStep(pid,proc) ? null : due;
+      if (silence.paused(pid) && !paused) {
+        out.write(`\r\n${silentWords(silence.cost(pid))} Enter keeps it running, Ctrl-C stops it.\r\n`);
+      }
       if (deadline>Date.now() && !resized && !wake?.args) {
         await changes.wait(deadline-Date.now());
         continue;
       }
       if (wake?.args || resized) gridReady=false;
-      if (wake?.args) await send([update(procTopic,'step',wake.args)],true);
+      if (wake?.args) {
+        await send([update(procTopic,'step',wake.args)],true);
+        silence.stepped(pid);
+      }
+      else if (waitingPiece()) {
+        const {update:op,resolve,reject}=/** @type {NonNullable<ReturnType<typeof waitingPiece>>} */ (waitingPiece());
+        piece=null;
+        try {
+          await send(buildProcUpdates(pid,[op],{topic:procTopic}),true);
+          resolve();
+        } catch (error) { reject(error); }
+      }
       else if (resized && !line && !queued.length) {
         resized=false;
         await send([update(procTopic,'resize',{pid,...size(),step:true})],true);
@@ -301,7 +331,13 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
         const updates=buildProcUpdates(pid,ops,{topic:procTopic});
         if (detached) break;
         line='';
-        await send(updates,true,anchor);
+        const text=/** @type {string} */ (ops[0].data);
+        if (isLongInput(text)) { typed.type(text); continue; }
+        try { await send(updates,true,anchor); }
+        catch (error) {
+          if (!['proc:inbox_full','proc:http_pending'].includes(/** @type {Error} */ (error).message)) throw error;
+          typed.type(text);
+        }
       } else {
         await changes.wait(wake?.at ? Math.max(1,Math.min(500,wake.at-Date.now())) : 500);
         if (queued.length || (resized && !line)) continue;
@@ -326,9 +362,11 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
       proc=next;
     }
     if (queued.at(-1)?.opKind==='interaction') throw Error('Disconnected before the exit could be sent. Check the editor before continuing.');
+    if (typed.busy) out.write('\r\nThe rest of the text was not sent.\r\n');
     return {detached:true};
   } finally {
     changes.close();
+    typed.drop();
     if (grid?.restore()) out.write('\x1b[2J\x1b[H'+displayBytes(follow(proc)));
     grid?.dispose();
     if (speculative) paint(follow(proc));

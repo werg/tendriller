@@ -20,7 +20,6 @@ import { readRunOutput } from '@chronolog/wasm-os/run-output';
 export { shellQuote };
 import { isStopError, withStops } from '../contract/page-stops.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.mjs';
-import { preparedProcessWrites } from '../contract/process-writes.mjs';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
@@ -145,7 +144,7 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
 }
 
 /**
- * Select only the optional cross-topic `applyFrom` targets a shell command may actually write.
+ * Select only the topics besides the drive that a shell command may actually write (the run's `writes`).
  * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
  * @param {string | null | undefined} cmd @param {readonly string[] | null | undefined} writeTopics @param {string | null} [cwd]
  * @returns {string[]}
@@ -187,7 +186,7 @@ export function createOsBridge(page, {
   const activeUrls = /** @type {Set<string>} */ (new Set());
   const knownDirs = /** @type {Set<string>} */ (new Set());
   let /** @type {string | undefined} */ directoryHead;
-  let activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
+  const activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
     ? writeTopics.filter(t => session.session?.domainOfTopic?.(t) === domain)
     : [...writeTopics];
 
@@ -658,17 +657,9 @@ export function createOsBridge(page, {
      * @param {string[]} topics
      * @returns {{ topic: string, command: string, input: unknown }[]}
      */
-    const buildUpdates = topics => [
-      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
-      ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
-    ];
+    const buildUpdates = topics => [{ topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } }];
     const messageOf = (/** @type {unknown} */ err) => String(/** @type {Caught} */ (err)?.message ?? err);
     const isCrossDomainOrUnknown = (/** @type {unknown} */ err) => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(messageOf(err));
-    const dropIncompatibleWriteTopics = (/** @type {unknown} */ err) => {
-      const msg = messageOf(err);
-      const filtered = activeWriteTopics.filter(t => !msg.includes(t));
-      activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
-    };
     /** @returns {Promise<OsRunResult | { _retryWithAllWriteTopics: true }>} */
     const execute = async ({ forceAllWriteTopics = false } = {}) => {
       const selectedTopics = consume
@@ -807,21 +798,9 @@ export function createOsBridge(page, {
         operationId: attemptOpId, usage: matched?.result?.usage };
     };
 
-    const runWithFallback = async () => {
-      const first = await execute({ forceAllWriteTopics: false });
-      if (!('_retryWithAllWriteTopics' in first)) return first;
-      return /** @type {Promise<OsRunResult>} */ (execute({ forceAllWriteTopics: true })); // With every topic it never asks to retry
-    };
-
-    for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
-      try {
-        return await runWithFallback();
-      } catch (err) {
-        if (signal?.aborted || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
-        dropIncompatibleWriteTopics(err);
-      }
-    }
-    return runWithFallback();
+    const first = await execute({ forceAllWriteTopics: false });
+    if (!('_retryWithAllWriteTopics' in first)) return first;
+    return /** @type {Promise<OsRunResult>} */ (execute({ forceAllWriteTopics: true })); // With every topic it never asks to retry
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */
@@ -838,7 +817,7 @@ export function createOsBridge(page, {
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
-  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined, prepared = false } = {}) => {
+  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await track(id, async () => {
       const submission = {
@@ -849,12 +828,10 @@ export function createOsBridge(page, {
         ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
         updates: /** @type {LogSubmission['updates']} */ (updates),
       };
-      if (prepared || typeof session.simulate !== 'function') return session.submit({ ...submission, attest });
       // Tried again under its id, a write that was sent answers as it did
       const sent = operationId === null ? null : await session.operations?.get(operationId);
       if (sent) return sent;
-      const checked = await preparedProcessWrites(submission, session);
-      return session.submit({ ...checked, attest });
+      return session.submit({ ...submission, attest });
     });
     if (done.outcome !== 'accepted') {
       const placeholder = (/** @type {string} */ code) => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';

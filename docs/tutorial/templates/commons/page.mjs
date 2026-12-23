@@ -58,7 +58,7 @@ const node = (tag, props = {}, ...children) => {
   return el;
 };
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
-/** @typedef {{ driveOutput?: { commands?: unknown[] }, staged?: { topics?: object }}} OsSimState What a simulated OS command leaves: its drive output and its staged writes. */
+/** @typedef {{ driveOutput?: { opId?: string, commands?: unknown[] } | null, staged?: { opId?: string, topics?: object } | null }} OsSimState What a simulated OS command leaves: its drive output and its staged writes. */
 const COMMONS = 'commons';
 const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
@@ -284,7 +284,6 @@ async function boot() {
     const topic = topicOf(COMMONS);
     return [
       { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', 'h=/mnt/system/hooks/$1; shift; [ -x "$h" ] && exec "$h" "$@"', 'hook', event, ...args], name: `hook:${event}` } } },
-      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
     ];
   }
   const say = (/** @type {string} */ text) => { $('note').textContent = text; $('note').hidden = !text; };
@@ -502,11 +501,7 @@ async function boot() {
       command: { cmd, cwd },
       ...(useSource ? { writes: [SOURCE_TOPIC] } : {}),
     };
-    const updates = [
-      { topic, command: 'run', input: runInput },
-      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
-      ...(useSource ? [{ topic: SOURCE_TOPIC, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
-    ];
+    const updates = [{ topic, command: 'run', input: runInput }];
     if (mode === 'local') {
       const entry = /** @type {Entry} */ ({ id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true });
       localEntries.push(entry); render();
@@ -540,9 +535,11 @@ async function boot() {
         const sim = await session.simulate({ updates });
         const simState = /** @type {OsSimState} */ (sim.states?.[topic]);
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
+        // What this run staged: the topic keeps an earlier command's until another stages something
+        const { opId } = sim.outcomes?.[0]?.result ?? {};
         const modified = allAccepted && (
-          (Array.isArray(simState?.driveOutput?.commands) && simState.driveOutput.commands.length > 0) ||
-          (simState?.staged?.topics && Object.keys(simState.staged.topics).length > 0)
+          (simState?.driveOutput?.opId === opId && (simState?.driveOutput?.commands?.length ?? 0) > 0) ||
+          (simState?.staged?.opId === opId && Object.keys(simState?.staged?.topics ?? {}).length > 0)
         );
         if (!modified) {
           if (!allAccepted) {

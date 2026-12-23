@@ -119,12 +119,12 @@ export interface DriveCommand {
     readonly size?: number;
   };
 }
+/** What one accepted command answers in its outcome (`outcomes[i].result`); `opId` names its write. */
+export interface OsRunOutcome { readonly opId?: string; readonly result?: SandboxCommandResult | null }
 /** The state of an `os/<name>` topic, as the tools read it after a run. */
-/** What one accepted command answers in its outcome (`outcomes[i].result`). */
-export interface OsRunOutcome { readonly result?: SandboxCommandResult | null }
 export interface OsTopicState {
-  readonly driveOutput?: { readonly commands?: DriveCommand[] } | null;
-  readonly staged?: { readonly topics?: Readonly<Record<string, unknown>> } | null;
+  readonly driveOutput?: { readonly opId?: string; readonly commands?: DriveCommand[] } | null;
+  readonly staged?: { readonly opId?: string; readonly topics?: Readonly<Record<string, unknown>> } | null;
 }
 /** A package an OS has installed (`/pkg/<name>`). */
 export interface OsPackage {
@@ -262,7 +262,6 @@ export interface InvokeLogToolOptions {
   /** The topic's own input, in place of `cmd` or `argv`. */
   input?: Readonly<Record<string, unknown>>;
   writes?: readonly string[];
-  drive?: string;
   preview?: boolean;
   /** `auto` and `smart` run a command that looks read-only without writing it to the log. */
   ephemeral?: string;
