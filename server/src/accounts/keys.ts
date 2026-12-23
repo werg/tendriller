@@ -401,7 +401,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   if (url.pathname === "/dashboard/subdomains/check" && req.method === "GET") {
     const name = url.searchParams.get("name") ?? "";
     const pageId = url.searchParams.get("page_id");
-    return json(await checkSubdomainAvailability(env, name, pageId && /^[a-z2-7]{12}$/.test(pageId) ? pageId : null));
+    return json(await checkSubdomainAvailability(env, session.accountId, name, pageId && /^[a-z2-7]{12}$/.test(pageId) ? pageId : null));
   }
 
   const subdomainMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/subdomain$/.exec(url.pathname);
