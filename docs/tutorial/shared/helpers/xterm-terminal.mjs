@@ -124,6 +124,7 @@ function stripAnsi(text) {
  * @property {(data: string) => void} feedbackRawInput
  * @property {() => void} clear
  * @property {(command: string) => Promise<void>} runCommand
+ * @property {() => string} takeTyped What was typed or pasted while a command ran, which then is no longer run here
  * @property {() => void} focus
  * @property {() => void} fit
  * @property {() => TerminalSize} getSize
