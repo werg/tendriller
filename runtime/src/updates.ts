@@ -21,6 +21,7 @@ export interface PublicationUpdates {
   onUpdate(listener: (update: PublicationUpdate) => void): () => void;
   onBeforeReload(handler: BeforeReloadHandler): () => void;
   hold(reason?: string): () => void;
+  privateRelease(newer: boolean): void;
   update(): void;
   close(): void;
 }
@@ -220,6 +221,11 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   const latestUrl = () => new URL(cfg.base, location.href).href;
   let activeVersion = cfg.version;
   let available: number | null = null;
+  // A private page's app is in its log, not in the host's release: publishing it again leaves the
+  // public shell, and so the host's version, as it was. The page's loader reads the log and says so.
+  let privateNewer = false;
+  /** The version a reload would open while a switch is due, or null. */
+  const pending = () => available ?? (privateNewer ? activeVersion : null);
   let availableOutcome: PublicationChangeOutcome | undefined;
   let phase: PublicationUpdatePhase = "current";
   let currentReasons: readonly string[] = Object.freeze([]);
@@ -292,9 +298,10 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     switchReset = setTimeout(() => {
       switching = false;
       switchReset = undefined;
-      if (!closed && available !== null) {
+      const due = pending();
+      if (!closed && due !== null) {
         const reasons = computeReasons();
-        emitState(buildUpdate(available, "reload", "deferred", reasons.length ? reasons : ["Reload deferred"], availableOutcome));
+        emitState(buildUpdate(due, "reload", "deferred", reasons.length ? reasons : ["Reload deferred"], availableOutcome));
       }
     }, 5000);
     try { navigator.serviceWorker?.controller?.postMessage({ t: "publication_refresh" }); } catch {}
@@ -315,19 +322,20 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     const answer = prepare().then(saved => saved === true ? "saved" as const : saved === false ? "unsaved" as const : "unconfirmed" as const, () => "unsaved" as const);
     void Promise.race([answer, bound]).then(outcome => {
       clearTimeout(timer);
-      if (closed || available === null || options.pinned) { switching = false; return; }
+      const due = pending();
+      if (closed || due === null || options.pinned) { switching = false; return; }
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
       if (outcome === "unsaved" || outcome === "timeout" || (outcome === "unconfirmed" && offline)) {
         switching = false;
         clearTimeout(prepareRetry);
         prepareRetry = setTimeout(attempt, PREPARE_RETRY_MS);
-        emitState(buildUpdate(available, "reload", "deferred", [...computeReasons(), RELEASE_NOT_SAVED], availableOutcome));
+        emitState(buildUpdate(due, "reload", "deferred", [...computeReasons(), RELEASE_NOT_SAVED], availableOutcome));
         return;
       }
       const reasons = computeReasons();
       if (reasons.length > 0) {
         switching = false;
-        emitState(buildUpdate(available, "reload", "deferred", reasons, availableOutcome));
+        emitState(buildUpdate(due, "reload", "deferred", reasons, availableOutcome));
         return;
       }
       commitReload();
@@ -335,19 +343,20 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   };
 
   const attempt = () => {
-    if (closed || available === null) return;
+    const due = pending();
+    if (closed || due === null) return;
     if (options.pinned) {
-      emitState(buildUpdate(available, "reload", "pinned", [], availableOutcome));
+      emitState(buildUpdate(due, "reload", "pinned", [], availableOutcome));
       return;
     }
     if (switching) return;
     const reasons = computeReasons();
     if (reasons.length > 0) {
-      emitState(buildUpdate(available, "reload", "deferred", reasons, availableOutcome));
+      emitState(buildUpdate(due, "reload", "deferred", reasons, availableOutcome));
       return;
     }
     switching = true;
-    const applyingUpdate = buildUpdate(available, "reload", "applying", [], availableOutcome);
+    const applyingUpdate = buildUpdate(due, "reload", "applying", [], availableOutcome);
     emitState(applyingUpdate);
     if (beforeReloadHandlers.size === 0) {
       prepareThenReload();
@@ -369,14 +378,15 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     });
     void Promise.race([runAll, timeout]).then(() => {
       if (timer !== undefined) clearTimeout(timer);
-      if (closed || available === null || options.pinned) {
+      const stillDue = pending();
+      if (closed || stillDue === null || options.pinned) {
         switching = false;
         return;
       }
       const nextReasons = computeReasons();
       if (vetoed || nextReasons.length > 0) {
         switching = false;
-        emitState(buildUpdate(available, "reload", "deferred", nextReasons.length ? nextReasons : ["Pending changes"], availableOutcome));
+        emitState(buildUpdate(stillDue, "reload", "deferred", nextReasons.length ? nextReasons : ["Pending changes"], availableOutcome));
         return;
       }
       prepareThenReload();
@@ -394,6 +404,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
       onUpdate: () => () => {},
       onBeforeReload: () => () => {},
       hold: () => () => {},
+      privateRelease() {},
       update() { reload(); },
       close() {},
     });
@@ -418,7 +429,9 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
         }
         if (current === 0 || current === activeVersion) {
           if (available !== null) {
-            available = null; availableOutcome = undefined; switching = false;
+            available = null; availableOutcome = undefined;
+            if (privateNewer) { attempt(); return; }
+            switching = false;
             emitState(buildUpdate(null, "reverted", "current", []), true);
           }
           return;
@@ -464,7 +477,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
 
   let deferred: ReturnType<typeof setTimeout> | undefined;
   const scheduleAttempt = () => {
-    if (closed || available === null || options.pinned || switching) return;
+    if (closed || pending() === null || options.pinned || switching) return;
     clearTimeout(deferred); deferred = setTimeout(attempt, 0);
   };
 
@@ -559,14 +572,15 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   return Object.freeze({
     pinned: options.pinned,
     policy: "live" as const,
-    get updateAvailable() { return available !== null; },
+    get updateAvailable() { return pending() !== null; },
     get phase() { return phase; },
     get reasons() { return currentReasons; },
     onUpdate(listener: (update: PublicationUpdate) => void) {
       if (closed) return () => {};
       listeners.add(listener);
-      if (available !== null) {
-        listener(buildUpdate(available, "reload", phase, currentReasons, availableOutcome));
+      const due = pending();
+      if (due !== null) {
+        listener(buildUpdate(due, "reload", phase, currentReasons, availableOutcome));
       }
       return () => { listeners.delete(listener); };
     },
@@ -579,9 +593,16 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
       const token = {};
       if (!closed) {
         holds.set(token, reason);
-        if (available !== null && !options.pinned && !switching) attempt();
+        if (pending() !== null && !options.pinned && !switching) attempt();
       }
       return () => { if (holds.delete(token)) attempt(); };
+    },
+    privateRelease(newer: boolean) {
+      if (closed || newer === privateNewer) return;
+      privateNewer = newer;
+      if (newer || available !== null) { attempt(); return; }
+      switching = false;
+      emitState(buildUpdate(null, "reverted", "current", []), true);
     },
     update() {
       if (closed) return;
@@ -598,7 +619,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
       for (const cleanup of attachedDocs.values()) { try { cleanup(); } catch {} }
       attachedDocs.clear();
       holds.clear(); listeners.clear(); beforeReloadHandlers.clear(); edited.clear();
-      composingDocs.clear(); activePointers.clear(); available = null; phase = "current"; currentReasons = Object.freeze([]);
+      composingDocs.clear(); activePointers.clear(); available = null; privateNewer = false; phase = "current"; currentReasons = Object.freeze([]);
     },
   });
 }
