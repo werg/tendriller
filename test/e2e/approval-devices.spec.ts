@@ -32,33 +32,46 @@ async function newHome(page: Page, email: string): Promise<string> {
   await expect(page.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 45_000 });
   return code;
 }
-const call = (page: Page, name: string, ...args: unknown[]) => page.evaluate(([n, a]) =>
-  (globalThis as any).tendril.session.extensions.call(n, a), [name, args] as const);
+const sheet = (page: Page) => page.locator('dialog[open]').filter({ has: page.locator('#public-key') });
 async function openDevices(page: Page): Promise<void> {
-  if (await page.locator('dialog[open] #home-devices, dialog[open] .admission-members').first().isVisible()) return;
-  await page.evaluate(() => { location.hash = '#/system/devices'; });
-  await expect(page.locator('dialog[open] .admission-members')).toBeVisible({ timeout: 30_000 });
+  // It opens by itself when a device asks, and closes once that is settled
+  await expect(async () => {
+    if (!await sheet(page).isVisible()) await page.evaluate(() => { if (location.hash === '#/system/devices') location.hash = ''; location.hash = '#/system/devices'; });
+    await expect(sheet(page)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 45_000 });
 }
 async function approveEveryDevice(page: Page): Promise<void> {
   await openDevices(page);
-  await page.locator('dialog[open] input[id$="-paranoid"]').check();
-  await expect.poll(async () => ((await call(page, 'admission.state')) as { paranoid: boolean }).paranoid, { timeout: 30_000 }).toBe(true);
+  const mode = page.getByRole('switch', { name: 'Require approval for each new device' });
+  await mode.check();
+  await expect(page.getByText('New devices will need approval')).toBeVisible({ timeout: 30_000 });
+  await expect(mode).toBeChecked();
 }
-const fingerprint = async (page: Page) => String(((await call(page, 'admission.state')) as { fingerprint: string }).fingerprint);
-const phase = async (page: Page) => page.evaluate(async () => (await (globalThis as any).tendril?.session?.extensions.call('admission.state', []))?.phase ?? null).catch(() => null);
-const isIn = (page: Page) => expect.poll(() => phase(page), { timeout: 60_000 }).toBe('admitted');
-const waits = (page: Page) => expect.poll(() => phase(page), { timeout: 60_000 }).toBe('waiting-approval');
+const waitingTitle = (page: Page) => page.getByText(/^(?:Waiting for approval|Confirm this .*|You confirmed this device)$/u).first();
+/** The device waits; answers the fingerprint it shows. */
+async function waits(page: Page): Promise<string> {
+  await expect(waitingTitle(page)).toBeVisible({ timeout: 60_000 });
+  await openDevices(page);
+  const banner = sheet(page).locator('.admission-banner');
+  await expect(banner).toContainText('Device fingerprint: ', { timeout: 30_000 });
+  return /Device fingerprint: ([^.]+)\./u.exec(await banner.innerText())![1];
+}
+const isIn = async (page: Page) => {
+  await expect(waitingTitle(page)).toHaveCount(0, { timeout: 60_000 });
+  await openDevices(page);
+  await expect(sheet(page).locator('.admission-members .you')).toBeVisible({ timeout: 30_000 });
+};
 /** Confirms the one waiting device after comparing the fingerprint it shows. */
 async function confirm(page: Page, shown: string, name: 'Approve this device' | 'Confirm this device' = 'Confirm this device'): Promise<void> {
   await openDevices(page);
-  const row = page.locator('dialog[open] .admission-pending li').filter({ hasText: shown });
+  const row = sheet(page).locator('.admission-pending li').filter({ hasText: shown });
   await expect(row).toBeVisible({ timeout: 30_000 });
   await shoot(page, `confirm-${shown.slice(0, 4)}-${name.split(' ')[0].toLowerCase()}`);
   await row.getByRole('button', { name }).click();
 }
 async function useCode(page: Page, code: string): Promise<void> {
   await openDevices(page);
-  await page.locator('dialog[open]').getByRole('button', { name: 'Recover Home' }).click();
+  await sheet(page).getByRole('button', { name: 'Recover Home' }).click();
   const dialog = page.getByRole('dialog').filter({ has: page.getByLabel('Home recovery code', { exact: true }) }).last();
   if (!await dialog.getByLabel('Home recovery code', { exact: true }).isVisible()) await dialog.getByText('Recovery code', { exact: true }).click();
   await dialog.getByLabel('Home recovery code', { exact: true }).fill(code);
@@ -72,9 +85,9 @@ test('a sole owner approves a second device, and comes back with the recovery co
   const code = await newHome(laptop, email);
   await approveEveryDevice(laptop);
   await signIn(phone, email);
-  await waits(phone);
+  const shown = await waits(phone);
   await shoot(phone, 'alone-waiting');
-  await confirm(laptop, await fingerprint(phone), 'Approve this device');
+  await confirm(laptop, shown, 'Approve this device');
   await isIn(phone);
   await shoot(phone, 'alone-in');
   await laptop.context().close();
@@ -94,11 +107,12 @@ test('where two people confirm, a second device and a return with the recovery c
   const mine = 'approve-both@example.test', theirs = 'approve-other@example.test';
   const laptop = await device(browser), other = await device(browser), phone = await device(browser, 390);
   const code = await newHome(laptop, mine);
-  const invite = await call(laptop, 'admission.invite', { role: 'admin', binding: { kind: 'open' } }) as { link?: string; fragment: string };
-  await signIn(other, theirs, invite.link ?? `${laptop.url().split('#')[0]}#${invite.fragment}`);
-  const join = other.locator('.admission-banner').getByRole('button', { name: 'Join this page' });
-  await expect.poll(async () => await phase(other) === 'admitted' || await join.isVisible(), { timeout: 60_000 }).toBe(true);
-  if (await join.isVisible()) await join.click();
+  await openDevices(laptop);
+  await sheet(laptop).getByText('One-time link', { exact: true }).click();
+  await sheet(laptop).getByRole('radiogroup', { name: 'Invite role' }).getByText('Administrator', { exact: true }).click();
+  await sheet(laptop).getByRole('button', { name: 'Create invite' }).click();
+  await signIn(other, theirs, await sheet(laptop).getByLabel('Invite link').inputValue({ timeout: 30_000 }));
+  await other.locator('.admission-banner').getByRole('button', { name: 'Join this page' }).click({ timeout: 60_000 });
   await isIn(other);
   await approveEveryDevice(laptop);
   await laptop.evaluate(() => { location.hash = '#/system/governance'; });
@@ -109,12 +123,11 @@ test('where two people confirm, a second device and a return with the recovery c
   await shoot(laptop, 'both-quorum');
 
   await signIn(phone, mine);
-  await waits(phone);
+  const shown = await waits(phone);
   await shoot(phone, 'both-waiting');
-  const shown = await fingerprint(phone);
   await confirm(laptop, shown);
-  await expect(laptop.locator('dialog[open] .admission-pending li').filter({ hasText: shown })).toContainText('You confirmed', { timeout: 30_000 });
-  expect(await phase(phone)).toBe('waiting-approval');
+  await expect(sheet(laptop).locator('.admission-pending li').filter({ hasText: shown })).toContainText('You confirmed', { timeout: 30_000 });
+  await expect(waitingTitle(phone)).toBeVisible();
   await confirm(other, shown);
   await isIn(phone);
   await laptop.context().close();
@@ -122,10 +135,10 @@ test('where two people confirm, a second device and a return with the recovery c
 
   const tablet = await device(browser, 820);
   await signIn(tablet, mine);
-  await waits(tablet);
+  const back = await waits(tablet);
   await useCode(tablet, code);
   await shoot(tablet, 'both-code-used');
-  await confirm(other, await fingerprint(tablet));
+  await confirm(other, back);
   await isIn(tablet);
   await shoot(tablet, 'both-back');
 });
