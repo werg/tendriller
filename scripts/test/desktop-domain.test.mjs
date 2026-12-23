@@ -698,6 +698,11 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   const forked=fork(S).state.windows.fork;
   assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });
+test('a simulation window names the device that opened it, apart from the account that owns it',async()=>{
+  const wm=await loadWm(),win={id:'game',kind:'gui',appName:'life',build:'d'.repeat(64)};
+  const opened=wm.reduce(null,{...tx('device-key','openWindow',win),account:'ada'},ctx()).state.windows.game;
+  assert.deepEqual([opened.openedBy,opened.owner],['device-key','ada']);
+});
 // People who open a shared window together each take a seat: a claim without a slot is decided in
 // log order on the seats as they are, so none is refused for coming second
 async function checkSeats(wm) {
