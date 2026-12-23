@@ -31,6 +31,7 @@ import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHos
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
+import { mayBan } from '../../session/log-removal.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
@@ -534,7 +535,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           topics: bound,
           tools,
           stopped: await summarizeStops(await withStops(app).stopped.list()),
-          mayTakeBack: app.can('moderate'),
+          mayTakeBack: mayBan(app),
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
@@ -544,7 +545,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             canRead: app.can('read'),
           },
         };
-      })).catch(() => null);
+      })).catch((error: { code?: unknown }) => {
+        console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
+        return null;
+      });
       if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; ({ stopped, mayTakeBack } = inspected); }
     }
     const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
