@@ -6,6 +6,14 @@
 /** @typedef {import('@tendriller/core/browser-owner').BrowserPageSession['stopped']} PageStops */
 /** @typedef {Awaited<ReturnType<PageStops['list']>>[number]} StoppedCommand */
 
+/** When a command was sent, by the reader's clock: `today at 5:41`, `on Dec 21 at 17:03`. */
+export function sentTime(/** @type {number} */ ms, now = Date.now()) {
+  const at = new Date(ms), today = new Date(now), time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (at.toDateString() === today.toDateString()) return `today at ${time}`;
+  const year = at.getFullYear() === today.getFullYear() ? {} : { year: /** @type {const} */ ('numeric') };
+  return `on ${at.toLocaleDateString([], { month: 'short', day: 'numeric', ...year })} at ${time}`;
+}
+
 /**
  * @param {{
  *   stopped: PageStops,
@@ -18,6 +26,7 @@
  * @returns {{ refresh(): Promise<void>, close(): void }}
  */
 export function mountStoppedNotice({ stopped, button, pop, explain, toast, doc = document }) {
+  stopped.tellTime(sentTime);
   /**
    * @template {keyof HTMLElementTagNameMap} K
    * @param {K} tag

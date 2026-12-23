@@ -5,6 +5,7 @@ import { nativeGrid } from './terminal-grid.mjs';
 import { buildProcUpdates, compactProvisionalOps } from '../../../dist/kit/helpers/provisional-proc.mjs';
 import { topicWake } from './terminal-delivery.mjs';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
+import { followOutput, outputLength } from '../../../dist/kit/wasm-os/src/run-output.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
@@ -87,6 +88,16 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
   let projection;
   /** @type {Awaited<ReturnType<typeof nativeGrid>>} */
   let grid;
+  // The record holds all of a long output, then only its end: `follow` answers all that was read here
+  /** @type {import('../../../dist/kit/wasm-os/src/run-output.mjs').FollowedOutput | null} */
+  let seen=null;
+  let gridText='';
+  function follow(/** @type {Process | null | undefined} */ next) {
+    seen=followOutput(seen,next);
+    previous=previous.slice(seen.dropped);
+    gridText=gridText.slice(seen.dropped);
+    return seen.text;
+  }
   function paint(/** @type {string} */ text) {
     if (text===previous) return;
     const append=text.startsWith(previous);
@@ -118,7 +129,10 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
       projection=next && procBasis(next);
       if (displayable && /** @type {{ command?: string }} */ (updates[0]).command==='deliver' && next?.checkpointRoot &&
           next.incarnation===proc?.incarnation && next.status==='waiting' &&
-          typeof next.stdout==='string' && next.stdout.startsWith(previous)) frame=next.stdout;
+          typeof next.stdout==='string') {
+        const {text,dropped}=followOutput(seen,next);
+        if (!dropped && text.startsWith(previous)) frame=text;
+      }
     } else spec={operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),updates};
     signal?.throwIfAborted();
     if (frame && frame!==previous && !grid?.painted && !grid?.choosing) { paint(frame); speculative=true; }
@@ -153,11 +167,11 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
     changes.notify();
     return true;
   });
-  let gridReady=false, gridText='', deadline=0, burst=0, pendingEdit=false;
+  let gridReady=false, deadline=0, burst=0, pendingEdit=false;
   async function renderGrid() {
     if (!grid || !proc) return;
     gridReady=false;
-    const text=proc.stdout??'';
+    const text=follow(proc);
     const append=text.startsWith(gridText);
     const replay=grid.restore();
     if (replay) { out.write('\x1b[2J\x1b[H'); previous=''; }
@@ -213,7 +227,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
       if (grid && basis && queued.length && !sameProcBasis(procBasis(basis),procBasis(proc))) throw jobError('proc:state_moved');
       if (line && !samePrompt()) throw Error('The shared prompt changed. The unfinished line was not sent. Reattach to check the new prompt.');
       if (!line) {
-        paint(proc.stdout??'');
+        paint(follow(proc));
         speculative=false;
       }
       if (finished(proc)) return {exitCode:proc.exitCode??1};
@@ -292,7 +306,7 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
           if (projection && !sameProcBasis(projection,procBasis(next))) throw jobError('proc:state_moved');
           basis=next;
         }
-        if (grid.painted || pendingEdit || !gridReady || next.stdout!==proc.stdout) {
+        if (grid.painted || pendingEdit || !gridReady || next.stdout!==proc.stdout || outputLength(next)!==outputLength(proc)) {
           proc=next;
           await renderGrid();
         }
@@ -304,9 +318,9 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
     return {detached:true};
   } finally {
     changes.close();
-    if (grid?.restore()) out.write('\x1b[2J\x1b[H'+displayBytes(proc?.stdout??''));
+    if (grid?.restore()) out.write('\x1b[2J\x1b[H'+displayBytes(follow(proc)));
     grid?.dispose();
-    if (speculative) paint(proc?.stdout??'');
+    if (speculative) paint(follow(proc));
     signal?.removeEventListener('abort',detach);
     input.off('data',receive).off('end',detach);
     out.off('resize',resize);

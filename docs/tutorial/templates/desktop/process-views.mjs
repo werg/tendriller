@@ -9,6 +9,7 @@ import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import { registerTerminal } from './key-bar.mjs';
 import { createLocalLlmServer, llmSummary } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
@@ -502,16 +503,23 @@ export function desktopProcessViews({
 
     /** @type {string | null} */
     let lastText = null;
+    // The record of a long output holds only its end: this is all that was read of it here
+    /** @type {import('@chronolog/wasm-os/run-output').FollowedOutput | null} */
+    let seen = null;
     const renderProcScreen = (/** @type {ProcRecord | null | undefined} */ proc, { force = false } = {}) => {
       if (!proc || destroyed) return;
       if (sharedNano && proc.tty && (proc.tty.cols !== displayedTty?.cols || proc.tty.rows !== displayedTty?.rows)) {
         displayedTty = proc.tty;
         term.fit();
       }
-      const text = proc.stdout ?? '';
+      // A past step is not where the process went: it is shown by itself
+      const past = Boolean(scrubber?.historical);
+      const read = followOutput(past ? null : seen, proc);
+      if (!past) seen = read;
+      const { text, dropped } = read;
       if (text !== lastText || force) {
         lastText = text;
-        term.setAnsiText(text, { force, historical: scrubber?.historical });
+        term.setAnsiText(text, { force, historical: scrubber?.historical, dropped });
         exitChoice?.rendered();
       }
     };
@@ -883,7 +891,7 @@ export function desktopProcessViews({
         const proc = procOf(win);
         if (!proc) return;
         const reqId = proc.frame?.request?.id ?? '';
-        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.stdout?.length ?? 0}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
+        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
         if (sig === lastProcSig) {
           if (heldLine()) provisional.onCommittedProc(proc);
           else if (staged) provisional.checkDraft(proc);

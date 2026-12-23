@@ -15,7 +15,7 @@ import { diagnosePageSession } from '../../session/diagnostics.mjs';
 import { createOsBridge } from '../../session/os-bridge.mjs';
 import { pageSession } from '../../session/page-session.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
-import { mountStoppedNotice } from '../../docs/tutorial/templates/desktop/stopped-notice.mjs';
+import { mountStoppedNotice, sentTime } from '../../docs/tutorial/templates/desktop/stopped-notice.mjs';
 import { miniDocument } from './helpers/mini-dom.mjs';
 import { failingProofs, STOPPING_WASM } from './helpers/stopping-program.mjs';
 
@@ -77,6 +77,12 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   const [seen] = await tab.stopped.list();
   assert.deepEqual([seen.factId, seen.author?.name, seen.takeBack.allowed], [stop.factId, 'Ann', false]);
   assert.match(seen.next, /Ann can take this one command back/u);
+  assert.match(seen.title, /sent on \d{4}-\d\d-\d\d \d\d:\d\d UTC/u, 'an exact time, unless');
+  // …a person reads it by their own clock, in the errors of this session too
+  tab.stopped.tellTime(sentTime);
+  assert.match((await tab.stopped.list())[0].title, /which Ann sent today at \d/u);
+  const late = await failureOf(bridge(tab).run('echo later > /mnt/later', { cwd: '/mnt', mode: 'commit' }));
+  assert.match(late.message, /Ann sent today at \d/u);
   assert.equal((await failureOf(bridge(tab).run('echo late > /mnt/late', { cwd: '/mnt', mode: 'commit' }))).code, 'FOLD_STOPPED');
   const kept = await tab.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/kept' } }, { operationId: 'kept' }).then(op => op.materialized(), error => error);
   assert.equal(kept.code, 'FOLD_STOPPED', 'a write to the drive ends too');
@@ -122,6 +128,13 @@ test('output kept as a blob is read for people and agents; what is not text is a
   }
 });
 
+test('a time is today’s, or has its date', () => {
+  const now = new Date(2026, 11, 23, 18, 0).getTime();
+  assert.match(sentTime(new Date(2026, 11, 23, 5, 41).getTime(), now), /^today at 0?5:41/u);
+  assert.match(sentTime(new Date(2026, 11, 22, 17, 3).getTime(), now), /^on .*22.* at .*03/u);
+  assert.match(sentTime(new Date(2025, 11, 22, 17, 3).getTime(), now), /2025/u);
+});
+
 test('the Desktop’s notice asks before it takes a command back, and gives no button to who may not', async () => {
   const stop = { code: 'FOLD_STOPPED', codes: [], kind: 'conflict', details: null, title: 'This page stopped at “x”, which Ann sent.', next: 'Ann can take it back.',
     domain: 'os', factId: 'f', what: 'x', topics: [], author: null, atMs: null, takeBack: { allowed: true, confirm: 'Take back “x”?', by: [] } };
@@ -130,7 +143,7 @@ test('the Desktop’s notice asks before it takes a command back, and gives no b
   const /** @type {unknown[]} */ taken = [];
   const doc = /** @type {Document} */ (/** @type {unknown} */ (miniDocument())), button = doc.createElement('button'), pop = doc.createElement('div');
   const notice = mountStoppedNotice({ button, pop, doc, explain: friendlyError, stopped: {
-    list: async () => stops, onChange: listener => { changed = listener; return () => {}; },
+    list: async () => stops, tellTime: () => {}, onChange: listener => { changed = listener; return () => {}; },
     takeBack: async (factId, options) => { taken.push([factId, options]); stops = []; return { factId, what: 'x', stopped: [] }; },
   } });
   const press = (/** @type {string} */ action) => /** @type {HTMLElement | null} */ (pop.querySelector(`[data-action="${action}"]`));

@@ -23,6 +23,7 @@
  * @typedef {object} PageStops
  * @property {() => Promise<readonly StoppedCommand[]>} list
  * @property {(factId: string, options?: { readonly confirmed?: boolean }) => Promise<TakenBack>} takeBack Cannot be undone: ask first (`takeBack.confirm`), then pass `confirmed: true`.
+ * @property {(when: ((ms: number) => string) | null) => void} tellTime How the words here and in this session's errors say a time, e.g. `today at 5:41`; without it, exactly and with its zone.
  * @property {(listener: () => void) => () => void} onChange Read `list` again; returns the stop.
  */
 /** @typedef {{ readonly domain: string, readonly reason: string, readonly factId?: string, readonly message?: string }} Interruption */
@@ -128,12 +129,17 @@ export function withStops(raw) {
 
   const ask = async (/** @type {string | null} */ topic) =>
     /** @type {{ stopped: readonly StoppedCommand[], domain: string | null }} */ (await session.extensions?.call('page.stopped', [topic]));
+  let /** @type {((ms: number) => string) | null} */ clock = null;
   /** @type {PageStops} */
   const stopped = Object.freeze({
     list: async () => {
       if (!faults(session).length) return [];
-      return native(session) || !session.extensions ? (await loadWords()).stoppedCommands(osApp(session)) : (await ask(null)).stopped;
+      const stops = native(session) || !session.extensions ? (await loadWords()).stoppedCommands(osApp(session)) : (await ask(null)).stopped;
+      if (clock === null) return stops;
+      const { withTime } = await loadWords(), when = clock;
+      return stops.map(stop => withTime(/** @type {Parameters<typeof withTime>[0]} */ (stop), when));
     },
+    tellTime: when => { clock = when; },
     takeBack: (factId, options) => native(session) || !session.extensions
       ? takeBackHere(session, factId, options)
       : /** @type {Promise<TakenBack>} */ (session.extensions.call('page.takeBack', [factId, options ?? {}])),

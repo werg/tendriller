@@ -12,6 +12,7 @@ export function guestsOf(app) {
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
 import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
+import { cleanStart } from '@chronolog/wasm-os/run-output';
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
@@ -791,7 +792,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           ? roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers')) : proc.permissions,
         runFirstQuantum: false,
         initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
-        initialStdout: String(proc.stdout ?? '').slice(-8192),
+        initialStdout: (proc.stdout ?? '').length > 8192 ? cleanStart(String(proc.stdout).slice(-8192)) : proc.stdout ?? '',
       });
       await submitProcessWindow(app, spawnCmd, {
         id: `win-${window.pid}`, pid: window.pid, appName: window.appName, kind: window.kind, title: window.title,

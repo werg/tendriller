@@ -43,6 +43,7 @@ const contractCodecImports = new Map([
   ['contract/page-stops.mjs', new Set(['@chronolog/wasm-os/stopped'])],
   // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
   ['contract/sandbox-tools.mjs', new Set(['@chronolog/wasm-os/run-output'])],
+  ['contract/proc-debugger.mjs', new Set(['@chronolog/wasm-os/run-output'])],
   // Types only
   ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
