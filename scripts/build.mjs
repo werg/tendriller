@@ -603,8 +603,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     entry: "index.html",
     files: staticFiles,
     definition: "definition.json",
-    // What this version brings, as a Home that has not taken it yet tells its person
-    changelog: JSON.parse(readFileSync(join(homeSrc, "template.json"), "utf8")).changes ?? [],
   });
 }
 
