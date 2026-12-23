@@ -26,6 +26,12 @@ import { pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
 import { withStops } from '../../contract/page-stops.mjs';
 
+/**
+ * A command's result as the device that sent it signed it, as every device of a page takes it
+ * (`pageDerive('submitters')`): a Worker cannot run a page's programs to find out (mcp-programs.ts).
+ */
+const SIGNED_RESULTS = { mode: 'trust', trustedSigners: '*', threshold: 1 } as const;
+
 /** The account a hosted MCP connection's device joins the page log as. */
 export const MCP_ACCOUNT_PREFIX = 'mcp:';
 const DEVICE_PREFIX = (grant: string) => `device/${grant}/`;
@@ -186,7 +192,7 @@ export async function withHostedLogSession<T>(
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(),
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: SIGNED_RESULTS, attest: true },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
@@ -277,7 +283,7 @@ export async function withPublicGuestLogSession<T>(
     bootAuthenticated: false,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(),
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: SIGNED_RESULTS, attest: false },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,

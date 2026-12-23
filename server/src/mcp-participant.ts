@@ -70,7 +70,8 @@ import {
 } from '../../contract/agent-listen.mjs';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
-import { parsePresenceArgs } from '../../contract/page-mcp.mjs';
+import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.mjs';
+import { hostedCallError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -99,9 +100,9 @@ const MATERIALIZE_WAIT_MS = 10_000;
 
 type Bound = LogApplicationSession & { command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>; query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }> };
 
-function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): HttpError {
+function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): Error {
   if (error instanceof HttpError) return error;
-  if (isStopError(error)) return new HttpError(409, error.code, error.message);
+  if (isStopError(error)) return error; // `hosted` words it
   const message = error instanceof Error ? error.message : String(error);
   const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: string }).code : '';
@@ -500,9 +501,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         try { bound = bindApplicationSession(app as never, definition) as unknown as Bound; }
         catch (error) { throw new HttpError(409, 'definition_invalid', error instanceof Error ? error.message : String(error)); }
       }
-      return work({ app, bound, store });
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes) })
-      .catch(error => { throw isStopError(error) ? new HttpError(409, error.code, error.message) : error; });
+      try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes) });
   };
 
   if (method === 'agents_list') {
@@ -518,7 +518,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     let topics: Record<string, unknown> = {};
     let discoveredTools: Array<Record<string, unknown>> = [];
     const sqlSchemas: Record<string, unknown> = {};
-    let stopped: Awaited<ReturnType<typeof summarizeStops>> = [], mayTakeBack = false;
+    let stopped: Awaited<ReturnType<typeof summarizeStops>> = [], mayTakeBack = false, behind: string | null = null;
     let membership: { memberCount: number; role: string | null; selfAdmitRole: string | null; canRead: boolean } | null = null;
     if (principal.wrapPrivateKey && pageLogId(t) !== null) {
       const inspected = await t.serializeMcp(() => hosted(async ({ app }) => {
@@ -533,7 +533,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         return {
           topics: bound,
           tools,
-          stopped: await summarizeStops(await withStops(app).stopped.list()),
+          stopped: await summarizeStops((await withStops(app).stopped.list()).filter(stop => !onlyHere(stop))),
+          behind: readsBehind(app),
           // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
           mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
           membership: {
@@ -549,7 +550,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
         return null;
       });
-      if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; ({ stopped, mayTakeBack } = inspected); }
+      if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; ({ stopped, mayTakeBack, behind } = inspected); }
     }
     const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
       Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
@@ -579,6 +580,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         sqlSchemas,
         ...(membership ? { membership } : {}),
         stopped,
+        ...(behind === null ? {} : { behind }),
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         queries,
         commands,
@@ -586,7 +588,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env', 'desktop_install_app', 'source_check', 'page_test', 'page_machine_fork', 'page_proc_debug'] : []),
+          ...(rawAccessAllowed(caps, 'read') ? ['page_fs', 'page_notebook', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env', 'desktop_install_app', 'page_proc_debug'] : []),
           ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
@@ -777,6 +779,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
+  if (PROGRAM_TOOLS.has(method)) {
+    await checkGrant('applications:read');
+    requireRawAccess('read');
+    throw programToolError(method);
+  }
   const unported = UNPORTED_TOOLS[method];
   if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
   const computer = hostedComputerTools.find(tool => tool.name === method);
@@ -884,7 +891,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         const out = await dispatchSandboxMcpTool(app, method, params, {
           deviceKey: conn.public_key ?? null, envKit: async () => hostedPageEnvKit(t.env),
         });
-        return json({ value: { applicationId, ...out } });
+        const behind = readsBehind(app);
+        return json({ value: { applicationId, ...out, ...(behind === null ? {} : { behind }) } });
       });
     }
 

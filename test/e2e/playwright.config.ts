@@ -17,6 +17,7 @@ export default defineConfig({
     "agentic-and-multiuser-live.spec.ts",
     "project-hub-launch.spec.ts",
     "declared-groups-and-privacy.spec.ts",
+    "opens-in-every-browser.spec.ts",
     "offline-branches-and-removal.spec.ts",
     "page-forks.spec.ts",
     "page-restore.spec.ts",

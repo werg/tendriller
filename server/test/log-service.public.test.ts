@@ -24,6 +24,7 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
+import { firstCentralAccess } from '../../session/log-central-access.mjs';
 import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
@@ -58,14 +59,22 @@ function client(h: Handle, anonymous = false): LogServiceApi {
 describe('page log service (Chronolog LogService on the page Durable Object)', () => {
   it("lets an agent open a page log with its key groups' policies, never with grants on the page", () => {
     const service = 'b'.repeat(64);
-    const open = (assertions: Record<string, unknown>[]) => refuseOpenLog({
+    const open = (assertions: Record<string, unknown>[], central?: Parameters<typeof refuseOpenLog>[4]) => refuseOpenLog({
       genesis: { trustedIssuers: [service] },
       facts: [createAuthorityFact({ logId: 'a'.repeat(64), author: createLogIdentity(), authorTimeMs: 1, assertions: assertions as never })],
-    }, 'agent:a1', service, 'host');
+    }, 'agent:a1', service, 'host', central);
     const key = createLogIdentity();
     const wrapKeyHex = Array.from(key.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('');
     expect(open([{ relation: 'wrap_key', wrapKeyHex }, { relation: 'display_name', displayName: 'maker' }])).toBeNull();
     expect(open([{ relation: 'member_wrap_key', principalHex: key.publicKeyHex, wrapKeyHex }])).toBe('an agent opening a page log may not state member_wrap_key');
+    // The host's own keyring goes on just as the host offers it, and no other key does
+    const offered = { keyring: key.publicKeyHex, wrapKey: wrapKeyHex }, admitted = firstCentralAccess(offered, [{ group: 'a'.repeat(64), key: new Uint8Array(32) }]).assertions as never as Record<string, unknown>[];
+    expect(admitted.map(a => a.relation)).toEqual(['admit', 'grant', 'member_wrap_key']);
+    expect(open(admitted, offered)).toBeNull();
+    expect(open(admitted)).toBe('an agent opening a page log may not state admit');
+    expect(open(admitted, { ...offered, keyring: createLogIdentity().publicKeyHex })).toBe('an agent opening a page log may not state admit');
+    expect(open([{ ...admitted[0], keyringScope: 'home' }], offered)).toBe('an agent opening a page log may not state admit');
+    expect(open([{ ...admitted[1], role: 'owner' }], offered)).toBe('an agent opening a page log may not state grant outside its key groups');
     // A declared group (session/log-groups.mjs): who holds its key, and nothing it inherits
     expect(open([{ relation: 'target_policy', target: 'keys:notes', inherit: false }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');

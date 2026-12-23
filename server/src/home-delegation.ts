@@ -34,7 +34,7 @@ import { HttpError, json, readJson } from './http';
 import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, readViewChanges, type DelegationChanges, type DelegationSource } from './log-service';
-import { centralKeyringSecret } from './central-access';
+import { centralKeyring } from './central-access';
 import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 
@@ -515,8 +515,8 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
   const following = FOLLOWED.some(alias => delegationSummary(regs, alias) !== null);
   const alias = FOLLOWED.find(a => delegationSummary(regs, a)?.sourceLogId === sourceLogId);
   if (!alias || regs.admissionMode === 'approval') return { following };
-  const secret = centralKeyringSecret(t, regs);
-  if (!secret) return { following };
+  const keyring = centralKeyring(t, regs);
+  if (!keyring) return { following };
   let from = source;
   if (!from) {
     const home = await homeOfPage(t);
@@ -527,6 +527,6 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
     from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
   // What a push carries is checked like any relayed cut: the log takes it only against the source creator's signed cut
-  const cutTimeMs = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
+  const cutTimeMs = await advanceDelegationAsKeyring(t, keyring, alias, from, pushed);
   return { following, ...(cutTimeMs !== null ? { cutTimeMs } : {}) };
 }

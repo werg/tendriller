@@ -43,6 +43,7 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/name-line.mjs', 'docs/tutorial/shared/helpers/name-line.mjs'],
   // name-line.mjs (in support/) and ui/design.mjs (as ../helpers/) both read the member names
   ['support/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
+  ['helpers/approval-words.mjs', 'docs/tutorial/shared/helpers/approval-words.mjs'],
   ['helpers/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
   ['support/agent-asks-view.mjs', 'docs/tutorial/shared/helpers/agent-asks-view.mjs'],
   ['support/access-feedback.mjs', 'docs/tutorial/shared/helpers/access-feedback.mjs'],

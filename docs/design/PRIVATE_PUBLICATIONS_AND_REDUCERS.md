@@ -93,8 +93,10 @@ screening, zero-setup Git clones). The loader opens either kind alike.
    the shell's import map before the Service Worker controls the page on a cold first visit). It
    exposes `window.tendril.privateApp` (`params`, `branch`, `files`, `lazy`, `readAsset(path)`,
    `assetUrl(path)`).
-5. When a newer release arrives over sync, the shell opens and remounts it without a server
-   round-trip for HTML.
+5. When a newer release arrives over sync, the loader (`followPrivateRelease`) fetches it and tells the
+   runtime (`tendril.publication.privateRelease`), and the page reloads into it by the same rules as
+   for a public release: a draft, a hold or a call defers it. The host announces only the public shell,
+   which a new private release usually leaves unchanged.
 
 Paranoid mode forces `publicBranding: false`: only the standard Tendriller shell, Worker and WASM
 are public.

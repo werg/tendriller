@@ -1,0 +1,139 @@
+// Joining split chunks (scripts/lib/group-chunks.mjs) changes which files are fetched and nothing
+// a module can tell: one instance each, the same order, lazy stays lazy, cycles keep working.
+import assert from 'node:assert/strict';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join, posix } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { build } from 'esbuild';
+import { parse } from 'acorn';
+import { groupChunks } from '../lib/group-chunks.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
+
+const run = promisify(execFile);
+const log = (/** @type {string} */ name) => `(globalThis.ran ??= []).push('${name}');`;
+/** `worker` and `page` are what two kinds of page open; `extra` is another public module. */
+const SOURCES = {
+  'base.js': `${log('base')} export class Thing {} export const registry = new Set();`,
+  'even.js': `import { odd } from './odd.js'; ${log('even')} export function even(n) { return n === 0 || odd(n - 1); }`,
+  'odd.js': `import { even } from './even.js'; ${log('odd')} export function odd(n) { return n !== 0 && even(n - 1); }`,
+  'shared.js': `import { Thing, registry } from './base.js'; ${log('shared')} export const made = new Thing(); registry.add('shared');`,
+  'page-only.js': `import { registry } from './base.js'; ${log('page-only')} registry.add('page'); export const seen = () => [...registry];`,
+  'later.js': `import { Thing } from './base.js'; ${log('later')} export const late = new Thing();`,
+  'unused-by-worker.js': `${log('unused-by-worker')} export const other = 'other';`,
+  'a.js': `export * from './shared.js'; export { Thing } from './base.js'; export { even } from './even.js';`,
+  'b.js': `import { registry, Thing } from './base.js'; import { made } from './shared.js'; import { even } from './even.js'; export { registry, Thing, made, even };`,
+  'worker.js': `import * as a from './a.js'; export { a }; export * from './b.js'; export const load = () => import('./later.js');`,
+  'page.js': `export * from './b.js'; export * from './page-only.js'; export * from './unused-by-worker.js'; import * as ns from './unused-by-worker.js'; export { ns }; export const load = () => import('./later.js');`,
+  'extra.js': `export * from './base.js'; export * from './shared.js'; export * from './page-only.js'; export * from './unused-by-worker.js'; export const load = () => import('./even.js');`,
+};
+const ENTRIES = ['a', 'b', 'worker', 'page', 'extra'];
+
+/** @param {string} directory @param {string} file @param {Set<string>} [seen] the files a load of `file` fetches */
+async function fetched(directory, file, seen = new Set()) {
+  if (seen.has(file)) return seen;
+  seen.add(file);
+  const tree = /** @type {any} */ (parse(await readFile(join(directory, file), 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' }));
+  for (const node of tree.body) {
+    if (node.source) await fetched(directory, posix.join(posix.dirname(file), node.source.value), seen);
+  }
+  return seen;
+}
+
+/** What a fresh realm sees when it imports `file` and then runs `body` with the module. */
+async function realm(/** @type {string} */ directory, /** @type {string} */ file, /** @type {string} */ body) {
+  const script = `const m = await import(${JSON.stringify(pathToFileURL(join(directory, file)).href)});
+    const before = [...globalThis.ran]; const value = await (async () => { ${body} })();
+    console.log(JSON.stringify({ before, after: globalThis.ran, value }));`;
+  return JSON.parse((await run(process.execPath, ['--input-type=module', '-e', script])).stdout);
+}
+
+async function fixture(/** @type {import('node:test').TestContext} */ t) {
+  const root = tempDir(t, 'group-chunks-');
+  const source = join(root, 'source');
+  await mkdir(source);
+  for (const [name, text] of Object.entries(SOURCES)) await writeFile(join(source, name), text);
+  const emit = async (/** @type {string} */ name) => {
+    const out = join(root, name);
+    const result = await build({
+      absWorkingDir: root, entryPoints: ENTRIES.map(entry => join(source, `${entry}.js`)), outdir: out, bundle: true, format: 'esm',
+      splitting: true, minify: true, chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true,
+    });
+    await writeFile(join(out, 'package.json'), '{"type":"module"}');
+    const entries = ENTRIES.map(entry => `${entry}.mjs`);
+    const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative(name, path)).filter(path => !entries.includes(path));
+    return { out, entries, chunks };
+  };
+  return { plain: await emit('plain'), joined: await emit('joined') };
+}
+
+test('joined chunks behave as the split build does, with fewer files', async t => {
+  const { plain, joined } = await fixture(t);
+  await groupChunks({ directory: joined.out, entries: joined.entries, chunks: joined.chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 4096 });
+
+  for (const root of ['worker.mjs', 'page.mjs']) {
+    assert.ok((await fetched(joined.out, root)).size < (await fetched(plain.out, root)).size, `${root} fetches fewer files`);
+  }
+  const probes = {
+    // One class and one registry, however the module was reached. (Sorted: which of two modules
+    // that do not import each other runs first is not something esbuild's splitting keeps either.)
+    'worker.mjs': `const later = await m.load(); return [m.made instanceof m.Thing, later.late instanceof m.a.Thing, m.a.made === m.made, [...m.registry].sort(), m.even(8), m.even(7)];`,
+    'page.mjs': `const later = await m.load(); return [m.made instanceof m.Thing, later.late instanceof m.Thing, m.seen().sort(), m.other, m.ns.other, Object.keys(m.ns)];`,
+    'extra.mjs': `const later = await m.load(); return [m.made instanceof m.Thing, later.even(4), m.seen().sort(), m.other];`,
+  };
+  for (const [file, body] of Object.entries(probes)) {
+    const [before, after] = await Promise.all([realm(plain.out, file, body), realm(joined.out, file, body)]);
+    assert.deepEqual(after.value, before.value, file);
+    // Every module still runs after what it imports, once, and the lazy one only when asked for.
+    assert.equal(new Set(after.after).size, after.after.length, `${file} runs nothing twice`);
+    assert.ok(!after.before.includes('later'), `${file} leaves the lazy module for later`);
+    for (const [first, then] of [['base', 'shared'], ['base', 'page-only']]) {
+      if (after.after.includes(then)) assert.ok(after.after.indexOf(first) < after.after.indexOf(then), `${file}: ${first} before ${then}`);
+    }
+  }
+  // What only one kind of page opens does not run in the other.
+  const worker = await realm(joined.out, 'worker.mjs', 'return null;');
+  assert.deepEqual([...worker.before].sort(), ['base', 'even', 'odd', 'shared']);
+});
+
+test('a public module is not made to download more than the budget for joining', async t => {
+  const { joined } = await fixture(t);
+  const size = async (/** @type {string} */ file) => {
+    let bytes = 0;
+    for (const one of await fetched(joined.out, file)) bytes += (await readFile(join(joined.out, one))).length;
+    return bytes;
+  };
+  const before = new Map();
+  for (const entry of joined.entries) before.set(entry, await size(entry));
+  await groupChunks({ directory: joined.out, entries: joined.entries, chunks: joined.chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 0, share: 0 });
+  for (const entry of joined.entries) {
+    // With no budget, only the shorter names and joined statements differ: no module is added.
+    assert.ok(await size(entry) <= before.get(entry) + 64, `${entry}: ${before.get(entry)} → ${await size(entry)}`);
+  }
+  assert.ok((await readdir(join(joined.out, 'chunks'))).length > 0);
+});
+
+test('what only a lazy import needs does not keep files apart, and it stays lazy', async t => {
+  const root = tempDir(t, 'group-chunks-lazy-');
+  const sources = {
+    'x.js': `${log('x')} export const x = 'x';`,
+    'y.js': `${log('y')} export const y = 'y';`,
+    'z.js': `import { x } from './x.js'; ${log('z')} export const z = x + 'z';`,
+    'worker.js': `export * from './x.js'; export * from './y.js'; export const load = () => import('./z.js');`,
+    'page.js': `export * from './x.js'; export * from './y.js';`,
+  };
+  for (const [name, text] of Object.entries(sources)) await writeFile(join(root, name), text);
+  const out = join(root, 'out');
+  const result = await build({ absWorkingDir: root, entryPoints: ['worker.js', 'page.js'], outdir: out, bundle: true, format: 'esm',
+    splitting: true, chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true });
+  await writeFile(join(out, 'package.json'), '{"type":"module"}');
+  const entries = ['worker.mjs', 'page.mjs'];
+  const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative('out', path)).filter(path => !entries.includes(path));
+  assert.equal((await fetched(out, 'page.mjs')).size, 3, 'split apart: the page fetches x and y each');
+  await groupChunks({ directory: out, entries, chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 0, share: 0 });
+  assert.equal((await fetched(out, 'page.mjs')).size, 2, 'joined: the page fetches one file for both');
+  const seen = await realm(out, 'worker.mjs', `const later = await m.load(); return later.z;`);
+  assert.deepEqual([seen.before.toSorted(), seen.value, seen.after.filter(name => name === 'z').length], [['x', 'y'], 'xz', 1]);
+});

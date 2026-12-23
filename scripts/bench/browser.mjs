@@ -21,11 +21,15 @@ import { setImmediate as nextTick } from 'node:timers/promises';
 import { setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
+import { requestSteps } from './stats.mjs';
 
 /** Notes the starter's list shows before "Show older notes" (the notes template's `NOTES_PAGE`, docs/tutorial/templates/notes/page.mjs). */
 export const NOTES_SHOWN = 200;
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered', 'usable'];
+
+/** Where a private page's frame stands (kit helpers/private-shell.mjs marks each as it begins): its settings read, the page Worker asked for, access looked for, the sealed app being opened, the app running. */
+export const PRIVATE_PHASES = ['configuration', 'owner', 'access', 'release', 'mounted'].map(name => `private.${name}`);
 
 /** What the instrumentation keeps on the page's window.
  * @typedef {{ marks: Record<string, number>, expected: number, waiters: { text: string, resolve(value?: unknown): void, timer: ReturnType<typeof setTimeout> | null }[], waitForText?: (text: string, timeoutMs?: number) => Promise<unknown> }} PageBench */
@@ -256,7 +260,8 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
       nextHopProtocol: entry.nextHopProtocol, serverTiming: entry.serverTiming?.map(item => ({ name: item.name, duration: item.duration })) ?? [] }));
     let perf = null; try { perf = window.tendril?.perf?.() ?? null; } catch {}
     const paint = Object.fromEntries(performance.getEntriesByType('paint').map(entry => [entry.name, entry.startTime]));
-    return { timeOrigin: performance.timeOrigin, marks: { ...window.__bench?.marks }, navigation, resources, paint,
+    const phases = Object.fromEntries(performance.getEntriesByType('mark').filter(entry => entry.name.startsWith('tendriller.private.')).map(entry => [entry.name.slice('tendriller.'.length), Math.round(entry.startTime * 10) / 10]));
+    return { timeOrigin: performance.timeOrigin, phases, marks: { ...window.__bench?.marks }, navigation, resources, paint,
       perf: perf ? JSON.parse(JSON.stringify(perf)) : null, notes: document.querySelectorAll('#notes li').length };
   });
   const { timeOrigin, marks, navigation, resources } = snapshot;
@@ -267,6 +272,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
     domContentLoaded: navigation?.domContentLoadedEventEnd || null,
     load: navigation?.loadEventEnd || null,
     ...Object.fromEntries(Object.entries(marks).map(([name, value]) => [name, Math.round(value * 10) / 10])),
+    ...snapshot.phases,
     firstContentfulPaint: snapshot.paint['first-contentful-paint'] ?? null,
     // Where the document came from: the Service Worker's saved copy, the HTTP cache, or the network.
     documentFromServiceWorker: navigation ? (navigation.workerStart > 0 ? 1 : 0) : null,
@@ -286,6 +292,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   if (hostLog) { metrics.hostRequests = hostItems.length; metrics.hostWebSockets = hostItems.filter(item => item.ws).length; }
   const waterfall = buildWaterfall({ navigation, contextRequests, resources: pageResources, timeOrigin, doneAt });
   metrics.idleGapMs = waterfall.idleGapMs;
+  metrics.requestSteps = requestSteps(waterfall.rows);
   // Sample browser JS/WASM heap via CDP Performance.getMetrics + benchmark host RSS (MiB)
   try {
     const cdpMem = await page.context().newCDPSession(page);
