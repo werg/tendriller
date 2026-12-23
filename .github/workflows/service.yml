@@ -410,6 +410,8 @@ jobs:
     uses: ./.github/workflows/load-comparison.yml
     with:
       packages: public-packages
+      # The slow line shows requests and bytes; the other pages are measured by hand
+      pages: '["slow-line"]'
 
   # Chronolog boot-work counter budgets (enforced) and user-facing times (reported). A miss fails the
   # run and is fixed forward: a deployment does not wait for it.
