@@ -73,6 +73,7 @@ async function waits(page: Page): Promise<string> {
 }
 const isIn = async (page: Page) => {
   await expect(waitingTitle(page)).toHaveCount(0, { timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'My Home', exact: true }).first()).toBeVisible({ timeout: 60_000 }); // A sheet opened before the page is there closes with it
   await openDevices(page);
   await expect(sheet(page).locator('.admission-members .you')).toBeVisible({ timeout: 30_000 });
 };
