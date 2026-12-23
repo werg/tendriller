@@ -158,6 +158,7 @@ it('an agent opens a private page and hears a person on it while its network ref
     } } as any);
   let person: Awaited<ReturnType<typeof openLogPage>> | undefined;
   try {
+    expect(agent.app.keyrings({ scope: 'central' }), 'the host holds the page\'s key from the start').toHaveLength(1);
     await agent.background;
     expect(agent.created).toBe(true);
     expect(routes).toEqual([`${APEX}/api/agent/pages/${h.id}/log`]);
