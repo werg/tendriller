@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLaunchQueue } from '../../docs/tutorial/templates/desktop/launch-queue.mjs';
+import { answerBlock } from '../../docs/tutorial/templates/desktop/shell-window.mjs';
 import { miniDocument, withDocument } from './helpers/mini-dom.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -229,4 +230,11 @@ test('an open stack menu follows its stack: a peer\'s change updates it in place
     assert.equal(menu.popoverOpen, false);
     assert.equal(pin.getAttribute('aria-expanded'), null, 'an idle pin controls no menu');
   });
+});
+
+test('a failed command keeps its output plain and puts only its errors in red', () => {
+  assert.deepEqual(answerBlock({ accepted: true, stdout: 'src\n', stderr: 'ls: x: No such file\n' }), { text: 'src\n', errorText: 'ls: x: No such file\n' });
+  assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: 'no\n' }), { text: '', errorText: 'no\n' });
+  assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: '' }), { text: '(ok)', errorText: '' });
+  assert.deepEqual(answerBlock({ accepted: false, stdout: 'x', reason: 'quota' }), { text: 'quota', error: true });
 });

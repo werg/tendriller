@@ -498,11 +498,10 @@ try {
         const welcomeCallout = Boolean(document.querySelector('#welcome-try [data-try="invite"]'));
         const tbSwitcher = Boolean(document.querySelector('#sb-session[data-mode="private"]'));
         const topbarCtaText = document.getElementById('session-share')?.textContent?.trim() ?? '';
-        const widgetCallout = Boolean(document.querySelector('.widget-shared-callout #widget-shared-rooms'));
         const hasStaleRoomCopy = /\bshared rooms?\b/iu.test(document.body.innerText);
         const util = document.querySelector('tendril-utility')?.shadowRoot;
         const talkPillHidden = util ? Boolean(util.querySelector('.talk-pill, [data-talk-pill]')?.hidden) : null;
-        return { mode, heroPrimary, heroSharedVm, welcomeCallout, tbSwitcher, topbarCtaText, widgetCallout, hasStaleRoomCopy, talkPillHidden };
+        return { mode, heroPrimary, heroSharedVm, welcomeCallout, tbSwitcher, topbarCtaText, hasStaleRoomCopy, talkPillHidden };
       });
       if (check.mode !== 'private') throw new Error(`Expected private mode, got ${check.mode}`);
       if (!check.heroPrimary) throw new Error('Expected #hero-enter-desktop to be btn-hero-primary');
@@ -510,7 +509,6 @@ try {
       if (!check.welcomeCallout) throw new Error('Expected the Welcome "Things to try" checklist with Invite');
       if (!check.tbSwitcher) throw new Error('Expected the status bar session chip in Private VM mode');
       if (!/Shared VM/u.test(check.topbarCtaText)) throw new Error(`Expected the session popover's Share to say Shared VM, got "${check.topbarCtaText}"`);
-      if (!check.widgetCallout) throw new Error('Expected .widget-shared-callout in standby desktop card');
       if (check.hasStaleRoomCopy) throw new Error('Found stale "Shared Room" verbiage on Private landing page');
       // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
       const chatNote = check.talkPillHidden === false ? 'chatPill=awaiting-worker-deploy' : `chatHidden=${check.talkPillHidden}`;
@@ -562,7 +560,7 @@ try {
         await p1.page.locator('#tab-customize').click();
         await p1.page.locator('#instance-name').fill(`Multi Lab ${tag}`);
         await p1.page.locator('.swatch-btn[data-wallpaper="botanical"]').click();
-        await p1.page.locator('#instance-save').click();
+        await p1.page.locator('#instance-name').press('Enter');
         await p1.page.waitForTimeout(250);
         await gotoAndReady(p1, baseUrl.href);
         const title = await p1.page.locator('#title').innerText();

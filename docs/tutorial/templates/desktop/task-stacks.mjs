@@ -78,6 +78,8 @@ export function pinnedTasks(windows, pins) {
 export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, minimized,
   running, bindDrag, select, sharedScope, createTerminal, welcomeState = 'closed'}) {
   if (!tabBar) return;
+  // The strip scrolls sideways and shows no scrollbar: a mouse wheel moves it too
+  tabBar.onwheel = event => { if (!event.deltaX) tabBar.scrollLeft += event.deltaY; };
   // The stack menu (#window-stack), a native popover: it escapes the scrolling taskbar, closes on
   // a click outside and keeps its rows apart from the taskbar's arrow keys. `data-stack-menu`
   // says which stack it lists, so a re-render updates it in place and closes it only when that

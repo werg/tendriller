@@ -62,14 +62,14 @@ export async function checkModeration(owner, open, { publicUrl }) {
   const life = '.wm-window.shared[data-app-name="life"]';
 
   // 1. The guest's panel: what it may do and why; no root, no moderation, no guest list
-  await expectRole(guest, 'Guest', { 'Type in shared terminals': true, 'Run a command as root': false, 'Kick, ban': false });
+  await expectRole(guest, 'Guest', { 'Type in shared terminals': true, 'Run a command as root': false, 'Kick guests': false, 'Ban guests': false });
   await readWhoCan(guest, async dialog => {
     await expect(dialog).toContainText('Clearing this browser makes a new guest');
     await expect(dialog.locator('.mod-guests')).toHaveCount(0);
   });
 
   // 2. Ada administers the page and sees the guest by the name its key gives
-  await expectRole(owner, 'Administrator', { 'Kick, ban': true });
+  await expectRole(owner, 'Administrator', { 'Kick guests': true, 'Ban guests': true });
   await expect.poll(() => readWhoCan(owner, dialog => dialog.locator('.mod-guest', { hasText: name }).count()), { timeout: 60_000, intervals: [1000, 2000, 4000] }).toBe(1);
 
   // Ada sees the guest's presence (live signals, not facts)

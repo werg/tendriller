@@ -44,6 +44,13 @@ export const puzzleGames = puzzles.map(({ id, title, description, file }) => {
  * @typedef {{ id: string, title: string, intro?: string, runtime?: string, engine?: string, source?: string, parts?: number, licenses?: string, inputModel?: string, seats?: number, kernel?: boolean, bundleCost?: string, assetBytes?: number | null, profile?: string, [key: string]: any }} CatalogApp
  */
 
+/**
+ * What a fixed simulation's build is the sha256 of: its catalog entry and the digests of its two
+ * packs. The browser (app-assets.mjs) and the window manager (domain.mjs) both use it.
+ */
+export const simulationBuildText = (/** @type {CatalogApp} */ spec, /** @type {unknown} */ digest, /** @type {unknown} */ engineDigest) =>
+  JSON.stringify([spec, digest, engineDigest]);
+
 // Bundled document apps. A drawer launcher with `data-app="<id>"` appears
 // once its id has an entry here.
 /** @type {CatalogApp[]} */

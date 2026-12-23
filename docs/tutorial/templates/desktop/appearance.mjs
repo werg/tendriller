@@ -254,18 +254,22 @@ export function mountAppearance(doc = document) {
     toggle.setAttribute('aria-labelledby', 'sounds-label');
     soundRow.append(soundText, toggle);
 
+    // Motion and sounds are about this device, not the look of the VM: they live in Settings
+    const motionControl = choice(doc, {
+      name: 'os-motion',
+      legend: 'Motion',
+      value: motion,
+      options: [['system', 'Match system'], ['reduce', 'Reduced'], ['full', 'Full']],
+      onChange: value => { motion = value; write(MOTION, value); paint(); },
+    });
+    motionControl.dataset.panelOnly = soundRow.dataset.panelOnly = 'settings';
+
     host.replaceChildren(
       themeControl,
       wpSet,
       acSet,
       chromeControl,
-      choice(doc, {
-        name: 'os-motion',
-        legend: 'Motion',
-        value: motion,
-        options: [['system', 'Match system'], ['reduce', 'Reduced'], ['full', 'Full']],
-        onChange: value => { motion = value; write(MOTION, value); paint(); },
-      }),
+      motionControl,
       soundRow,
     );
   }

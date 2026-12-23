@@ -18,6 +18,7 @@ import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedb
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 import { encodeGitTree, gitObjectSha, SOURCE_TREE_FORMAT } from '../../contract/source.mjs';
+import { dispatchSandboxMcpTool } from '../../contract/sandbox-mcp.mjs';
 
 /** @typedef {import('../../contract/sandbox-tools-types.mjs').SandboxSession} SandboxSession */
 /** A deliberately partial fake: only what the tool under test calls. @returns {SandboxSession} */
@@ -366,6 +367,7 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
       return text === undefined ? { exitCode: 1, stdout: '', stderr: 'no such file' } : { exitCode: 0, stdout: `${hex(text)}  ${path}\n${text}`, stderr: '' };
     }
     const guard = /^if \[ "\$\(sha256sum '[^']+' 2>\/dev\/null\)" != '([0-9a-f]{64})  [^']+' \]/u.exec(cmd);
+    if (/^if \[ -e /u.test(cmd) && fsFiles.has(path)) return { exitCode: 75, stdout: '', stderr: 'exists already' };
     if (guard && guard[1] !== hex(fsFiles.get(path) ?? '')) return { exitCode: 75, stdout: '', stderr: 'changed' };
     fsFiles.set(path, stdin);
     return { exitCode: 0, stdout: '', stderr: '' };
@@ -392,8 +394,21 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
   fsFiles.set('/src/app.js', 'let a = 2\n');
   await assert.rejects(pageFsOp(partialSession(session), { op: 'write', path: '/src/app.js', content: 'let a = 3\n', expectedVersion: read.version }), (/** @type {Error & { code?: string }} */ err) => err.code === 'write_conflict');
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 2\n');
+  // null: only where there is no file yet
+  await assert.rejects(pageFsOp(partialSession(session), { op: 'write', path: '/src/app.js', content: 'mine\n', expectedVersion: null }), (/** @type {Error & { code?: string }} */ err) => err.code === 'write_conflict');
+  assert.equal(fsFiles.get('/src/app.js'), 'let a = 2\n');
+  await pageFsOp(partialSession(session), { op: 'write', path: '/src/new.js', content: 'mine\n', expectedVersion: null });
+  assert.equal(fsFiles.get('/src/new.js'), 'mine\n');
   // edit reads and passes the version itself
   const edited = await pageFsOp(partialSession(session), { op: 'edit', path: '/src/app.js', oldText: '2', newText: '4' });
   assert.equal(edited.op, 'edit');
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 4\n');
+});
+
+test('page_fs writes a file with expectedVersion null only where there is none', async () => {
+  const { session, files } = makeMockSession();
+  const write = (/** @type {string} */ content) => dispatchSandboxMcpTool(session, 'page_fs', { op: 'write', path: '/shared/once.txt', content, expectedVersion: null });
+  await write('first\n');
+  await assert.rejects(write('second\n'), (/** @type {Error & { code?: string }} */ err) => err.code === 'vfs:version_conflict');
+  assert.equal(files.get('/shared/once.txt')?.text, 'first\n');
 });
