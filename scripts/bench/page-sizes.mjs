@@ -10,13 +10,13 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { brotliCompressSync } from 'node:zlib';
 
-const VIEW = ['@chronolog/peer-session/browser', '@tendriller/kit/helpers/persisted-view', '@tendriller/kit/helpers/boot-fetch', '@tendriller/kit/helpers/page-element'];
-/** Its own log: the page's side and its Worker. */
-const LOG = ['@tendriller/core/browser-owner', '@tendriller/kit/helpers/page-worker'];
+const VIEW = ['@tendriller/kit/helpers/persisted-view', '@tendriller/kit/helpers/boot-fetch', '@tendriller/kit/helpers/page-element'];
+/** Its own log: the page's side, which has the live view in it, and its Worker. */
+const LOG = ['@chronolog/peer-session/browser', '@tendriller/core/browser-owner', '@tendriller/kit/helpers/page-worker'];
 /** The least that each kind of page imports to show live data. */
 export const PAGE_KINDS = Object.freeze({
   'log only': [...VIEW, ...LOG],
-  'Space only': [...VIEW, '@tendriller/kit/helpers/sources'],
+  'Space only': [...VIEW, '@chronolog/peer-session/live-view', '@tendriller/kit/helpers/sources'],
   'log and Space': [...VIEW, ...LOG, '@tendriller/kit/helpers/sources'],
 });
 
