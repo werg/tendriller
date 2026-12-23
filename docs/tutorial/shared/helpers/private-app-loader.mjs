@@ -7,7 +7,7 @@
 // file's SHA-256 (epoch keys never leave the Worker); this loader mounts
 // them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
 // first visit), hydrates the private HTML, CSS and params, and runs the private application.
-import { resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { isReleasesTopic, resolveEncryptedBranch } from '@tendriller/core/private-publication';
 import { browserProfileId } from './browser-profile.mjs';
 import { openPageStorage } from './page-storage.mjs';
 import { waitingApprovalWords } from './approval-words.mjs';
@@ -391,7 +391,8 @@ function releaseStorage(/** @type {{ readonly applicationId?: string } | null | 
  * Open `release`, or, while its files are not on this device yet (it was published while the device
  * was offline, or the device has not fetched it), the newest earlier release of its branch whose
  * files are: a page that opens offline right after a publish runs the release it already had, never
- * an error. The newer release opens on a later load; meanwhile it is fetched once the device is online.
+ * an error. The newer release is fetched once the device is online, and the page then switches to it
+ * (`followPrivateRelease`) or opens it on its next load.
  * @template [T=SessionRelease]
  * @param {{
  *   session: PageSession,
@@ -441,19 +442,27 @@ export async function openReadableRelease({ session, release, group = 'default',
   }
 }
 
-/** The reason a private page gives while it holds a release switch (see `guardPrivateSwitch`). */
+/** The reason a private page gives while it holds a release switch (see `followPrivateRelease`). */
 export const PRIVATE_RELEASE_PENDING = 'Waiting to fetch the new private release on this device';
 
+/** When a private release that could not be fetched is tried again, unless something else asks sooner. */
+const PRIVATE_FETCH_RETRY_MS = 30_000;
+
 /**
- * Hold `publication`'s release switches (window.tendril.publication) until the newest private
- * release of `branch` is on this device: a page never reloads into a release whose private files it
- * cannot open. `running` is the release this page runs. Before a switch, the newest release is
- * fetched (its eager files, as a boot reads them; lazy files stay lazy); while it is not on the
- * device the switch is held, and the fetch is retried when the device is back online or the log
- * changes. Returns a stop function.
+ * Bring this page to the newest private release of its branch, through the page runtime's
+ * publication updates (window.tendril.publication), so drafts, holds and calls defer the switch as
+ * they do for any release:
+ * - A release that reaches the log is fetched (its eager files, as a boot reads them; lazy files stay
+ *   lazy) and then announced (`privateRelease`). The host announces only the public shell, which a new
+ *   private release usually leaves as it is.
+ * - A switch the host announced is held until the newest private release is on this device: a page
+ *   never reloads into a release whose private files it cannot open.
+ * A failed fetch is tried again when the device is back online, when the log changes while a switch
+ * is held, and after `PRIVATE_FETCH_RETRY_MS`. Returns a stop function.
  * @typedef {object} HeldPublication The page runtime's publication updates, as far as a switch is held.
  * @property {(hook: () => Promise<boolean | void>) => (() => void) | void} onBeforeReload
  * @property {(reason: string) => () => void} hold
+ * @property {(newer: boolean) => void} [privateRelease]
  */
 /**
  * @param {object} options
@@ -467,43 +476,59 @@ export const PRIVATE_RELEASE_PENDING = 'Waiting to fetch the new private release
  * @param {Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null} [options.target]
  * @returns {() => void}
  */
-export function guardPrivateSwitch({ session, publication, group, branch, running, newest = async () => {
-  const resolved = resolveEncryptedBranch({ publicationsByGroup: await readDecryptedPublications(session), fragmentBranch: branch });
-  return resolved && resolved.group === group && resolved.branch === branch ? resolved.record : null;
-}, fetchRelease = release => openReleaseViaSession({ session, release }), target = typeof window !== 'undefined' ? window : null }) {
+export function followPrivateRelease({ session, publication, group, branch, running,
+  newest = async () => (await readDecryptedPublications(session))[group]?.branches?.[branch]?.current ?? null,
+  fetchRelease = release => openReleaseViaSession({ session, release }), target = typeof window !== 'undefined' ? window : null }) {
   if (!publication || typeof publication.onBeforeReload !== 'function' || typeof publication.hold !== 'function') return () => {};
+  const updates = /** @type {HeldPublication} */ (publication);
   const local = new Set([running]);
   /** @type {(() => void) | null} */
   let release = null;
   /** @type {Promise<void> | null} */
   let fetching = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let again;
   let stopped = false;
+  const letGo = () => { const done = release; release = null; done?.(); };
+  /** The newest release once it is on this device (another may be published while one is fetched). */
   const fetchNewest = async () => {
-    const record = await newest().catch(() => null);
-    if (!record || local.has(record.treeRoot)) return true;
-    fetching ??= fetchRelease(record).then(() => { local.add(record.treeRoot); }).finally(() => { fetching = null; });
-    await fetching;
-    return true;
+    for (;;) {
+      const record = await newest().catch(() => null);
+      if (!record || local.has(record.treeRoot)) return record;
+      fetching ??= fetchRelease(record).then(() => { local.add(record.treeRoot); }).finally(() => { fetching = null; });
+      await fetching;
+    }
   };
-  const retry = () => {
-    if (stopped || !release) return;
-    void fetchNewest().then(() => { const done = /** @type {(() => unknown) | null} */ (release); release = null; done?.(); }, () => {});
+  const look = () => {
+    if (stopped) return;
+    void fetchNewest().then(record => {
+      if (stopped) return;
+      clearTimeout(again);
+      letGo();
+      if (record) updates.privateRelease?.(record.treeRoot !== running);
+    }, () => {
+      clearTimeout(again);
+      if (!stopped) again = setTimeout(look, PRIVATE_FETCH_RETRY_MS);
+    });
   };
-  const stopBefore = publication.onBeforeReload(async () => {
+  const stopBefore = updates.onBeforeReload(async () => {
     const record = await newest().catch(() => null);
     if (!record || local.has(record.treeRoot)) return;
     // Held until the newest release is fetched; its release lets the switch go ahead
-    release ??= /** @type {HeldPublication} */ (publication).hold(PRIVATE_RELEASE_PENDING);
-    retry();
+    release ??= updates.hold(PRIVATE_RELEASE_PENDING);
+    look();
     return false;
   });
-  target?.addEventListener?.('online', retry);
-  const stopChange = session.onChange?.(retry);
+  target?.addEventListener?.('online', look);
+  const stopChange = session.onChange?.(change => { if (release || !change?.changedTopics || change.changedTopics.some(isReleasesTopic)) look(); });
+  // One that reached the log while this release was opening, or that this boot could not open yet
+  look();
   return () => {
     stopped = true;
-    /** @type {(() => unknown) | undefined} */ (stopBefore)?.(); /** @type {(() => unknown) | undefined} */ (stopChange)?.();
-    target?.removeEventListener?.('online', retry);
-    const done = release; release = null; done?.();
+    clearTimeout(again);
+    /** @type {(() => unknown) | undefined} */ (stopBefore)?.(); stopChange?.();
+    target?.removeEventListener?.('online', look);
+    letGo();
   };
 }
 
@@ -862,7 +887,7 @@ export async function bootPrivateApp({
     },
   };
 
-  guardPrivateSwitch({ session, publication: /** @type {{ tendril?: { publication?: Partial<HeldPublication> } }} */ (/** @type {unknown} */ (globalThis)).tendril?.publication, group, branch, running: opened.treeRoot });
+  followPrivateRelease({ session, publication: /** @type {{ tendril?: { publication?: Partial<HeldPublication> } }} */ (/** @type {unknown} */ (globalThis)).tendril?.publication, group, branch, running: opened.treeRoot });
 
   if (typeof window !== 'undefined') {
     window.__TENDRIL_PRIVATE__ = /** @type {Window['__TENDRIL_PRIVATE__']} */ (/** @type {unknown} */ (api));

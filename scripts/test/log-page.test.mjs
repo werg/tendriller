@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore } from '@chronolog/peer-session/kernel';
-import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
+import { deviceSubjectOf, domainLabel, openGroupLockbox } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
 import { PAGE_HOST_SETTLEMENT, bindPageTopics, standardUpgrades, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { accessOf, admissionExtensions, groupExtensions, guestsOf, setAccess } from '../../session/log-admission.mjs';
@@ -475,7 +475,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.equal(enrolled.created, true);
   assert.deepEqual(await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { ...enrolled, created: false, repaired: false }, 'Enrolling again is a no-op');
   const listed = await owner.methods['admission.state']();
-  assert.deepEqual(listed.keyrings, [{ publicKey: enrolled.keyring, scope: 'account' }]);
+  assert.deepEqual(listed.keyrings.map(k => [k.publicKey, k.scope, k.made?.mine]), [[enrolled.keyring, 'account', true]]);
   assert.equal(listed.members.find(m => m.publicKey === enrolled.keyring)?.subject, 'keyring');
   // A guest joins and is removed: the page key rotates, and the keyring gets the new epoch too
   const guest = await open('acct:guest');
@@ -924,26 +924,38 @@ test('Desktop readers follow shared writes without publishing and can subsequent
   }
 });
 
-test('fresh private log creation re-reads log/page and admits central access when offered post-create', async t => {
+test('the device that makes a private log hands the host its key in the same request, each group\'s if its policy lets the host in', async t => {
   const host = pageHost();
   host.agents.add('agent:maker');
   const routes = host.agentRoutes('maker');
   const central = createLogIdentity();
-  const centralOffer = { keyring: central.publicKeyHex, wrapKey: Buffer.from(central.wrapPublicKey).toString('hex') };
-  let pageInfoCalls = 0;
+  const centralAccess = { keyring: central.publicKeyHex, wrapKey: Buffer.from(central.wrapPublicKey).toString('hex') };
+  let asked = 0, presence = 0;
+  const /** @type {Parameters<typeof routes.openLog>[0][]} */ made = [];
+  const counted = (/** @type {typeof fetch} */ inner) => /** @type {typeof fetch} */ ((input, init) => { if (String(input instanceof Request ? input.url : input).includes('lockboxPresence')) presence++; return inner(input, init); });
   const { app, background } = await openLogPage({
     base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0,
-    builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
-    // Mirror the real server: centralAccessOffer returns null before openLog creates the log,
-    // then returns the central keyring offer once the log exists.
-    pageInfo: (async () => {
-      pageInfoCalls++;
-      const info = await routes.pageInfo();
-      return { ...info, centralAccess: info.logId ? centralOffer : null };
-    }),
+    groups: { shared: { members: ['owner', 'agents'] }, closed: { members: ['agents'] } },
+    builtins: createBuiltinRuntime(), fetch: counted(host.fetchAs(null)), identity: createLogIdentity(), ...routes,
+    pageInfo: async () => { asked++; return { ...await routes.pageInfo(), centralAccess }; },
+    openLog: params => { made.push(params); return routes.openLog(params); },
   });
   t.after(() => app.close());
-  await background;
-  assert.equal(pageInfoCalls, 2);
-  assert.ok(app.keyrings({ scope: 'central' }).some(m => m.principalHex === central.publicKeyHex), 'central keyring should be admitted on creation');
+  assert.equal(made.length, 1);
+  const boxes = made[0].lockboxes ?? [], groups = [...registersOf(app).groups.keys()];
+  assert.equal(groups.length, 3);
+  assert.equal(boxes.length, 2, 'The page\'s own key and the shared group\'s, not the closed group\'s');
+  for (const box of boxes) {
+    assert.equal(box.recipientHex, central.publicKeyHex);
+    assert.ok(groups.includes(box.group));
+    assert.equal((await openGroupLockbox({ logId: app.logId, lockbox: box, identity: central })).epochKey.byteLength, 32);
+  }
+  assert.deepEqual(app.keyrings({ scope: 'central' }).map(m => m.principalHex), [central.publicKeyHex]);
+  assert.deepEqual(await background, { failures: [] });
+  assert.equal(asked, 1, 'The page is not asked for again');
+  assert.equal(presence, 0, 'Nor which keys the host holds: they went with the request that made the log');
+  // Later the host is asked again, as for a device that joins
+  const other = createLogIdentity();
+  await app.admitMember({ principalHex: other.publicKeyHex, role: 'reader', wrapKeyHex: Buffer.from(other.wrapPublicKey).toString('hex') });
+  assert.ok(presence > 0);
 });

@@ -481,7 +481,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   // SDK pages emit two flat entry bundles. Relative externals therefore work in a Dedicated
   // Worker, which does not inherit the document import map, and under any /~branch/ prefix.
   const map = imports ? '<script type="importmap">' + JSON.stringify({ imports }).replaceAll('<', '\\u003c') + '</script>' : '';
-  const hints = map + ['<link rel="preload" href="./configuration.json" as="fetch" crossorigin>', ...modules.map(p => `<link rel="modulepreload" href="./${attr(p)}">`)].join('');
+  const hints = map + ['<link rel="preload" href="./configuration.json" as="fetch">', ...modules.map(p => `<link rel="modulepreload" href="./${attr(p)}">`)].join('');
   const head = /<head(?:\s[^>]*)?>/i.exec(html), charset = /<meta\s+charset[^>]*>/i.exec(html);
   const at = charset && head && charset.index > head.index ? charset.index + charset[0].length : head ? head.index + head[0].length : 0;
   out.set('index.html', encoder.encode(html.slice(0, at) + hints + html.slice(at)));

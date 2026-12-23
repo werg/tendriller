@@ -357,7 +357,7 @@ async function deliveryScenario(members: number) {
     session.setGroupKey(group, 1, key);
     // The central keyring, with its lockbox, and the members (no lockboxes: the keyring seals them)
     const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
-    const keys = await keyringPublicKeys(secret, logId);
+    const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
     const box = await sealGroupLockbox({ logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: keys.publicKeyHex, recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
     await submit(session, [
       { relation: 'admit', principalHex: keys.publicKeyHex, keyringScope: 'central' },

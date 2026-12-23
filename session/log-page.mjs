@@ -25,12 +25,12 @@ import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, 
 import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
-import { syncCentralAccess } from './log-central-access.mjs';
+import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, actsAsCreator, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, actsAsCreator, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
 /** @typedef {import('./log-page-types.mjs').PageLogInfo} PageLogInfo */
 /** @typedef {import('./log-page-types.mjs').PageTopicBinding} PageTopicBinding */
@@ -877,9 +877,19 @@ export async function openLogPage({
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
+    // The host's keyring is on the log from its first fact and gets the keys as the log opens: a new
+    // device of the owner then never depends on this one, not even if this one closes right away
+    const central = firstCentralAccess(page.centralAccess, keys);
+    const open = openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params));
     // `createLog` asks the service for its clock and to open the log, nothing else
     const opener = /** @type {import('@chronolog/peer-session/log-service').LogServiceApi} */ (/** @type {unknown} */ ({
-      info, openLog: openLog ?? ((/** @type {Parameters<typeof host.openLog>[0]} */ params) => host.openLog(params)) }));
+      info, openLog: async (/** @type {Parameters<typeof host.openLog>[0]} */ params) => {
+        const lockboxes = await central.lockboxes(params);
+        if (!lockboxes.length) return open(params);
+        const opened = await open({ ...params, lockboxes });
+        await answerFirstPresence(host, lockboxes);
+        return opened;
+      } }));
     const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
     const initialPublicAccess = seed?.publicAccess
       ? publicAccessAssertions({
@@ -902,6 +912,7 @@ export async function openLogPage({
         { relation: 'grant', subject: accountSubject(handover.agent), role: 'admin', target: PAGE },
         { relation: 'revoke_grant', subject: accountSubject(handover.agent), role: 'owner', target: PAGE },
       ]) : []),
+      ...central.assertions,
     ];
     // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
     // separate `wrap_key` authority fact + 3 follow-up `pullAfter` calls on a newly created log.
@@ -998,6 +1009,16 @@ export async function openLogPage({
     const signIn = async () => (attest ? attest(identity.publicKeyHex) : /** @type {Awaited<ReturnType<SignIn>>} */ (await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
     }))));
+    // What an invitation's join carries beside its token: the account, as the host attests it, so that
+    // the log knows whose device this is and lets in the person's other ones. Nobody is signed in: null.
+    // So too where the host says that the sign-in would give more than the invitation.
+    const inviteSignIn = async () => {
+      if (!page.accountId) return null;
+      try { return { accountId: page.accountId, attestation: await signIn() }; } catch (error) {
+        if (/** @type {Caught} */ (error)?.code === 'invite_without_account') return null;
+        throw error;
+      }
+    };
     // A signed-in device that is no member yet asks for its attestation while it syncs: its join
     // (or its first guest write) takes it
     let early = !warm && !created && page.accountId && !page.invite && !app.isMember() ? signIn() : null;
@@ -1167,6 +1188,7 @@ export async function openLogPage({
     const keepInStep = async (/** @type {PageLogInfo} */ info) => {
       if (info.agents) await step('agent-roles', () => syncAgentRoles(app, info.agents, info.hosted));
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
+      await step('invited-accounts', () => nameInvitedAccounts(app));
       await step('home-link', () => linkHome(info));
       await step('home-follow', followHome);
       if (info.owner && !handoverDeferred) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
@@ -1193,15 +1215,7 @@ export async function openLogPage({
         if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
-        // The host only offers central access once the page log exists (`centralAccessOffer` returns
-        // null before `openLog`). Re-read `log/page` after creating a private log so the creator
-        // admits the central-access keyring immediately, even when Personal Home is not set up yet.
-        let info = page;
-        if (created && info.centralAccess === null && app.can('admit') && (app.session.authority?.latest().registers.groups.size ?? 0) > 0) {
-          const fresh = await (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal })).catch(() => null);
-          if (fresh && typeof fresh === 'object') info = { ...info, ...fresh };
-        }
-        await keepInStep(info);
+        await keepInStep(page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
     let /** @type {Promise<void> | null} */ handoverDone = null;
@@ -1220,13 +1234,14 @@ export async function openLogPage({
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
+      await nameInvitedAccounts(app);
       await linkHome(now).catch(() => null);
       await followHome().catch(() => null);
       if (now.owner && !handoverDeferred) await giveAwayAgentCreation(app, now.owner);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, departures, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
