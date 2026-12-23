@@ -508,8 +508,9 @@ setInterval(() => {
     const { encrypted } = await world.tendril(['page', 'publish', 'private', '--publication', 'encrypted']);
     if (encrypted !== true) throw Error('the private page was not published encrypted');
     await stopAgent();
-    // The owner's tab comes back on the private release; it admits the new devices, as in `cold`
-    await tab.goto(url);
+    // The owner's tab comes back on the private release; it admits the new devices, as in `cold`.
+    // The open tab may be reloading onto that release by itself: then its own navigation stands
+    await tab.goto(url).catch(error => { if (!String(error).includes('interrupted by another navigation')) throw error; });
     await tab.waitForFunction(count => performance.getEntriesByName('tendriller.private.mounted').length > 0 && document.querySelectorAll('#notes li').length >= count, smallItems, { timeout: 120_000 });
     const settled = await awaitSettled('private', smallItems);
     if (!settled.covered) throw Error(`private page not settled after ${settled.waitMs} ms`);
