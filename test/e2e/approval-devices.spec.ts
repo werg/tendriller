@@ -88,8 +88,8 @@ async function useCode(page: Page, code: string): Promise<void> {
   await openDevices(page);
   await sheet(page).getByRole('button', { name: 'Recover Home' }).click();
   const dialog = page.getByRole('dialog').filter({ has: page.getByLabel('Home recovery code', { exact: true }) }).last();
-  if (!await dialog.getByLabel('Home recovery code', { exact: true }).isVisible()) await dialog.getByText('Recovery code', { exact: true }).click();
-  await dialog.getByLabel('Home recovery code', { exact: true }).fill(code);
+  // The dialog opens the field by itself once it knows which ways there are
+  await dialog.getByLabel('Home recovery code', { exact: true }).fill(code, { timeout: 30_000 });
   await shoot(page, `code-${code.slice(0, 4)}`);
   await dialog.getByRole('button', { name: 'Use my saved code' }).click();
 }
@@ -124,7 +124,7 @@ test('where two people confirm, a second device and a return with the recovery c
   const laptop = await device(browser), other = await device(browser), phone = await device(browser, 390);
   await newHome(laptop, mine);
   await openDevices(laptop);
-  await sheet(laptop).getByText('One-time link', { exact: true }).click();
+  await sheet(laptop).getByPlaceholder('friend@example.com').fill(theirs);
   await sheet(laptop).getByRole('radiogroup', { name: 'Invite role' }).getByText('Administrator', { exact: true }).click();
   await sheet(laptop).getByRole('button', { name: 'Create invite' }).click();
   await signIn(other, theirs, await sheet(laptop).getByLabel('Invite link').inputValue({ timeout: 30_000 }));
