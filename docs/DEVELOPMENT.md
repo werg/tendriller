@@ -25,8 +25,6 @@ Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too larg
 | `npm run test:e2e:voice-controls` | Chromium, Firefox, desktop WebKit and mobile WebKit controls plus real AudioWorklet fixtures; deterministic inference |
 | `npx playwright test --config runtime/test/app-helpers.playwright.config.ts` | Desktop and 320px phone chat/dashboard flows, draft reload, reviewed voice input, feedback and lifecycle regressions; deterministic voice adapter |
 | `npm run test:e2e:speech-real` | Verified speech assets and real WASM/model inference, including wake-phrase and command fixtures |
-| `npm run test:agent:acceptance -- --help` | Maintained fresh-agent domain/MCP evaluation with private owner controls and independent observations |
-| `npm run test:idle:soak -- --config PRIVATE_JSON --state PRIVATE_DIRECTORY` | Actual 24/48h isolated staging residency and idle measurement; see [idle soak](IDLE_SOAK.md) |
 | `npm run test:idle:metrics -- --config PRIVATE_JSON --state PRIVATE_DIRECTORY --probe` | Read-only Cloudflare analytics schema/access probe, without application traffic |
 
 ## Boundaries
@@ -168,8 +166,7 @@ normal Node test gate; public Worker tests follow the discovery links anonymousl
 
 The tutorial is an application consumer of public packages. It does not enter the
 SDK, host or runtime import graph. Validate it with an exact Chronolog archive
-when changing application APIs. [The cold-start acceptance test](AGENT_ONBOARDING_TEST.md)
-measures the full domain-only journey separately from automated route/link tests.
+when changing application APIs.
 
 `test:first-app` downloads the starter workspace from its own isolated host,
 installs only public archives in a temporary consumer, and drives it as documented:
@@ -262,9 +259,7 @@ embedded navigation with the shared descriptor. Rebuild before these checks.
 Contrib should link to the target service's current guides for setup; keep pinned
 source links in qualification reports as evidence for their recorded runs. After
 changing contrib's reading index, run its generator and normal checks rather than
-editing generated `agent.md` or `llms.txt` alone. Run the MCP-only cold-start
-scenario in [Agent onboarding](AGENT_ONBOARDING_TEST.md) for actual agent behavior;
-link and consistency checks do not prove that an unfamiliar agent can finish.
+editing generated `agent.md` or `llms.txt` alone.
 
 Agent registration retains one credential, one signing key and one wrap key per workspace across retries; the agent's pages are granted automatically and an owner grants existing pages.
 The page's creator (its owner's first device, or an agent that manages it) creates the page log;
@@ -353,9 +348,7 @@ The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) alw
 
 **Evidence.** A reused result is evidence only because its recorded inputs are byte-identical now; it is never a skip. Every run prints, per file, `ran` or `reused from <commit> (inputs <digest>)`, and CI's step summary lists every unit. A file that was neither run nor validly reused fails the run, as does an empty suite. `TENDRILLER_TEST_CACHE=0` runs every file exactly as `node --test` would (no tracer, no reuse); `TENDRILLER_TEST_CACHE_FULL=1` runs every file and reports any whose cached pass would have differed (a failure it would have hidden is an error; different input sets are warnings); `TENDRILLER_TEST_CACHE_DIR` moves the store.
 
-**Builds.** `scripts/lib/build-cache.mjs` keys each esbuild build in `build.mjs`, `package-engine.mjs` and `build-tools.mjs` on its options (absolute paths made repository-relative, each plugin replaced by the key its caller declares for the state it closes over) and validates the same kind of recorded inputs, including the build script itself; a hit writes back the exact stored bytes and modes. Builds whose plugins declare no key always run. The engine Worker embeds the commit, so it is reused only within one commit. `npm run typecheck` (`scripts/typecheck.mjs`) is incremental, with its `.tsbuildinfo` files in `.cache/tsc/`. `TENDRILLER_BUILD_CACHE=0` turns both off.
-
-**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output; on main the build audit rebuilds from scratch with every cache off and fails on any byte that differs from the cached build, and publication requires it. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
+**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
 
 ## Temporary directories
 

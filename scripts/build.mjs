@@ -7,7 +7,7 @@ import { exportFile, resolvePackageExport } from "./lib/package-exports.mjs";
 import { linkBuiltPackages } from "./lib/link-packages.mjs";
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
-import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
+import { build } from "esbuild";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
 import { groupChunks } from "./lib/group-chunks.mjs";
 import { pageRoots } from "./lib/page-roots.mjs";
@@ -32,12 +32,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "server/public");
 const dist = join(root, "dist");
 const watching = process.argv.includes("--watch");
-// esbuild through the content-keyed build cache (scripts/lib/build-cache.mjs): a build is reused
-// only when its inputs, this script and the workerd plugin are byte-identical. Plugins defined
-// here declare a key for the state they close over; builds whose plugins declare none always run.
-const workerdPlugin = fileURLToPath(import.meta.resolve("@chronolog/peer-session/workerd-plugin"));
-const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), workerdPlugin, fileURLToPath(new URL("../tools/cli/lib/no-compiler.mjs", import.meta.url))], enabled: !watching && buildCacheEnabled() });
-const build = (options, extra) => buildCache.build(options, extra);
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 export function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry =>
@@ -527,9 +521,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     loader: { ".wasm": "file" },
     plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
-  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": `${runtimeId}:home-virt-v3`, "no-continuation-compiler": "v1" },
-    // virtual:home-worker embeds tendril.json's "worker" options, which esbuild never sees as an input
-    inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json"), join(homeSrc, "tendril.json")] });
+  });
   // Preload the entry and session modules (and their shared chunks) alongside index.html.
   // Keep dashboard.mjs out of boot hints: first-run access setup must not fetch it when
   // redirecting to another page, and automatic signup preloads it at low priority after worker start.
@@ -666,7 +658,6 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: "warning",
   };
-  const sdkInputs = () => [join(sdkDir, "package.json"), join(kitDir, "package.json")];
   // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) in its
   // own isolated pass so cold private opens load 3 tiny files (~167 KB) instead of dozens of shared
   // SDK micro-chunks, while keeping its lazy unlock UI split out.
@@ -676,12 +667,12 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       entryPoints: sharedEntryMap,
       chunkNames: "chunks/[name]-[hash]",
       metafile: true,
-    }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs }),
+    }),
     ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
       ...sdkCommon,
       entryPoints: { "kit-private-shell": entryMap["kit-private-shell"] },
       chunkNames: "chunks/shell-[name]-[hash]",
-    }, { name: "shared-sdk-kit-private-shell", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: sdkInputs })] : []),
+    })] : []),
   ]);
   // Splitting leaves hundreds of small chunks; join those that pages load together.
   const entries = Object.keys(sharedEntryMap).map(name => `${name}.mjs`);
@@ -745,15 +736,6 @@ async function buildEngine() {
     external: ["cloudflare:workers"],
     metafile: true,
     logLevel: "warning",
-  }, {
-    // The commit is stamped in, so the Worker is reused only within one commit. The wasm plugin
-    // copies each WASM module beside the Worker and reports it: those copies are outputs too.
-    name: "engine-worker",
-    pluginKeys: { "release-source": releaseSource, "chronolog-workerd-wasm": "dist/engine", "no-node-dynamic-imports": "v1", "no-continuation-compiler": "v1" },
-    inputs: () => [...wasmSources.values()],
-    outputs: () => [...wasmSources.keys()].map(name => join(dist, "engine", name)),
-    data: () => [...wasmAssets].sort(),
-    replay: names => names.forEach(name => wasmAssets.add(name)),
   });
   assertNoCompiler([join(dist, "engine/worker.mjs")], root);
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) throw new Error('Session package changed while building the Worker');
@@ -761,7 +743,7 @@ async function buildEngine() {
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());
   writeJson(join(dist, "engine/inputs.json"), Object.keys(result.metafile.inputs).sort());
 }
-export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts (${buildCache.summary()})`); }
+export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts`); }
 if (!process.argv.includes("--skip-initial")) await buildAll();
 if (watching) {
   let timer, building = false, again = false;
