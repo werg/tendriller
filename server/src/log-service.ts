@@ -1,5 +1,5 @@
 import { NotarySignalRoom } from './notary-signals';
-import { HELD_DEVICES_MAX, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
+import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
 import { createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
@@ -50,7 +50,7 @@ import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { admitPageTraffic } from './traffic-budget';
 import { isLogAdministrator } from './branch-delivery';
-import { accountVerifiedGroups, GROUP_ID_RE, handleDepartures, invitedAccounts, namedOrgGroups, noteLetIn, type GroupRole, type PageGroupRule } from './groups/org-groups';
+import { accountVerifiedGroups, GROUP_ID_RE, endedVisit, endedVisitError, handleDepartures, invitedAccounts, namedOrgGroups, noteLetIn, type GroupRole, type PageGroupRule } from './groups/org-groups';
 import { endedMemberships, noteInvited } from './groups/org-members';
 
 /** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
@@ -953,7 +953,7 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
     const removed = entries.filter(e => e.value === null).map(e => new TextDecoder().decode(e.key));
     const set = parseDelegationViewEntries(entries.filter(e => e.value !== null) as { key: Uint8Array; value: Uint8Array }[]);
     await activateForeignImport(host.service, logId, {
-      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName,
+      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName, held: declared,
       cut: cut.cut, grants: { set, removed }, authorTimeMs: tendril.now(),
     });
     return cut.cutTimeMs;
@@ -1388,6 +1388,12 @@ export function logServiceHost(tendril: Tendril): PageLogHost {
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
       suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || endedAccounts.get(tendril)?.has(accountId) === true,
+      noSignIn: accountId => isUngrantedAccount(tendril, accountId),
+      // What this object commits itself reaches D1 as what the Worker commits does (notary-log.ts)
+      onAuthority: async (logId, change) => {
+        if (logId !== pageLogId(tendril) || !tendril.env.ACCOUNTS) return;
+        try { await mirrorObjectAuthority(tendril.env, tendril.tid, await cachedGenesis(host!.service, logId), change); } catch (err) { console.error('page members mirror failed', tendril.tid, err); }
+      },
       // The heavy builtins the page's programs use (log-builtins.ts): devices load them beside the boot
       prefetch: () => [...knownPageBuiltins(tendril)],
     });
@@ -1555,6 +1561,8 @@ const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonl
 /** Sign, as the page's sign-in service, that the device a request names is `accountId`'s. */
 async function attestDevice(tendril: Tendril, req: Request, accountId: string, noted: (deviceHex: string) => void = () => {}): Promise<Response> {
   requireNotRemoved(tendril, accountId);
+  const left = await endedVisit(tendril, accountId);
+  if (left) throw endedVisitError(left);
   const { deviceHex } = await readJson<{ deviceHex?: unknown }>(req, 4096);
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
   if (typeof deviceHex !== 'string' || !HOME_KEYRING_KEY.test(deviceHex)) throw new HttpError(400, 'bad_request', 'deviceHex must be an ML-DSA-65 public key in hex');

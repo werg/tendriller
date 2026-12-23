@@ -822,8 +822,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     const guestForkPid = await forkedWinB.getAttribute('data-pid');
     await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
     for (const tab of [tabA, tabB]) {
-      await tab.waitForFunction(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final),
-        guestForkPid, { timeout: 90_000 });
+      // Not waitForFunction: it takes a promise for a yes
+      await expect.poll(() => tab.evaluate(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final), guestForkPid),
+        { timeout: 90_000 }).toBe(true);
       // In Ada's tab Bob's fork waits in her taskbar: she plays in Life and works in her Pi
       await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ state: 'attached', timeout: 30_000 });
     }

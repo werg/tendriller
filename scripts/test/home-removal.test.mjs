@@ -42,7 +42,7 @@ function account({ central = false } = {}) {
       const keys = [...membersOf(genesis, regs)];
       const d = regs.delegations?.get('home');
       return { logId, private: regs.groups.size > 0, admissionMode: regs.admissionMode, homeLinked: Boolean(seal.seal && keys.includes(seal.seal.keyring)), homeSeal: seal.hint(), homeDelegation: d ? { sourceLogId: d.sourceLogId, cutTimeMs: d.cutTimeMs } : null,
-        members: keys.map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null, keyring: regs.keyringScopes.get(publicKey) ?? null,
+        members: keys.map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null, keyring: regs.keyringScopes.get(publicKey) ?? null,
           ...(browsers.has(publicKey) ? { browser: browsers.get(publicKey), notedAtMs: 1 } : {}) })) };
     };
     const note = (/** @type {string} */ key, /** @type {Visitor} */ who) => { const browser = state.noted(who.browser, id); if (browser && !browsers.has(key)) browsers.set(key, browser); };
@@ -175,7 +175,7 @@ test('a removed device is out of Home and every page: it writes and reads nothin
     const regs = await world.pages.get(id).service.authorityRegisters(world.pages.get(id).logId);
     assert.equal(regs.revoked.has(lost[id].app.publicKeyHex), true, `${id} removed the laptop`);
     assert.equal(regs.revoked.has(mine[id].app.publicKeyHex), false, `${id} keeps the phone`);
-    assert.equal([...regs.accounts, ...regs.settledJoins].filter(([key, owner]) => owner === OWNER && !regs.revoked.has(key) && !regs.keyringScopes.has(key)).length, 1, `${id}: nobody Home let in for the moment is left`);
+    assert.equal([...regs.accounts].filter(([key, owner]) => owner === OWNER && !regs.revoked.has(key) && !regs.keyringScopes.has(key)).length, 1, `${id}: nobody Home let in for the moment is left`);
     await mine[id].app.sync();
     await add(mine[id].app, 'after');
     // Whatever the laptop still shows itself, nothing it writes arrives

@@ -42,7 +42,7 @@ export async function madeBy(app, keys) {
   const made = { invites: [], grants: [], keyrings: [] };
   if (!regs || keys.length === 0) return made;
   const live = new Map([...regs.invites].filter(([, i]) => !i.revoked && i.expiresAtMs > now && i.uses < i.maxUses));
-  const own = new Set(keys.map(key => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.keyringOwners.get(key)?.accountId));
+  const own = new Set(keys.map(key => regs.accounts.get(key) ?? regs.keyringOwners.get(key)?.accountId));
   const grants = new Map(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:') && !own.has(g.subject.slice('acct:'.length))).map(g => [`${g.subject} ${g.role}`, g]));
   for (const m of app.keyrings()) if (keys.includes(m.keyringOwner?.principalHex ?? '') && inviteOfKeyring(m.keyringScope) === null) made.keyrings.push({ publicKey: m.principalHex, scope: m.keyringScope ?? '' });
   if (live.size === 0 && grants.size === 0) return made;

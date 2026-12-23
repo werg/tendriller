@@ -13,7 +13,7 @@ export const RECOVERY_SCOPE = 'recovery';
 /** The person behind a key: its account (a waiting device's: the one it signed in as), or for a keyring the account of who enrolled it. @param {LogApplicationSession} app @param {string} key */
 function personOf(app, key) {
   const regs = registersOf(app);
-  return regs?.accounts.get(key) ?? regs?.settledJoins.get(key) ?? regs?.keyringOwners.get(key)?.accountId ?? regs?.joinRequests.get(key)?.accountId ?? null;
+  return regs?.accounts.get(key) ?? regs?.keyringOwners.get(key)?.accountId ?? regs?.joinRequests.get(key)?.accountId ?? null;
 }
 
 /**

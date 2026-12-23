@@ -35,7 +35,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
       const keys = [...membersOf(genesis, regs)];
       const members = keys.filter(pk => pageRoleOf(genesis, regs, pk) !== null)
-        .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null,
+        .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null,
           keyring: regs.keyringScopes.get(publicKey)?.replace(/^invite:.*/u, 'invite') ?? null,
           ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
       return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && keys.includes(homeSeal.seal.keyring)), members });

@@ -281,7 +281,7 @@ export function actsAsCreator(app) {
   const { creatorPublicKeyHex, creatorAccountId } = app.genesis, regs = registersOf(app);
   if (app.publicKeyHex === creatorPublicKeyHex) return true;
   return creatorAccountId !== undefined && regs?.revoked.has(creatorPublicKeyHex) === true
-    && (regs.accounts.get(app.publicKeyHex) ?? regs.settledJoins.get(app.publicKeyHex)) === creatorAccountId && app.can('govern');
+    && regs.accounts.get(app.publicKeyHex) === creatorAccountId && app.can('govern');
 }
 
 /**
