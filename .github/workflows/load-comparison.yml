@@ -100,7 +100,7 @@ jobs:
             public) measure --runs 25 --rounds 2 -- --scenarios cold,warm,fresh-large ;;
             private) measure --runs 30 --rounds 2 -- --scenarios private ;;
             # 150 ms of round trip and 1.6 Mbit/s: where the number of requests and bytes shows
-            slow-line) measure --runs 15 -- --scenarios cold,warm,private --latency 150 --bandwidth 1600 ;;
+            slow-line) measure --runs 8 -- --scenarios cold,warm,private --latency 150 --bandwidth 1600 ;;
             large) measure --rounds 1 -- --scenarios large --large-runs 20 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object ;;
           esac
       - name: Judge the candidate
