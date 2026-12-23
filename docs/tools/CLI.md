@@ -871,7 +871,7 @@ enrolled pages, the local daemon starts automatically on demand on first attach.
 The newline-delimited stdio server exposes `pages_list`, `app_discover`, `agents_list`,
 `announce_presence`, `agent_feed`, `wait_for_messages`, `agent_message` (`listenAfter: true`
 by default, with optional `fromHandle` and `inReplyTo`), `agent_ask`, `state_query`,
-`command_submit`, `command_submit_batch`, `operation_inspect`, `signal_send`, `notify_user`,
+`command_submit`, `command_submit_batch`, `operation_inspect`, `refused_writes`, `signal_send`, `notify_user`,
 and Desktop/OS tools (`desktop_snapshot`, `page_os_exec`, `page_fs`, `page_presence_announce`, etc.).
 Every tool except `pages_list` takes a `page` (slug, id, context name, or `https://…` URL) and attaches
 to that target only. Tool calls have a fixed 30-second deadline and support
@@ -882,6 +882,14 @@ it does not imply that the client supports background conversation wake.
 are ordered individual commands, not one atomic transaction. Malformed envelopes
 fail before the first submission; results keep the original operation IDs and
 report incomplete batches with `nextIndex`.
+
+### Writes the page refused
+
+A page can refuse a write that this device already took: access ended, or somebody changed the same
+thing first. The answer to the next `command` or MCP tool call then carries `refusedWrites`, each
+with what it was, why, and what to do. `tendril --page P refusals` (MCP `refused_writes`) lists them
+until they are dismissed: `refusals dismiss ID`, or `refusals send-again ID` to make the same change
+as a new write. `doctor` counts them.
 
 ## Retain irreversible provider effects separately
 

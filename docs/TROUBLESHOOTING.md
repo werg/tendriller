@@ -63,6 +63,7 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | Optional agent/provider offline | Only its tools/inference dispatch are unavailable. Ordinary browser data edits continue. Preserve provider idempotency and original operation references. |
 | Not final yet | A write is final only once an anchor statement from the log's settlement signers covers it ([time and finality](TIME_AND_FINALITY.md)). Normal flows never wait for it: display local revisable materialization, not fake finalized status. |
 | Settlement signer absent | The page's host anchors by default; on a page created with `finality: 'owners'`, no anchors appear while no owner or admin device is online. Keep local authoring/provisional reads enabled. |
+| "Not saved" at the bottom of a page, or `WRITES_REFUSED` in diagnostics | The page refused writes this device made. The notice, `tendril --page P refusals` and the `refused_writes` tool say which and why. Send one again if they offer it, or dismiss it once it is dealt with |
 | Refused as `late` | Preserve the original signed intent and show the refusal. Offline work that reached no settlement signer within the backdating window is refused as `late`; never silently retimestamp/resubmit. |
 
 ## Agent credential, grants and the agent program

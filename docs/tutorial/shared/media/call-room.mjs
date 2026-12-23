@@ -815,7 +815,7 @@ export function createMediaRoom({
         startedAtMs: utterance.startedAtMs,
         endedAtMs: utterance.endedAtMs,
         ...(utterance.language ? { language: utterance.language } : {}),
-      }, { operationId: `utterance:${utterance.utteranceId}` }).catch(() => {});
+      }, { operationId: `background.utterance:${utterance.utteranceId}` }).catch(() => {});
     }
   };
 

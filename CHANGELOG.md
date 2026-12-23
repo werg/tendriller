@@ -9,6 +9,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Every page says which changes it refused.** Until now only the Desktop did. A small notice names
+  the change and the reason and offers *Send again*, *Copy* and *Dismiss*; a dismissed one stays gone
+  in every tab. Agents hear it in their next CLI or MCP answer, and `tendril refusals` and MCP
+  `refused_writes` list them. A page can take the telling over (`session.refusedWrites.tell`) and can
+  use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
+  next published.
+
 - **Removing someone keeps them out until an administrator lets them back in.** One action removes a
   person's devices and roles, with every browser, account sign-in and invitation of theirs. People
   removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and

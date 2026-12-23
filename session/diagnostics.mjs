@@ -55,6 +55,7 @@ export { transportCauseSummary } from './transport-causes.mjs';
  *   readonly status: object,
  *   describe?(): unknown,
  *   readonly endpoint?: object | null,
+ *   readonly refusedWrites?: { list(): Promise<readonly unknown[]> },
  *   endpoints?(): Promise<readonly (object | null)[]> | readonly (object | null)[],
  * }} DiagnosableSession
  */
@@ -83,6 +84,7 @@ const actions = {
   READING_FAILED: 'This device failed while reading a change, so the page shows what came before it. Every sync and every open tries again: reload the page, and if it fails again inspect status.interruptedFolds for the cause. Do not clear this device’s store or resubmit work.',
   HOST_LOG_MISSING: 'The host no longer holds this page’s log. Keep this device’s store: an administrator device holding the whole verified history gives the host its log back when it next opens the page.',
   HOST_LOG_GONE: 'The page or its log was deleted, so this device no longer syncs. What it holds stays readable here; reload the page to see what the host serves now.',
+  WRITES_REFUSED: 'The page refused writes this device made, and nobody has dealt with them yet. List them with `tendril --page PAGE refusals` or the refused_writes tool: each says why and whether sending it again can help. Dismiss one once it is dealt with.',
   SYNC_FAILED: 'This device could not sync with the page log host; local writes stay saved and are sent when it reconnects. Inspect status.syncError if it persists.',
   RECIPIENT_UNAVAILABLE: 'Inspect authorized membership and the selected recipient’s current route before retaining or redirecting the request.',
   RECIPIENT_AMBIGUOUS: 'Select one named recipient or create explicit contribution slots.',
@@ -101,6 +103,7 @@ const actions = {
 };
 /** @type {Readonly<Record<string, string>>} */
 const aliases = {
+  LOG_GONE: 'HOST_LOG_GONE',
   SESSION_CLOSED: 'OWNER_UNREACHABLE', ENDPOINT_CLOSED: 'OWNER_UNREACHABLE',
   ENDPOINT_CAPABILITY_FORBIDDEN: 'CAPABILITY_UNAVAILABLE', ENDPOINT_COMMAND_FORBIDDEN: 'CAPABILITY_UNAVAILABLE',
   ENDPOINT_QUERY_FORBIDDEN: 'CAPABILITY_UNAVAILABLE', APPLICATION_ATTACHMENT_CAPABILITY_REQUIRED: 'CAPABILITY_UNAVAILABLE',
@@ -166,7 +169,7 @@ const missingCapabilityAction = (/** @type {readonly string[]} */ names) => {
 
 /**
  * A page session's status, explained: one finding with a next action per condition. Reads the
- * session's status, its description and (on an attached owner) its endpoints; makes no host call
+ * session's status, its description, its refused writes and (on an attached owner) its endpoints; makes no host call
  * and activates nothing.
  * @param {DiagnosableSession} session
  * @param {{ mode?: 'attach' | 'own' | 'independent', signal?: AbortSignal }} [options]
@@ -194,6 +197,11 @@ export async function diagnosePageSession(session, { mode = 'own', signal } = {}
     if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
     if(status.checkpointReplaced)add('AUTHORITY_CHECKPOINT_REPLACED','warning');
   }
+  // How many refused writes wait for somebody; what they are is theirs to read (`refusals`), not a report's
+  if(session.refusedWrites&&status.phase!=='closed')try{
+    const refusedWrites=(await session.refusedWrites.list()).length;
+    if(refusedWrites){status={...status,refusedWrites};add('WRITES_REFUSED','warning');}
+  }catch(error){add(error,'warning');}
   if(typeof session.endpoints==='function'&&status.phase!=='closed'){
     try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(item=>endpointOf(/** @type {Fields} */ (item)));}
     catch(error){signal?.throwIfAborted();add(error,'warning');}

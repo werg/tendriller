@@ -13,6 +13,7 @@ import {
 import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-session';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
+import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 import { runSessionCommand, watchSession } from '../lib/session.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
@@ -21,7 +22,7 @@ import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 const NOTES = `export default {
   reduce(state, tx) {
     const { command, arguments: args } = tx.payload;
-    if (command !== 'add' || typeof args?.text !== 'string') return { ok: false, code: 'BAD_NOTE' };
+    if (command !== 'add' || !args?.text) return { ok: false, code: 'BAD_NOTE' };
     return { ok: true, state: [...(state ?? []), args.text] };
   },
   query(state, input) { return input?.query === 'count' ? (state ?? []).length : state ?? []; },
@@ -193,6 +194,26 @@ test('a removed device reads its removal from the log authority, so the runtime 
   const removed = await admissionState(device);
   assert.equal(removed.phase, 'removed');
   assert.equal(removed.selfRemoved, true);
+});
+
+test('a refused write is reported to the agent that made it: once with an answer, and in the list until it is dismissed', async t => {
+  const { owned } = await page(t);
+  const run = (command, args = [], options = {}) => /** @type {Promise<{ refusedWrites: { operationId: string, code: string, text?: string }[] }>} */ (runSessionCommand(owned, command, args, options));
+  assert.deepEqual((await run('refusals')).refusedWrites, []);
+  // Its verdict is not read here (an answer that carries it has told it)
+  await owned.session.command('add', { text: '' }, { operationId: 'empty-note' });
+  const listed = async () => { for (;;) { const { refusedWrites } = await run('refusals', ['list']); if (refusedWrites.length) return refusedWrites; await new Promise(done => setTimeout(done, 20)); } };
+  const [refused] = await listed();
+  assert.equal(refused.operationId, 'empty-note');
+  assert.equal(refused.code, 'BAD_NOTE');
+
+  const pages = { list: async () => [], open: async () => ({ ...owned, detach: async () => {} }) };
+  const call = (name, args) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
+  const told = async () => (await call('operation_inspect', { operationId: 'another' })).result.structuredContent.refusedWrites?.map(write => write.operationId);
+  assert.deepEqual(await told(), ['empty-note'], 'the next answer says it');
+  assert.equal(await told(), undefined, 'and later answers do not repeat it');
+  assert.deepEqual((await call('refused_writes', { dismiss: 'empty-note' })).result.structuredContent.refusedWrites, []);
+  assert.deepEqual((await run('refusals')).refusedWrites, []);
 });
 
 test('publishReducers binds through the owner on a real page log; the same sources again change nothing; new topics are added', async t => {

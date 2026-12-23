@@ -4,6 +4,7 @@
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
 import { pagePresence } from './presence.mjs';
+import { followRefusedWrites } from './refused-writes.mjs';
 
 /** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.mjs). */
 const PAGE_DOMAIN = 'app';
@@ -89,6 +90,7 @@ const PAGE_DOMAIN = 'app';
  * @property {PageGroups} [groups]
  * @property {PageObservations} [observations]
  * @property {PageOutbox} [outbox]
+ * @property {import('./refused-writes.mjs').RefusedWrites} refusedWrites What this device wrote and the page refused, until it was told.
  */
 /**
  * The page's session: log application session `S` with the page's fields.
@@ -296,6 +298,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
     send: (name, target, options = {}) => call('outbox.send', [name, target, options]),
     deliveries: target => call('outbox.deliveries', [target]),
   }) : undefined;
+  const { refusedWrites, noted } = followRefusedWrites(session, extensions);
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
   const scope = (/** @type {import('@chronolog/peer-session').LogOperationInspection} */ inspection) => (inspection && typeof inspection === 'object' ? { ...inspection, applicationId } : inspection);
@@ -305,8 +308,8 @@ export function pageSession(session, { applicationId = session.applicationId, de
     : operation);
   /** @type {PageSession['operations']} */
   const operations = {
-    get: async id => scoped(await session.operations.get(id)),
-    retry: async id => scoped(await session.operations.retry(id)),
+    get: async id => noted(scoped(await session.operations.get(id))),
+    retry: async id => noted(scoped(await session.operations.retry(id))),
     subscribe: params => {
       const source = session.operations.subscribe(params);
       return { async *[Symbol.asyncIterator]() { for await (const inspection of source) yield scope(inspection); } };
@@ -341,10 +344,12 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;
       if (property === 'describe') return describe;
+      if (property === 'refusedWrites') return refusedWrites;
       if (methods.has(property)) return methods.get(property);
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
-      const bound = value.bind(target);
+      const bound = property === 'submit' || property === 'write'
+        ? async (/** @type {unknown[]} */ ...args) => noted(await value.apply(target, args)) : value.bind(target);
       methods.set(property, bound);
       return bound;
     },
