@@ -593,6 +593,16 @@
     @keyframes home-progress { to { transform:translateX(150%); } }
     @media (prefers-reduced-motion: reduce) { .home-setup-dot { animation:none; width:100%; } }
     .home-bounce-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .home-data-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+    .home-data-row > span { flex: 1 1 15rem; }
+    .home-contents { display: grid; gap: .9rem; }
+    .home-contents-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    .home-contents-status { display: grid; gap: .55rem; font-size: .92rem; overflow-wrap: anywhere; }
+    .home-contents-status p { margin: 0; }
+    .home-contents-error { color: var(--ds-danger); }
+    .home-contents-left summary { cursor: pointer; font-weight: 600; }
+    .home-contents-left :is(ol, ul) { margin: .4rem 0; padding-left: 1.3rem; }
+    .home-contents-left ol > li { margin-bottom: .6rem; }
     .home-disclosure { font-size: .88rem; }
     .home-disclosure summary { cursor: pointer; color: var(--ds-muted); font-weight: 600; }
     .home-disclosure[open] summary { margin-bottom: .5rem; }
