@@ -106,7 +106,7 @@ test('publisher bundle receipts bind bytes, omit timestamps and reserve their ow
   await assert.rejects(bundleReceipt([{ ...a, path: 'tendriller-build.json' }], options), /reserved/);
 });
 
-test('a refused wake is tried again on the next tick, and a closed scheduler tries nothing', async () => {
+test('a failed wake is tried again after its wait, and a closed scheduler tries nothing', async () => {
   /** @type {ScheduledProc} */
   const proc = fake({
     pid: 'p',
@@ -140,26 +140,55 @@ test('a refused wake is tried again on the next tick, and a closed scheduler tri
   await settle();
   assert.deepEqual(calls, ['p']);
   assert.deepEqual(errors, ['deadline_not_due']);
-  // The process's state is unchanged, so only the retry offers the same wake again
   lane.update({ p: proc });
   await settle();
-  assert.deepEqual(calls, ['p', 'p'], 'a failed key is forgotten');
+  assert.deepEqual(calls, ['p'], 'an update of the page does not run it before its wait is over');
   const retry = timers.find((timer) => timer.ms === 250 && !timer.cleared);
   assert.ok(retry, 'a retry is scheduled');
   refuse = false;
   retry.cb();
   await settle();
-  assert.deepEqual(calls, ['p', 'p', 'p']);
+  assert.deepEqual(calls, ['p', 'p']);
   lane.update({ p: proc });
   await settle();
-  assert.equal(calls.length, 3, 'an accepted wake is not repeated');
+  assert.equal(calls.length, 2, 'an accepted wake is not repeated');
 
   refuse = true;
   const next = { ...proc, pendingContinuation: { ...proc.pendingContinuation, stepId: 'step-2' } };
   lane.update({ p: next });
   await settle();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   const pending = timers.filter((timer) => timer.ms === 250 && !timer.cleared).at(-1);
   lane.close();
   assert.equal(pending.cleared, true, 'closing cancels the retry');
+});
+
+test('a refused step waits longer each time, and one its program always fails is submitted once', async () => {
+  const step = (/** @type {string} */ stepId) => /** @type {ScheduledProc} */ (fake({ pid: 'p', status: 'yielded', incarnation: 1, checkpointRoot: 'head',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId } }));
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  /** @type {{ cb: () => void, ms: number }[]} */
+  const timers = [];
+  let calls = 0, code = 'proc:compute_denied';
+  const lane = processScheduler({
+    dispatch: () => { calls++; throw Object.assign(new Error(code), { code, outcome: 'rejected' }); },
+    onError: () => {}, retryMs: 1000, clear: () => {},
+    set: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
+  });
+  lane.update({ p: step('a') });
+  await settle();
+  for (let i = 0; i < 11; i++) { /** @type {{ cb: () => void }} */ (timers.at(-1)).cb(); await settle(); }
+  assert.deepEqual(timers.map(timer => timer.ms).slice(0, 4), [1000, 2000, 4000, 8000]);
+  assert.equal(timers.at(-1)?.ms, 300_000, 'no longer than five minutes');
+
+  code = 'proc:wasi:output_too_large';
+  const before = { calls, timers: timers.length };
+  lane.update({ p: step('b') });
+  await settle();
+  for (let i = 0; i < 3; i++) { lane.update({ p: step('b') }); await settle(); }
+  assert.deepEqual({ calls, timers: timers.length }, { calls: before.calls + 1, timers: before.timers });
+  lane.update({ p: step('c') });
+  await settle();
+  assert.equal(calls, before.calls + 2, 'the next step of the process runs');
+  lane.close();
 });

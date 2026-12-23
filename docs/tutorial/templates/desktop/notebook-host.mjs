@@ -7,6 +7,7 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // checkpoint in the log, and any member's browser can take the next run.
 import { KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
 import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
+import { failsAlways } from '@tendriller/kit/helpers/process-scheduler';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import { downloadProgress } from './download-progress.mjs';
 import { friendlyError } from './friendly-failures.mjs';
@@ -355,6 +356,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     let pending = false;
     const controller = new AbortController();
     let stepsTaken = 0;
+    /** The kernel state whose next step its program always fails: not submitted again, though the page updates. @type {ReturnType<typeof kernelBasis>} */
+    let failed = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
@@ -380,7 +383,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         stepsTaken = 0;
         return;
       }
-      if (stepsTaken >= MAX_COOP_QUANTA) return;
+      if (stepsTaken >= MAX_COOP_QUANTA || sameKernelState(failed, kernelBasis(proc, pid))) return;
       const lease = remoteLeases.get(pid);
       const t = now();
       if (lease && lease.step === proc.step && t < lease.leaseUntil) {
@@ -407,7 +410,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         else sendSignal(pid, { status: 'idle', step: next?.step ?? claimedStep, by });
       } catch (error) {
         if (/** @type {KernelError | null | undefined} */ (error)?.code === 'kernel:stale' && !stopped) schedule(0);
-        else if (!stopped) onError(error, 'Stepping shared kernel');
+        else if (!stopped) {
+          if (failsAlways(/** @type {Error} */ (error))) failed = kernelBasis(proc, pid);
+          onError(error, 'Stepping shared kernel');
+        }
       } finally {
         stepping = false;
         void pushStatus('shared', pid);
