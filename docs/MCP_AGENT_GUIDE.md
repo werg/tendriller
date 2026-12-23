@@ -273,8 +273,8 @@ Local MCP also exposes VFS and presence tools:
    `page_proc_signal` and `page_proc_fork` simulate by default. For example,
    `{"page":"demo","pid":"watcher","data":"refresh","step":true}` delivers
    a message. To stage it, add `branchId` alone. For a live write, add
-   `preview:false` and `operationId`. Include `drive:"vfs"` to apply file
-   writes in the same fact.
+   `preview:false` and `operationId`. Files the program writes are saved in
+   the same fact.
 
 ### Build & publish from inside the page's Chronolog
 

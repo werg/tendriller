@@ -155,8 +155,8 @@ describe('page request cost and admission', () => {
       t.env.PAGE_RATE = { async limit() { admitted++; return { success: true }; } };
       t.env.ACCOUNTS = new Proxy(original, { get(target, key) {
         if (key === 'prepare') return (query: string) => {
-          // The guest/link fixture above also dirties the Home summary. Count authorization reads, not its mirror write.
-          if (!query.startsWith('UPDATE tendrils SET subdomain=')) reads.push(query);
+          // Count authorization reads, not the Home summary the fixture above dirtied or a sampled usage row.
+          if (!/^(?:UPDATE tendrils SET subdomain=|INSERT INTO account_daily_do_usage)/u.test(query)) reads.push(query);
           return target.prepare(query);
         };
         const value = Reflect.get(target, key, target);
@@ -169,7 +169,7 @@ describe('page request cost and admission', () => {
         reads.length = 0;
         const allowed = await router.fetch(url + '_tendril/service', { headers: requestHeaders });
         expect(allowed.status).toBe(200); await allowed.text();
-        expect(reads).toHaveLength(url === h.page_url ? 1 : 2);
+        expect(reads.length, reads.join('\n')).toBe(url === h.page_url ? 1 : 2);
         expect(reads[0]).toContain('visitor_active');
       }
       await env.ACCOUNTS.prepare('UPDATE accounts SET suspended_at=? WHERE id=?').bind(Date.now(), account).run();

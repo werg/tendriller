@@ -679,7 +679,8 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   const ops = [];
   let result = { outcome: /** @type {'accepted' | 'rejected'} */ ('accepted') };
   const launch = () => launchSharedTerminalJob({
-    session: fake({ async submit(op) { ops.push(op); return { materialized: async () => result }; } }),
+    session: fake({ simulate: async op => ({ outcomes: op.updates.map(() => ({ outcome: /** @type {const} */ ('accepted') })), states: {} }),
+      async submit(op) { ops.push(op); return { materialized: async () => result }; } }),
     snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
     pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
