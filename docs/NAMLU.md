@@ -8,7 +8,7 @@ own store: **Space data is online only**, and nothing is queued.
 ## In a page
 
 ```js
-import { createLiveView } from '@chronolog/peer-session';
+import { createLiveView } from '@chronolog/peer-session/live-view';
 import { openSpaces } from '@tendriller/kit/helpers/namlu';
 import { syncState } from '@tendriller/kit/helpers/persisted-view';
 

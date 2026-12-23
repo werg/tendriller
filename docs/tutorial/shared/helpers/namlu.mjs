@@ -17,8 +17,10 @@
  * Space data is online only: offline, calls reject with `code: 'offline'` and nothing is queued.
  */
 
-import { forgetMoney, pageMoney } from './namlu-money.mjs';
 import { NamluError, createSpaces, parseJson } from './namlu-space.mjs';
+
+// Namlu's window is in namlu-window.mjs and money in namlu-purse.mjs. Each comes when it is used, or before a click that
+// will use it, once what the page shows is drawn. A page that only shows a Space loads neither.
 
 export { NamluError, statement } from './namlu-space.mjs';
 
@@ -28,38 +30,17 @@ export { NamluError, statement } from './namlu-space.mjs';
  */
 /** @typedef {import('./namlu-types.d.mts').NamluGranted} NamluGranted */
 /** @typedef {import('./namlu-types.d.mts').NamluMoney} NamluMoney */
-/** @typedef {import('../vendor/namlu-money/page.js').Hold} Hold */
-/** @typedef {import('../vendor/namlu-money/page.js').Allowance} Allowance */
-/** @typedef {import('./namlu-types.d.mts').NamluAllow} NamluAllow */
-/** @typedef {import('./namlu-types.d.mts').NamluAllowance} NamluAllowance */
-/** @typedef {import('./namlu-types.d.mts').NamluSession} NamluSession */
-/** @typedef {import('./namlu-types.d.mts').NamluRules} NamluRules */
 /** @typedef {import('./namlu-types.d.mts').NamluReturned} NamluReturned */
 /** @typedef {import('./namlu-types.d.mts').NamluConnection} NamluConnection */
 /** @typedef {import('./namlu-types.d.mts').NamluWindow} NamluWindow */
 /** @typedef {import('./namlu-types.d.mts').NamluPlatform} NamluPlatform */
 
-const CALLBACK_PATH = '/_tendril/namlu/callback';
-const CHANNEL = 'namlu';
-/** sessionStorage: the callback's result, where to return to, and what a full-page redirect was for. */
-const RESULT_KEY = 'namlu', RETURN_KEY = 'namlu:return', PENDING_KEY = 'namlu:pending';
 const EXPIRY_MARGIN_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** How long Namlu's addresses are taken as they are. */
 const DISCOVERY_MS = 300_000;
 const ADDRESSES = /** @type {const} */ (['issuer', 'gateway', 'authorize', 'token', 'approve']);
-const CLOSED_POLL_MS = 400;
-/**
- * `closed` is not a refusal by itself: a sign-in provider can sever the window from its opener, and a
- * closing window may be seen as closed before its message arrives. Only silence for this long is.
- */
-const CLOSED_GRACE_MS = 5_000;
-const APPROVAL_POLL_MS = 3_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const encodeBase64url = (/** @type {Uint8Array} */ bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
-const randomToken = () => encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
-const never = () => new Promise(() => {});
-
 /** The browser facilities the client uses; tests replace them. */
 /** @returns {NamluPlatform} */
 function browserPlatform() {
@@ -90,7 +71,6 @@ function browserPlatform() {
  */
 /** @typedef {{ issuer: string, gateway: string, authorize: string, token: string, approve: string,
  *   money?: import('../vendor/namlu-money/page.js').MoneyLedger[] }} Discovery */
-/** @typedef {{ verifier: string, state: string, allow?: NamluAllow }} Attempt */
 
 /**
  * A session for each Space the page names in `sources`, at once: before the person has allowed any, too.
@@ -104,7 +84,6 @@ export function openSpaces(options) {
   const service = new URL(options.url).origin;
   const p = /** @type {NamluPlatform} */ ({ ...browserPlatform(), ...options.platform });
   const origin = p.location.origin;
-  const callbackUrl = `${origin}${CALLBACK_PATH}`;
   const storeKey = `namlu:v1:${service}`, discoveryKey = `namlu:v1:discovery:${service}`;
 
   /** @type {{ value: Discovery, at: number } | null} */
@@ -113,8 +92,6 @@ export function openSpaces(options) {
   let renewing = null;
   /** @type {Promise<string> | null} */
   let refreshing = null;
-  /** @type {{ cancel(error: NamluError): void } | null} */
-  let popupAttempt = null;
   /** Why the last visit to Namlu gave no connection. @type {NamluError | null} */
   let refused = null;
   let networkDown = false;
@@ -130,7 +107,7 @@ export function openSpaces(options) {
   const forget = () => {
     const connection = read()?.connection;
     p.storage.removeItem(storeKey);
-    if (connection && options.session) forgetMoney(callWorker, connection).catch(() => {});
+    if (connection && options.session) access.withMoney(found => found.forget(connection)).catch(() => {});
   };
 
   // --- status --------------------------------------------------------------
@@ -139,7 +116,7 @@ export function openSpaces(options) {
   const reachable = () => p.online() && !networkDown;
 
   /** The stored connection changed: here, or in another tab. */
-  const changed = () => opened.connectionChanged();
+  const changed = () => { opened.connectionChanged(); expectClick(); };
 
   // --- HTTP ----------------------------------------------------------------
   /** @param {string} url @param {RequestInit} init */
@@ -310,7 +287,9 @@ export function openSpaces(options) {
     refused: () => refused,
     async query(id, statements, readOnly) {
       const json = { statements: statements.map(({ sql, params, tag }) => ({ sql, params, tag })), ...(readOnly ? { readOnly: true } : {}) };
-      return (await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly)).body;
+      const { body } = await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly);
+      if (options.session) purses.soon();
+      return body;
     },
     async stream(id, signal, sure) {
       if (!p.online()) throw new NamluError('offline', 'This device is offline.');
@@ -337,297 +316,100 @@ export function openSpaces(options) {
     },
     join: connect,
     leave: disconnect,
-    rules,
+    rules: async source => (await windows.load()).rules(source),
     closed: stop,
   });
 
-  // --- windows -------------------------------------------------------------
+  // --- the person ----------------------------------------------------------
   /** @returns {NamluWindow | null} */
   const openBlank = () => {
     try { return p.open('', '_blank', 'popup,width=480,height=720') || null; } catch { return null; }
   };
   const wantsRedirect = () => options.redirect ?? p.prefersRedirect();
-
-  /** A full-page round trip through Namlu; this document is left, so the promise never settles. */
-  /** @param {string} url @param {Record<string, unknown>} pending */
-  function redirectTo(url, pending) {
-    p.session.removeItem(RESULT_KEY);
-    p.session.setItem(PENDING_KEY, JSON.stringify({ ...pending, service }));
-    p.session.setItem(RETURN_KEY, p.location.href);
-    p.location.assign(url);
-    return never();
-  }
-
-  /** The callback parameters in a message or a stored result, when they are the ones expected. */
-  /** @param {{ type?: unknown, url?: unknown } | null | undefined} message @param {(params: URLSearchParams) => boolean} expected */
-  function callbackParams(message, expected) {
-    if (message?.type !== 'namlu' || typeof message.url !== 'string') return null;
-    let url;
-    try { url = new URL(message.url); } catch { return null; }
-    if (url.origin !== origin || url.pathname !== CALLBACK_PATH) return null;
-    return expected(url.searchParams) ? url.searchParams : null;
-  }
+  /** The window for a request that may need one, where only the click itself can open it. */
+  const early = () => p.online() && !wantsRedirect() && p.strictPopups() ? openBlank() : null;
 
   /**
-   * Sends the window to Namlu and waits for its callback. `poll` may settle it from the API.
-   * @template [P=never]
-   * @param {NamluWindow} popup @param {string} url @param {(params: URLSearchParams) => boolean} expected
-   * @param {() => Promise<P | null>} [poll]
-   * @param {(url: string) => void} [go] How the window gets there
-   * @returns {Promise<{ params?: URLSearchParams, polled?: P }>} `params` unless `poll` settled it
+   * A part of this helper that comes when it is used. `soon` has it ready before somebody clicks, and in the way of
+   * nothing: what is shown now is drawn first.
+   * @template P
+   * @param {() => Promise<P>} bring
    */
-  function inWindow(popup, url, expected, poll, go = to => { popup.location.href = to; popup.focus?.(); }) {
-    popupAttempt?.cancel(new NamluError('superseded', 'Another Namlu window replaced this one.'));
-    for (const key of [RESULT_KEY, RETURN_KEY, PENDING_KEY]) p.session.removeItem(key);
-    return new Promise((resolve, reject) => {
-      const channel = p.BroadcastChannel ? new p.BroadcastChannel(CHANNEL) : null;
-      let closedAt = 0, done = false, polled = Date.now();
-      /** @template V @param {(value: V) => void} settle @param {V} value */
-      const finish = (settle, value) => {
-        if (done) return;
-        done = true;
-        clearInterval(timer);
-        channel?.close();
-        if (popupAttempt === attempt) popupAttempt = null;
-        settle(value);
-      };
-      const attempt = { cancel: (/** @type {NamluError} */ error) => { popup.close?.(); finish(reject, error); } };
-      popupAttempt = attempt;
-      if (channel) channel.onmessage = event => {
-        const params = callbackParams(event.data, expected);
-        if (params) finish(resolve, { params });
-      };
-      const timer = setInterval(async () => {
-        if (popup.closed) {
-          closedAt ||= Date.now();
-          if (Date.now() - closedAt >= CLOSED_GRACE_MS) finish(reject, new NamluError('window_closed', 'The Namlu window was closed.'));
-        } else if (poll && Date.now() - polled >= APPROVAL_POLL_MS) {
-          polled = Date.now();
-          const polledResult = await poll().catch(() => null);
-          if (polledResult && !done) { popup.close?.(); finish(resolve, { polled: polledResult }); }
-        }
-      }, CLOSED_POLL_MS);
-      go(url);
+  function part(bring) {
+    /** @type {Promise<P> | null} */
+    let coming = null;
+    const load = () => coming ??= bring().catch(() => {
+      coming = null;
+      throw new NamluError('offline', 'A part of this page could not be loaded.');
     });
+    return { load, soon() { if (!coming) globalThis.requestAnimationFrame?.(() => setTimeout(() => { load().catch(() => {}); })); } };
   }
 
-  // --- connecting ----------------------------------------------------------
-  /** @param {URLSearchParams} params @param {Attempt} attempt */
-  async function exchange(params, attempt) {
-    try {
-      await null; // after a redirect, so that whoever has just opened the sessions hears of it
-      const answer = params.get('error');
-      if (answer) throw new NamluError(answer, answer === 'access_denied' ? 'The connection was not allowed.' : 'Namlu refused the connection.');
-      const response = await tokenRequest({ grant_type: 'authorization_code', code: params.get('code') ?? '', redirect_uri: callbackUrl, code_verifier: attempt.verifier });
-      if (!response.ok) throw failure(response.status, response.body);
-      await locked(async () => write(tokenRecord(response.body)));
-      refused = null;
-    } catch (error) {
-      refused = /** @type {NamluError} */ (error);
-      opened.statusChanged();
-      throw error;
-    }
-    networkDown = false;
-    changed();
-  }
+  /** What the parts need of this connection. @type {import('./namlu-window.mjs').Connection} */
+  const access = {
+    NamluError, parseJson, p, origin, service, options, read, granted, discovery, api, tokenRequest, accessToken, failure, openBlank, wantsRedirect, early,
+    connected: body => locked(async () => write(tokenRecord(body))),
+    async disconnected() { await locked(async () => forget()); changed(); },
+    answered(error) {
+      refused = error;
+      if (error) { opened.statusChanged(); return; }
+      networkDown = false;
+      changed();
+    },
+    withMoney: async use => use(await purses.load()),
+  };
+  /** @type {import('./namlu-window.mjs').Windows | null} */
+  let person = null;
+  const windows = part(async () => person = (await import('./namlu-window.mjs')).createWindows(access));
+  const purses = part(async () => {
+    const [{ createPurses }, shown] = await Promise.all([import('./namlu-purse.mjs'), windows.load()]);
+    return createPurses(access, shown);
+  });
+  /** Whoever has not allowed all of the page's Spaces is asked by a click. */
+  const expectClick = () => { if (Object.keys(options.sources).some(name => !granted()[name])) windows.soon(); };
 
   /**
    * Call from a click: asks for all of `sources`, since the answer replaces what was allowed before.
    * `choose` shows the choice even when nothing new is asked. `allow` goes on to ask, in the same
    * window, to let this page spend by itself; whatever the person says, the page is connected.
-   * @param {{ choose?: boolean, allow?: NamluAllow }} [request]
-   * @returns {Promise<{ allowance?: NamluAllowance }>}
+   * @type {NamluConnection['connect']}
    */
   function connect(request = {}) {
     if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
     const popup = wantsRedirect() ? null : openBlank();   // synchronous, while the click still counts
-    return (async () => {
-      try {
-        const { authorize } = await discovery(true);
-        // `next.` keeps the window open after the callback
-        const { allow } = request, attempt = { verifier: randomToken(), state: `${popup && allow ? 'next.' : ''}${randomToken()}` };
-        const challenge = encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(attempt.verifier))));
-        const url = new URL(authorize);
-        for (const [name, value] of Object.entries({ response_type: 'code', client_id: origin, redirect_uri: callbackUrl, scope: 'namlu:page', code_challenge: challenge, code_challenge_method: 'S256', state: attempt.state })) url.searchParams.set(name, value);
-        url.searchParams.set('sources', JSON.stringify(options.sources));
-        if (request.choose) url.searchParams.set('prompt', 'select');
-        if (!popup) return await redirectTo(url.toString(), { type: 'connect', ...attempt, allow });
-        const { params } = await inWindow(popup, url.toString(), found => found.get('state') === attempt.state);
-        await exchange(/** @type {URLSearchParams} */ (params), attempt);
-        return allow ? { allowance: await allowanceIn(popup, attempt.state, allow) } : {};
-      } catch (error) {
-        popup?.close?.();
-        throw error;
-      }
-    })();
+    if (request.allow) purses.load().catch(() => {});
+    return windows.load().then(shown => shown.connect(popup, request), error => { popup?.close?.(); throw error; });
   }
 
-  /**
-   * Goes on in the window that connected the page: to Namlu's screen for this allowance, or it closes.
-   * @param {NamluWindow} popup @param {string} state @param {NamluAllow} allow @returns {Promise<NamluAllowance>}
-   */
-  async function allowanceIn(popup, state, { source = Object.keys(granted())[0], unit, again, ...terms }) {
-    const go = (/** @type {string | null} */ url) => {
-      if (!p.BroadcastChannel) return; // then the window closed by itself
-      const channel = new p.BroadcastChannel(CHANNEL);
-      channel.postMessage({ type: 'namlu-next', state, url });
-      channel.close();
-    };
-    try {
-      const ku = purse(source, unit), offered = await ku.offer({ ...terms, again });
-      if (offered.status !== 'approval' || !offered.approveUrl) { go(null); return { status: offered.status }; }
-      const answered = async () => { const now = await ku.offer(terms); return now.status === 'approval' ? null : now; };
-      try { await inWindow(popup, approvalAddress(offered.approveUrl), isApproval(approvalId(offered.approveUrl)), answered, go); }
-      catch (error) { if (/** @type {NamluError} */ (error).code !== 'window_closed') throw error; }
-      return { status: (await ku.offer(terms)).status };
-    } catch (error) {
-      go(null);
-      popup.close?.();
-      return { status: 'failed', error: /** @type {NamluError} */ (error) };
-    }
-  }
-
-  async function disconnect() {
-    if (!read()) return;
-    const { issuer } = await discovery();
-    try { await api(`${issuer}/page`, { method: 'DELETE' }); }
-    catch (thrown) {
-      const error = /** @type {NamluError} */ (thrown);
-      // Still connected there: keep the credential so it can be tried again.
-      if (error.status !== 401 && error.code !== 'disconnected') throw error;
-    }
-    await locked(async () => forget());
-    changed();
-  }
-
-  // --- approvals -----------------------------------------------------------
-  const approvalId = (/** @type {string} */ url) => new URL(url).pathname.split('/').filter(Boolean).pop();
-  const approvalAddress = (/** @type {string} */ url) => {
-    const address = new URL(url);
-    address.searchParams.set('return', callbackUrl);
-    return address.toString();
-  };
-  const isApproval = (/** @type {string | undefined} */ id) => (/** @type {URLSearchParams} */ params) => params.get('approval') === id;
-
-  // --- money ---------------------------------------------------------------
-  /**
-   * Makes `state` of money: what `send` answers, once the person decided about it when they had to.
-   * Closing Namlu's window without an answer leaves it at `approval`.
-   * @template {{ status: string, approveUrl?: string, id?: string, command?: string | null }} T
-   * @param {'payment' | 'hold' | 'capture' | 'allowance'} kind @param {string} source
-   * @param {() => Promise<T>} send @param {(state: any) => Promise<T>} [again] How to look at it again
-   * @returns {Promise<T>}
-   */
-  function decided(kind, source, send, again = state => state.refresh()) {
-    if (!p.online()) return Promise.reject(new NamluError('offline', 'This device is offline.'));
-    const redirect = wantsRedirect();
-    const early = !redirect && p.strictPopups() ? openBlank() : null;
-    return (async () => {
-      let popup = early;
-      try {
-        const state = await send();
-        if (state.status !== 'approval' || !state.approveUrl) return state;
-        const url = approvalAddress(state.approveUrl), id = approvalId(state.approveUrl);
-        if (!redirect) popup ??= openBlank();
-        if (!popup) return await redirectTo(url, { type: kind, id, source, command: state.command ?? state.id });
-        const now = () => again(state);
-        const answered = async () => { const found = await now(); return found.status === 'approval' ? null : found; };
-        try {
-          const outcome = await inWindow(popup, url, isApproval(id), answered);
-          if (outcome.polled) return outcome.polled;
-        } catch (error) {
-          if (/** @type {NamluError} */ (error).code !== 'window_closed') throw error;
-        }
-        return await now(); // the callback is only a hint
-      } finally { popup?.close?.(); }
-    })();
-  }
-
-  /** @param {string} name @param {readonly unknown[]} args @returns {Promise<any>} from the page's Worker, which holds the keys */
-  async function callWorker(name, args) {
-    const session = await (typeof options.session === 'function' ? options.session() : options.session);
-    if (!session?.extensions?.call) throw new NamluError('no_session', 'Pass the page\'s session to openSpaces to use money.');
-    return session.extensions.call(name, args);
-  }
-
-  /** @param {string} source @param {string} [unit] */
-  function purse(source, unit) {
-    const whose = async () => {
-      const connection = read()?.connection;
-      if (!connection) throw new NamluError('disconnected', 'Connect to Namlu first.');
-      const { issuer, money: units = [] } = await discovery(), space = granted()[source];
-      if (!space) throw new NamluError('not_connected', `This page was not allowed a Space for ${source}.`);
-      const found = unit === undefined ? units[0] : units.find(one => one.name === unit);
-      if (!found) throw new NamluError('no_money', unit === undefined ? 'This Namlu service has no money.' : `This Namlu service has no ${unit}.`);
-      return { namlu: issuer, connection, space: space.id, money: found };
-    };
-    return pageMoney({ call: callWorker, whose, token: accessToken });
-  }
+  async function disconnect() { if (read()) await (await windows.load()).disconnect(); }
 
   /**
    * The person's money in one of the Spaces, and what this page may spend of it.
    * @param {string} source The page's name for that Space @param {string} [unit] @returns {NamluMoney}
    */
   function money(source, unit) {
-    const ku = purse(source, unit);
-    // Whoever a hold is for, and whoever gave an allowance, may have to say so in Namlu's window too
-    /** @param {Hold} found @returns {Hold} */
-    const hold = found => ({
-      ...found,
-      settled: async options => hold(await found.settled(options)),
-      refresh: async () => hold(await found.refresh()),
-      capture: amount => decided('capture', source, async () => hold(await found.capture(amount))),
-      release: () => decided('capture', source, async () => hold(await found.release())),
-    });
-    /** @param {Allowance} found @returns {Allowance} */
-    const allowance = found => ({
-      ...found,
-      settled: async options => allowance(await found.settled(options)),
-      refresh: async () => allowance(await found.refresh()),
-      revoke: () => decided('allowance', source, async () => allowance(await found.revoke())),
-    });
-    /** @type {NamluMoney} */
-    const asking = {
-      ...ku,
-      pay: request => decided('payment', source, () => ku.pay(request)),
-      hold: request => decided('hold', source, async () => hold(await ku.hold(request))),
-      findHold: async id => { const found = await ku.findHold(id); return found && hold(found); },
-      holds: async filter => (await ku.holds(filter)).map(hold),
-      allowances: async () => (await ku.allowances()).map(allowance),
-      /** Asks the person to let this page spend by itself. The same terms are answered once; `again` asks anew, and looking doesn't. */
-      offer: ({ again, ...terms }) => decided('allowance', source, () => ku.offer({ ...terms, again }), () => ku.offer(terms)),
-    };
-    return Object.freeze(asking);
-  }
-
-  /** @param {string} space Its id @returns {Promise<{ pending?: NamluRules['pending'], approveUrl?: string }>} */
-  async function pendingRules(space) {
-    const { issuer } = await discovery();
-    return (await api(`${issuer}/page/rules?space=${encodeURIComponent(space)}`)).body;
-  }
-
-  /** @param {string} source @returns {Promise<NamluRules>} */
-  async function rules(source) {
-    const id = granted()[source]?.id;
-    if (!id) throw new NamluError('not_connected', `This page was not allowed a Space for ${source}.`);
-    const found = await pendingRules(id);
-    return {
-      pending: found.pending ?? [],
-      approveUrl: found.approveUrl,
-      /** Call from a click: Namlu's screen for these rules. */
-      open() {
-        if (!found.approveUrl) return Promise.resolve({ status: 'approved', pending: [] });
-        const popup = wantsRedirect() ? null : openBlank();
-        const url = approvalAddress(found.approveUrl), approval = approvalId(found.approveUrl);
-        if (!popup) return redirectTo(url, { type: 'rules', id: approval });
-        return (async () => {
-          try {
-            const { params } = await inWindow(popup, url, isApproval(approval));
-            return { status: /** @type {URLSearchParams} */ (params).get('status'), pending: (await pendingRules(id)).pending ?? [] };
-          } finally { popup.close?.(); }
-        })();
+    /** @type {any} */
+    let ku;
+    purses.soon();
+    const purse = async () => ku ??= (await purses.load()).of(source, unit);
+    /** @type {Record<string, (...args: any[]) => unknown>} */
+    const calls = {
+      /** @param {() => void} listener */
+      onChange(listener) {
+        let stop = /** @type {(() => void) | null} */ (null), stopped = false;
+        purse().then(found => { if (!stopped) stop = found.onChange(listener); }, () => {});
+        return () => { stopped = true; stop?.(); };
       },
     };
+    for (const name of ['info', 'balance', 'account', 'payment', 'findHold', 'holds', 'allow', 'allowances']) calls[name] = async (...args) => (await purse())[name](...args);
+    // These may need Namlu's window, which some browsers open only in the click itself
+    for (const name of ['pay', 'hold', 'offer']) {
+      calls[name] = request => {
+        const popup = early();
+        return purse().then(found => found[name](request, popup), error => { popup?.close?.(); throw error; });
+      };
+    }
+    return /** @type {NamluMoney} */ (/** @type {unknown} */ (Object.freeze(calls)));
   }
 
   // --- the page's life -----------------------------------------------------
@@ -647,41 +429,19 @@ export function openSpaces(options) {
   ];
   for (const [target, type, listener] of listeners) target?.addEventListener?.(type, listener);
   function stop() {
-    popupAttempt?.cancel(new NamluError('closed'));
+    person?.close();
     for (const [target, type, listener] of listeners) target?.removeEventListener?.(type, listener);
   }
 
-  /** The outcome of a full-page redirect that just returned, else null. */
-  /** @returns {Promise<NamluReturned | null>} */
-  async function returned() {
-    const pending = parseJson(p.session.getItem(PENDING_KEY));
-    if (!pending || pending.service !== service) return null;
-    const message = parseJson(p.session.getItem(RESULT_KEY));
-    for (const key of [RESULT_KEY, RETURN_KEY, PENDING_KEY]) p.session.removeItem(key);
-    const params = callbackParams(message, found => pending.type === 'connect' ? found.get('state') === pending.state : found.get('approval') === pending.id);
-    if (!params) return null;
-    try {
-      if (pending.type === 'connect') {
-        await exchange(params, pending);
-        // Off to Namlu once more, as soon as the page has its session
-        if (pending.allow && options.session) {
-          const { source = Object.keys(granted())[0], unit, ...terms } = pending.allow;
-          money(source, unit).offer(terms).catch(() => {});
-        }
-        return { type: 'connect', status: 'connected' };
-      }
-      if (pending.type === 'rules') return { type: 'rules', status: params.get('status') };
-      return { type: pending.type, status: params.get('status'), source: pending.source, id: pending.command };
-    } catch (error) {
-      return { type: pending.type, status: 'failed', error: /** @type {NamluError} */ (error) };
-    }
-  }
+  /** The outcome of a full-page redirect that just returned, else null. @type {Promise<NamluReturned | null>} */
+  const ready = parseJson(p.session.getItem('namlu:pending'))?.service === service ? windows.load().then(shown => shown.returned()) : Promise.resolve(null);
+  expectClick();
 
   return {
     spaces: /** @type {Record<Name, import('./namlu-types.d.mts').NamluSpace>} */ (opened.spaces),
     connection: Object.freeze({
       /** Await it at start-up: it completes a connection or approval that came back by redirect. */
-      ready: returned(),
+      ready,
       connect,
       disconnect,
       get connected() { return Boolean(read()); },

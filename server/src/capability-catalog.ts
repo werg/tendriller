@@ -101,7 +101,7 @@ const capabilities = [
   { id: 'namlu-spaces', title: 'Shared Postgres databases across pages (Namlu Spaces)',
     keywords: ['database', 'postgres', 'sql', 'shared data', 'namlu', 'space', 'live query', 'payments', 'multi-user'],
     owner: 'Namlu (a separate service); the page is its own OAuth client', availability: 'provided',
-    imports: ['@tendriller/kit/helpers/namlu'],
+    imports: ['@tendriller/kit/helpers/namlu', '@chronolog/peer-session/live-view'],
     api: ['openSpaces', 'space.join', 'space.sql', 'createLiveView(space, view => view.sql`…`)', 'space.extras', 'connection.money(source).pay', 'connection.money(source).hold', 'tendril namlu'],
     guide: '/docs/NAMLU.md', example: 'shared/helpers/namlu.mjs',
     boundary: 'Online only: offline calls reject and nothing is queued. Namlu reads Space data; the page host does not. Code on the page can do in a connected Space what its user can.' },
