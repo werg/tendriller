@@ -32,10 +32,10 @@ async function setupUpdates(page: Page, html = '<button id="outside">Outside</bu
     w.updates.onUpdate((notice: unknown) => w.notices.push(notice));
   }, { origin: mock.origin, pinned, gated });
   await expect.poll(() => !!stream).toBe(true);
-  return async (current: number) => {
+  return async (current: number, available = current !== 1 && current !== 0) => {
     latest = current;
     stream.send(JSON.stringify({ type: 'publication', version: 1, current }));
-    await expect.poll(() => page.evaluate(() => (window as any).updates.updateAvailable)).toBe(current !== 1 && current !== 0);
+    await expect.poll(() => page.evaluate(() => (window as any).updates.updateAvailable)).toBe(available);
   };
 }
 const reloads = (page: Page) => page.evaluate(() => (window as any).reloads);
@@ -294,6 +294,19 @@ test('pinned pages never auto-reload and immediately surface phase: pinned', asy
   expect(await page.evaluate(() => (window as any).updates.phase)).toBe('pinned');
   const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
   await expect(card).toBeVisible();
+});
+
+test('a newer private release switches the page without a host release, and stays due when the host reverts its own', async ({ page }) => {
+  const notice = await setupUpdates(page);
+  await page.evaluate(() => { const w = window as any; w.done = w.updates.hold('Call in progress'); w.updates.privateRelease(true); });
+  await notice(2);
+  // The host is back on this document's release: the private one is still newer
+  await notice(1, true);
+  await expect.poll(() => page.evaluate(() => (window as any).notices.at(-1)?.version)).toBe(1);
+  expect(await page.evaluate(() => ({ available: (window as any).updates.updateAvailable, phase: (window as any).updates.phase }))).toEqual({ available: true, phase: 'deferred' });
+  expect(await reloads(page)).toBe(0);
+  await page.evaluate(() => (window as any).done());
+  await expect.poll(() => reloads(page)).toBe(1);
 });
 
 test('multiple holds are independent, and manual update overrides them', async ({ page }) => {
