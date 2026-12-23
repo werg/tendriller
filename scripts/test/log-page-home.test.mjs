@@ -243,6 +243,16 @@ test('two confirmations in the same moment let the device in: its code\'s and th
   for (const s of [partner, phone]) await s.app.close();
 });
 
+test('requiring approval takes the keyrings back, also where another device changed them at the same moment', { timeout: 120_000 }, async () => {
+  const { devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], null);
+  assert.equal(laptop.app.keyrings().length, 2);
+  // Neither page has heard of what the other is doing
+  const answers = await Promise.all([laptop, partner].map(d => d.methods['admission.paranoid'](true)));
+  assert.deepEqual(answers.map(a => a.paranoid), [true, true]);
+  for (const s of [laptop, partner]) { await s.app.sync(); assert.deepEqual(s.app.keyrings(), []); }
+  for (const s of [laptop, partner]) await s.app.close();
+});
+
 test('one person cannot require two approvals, whatever codes and devices they have, and reads why', { timeout: 120_000 }, async () => {
   const { devices: [laptop] } = await approvingHome([OWNER], null);
   await assert.rejects(laptop.methods['governance.setQuorum']({ threshold: 2, roles: ['owner'], accounts: [] }),
