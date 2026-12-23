@@ -12,7 +12,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
 import { createPredictiveEcho, predictTerminalInput } from './predictive-echo.mjs';
-import { refocusAfterCommand } from './terminal-focus.mjs';
+import { followsLink, refocusAfterCommand } from './terminal-focus.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -372,7 +372,7 @@ export function createXtermTerminal(container, {
     if (onInterrupt) void onInterrupt();
   };
 
-  // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
+  // File paths and addresses open with Ctrl+click (⌘ on a Mac), or a tap: (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
   const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home)\/[A-Za-z0-9._/@-]+)/gu;
   const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
     provideLinks(lineNumber, callback) {
@@ -389,7 +389,10 @@ export function createXtermTerminal(container, {
         links.push({
           text: value,
           range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
-          activate(/** @type {MouseEvent} */ _event, /** @type {string} */ linkText) {
+          hover() { wrap.title = `${/Mac/u.test(navigator.platform) ? '⌘' : 'Ctrl+'}click to open`; },
+          leave() { wrap.removeAttribute('title'); },
+          activate(/** @type {MouseEvent} */ event, /** @type {string} */ linkText) {
+            if (!followsLink(event, { touch: Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches) })) return;
             if (/^https?:\/\//u.test(linkText)) {
               window.open(linkText, '_blank', 'noopener,noreferrer');
             } else if (onOpenPath) {

@@ -13,3 +13,13 @@
 export function refocusAfterCommand(active, container, body = null) {
   return !active || active === body || Boolean(container?.contains?.(active));
 }
+
+/**
+ * Whether a click on a link in a terminal follows it: with Ctrl (⌘ on a Mac) held, as in other
+ * terminals, so that a click meant to put the caret in the terminal opens nothing. A tap follows it.
+ * @param {{ ctrlKey?: boolean, metaKey?: boolean }} event
+ * @param {{ touch?: boolean }} [options] `touch`: the screen is worked with fingers
+ */
+export function followsLink(event, { touch = false } = {}) {
+  return touch || Boolean(event.ctrlKey || event.metaKey);
+}

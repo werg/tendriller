@@ -848,6 +848,16 @@ export function createFileExplorer(container, {
 
   /** @returns {Promise<void>} */
   const openFile = async (/** @type {string} */ path) => {
+    // A folder's path (from a terminal, say) shows the folder
+    const folder = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+    if (entries.some(entry => entry.path === folder && entry.kind === 'dir')) {
+      for (let at = folder; at && at !== '/'; at = parentDirOf(at)) expanded.add(at);
+      currentDir = treePath = folder;
+      renderCrumbs();
+      renderTree();
+      treeRows().find(row => row.dataset.fePath === folder)?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const seq = ++opening;
     const before = editor?.getValue();
     if (activeMount !== 'mnt') {
