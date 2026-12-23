@@ -52,7 +52,6 @@ jobs:
         uses: ./.github/actions/node-modules
         with:
           node-version: 24
-      - uses: ./.github/actions/production-compat
       # esbuild outputs and tsc build info, reused only when their recorded inputs are unchanged
       # (scripts/lib/build-cache.mjs); build-audit compares the result with a from-scratch build.
       - name: Restore the build cache
@@ -119,7 +118,6 @@ jobs:
       - uses: ./.github/actions/node-modules
         with:
           node-version: ${{ needs.build.outputs.node_version }}
-      - uses: ./.github/actions/production-compat
       - uses: actions/download-artifact@v4
         with:
           name: build-output

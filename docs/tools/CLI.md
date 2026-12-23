@@ -221,7 +221,7 @@ tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page ke
 tendril page access notes [private|read|write|write-anonymous]   # who reads and writes without an invite; change any time
 tendril page guests notes --topics entries --per-account 20       # where guests write and how much per window
 tendril page ban notes account:acct_123 [--lift]                 # stop a guest key or account writing and joining
-tendril page withdraw notes <fact-id>,<fact-id>                  # withdraw facts (spam): they never happened; their content is deleted
+tendril page withdraw notes <fact-id>,<fact-id>                  # withdraw facts (spam): they never happened. Files they named stay stored until the page is deleted, and whoever has the page's address and knows a file's hash can still fetch it
 tendril page withdraw notes --by account:acct_123                # withdraw everything an author wrote
 tendril page retention notes [all|auto] [--min-age-days 30]      # how much history the page's service keeps
 tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices

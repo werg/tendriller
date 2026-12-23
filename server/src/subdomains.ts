@@ -9,6 +9,7 @@ import { HttpError } from "./http";
 import { TENDRIL_ID_RE } from "./ids";
 import { cachedAccountEntitlements, getAccountEntitlements, quotaError, type AccountEntitlements } from "./billing/entitlements";
 import { accountCanManageTeamPage } from "./teams";
+import { heldForAnother } from "./released-names";
 import { TtlCache } from "./isolate-cache";
 import { barePageUrl, pageHostForLabel, parsePageHostLabel, publicBase } from "./urls";
 
@@ -197,9 +198,13 @@ export async function getPageSubdomain(env: Env, tendrilId: string): Promise<Pag
   ).bind(tendrilId).first<PageSubdomainRow>().catch(() => null);
 }
 
-/** Check whether a candidate subdomain name is syntactically valid and currently unclaimed. */
+const nameUnavailable = (slug: string) =>
+  new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" isn't available. Choose another name.`);
+
+/** Check whether a candidate subdomain name is syntactically valid and free for this account. */
 export async function checkSubdomainAvailability(
   env: Env,
+  accountId: string | null,
   raw: string,
   excludeTendrilId?: string | null,
 ): Promise<{ subdomain: string | null; available: boolean; reason?: "invalid" | "in_use"; preview_url?: string }> {
@@ -220,6 +225,9 @@ export async function checkSubdomainAvailability(
     return { subdomain: slug, available: false, reason: "in_use" };
   }
   if (takenId && takenId.id !== excludeTendrilId) {
+    return { subdomain: slug, available: false, reason: "in_use" };
+  }
+  if (!takenSub && await heldForAnother(env, slug, accountId, excludeTendrilId ?? null)) {
     return { subdomain: slug, available: false, reason: "in_use" };
   }
   return {
@@ -273,9 +281,7 @@ export async function validateSubdomainForNewPage(
       ? env.ACCOUNTS.prepare("SELECT subdomain, tendril_id FROM page_subdomains WHERE account_id = ?").bind(accountId).all<{ subdomain: string; tendril_id: string }>()
       : Promise.resolve(null),
   ]);
-  if (takenSub || takenId) {
-    throw new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" is already taken. Choose another unique name.`);
-  }
+  if (takenSub || takenId || await heldForAnother(env, slug, accountId, null)) throw nameUnavailable(slug);
   if (!ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
     const used = (subRows?.results ?? []).filter(r => !isSemanticPageSubdomain(r.subdomain, r.tendril_id)).length;
     if (used >= ent.quotas.customSubdomains) {
@@ -354,11 +360,11 @@ async function updatePageSubdomain(
   }
 
   const existingForPage = await env.ACCOUNTS.prepare(
-    "SELECT subdomain, created_at FROM page_subdomains WHERE tendril_id = ?",
-  ).bind(tendrilId).first<{ subdomain: string; created_at: number }>();
+    "SELECT subdomain, account_id, created_at FROM page_subdomains WHERE tendril_id = ?",
+  ).bind(tendrilId).first<{ subdomain: string; account_id: string; created_at: number }>();
 
   if (existingForPage?.subdomain === slug) {
-    return await syncSubdomainMirror(env, tendrilId, accountId, by);
+    return await syncSubdomainMirror(env, tendrilId, effectiveOwner, by);
   }
 
   const [takenSub, takenId] = await Promise.all([
@@ -366,16 +372,13 @@ async function updatePageSubdomain(
       .bind(slug).first<{ tendril_id: string; account_id: string; created_at: number }>(),
     env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id = ?").bind(slug).first<{ id: string }>(),
   ]);
-  if (takenId && takenId.id !== tendrilId) {
-    throw new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" is already taken. Choose another unique name.`);
-  }
+  if (takenId && takenId.id !== tendrilId) throw nameUnavailable(slug);
+  if (!takenSub && await heldForAnother(env, slug, accountId, tendrilId)) throw nameUnavailable(slug);
 
   const canReassign = Boolean(options.reassign || options.swap);
-  let displaced: { tendril_id: string; created_at: number } | null = null;
+  let displaced: { tendril_id: string; owner: string } | null = null;
   if (takenSub && takenSub.tendril_id !== tendrilId) {
-    if (takenSub.account_id !== accountId) {
-      throw new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" is already taken. Choose another unique name.`);
-    }
+    if (takenSub.account_id !== accountId) throw nameUnavailable(slug);
     if (!canReassign) {
       throw new HttpError(
         409,
@@ -384,14 +387,18 @@ async function updatePageSubdomain(
         { existing_tendril_id: takenSub.tendril_id, owned_by_account: true },
       );
     }
+    // The name's account may have left the team whose page carries it
+    const other = await env.ACCOUNTS.prepare("SELECT owner_account FROM tendrils WHERE id = ?").bind(takenSub.tendril_id).first<{ owner_account: string | null }>();
+    if (other?.owner_account !== accountId && !await accountCanManageTeamPage(env, accountId, takenSub.tendril_id)) throw nameUnavailable(slug);
     if (options.authorizeDisplacedPage) {
       await options.authorizeDisplacedPage(takenSub.tendril_id);
     }
-    displaced = { tendril_id: takenSub.tendril_id, created_at: takenSub.created_at };
+    displaced = { tendril_id: takenSub.tendril_id, owner: other?.owner_account ?? accountId };
   }
 
   // Reassigning an existing name or assigning a free semantic `<slug>-<id4>` name never consumes a paid vanity slot.
-  const existingIsVanity = existingForPage ? !isSemanticPageSubdomain(existingForPage.subdomain, tendrilId) : false;
+  // Neither does replacing one's own; a name another administrator of the page's team chose is theirs.
+  const existingIsVanity = existingForPage?.account_id === accountId && !isSemanticPageSubdomain(existingForPage.subdomain, tendrilId);
   if (!semantic && !existingIsVanity && !displaced && !ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
     const rows = await env.ACCOUNTS.prepare(
       "SELECT subdomain, tendril_id FROM page_subdomains WHERE account_id = ?",
@@ -437,8 +444,8 @@ async function updatePageSubdomain(
       }
     } else if (existingForPage) {
       await env.ACCOUNTS.prepare(
-        "UPDATE page_subdomains SET subdomain = ?, updated_at = ? WHERE tendril_id = ? AND account_id = ?",
-      ).bind(slug, now, tendrilId, accountId).run();
+        "UPDATE page_subdomains SET subdomain = ?, account_id = ?, updated_at = ? WHERE tendril_id = ?",
+      ).bind(slug, accountId, now, tendrilId).run();
     } else {
       await env.ACCOUNTS.prepare(
         "INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -447,13 +454,13 @@ async function updatePageSubdomain(
   } catch (err) {
     if (err instanceof HttpError) throw err;
     if (String(err).includes("UNIQUE")) {
-      throw new HttpError(409, "subdomain_in_use", `The subdomain "${slug}" is already taken. Choose another unique name.`);
+      throw nameUnavailable(slug);
     }
     throw err;
   }
 
-  const targetResult = await syncSubdomainMirror(env, tendrilId, accountId, by);
-  if (displaced) await syncSubdomainMirror(env, displaced.tendril_id, accountId, by);
+  const targetResult = await syncSubdomainMirror(env, tendrilId, effectiveOwner, by);
+  if (displaced) await syncSubdomainMirror(env, displaced.tendril_id, displaced.owner, by);
   return {
     ...targetResult,
     ...(displaced ? { previous_tendril_id: displaced.tendril_id } : {}),
@@ -461,7 +468,8 @@ async function updatePageSubdomain(
   };
 }
 
-async function syncSubdomainMirror(env: Env, targetId: string, accountId: string, by: string): Promise<SubdomainUpdateResult> {
+/** Bring the page object's copy of its name up to date; it answers only the account that owns the page. */
+async function syncSubdomainMirror(env: Env, targetId: string, owner: string, by: string): Promise<SubdomainUpdateResult> {
   const db = env.ACCOUNTS!;
   // Also reconcile an unchanged assignment or an already clear page on explicit retry.
   await db.prepare("INSERT OR IGNORE INTO subdomain_mirror_queue (tendril_id) VALUES (?)").bind(targetId).run();
@@ -473,7 +481,7 @@ async function syncSubdomainMirror(env: Env, targetId: string, accountId: string
   const path = binding ? "subdomain" : "summary";
   const res = await stub.fetch(new Request(`https://tendril.internal/account/${path}`, {
     method: binding ? "POST" : "GET",
-    headers: { "Content-Type": "application/json", "x-account-id": accountId },
+    headers: { "Content-Type": "application/json", "x-account-id": owner },
     ...(binding ? { body: JSON.stringify({ ...binding, by }) } : {}),
   }));
   if (!res.ok) {
