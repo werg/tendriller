@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -31,7 +31,6 @@ import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHos
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, unsavedFiles, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
-import { mayBan } from '../../session/log-removal.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
@@ -530,12 +529,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
         }
         const tools = rawRead ? await discoverLogTools(app).catch(() => []) : [];
-        const members = app.members();
+        const members = app.members(), registers = app.session.authority?.latest().registers;
         return {
           topics: bound,
           tools,
           stopped: await summarizeStops(await withStops(app).stopped.list()),
-          mayTakeBack: mayBan(app),
+          // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
+          mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
