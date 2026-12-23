@@ -55,7 +55,7 @@ test('submission state distinguishes waiting for keys, waiting-approval, removed
   assert.equal(ui.snapshot.canSubmit, true, 'a save waits on this device for the key');
 
   ui.admission({ phase: 'waiting-approval', members: [] });
-  assert.match(ui.snapshot.message, /waiting for an administrator to approve/);
+  assert.match(ui.snapshot.message, /waiting for approval/);
 
   ui.admission({ phase: 'removed', members: [] });
   assert.match(ui.snapshot.message, /removed from the page/);

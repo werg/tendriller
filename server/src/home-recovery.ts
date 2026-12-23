@@ -19,20 +19,24 @@ const RECOVERY_SCOPE = 'recovery';
 interface HomeLog {
   logId: string;
   paranoid: boolean;
-  /** The active recovery keyring, if recovery is on. */
+  /** The account's active recovery keyring, if its recovery is on. */
   recovery: { key: string; enrollment: string } | null;
   /** The account a device of the log signed in as, if it is a current member. */
   deviceAccount(publicKey: string): string | null;
   wrapKey(publicKey: string): string | null;
 }
 
-/** Home's log as recovery reads it: whether it asks approval for devices, and its recovery keyring. */
-async function homeLog(t: Tendril): Promise<HomeLog | null> {
+/** Home's log as `account`'s recovery reads it: whether it asks approval for devices, and the account's newest recovery keyring (or one nobody is named for). */
+async function homeLog(t: Tendril, account: string): Promise<HomeLog | null> {
   const logId = pageLogId(t);
   if (!logId) return null;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  let key: string | null = null;
-  for (const [principal, scope] of regs.keyringScopes) if (scope === RECOVERY_SCOPE && !regs.revoked.has(principal)) key = principal;
+  let key: string | null = null, madeAt = -1;
+  for (const [principal, scope] of regs.keyringScopes) {
+    const owner = regs.keyringOwners.get(principal);
+    if (scope !== RECOVERY_SCOPE || regs.revoked.has(principal) || (owner?.accountId ?? account) !== account || (owner?.atMs ?? 0) < madeAt) continue;
+    key = principal; madeAt = owner?.atMs ?? 0;
+  }
   return {
     logId,
     paranoid: regs.admissionMode === 'approval',
@@ -44,7 +48,7 @@ async function homeLog(t: Tendril): Promise<HomeLog | null> {
 
 export async function completeHomeAccess(t: Tendril, account: string, method: unknown): Promise<Response> {
   if (method !== 'hosted' && method !== 'passkey' && method !== 'code') throw new HttpError(400, 'invalid_method');
-  const log = await homeLog(t);
+  const log = await homeLog(t, account);
   const saved = t.db.get<RecoveryBackup | null>(HOME_RECOVERY_SLOT, null);
   if (!log?.recovery || (method !== 'code' && (log.paranoid || saved?.enrollment !== log.recovery.enrollment || !saved[method]))) {
     throw new HttpError(409, 'recovery_pending', 'Your recovery method is still syncing. Try again in a moment.');
@@ -55,7 +59,7 @@ export async function completeHomeAccess(t: Tendril, account: string, method: un
 
 export async function homeRecoveryBackup(t: Tendril, req: Request, account: string, setup?: {accessMode:string | null; privateRecoveryOnly:boolean}): Promise<Response> {
   const input = req.method === 'POST' ? await readJson(req, 32 * 1024) : null;
-  const log = await homeLog(t);
+  const log = await homeLog(t, account);
   // An approval-required Home keeps its recovery key private: no account or passkey copies
   const passkeyStorage = log ? !log.paranoid : Boolean(setup && !setup.privateRecoveryOnly);
   const accountStorage = passkeyStorage && Boolean(t.env.OAUTH_CONFIG_KEY || t.env.HOST_ATTESTATION_KEY);

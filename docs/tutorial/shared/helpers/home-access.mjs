@@ -357,7 +357,9 @@ export function mountGovernance(session, { root, organization = false, document:
       : organization
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';
-    proposals.replaceChildren(...state.proposals.map(p => {
+    // A device that waits to be let in is confirmed under Devices and access, with its fingerprint
+    const waiting = new Set((admission.pending ?? []).filter(r => r.approval).map(r => r.approval?.proposalId));
+    proposals.replaceChildren(...state.proposals.filter(p => !waiting.has(p.proposalId)).map(p => {
       const row = h('div', { dataset: { proposal: p.proposalId }, style: 'padding:.5rem;border:1px solid var(--ds-line);border-radius:10px;display:grid;gap:.35rem' },
         h('span', p.summary.join('; ')), h('small.ds-muted', `${p.endorsements} of ${p.threshold} approvals`));
       const tech = h('details', {}, h('summary', 'Technical details'), h('pre', { style: 'white-space:pre-wrap;font-size:.75rem' }, JSON.stringify(p.assertions, null, 2)));
@@ -374,8 +376,13 @@ export function mountGovernance(session, { root, organization = false, document:
       return { id, box, label: h('label', { style: 'display:block' }, box, ` ${id}`) };
     });
     const count = h('input.ds-input', { type: 'number', min: '1', max: String(Math.max(1, accounts.length)), value: String(state.quorum?.threshold ?? Math.min(2, Math.max(1, accounts.length))), 'aria-label': 'Approvals needed' });
+    const picked = () => picks.filter(p => p.box.checked).map(p => p.id);
+    const bound = () => { count.max = String(Math.max(1, picked().length)); if (Number(count.value) > Number(count.max)) count.value = count.max; };
+    for (const p of picks) p.box.addEventListener('change', bound);
+    bound();
     const apply = button(h, 'Require these approvals', async () => {
-      const chosen = picks.filter(p => p.box.checked).map(p => p.id);
+      const chosen = picked();
+      if (chosen.length < Number(count.value)) { feedback.textContent = `Choose at least ${count.value} people, or fewer approvals. A person counts once, whatever devices they have.`; return; }
       try {
         const result = /** @type {{ proposed: unknown }} */ (await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen }));
         feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
@@ -397,6 +404,12 @@ export function mountGovernance(session, { root, organization = false, document:
       } catch (error) { feedback.textContent = accessFeedback(error); }
       await render();
     }, '.secondary') : null;
+    // One person cannot make two: say who is missing instead of offering it
+    const alone = accounts.length < 2 && !state.quorum;
+    form.hidden = alone;
+    if (alone) offer.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, accounts.length
+      ? 'To require approval from several people, somebody else has to manage access here too: invite them as an administrator. Once a device of theirs is in, you can turn it on here. Your own devices and recovery codes count as one person.'
+      : 'Add your managers to Home first: each signs in on Home once.'));
     form.replaceChildren(/** @type {ChildNode} */ (form.firstChild),
       h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. Changes to owners, administrators, approval rules and key groups wait until enough of them approve here. Readers and writers are still let in by one administrator.'),
       accounts.length ? h('fieldset', {}, h('legend', 'Approvers'), ...picks.map(p => p.label)) : h('p.ds-muted', 'Add your managers to Home first: each signs in on Home once.'),

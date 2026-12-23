@@ -10,6 +10,7 @@
 import { resolveEncryptedBranch } from '@tendriller/core/private-publication';
 import { browserProfileId } from './browser-profile.mjs';
 import { openPageStorage } from './page-storage.mjs';
+import { waitingApprovalWords } from './approval-words.mjs';
 
 /** @typedef {import('@tendriller/core/page-session').PageSession} PageSession */
 /** @typedef {import('@tendriller/core/private-publication').PrivateRelease} PrivateRelease */
@@ -269,12 +270,12 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
     submit(session.onChange?.(probe));
     submit(session.onStatus?.(probe));
     submit(session.extensions?.subscribe?.(value => {
-      const message = /** @type {{ topic?: unknown, state?: { phase?: string, waitingForKeys?: boolean } } | null | undefined} */ (value);
+      const message = /** @type {{ topic?: unknown, state?: { phase?: string, waitingForKeys?: boolean, approval?: import('./approval-words.mjs').ApprovalNeeded | null } } | null | undefined} */ (value);
       if (message?.topic !== 'admission') return;
       const st = message.state;
       const key = st?.phase === 'admitted' && st?.waitingForKeys ? 'waiting-keys' : st?.phase;
       const hint = /** @type {Record<string, string>} */ ({
-        'waiting-approval': 'Approve this browser on one of your devices to open this encrypted page.',
+        'waiting-approval': waitingApprovalWords(st?.approval).detail,
         'waiting-keys': 'Browser admitted. Retrieving the encrypted page keys…',
         'waiting-admission': 'Waiting for one of your devices or your agent to let this browser in.',
         removed: 'This browser was removed from the page.',

@@ -93,7 +93,10 @@ export async function removeAccount(app, accountId, self = undefined) {
 export async function removeDevice(app, publicKey, self = undefined) {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;
   if (accountId && keepsOut(app, accountId, self) && !app.members().some(m => m.accountId === accountId && m.principalHex !== publicKey)) return removeAccount(app, accountId, self);
-  await app.removeMember(publicKey);
+  try { await app.removeMember(publicKey); } catch (error) {
+    if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_DEVICE_RETURNED') throw error;
+    throw Object.assign(refused('AUTHORITY_DEVICE_RETURNED', 'That device came in with a recovery code after this one did, so this one cannot remove it. Use that device, or another person who manages access here.'), { cause: error });
+  }
 }
 
 /** The accounts kept out of the page. @param {LogApplicationSession} app @returns {string[]} */
