@@ -90,6 +90,13 @@ it('never repairs a revision by guessing: missing tables fail closed', async () 
   });
 });
 
+it('never changes the baseline schema: a change is a new storage migration', async () => {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SCHEMA)));
+  // Pages were created from exactly these statements. If this fails, restore SCHEMA and add a step
+  // to STORAGE_MIGRATIONS (server/src/storage-migrations.ts) instead.
+  expect(Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')).toBe('b816103fd2e7fd135adede458ceb48a7a1f47835e33beadb14d9345e0d77be23');
+});
+
 const after = BASELINE_REVISION;
 const STEPS: readonly StorageMigration[] = [
   { revision: after + 1, summary: 'label page sessions', readableFrom: after,
