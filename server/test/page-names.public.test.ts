@@ -40,7 +40,7 @@ describe('account names', () => {
         .bind(crypto.randomUUID(), other, now),
     ]);
     expect(await accountName(env, other)).toEqual({ confirmed: null, suggested: null });
-    expect(validName('Ada Lovelace')).toBe(false);
+    expect(validName('Ada\u2028Lovelace')).toBe(false);
     expect(validName('   ')).toBe(false);
   });
 });
