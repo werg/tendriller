@@ -60,6 +60,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
   let cleaned = false;
   let retained, offlineNote, reopenProof, backgroundProof, hostTraffic, setupReadiness, settleQuiet;
   const syncWaits = [];
+  /** The agent's last write in the scenario so far. @type {string | undefined} */ let lastOperation;
   const nativeRows = async () => (await peer.request('query')).value;
   const adapter = {
     faults, ...browser,
@@ -79,6 +80,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
       const operationId = randomUUID(), text = `Sync probe ${operationId}`;
       assert.equal((await peer.request('command', { text, operationId })).outcome, 'accepted');
+      lastOperation = operationId;
       await expect(page.locator('#notes')).toContainText(text, { timeout: 60_000 });
       evidence.elapsedMs = Math.round(performance.now() - started);
       signal.throwIfAborted();
@@ -234,6 +236,10 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       // The optional native participant must still hold its local storage and key prerequisites.
       setupReadiness = await peer.request('setup-ready', {}, 60_000);
       assert.equal(setupReadiness.after.ready, true);
+      // The host signs what the last writes owe as their windows pass, and each open page fetches it:
+      // the page is idle once its last write is final.
+      assert.ok(lastOperation);
+      await expect.poll(async () => (await peer.request('operation', { operationId: lastOperation }))?.finalized, { timeout: 80_000, intervals: [1000] }).toBe(true);
       // Converged includes tail work after the last sync. Wait for the host to go quiet; the
       // requests waited out are kept as evidence.
       settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
@@ -253,7 +259,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
   const evidence = report => Object.assign(report, { reopenProof, backgroundProof, syncWaits, hostTraffic, setupReadiness, settleQuiet });
   try {
     await adapter.waitForSynced({ signal: AbortSignal.timeout(60_000) });
-    const report = await runNetworkScenario(adapter, { profile, phaseMs: 60_000,
+    const report = await runNetworkScenario(adapter, { profile, phaseMs: 120_000,
       idleMs: Number(process.env.NETWORK_LAB_IDLE_MS ?? 15_000), timeline,
       onProgress: progressWriter(process.env.NETWORK_LAB_PROGRESS) });
     report.sensorScope = 'Immutable PNG fixture carried by real encrypted content/inference signals; deterministic native inference, no physical camera/provider billing qualification.';
