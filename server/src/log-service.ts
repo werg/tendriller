@@ -721,6 +721,8 @@ const handoverTo = (owner: string, agent: string): readonly (readonly [string, r
   ['grant', [accountSubject(agent), 'admin', PAGE]],
   ['revoke_grant', [accountSubject(agent), 'owner', PAGE]],
 ];
+/** Whether the page is a Home, personal or a team's. */
+const isHome = (tendril: Tendril): boolean => tendril.db.get(HOME_SETUP_KEY, null) !== null;
 /** The longest sign-in attestation a page log may accept (a day). */
 const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 
@@ -728,9 +730,10 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
  * log an agent opens starts with its own profile, key groups and their policies, and the keyring the
- * host offers the page (`central`); it may hand the page to its `owner` right there.
+ * host offers the page (`central`); it may hand the page to its `owner` right there. A Home (`home`) starts
+ * with its creator's key on its list, which a person's device is; any other page has no list.
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null, owner: string | null = null): string | null {
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', central: CentralOffer | null = null, owner: string | null = null, home = false): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
@@ -741,7 +744,13 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   // A page whose owners keep the host out of finality gets no log the host would sign for (log-anchors.ts)
   const settlement = refuseSettlement(genesis as Parameters<typeof refuseSettlement>[0], serviceKeyHex, finality);
   if (settlement !== null) return settlement;
-  if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
+  const agent = accountId.startsWith(AGENT_ACCOUNT_PREFIX);
+  if (home && (agent || accountId.startsWith('mcp:'))) return "a Home is opened by one of its owner's devices, never by an agent";
+  const list = (genesis.signers as Partial<DomainLogGenesis['signers']> | undefined)?.list;
+  if (!Array.isArray(list) || JSON.stringify(list) !== JSON.stringify(home ? [signerId(String(genesis.creatorPublicKeyHex))] : [])) {
+    return home ? "a Home's list starts with the key of the device that opens it" : 'only a Home names the keys of a list';
+  }
+  if (agent) {
     const besides = new Set([...(central ? admissionOf(central) : []), ...(owner !== null ? handoverTo(owner, accountId) : [])].map(stated => JSON.stringify(stated)));
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
@@ -773,7 +782,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril), tendril.db.get<string | null>('owner_account', null));
+      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), await centralAccessOffer(tendril), tendril.db.get<string | null>('owner_account', null), isHome(tendril));
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
@@ -996,8 +1005,9 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
       creator: identity, creatorAccountId: accountId,
       domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
       // Its one member is the host-kept keyring and nothing reads its finality: its views' cuts are
-      // signed by their creator (the keyring), which is what an importing page checks
+      // signed by the keyring, the one key on the log's list, which is what an importing page checks
       finality: 'none',
+      signers: { list: [signerId(identity.publicKeyHex)] },
       grants: [{ subject: SIGNED_IN, role: 'reader', target: PAGE }],
     });
     return genesis.logId;
@@ -1671,7 +1681,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     return json({
       logId,
       ...(genesisWire !== null ? { genesisWire } : {}),
-      ...((owner || transitory) && logId === null ? { creatorProfile: true, nowMs: Date.now(), ...(transitory ? { mayCreate: true } : {}) } : {}),
+      ...((owner || transitory) && logId === null ? { creatorProfile: true, nowMs: Date.now(), ...(transitory ? { mayCreate: true } : {}), ...(isHome(tendril) ? { home: true } : {}) } : {}),
       ...(roomInfo.participantCap !== null || transitory ? {
         room: {
           participants: roomInfo.participants,

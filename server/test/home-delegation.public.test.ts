@@ -7,6 +7,7 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
+  signerId,
   generateEpochKey,
   groupEpoch,
   parseDelegationViewEntries,
@@ -15,6 +16,7 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
+import { HOME_SETUP_FORMAT, HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { sha256Hex } from '../src/ids';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
@@ -51,12 +53,13 @@ function as(h: Handle, cookie?: string) {
 }
 
 /** A private page log as the page Worker makes it. */
-async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnType<typeof createLogIdentity>, accountId: string) {
+async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnType<typeof createLogIdentity>, accountId: string, home = false) {
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: accountId,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    ...(home ? { signers: { list: [signerId(owner.publicKeyHex)] } } : {}),
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
   });
@@ -105,6 +108,14 @@ function recordTraffic(envs: Iterable<{ ACCOUNTS: D1Database; TENDRIL: DurableOb
   return { sql, requests, stop: () => { for (const u of undo) u(); } };
 }
 
+/** The log of a Home: the page is set up as one, and says so to the device that makes its log. */
+async function homeLog(side: ReturnType<typeof as>, id: string, accountId: string) {
+  await inDO(id, async t => { t.db.set(HOME_SETUP_KEY, { format: HOME_SETUP_FORMAT, kind: 'personal', scope: 'account', pageId: id, applicationId: 'a'.repeat(64) }); });
+  const info = (await side.json('page')).body;
+  expect(info.home).toBe(true);
+  return privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity(), accountId, true);
+}
+
 async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean): Promise<T> {
   let value = await read();
   for (let i = 0; i < 60 && !ok(value); i++) {
@@ -127,7 +138,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const apps: LogApplicationSession[] = [];
     try {
       // Home: a log, and its list (the owner administers pages, a friend writes)
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity(), account);
+      const homeApp = await homeLog(homeSide, h.id, account);
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-friend', role: 'writer' }], { viewName: 'delegation' });
       const read = (init?: RequestInit & { anonymous?: boolean }) => req(`${logBase(h)}/readExportedView`, {
@@ -216,7 +227,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const homeSide = as(homeHandle), pageSide = as(p, cookie);
     const apps: LogApplicationSession[] = [];
     try {
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity(), account);
+      const homeApp = await homeLog(homeSide, homeHandle.id, account);
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
       // The team page's owner is told the team Home's log and reads its list through the page's host

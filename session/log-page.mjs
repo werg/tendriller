@@ -16,6 +16,7 @@ import {
   groupEpoch,
   notaryPolicy,
   seedStandardModules,
+  signerId,
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from './log-primitives.mjs';
@@ -850,6 +851,8 @@ export async function openLogPage({
     const handover = isAgentCreator && accountId && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== accountId
       ? { owner: page.owner, agent: accountId } : null;
     const immediateHandover = handover !== null;
+    // Home's list carries the signature of whoever makes it from its first cut on, and that is a person's device
+    if (page.home === true && isAgentCreator) throw Object.assign(Error("An agent can't start a Home: one of its owner's devices opens it first"), { code: 'HOME_BY_AGENT' });
     const pageGrants = [
       ...grants,
       ...(handover
@@ -932,6 +935,8 @@ export async function openLogPage({
       domains,
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
+      // Whose signature on Home's list counts for the pages that follow it: one is enough
+      ...(page.home === true ? { signers: { list: [signerId(identity.publicKeyHex)] } } : {}),
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
       ...(initialAuthority.length ? { initialAuthority } : {}),
       ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, encodeLogWire,
+  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, signerId, encodeLogWire,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, createAuthorityFact } from '@chronolog/peer-session';
 import { sha256Hex } from '../src/ids';
@@ -103,7 +103,7 @@ describe('trusted contacts between Personal Homes', () => {
     // The owner's Home log
     const logHost = connectLogService(`${owner.origin}/_tendril/log`, { fetch: owner.fetcher });
     const ownerDevice = createLogIdentity();
-    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId });
+    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { list: [signerId(ownerDevice.publicKeyHex)] } });
     const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
     const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
 

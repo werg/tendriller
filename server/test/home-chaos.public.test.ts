@@ -15,7 +15,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { openKeyBytes } from '../../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.mjs';
-import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, signerId } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import type { HomeSetup } from '../../contract/home-setup.mjs';
 import { createJoinCode, setAgentGrant } from '../src/agents';
@@ -459,7 +459,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const fetcher = (input: string | URL | Request, init?: RequestInit) => req(String(input), {...init, headers:{...Object.fromEntries(new Headers(init?.headers)), Cookie:pageCookie, Origin:pageOrigin}});
     const logHost = connectLogService(pageOrigin + '/_tendril/log', { fetch: fetcher });
     const ownerDevice = createLogIdentity();
-    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId });
+    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { list: [signerId(ownerDevice.publicKeyHex)] } });
     const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new LogMemoryStore(), syncIntervalMs: 0,
       sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 

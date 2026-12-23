@@ -11,7 +11,7 @@ import { sha256Hex } from '../src/ids';
 import { createOwnerPage } from '../src/owner-pages';
 import { accountCanManageTeamPage, registerOfficialTemplate } from '../src/teams';
 import { inDO, req } from './helpers';
-import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { connectLogService, createLog, createLogIdentity, signerId } from '@chronolog/peer-session/log-service';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -59,7 +59,8 @@ describe('Teams and Directory-Tree URLs', () => {
 
     // The owner's first browser opens Team Home's page log; the team records it
     const fetcher = (input: string | URL | Request, init?: RequestInit) => req(String(input), { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Cookie: pageCookie, Origin: pageOrigin } });
-    const genesis = await createLog(connectLogService(pageOrigin + '/_tendril/log', { fetch: fetcher }), { creator: createLogIdentity(), creatorAccountId: alice.accountId });
+    const device = createLogIdentity();
+    const genesis = await createLog(connectLogService(pageOrigin + '/_tendril/log', { fetch: fetcher }), { creator: device, creatorAccountId: alice.accountId, signers: { list: [signerId(device.publicKeyHex)] } });
     const teamsAfterLog = await (await req('/api/teams', { headers: { Cookie: alice.cookie, Origin: 'https://tendriller.dev' } })).json() as { teams: Array<{ slug: string; home_log_id: string | null }> };
     expect(teamsAfterLog.teams.find(team => team.slug === 'acme-studio')?.home_log_id).toBe(genesis.logId);
     const overview = await req(`${pageOrigin}/_tendril/team/overview`, { headers: { Cookie: pageCookie, Origin: pageOrigin } });

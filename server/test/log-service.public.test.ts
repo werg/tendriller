@@ -12,6 +12,7 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
+  signerId,
   decodeLogWire,
   encodeLogWire,
   openLogServiceHost,
@@ -60,7 +61,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it("lets an agent open a page log with its key groups' policies, never with grants on the page", () => {
     const service = 'b'.repeat(64);
     const open = (assertions: Record<string, unknown>[], central?: Parameters<typeof refuseOpenLog>[4]) => refuseOpenLog({
-      genesis: { trustedIssuers: [service] },
+      genesis: { trustedIssuers: [service], signers: { list: [] } },
       facts: [createAuthorityFact({ logId: 'a'.repeat(64), author: createLogIdentity(), authorTimeMs: 1, assertions: assertions as never })],
     }, 'agent:a1', service, 'host', central);
     const key = createLogIdentity();
@@ -80,6 +81,19 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');
     expect(open([{ relation: 'target_policy', target: 'domain:app', inherit: false }])).toBe('an agent opening a page log may not state target_policy outside its key groups');
     expect(open([{ relation: 'quorum', quorum: null }])).toBe('an agent opening a page log may not state quorum');
+  });
+
+  it("lets a Home's log start with its maker's key on the list, a person's, and no other page's log with a list", () => {
+    const service = 'b'.repeat(64), maker = createLogIdentity(), other = createLogIdentity();
+    const open = (list: readonly string[], home: boolean, accountId = 'acct-1') => refuseOpenLog({
+      genesis: { trustedIssuers: [service], creatorPublicKeyHex: maker.publicKeyHex, signers: { list } }, facts: [],
+    }, accountId, service, 'host', null, null, home);
+    const own = signerId(maker.publicKeyHex);
+    expect(open([own], true)).toBeNull();
+    expect(open([], false)).toBeNull();
+    for (const list of [[], [signerId(other.publicKeyHex)], [own, signerId(other.publicKeyHex)]]) expect(open(list, true)).toBe("a Home's list starts with the key of the device that opens it");
+    expect(open([own], false)).toBe('only a Home names the keys of a list');
+    for (const account of ['agent:a1', 'mcp:g1']) expect(open([own], true, account)).toBe("a Home is opened by one of its owner's devices, never by an agent");
   });
 
   it('advertises the methods it serves', async () => {
