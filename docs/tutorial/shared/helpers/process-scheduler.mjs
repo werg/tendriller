@@ -142,9 +142,9 @@ export function processScheduler({
  * step is itself a write that updates the page. A key whose program always fails does not run again.
  * @param {string} name
  * @param {(error: Error) => void} onError
- * @param {{ refusals: ReturnType<typeof stepRefusals>, now: () => number, set: (run: () => void, ms: number) => unknown, clear: (timer: unknown) => void, again: () => void }} retry
+ * @param {{ refusals: ReturnType<typeof stepRefusals>, now: () => number, set: (run: () => void, ms: number) => unknown, clear: (timer: unknown) => void, again: () => void }} retry called alone: a browser's timers refuse any `this` of ours
  */
-function dispatchLatest(name, onError, retry) {
+function dispatchLatest(name, onError, { refusals, now, set, clear, again }) {
   let active = /** @type {AbortController | null} */ (null),
     last = /** @type {string | null | undefined} */ (undefined),
     waiting = /** @type {unknown} */ (null),
@@ -152,16 +152,16 @@ function dispatchLatest(name, onError, retry) {
   function cancel() {
     active?.abort();
     active = null;
-    if (waiting !== null) retry.clear(waiting);
+    if (waiting !== null) clear(waiting);
     waiting = null;
   }
   function wait(/** @type {number} */ until) {
     if (until === Infinity) return;
-    waiting = retry.set(() => {
+    waiting = set(() => {
       waiting = null;
       last = undefined;
-      retry.again();
-    }, Math.max(1, until - retry.now()));
+      again();
+    }, Math.max(1, until - now()));
   }
   return {
     update(/** @type {string | null} */ key, /** @type {(signal: AbortSignal) => unknown} */ dispatch) {
@@ -170,7 +170,7 @@ function dispatchLatest(name, onError, retry) {
       cancel();
       last = key;
       if (key === null) return;
-      const refused = retry.refusals.waits(name, key);
+      const refused = refusals.waits(name, key);
       if (refused !== null) return wait(refused);
       const controller = (active = new AbortController());
       const { signal } = controller;
@@ -182,7 +182,7 @@ function dispatchLatest(name, onError, retry) {
         } catch (e) {
           if (signal.aborted) return;
           const error = /** @type {Error} */ (e);
-          const until = retry.refusals.note(name, key, error);
+          const until = refusals.note(name, key, error);
           onError(error);
           if (closed || last !== key || active !== controller) return;
           active = null;
