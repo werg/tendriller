@@ -809,6 +809,8 @@ test('voice review remains a draft after admission arrives, and a page notice ga
   });
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Assistant' });
+  // The key is late, not just on its way
+  await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeVisible({ timeout: 10_000 });
   await dialog.getByRole('button', { name: 'Tap or hold to speak' }).click();
   const finish = dialog.getByRole('button', { name: 'Stop dictating to draft' });
   await expect(finish).toHaveAttribute('title', 'Stop recording and review in box');
@@ -823,7 +825,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
   await expect(box).toHaveValue('Review this transcript first');
   expect(await page.evaluate(() => (window as any).voiceSends)).toBe(0);
   await page.evaluate(() => (window as any).setLocked(true));
-  await expect(send).toBeDisabled();
+  await expect(send).toBeDisabled({ timeout: 10_000 });
   await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeVisible();
   await page.evaluate(() => (window as any).setLocked(false));
   await expect(send).toBeEnabled();

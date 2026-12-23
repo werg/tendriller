@@ -33,6 +33,12 @@
  */
 /** @typedef {Headers | Record<string, string | null | undefined> | null | undefined} HeaderSource */
 
+/**
+ * How long a device lacks a page key before a person hears of it. One on its way (the device just came
+ * in, or somebody was removed) takes a moment, and nobody has to do anything about that.
+ */
+export const KEYS_LATE_MS = 4_000;
+
 /** Resource policy for page-code publication and its retained immutable bytes. */
 export const RESOURCE_LIMITS = Object.freeze({
   file_bytes: 8 * 1024 * 1024,

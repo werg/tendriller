@@ -5,6 +5,7 @@
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
+import { KEYS_LATE_MS } from '../contract/limits.mjs';
 import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
@@ -369,23 +370,19 @@ function lackedKeys(app) {
 }
 const needsKeys = (/** @type {LogApplicationSession} */ app) => lackedKeys(app).length > 0;
 
-// A new key (somebody was removed) is on the log a moment before it reaches the other members
-const KEY_CHANGE_MS = 10_000;
 /** Since when each page lacks a key. @type {WeakMap<LogApplicationSession, number>} */
 const lackingSince = new WeakMap();
 /**
- * How long until a person should hear that this device waits for a key: 0 now, null never. A device
- * that held each key until it changed gets the new one by itself: it waits only after `KEY_CHANGE_MS`.
+ * How long until the keys this device lacks are late: 0 now, null when it lacks none.
  * @param {LogApplicationSession} app
  * @param {number} now
  * @returns {number | null}
  */
-function untilWaiting(app, now) {
-  const lacked = lackedKeys(app);
-  if (lacked.length === 0) { lackingSince.delete(app); return null; }
+function untilLate(app, now) {
+  if (!needsKeys(app)) { lackingSince.delete(app); return null; }
   const since = lackingSince.get(app) ?? now;
   lackingSince.set(app, since);
-  return lacked.every(({ group, epoch }) => (app.session.getGroupKey(group)?.epoch ?? epoch) < epoch) ? Math.max(0, since + KEY_CHANGE_MS - now) : 0;
+  return Math.max(0, since + KEYS_LATE_MS - now);
 }
 
 /**
@@ -439,7 +436,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
     .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
-  const waitingForKeys = member && untilWaiting(app, now) === 0;
+  const late = member ? untilLate(app, now) : null, waitingForKeys = late !== null;
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
   const paranoid = app.admissionMode === 'approval';
   const requests = app.joinRequests?.() ?? [];
@@ -569,7 +566,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** An administrator may link this private page to the owner's Home (not in paranoid mode: no keyrings there). */
     canConnectHome: privateLog && administrator && !paranoid,
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
+    /** This device lacks a key it needs to read the page. */
     waitingForKeys,
+    /** It has for a while (`KEYS_LATE_MS`): only then is it worth telling a person. */
+    keysLate: late === 0,
     /**
      * This member waits for keys only a member can share: the host keeps no key for the page (central
      * access off), and no passkey or Home of this device's opens it. Its own writes are saved on this
@@ -1073,7 +1073,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
             const key = JSON.stringify(next);
             if (key !== last) { last = key; emit({ topic: 'admission', state: next }); }
             // A key that is on its way and does not come is news later, without a change
-            const wait = untilWaiting(app, Date.now());
+            const wait = untilLate(app, Date.now());
             clearTimeout(waits);
             if (wait && !ended) waits = setTimeout(push, wait);
           }).catch(() => {});

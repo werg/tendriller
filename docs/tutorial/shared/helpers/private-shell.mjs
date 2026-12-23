@@ -98,7 +98,7 @@ export async function bootPrivateShell({
     const maybeMountUnlockDevices = (/** @type {import('@tendriller/core/log-admission').AdmissionState} */ st) => {
       if (mountingApp) return;
       const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'removed' ||
-        (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
+        (st.phase === 'admitted' && st.keysLate === true));
       if (!needsUnlock) {
         cleanupUnlockDevices();
         return;

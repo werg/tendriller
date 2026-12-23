@@ -82,8 +82,8 @@ adds `keyState` and `extensions.history` (`awaiting-admission`, `catching-up`, `
 `missing-keys` while the device stopped at a fact it has no key for, while a write of its own waits
 for a key (`syncError` `MISSING_GROUP_KEY`), or, natively, while it lacks the current key of a group
 it holds. The admission state's `phase` separately reports `waiting-admission`,
-`waiting-approval`, `admitted` or `removed`, and `waitingForKeys` says that a member still waits
-for a key. No participant needs to be reachable for local authoring on an admitted device.
+`waiting-approval`, `admitted` or `removed`, and `waitingForKeys` says that a member lacks a
+key. Tell a person only once `keysLate` is true, after a few seconds: a key on its way needs nobody. No participant needs to be reachable for local authoring on an admitted device.
 
 ## Admit devices without distributing secrets
 

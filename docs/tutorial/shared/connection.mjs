@@ -25,7 +25,7 @@ const homeLink = () => import('@tendriller/core/home-link');
  * @property {unknown} [passkeyUnlock]
  * @property {unknown} [homeUnlock]
  * @property {boolean} [homeRecoveryEnabled] A recovery code of this person's lets the device in.
- * @property {boolean} [waitingForKeys]
+ * @property {boolean} [keysLate]
  * @property {boolean} [keysNeedMember]
  * @property {number} [savedWrites]
  * @property {readonly { readonly self?: boolean, readonly writer?: boolean }[]} [members]
@@ -167,7 +167,7 @@ function describeAccess(status, admission) {
     return { phase: 'key-required', admissionPhase: phase, title, detail: detail + waitingProgress(status, admission) };
   }
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
-  if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys')) {
+  if ((!phase || phase === 'admitted') && (admission ? admission.keysLate === true : status?.keyState === 'missing-keys')) {
     if (admission?.homeUnlock) return { phase: 'key-required', admissionPhase: 'waiting-keys', homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
     // No key can come without a member: say what happens to this person's work, plainly
     if (admission?.keysNeedMember) return { phase: 'key-required', admissionPhase: 'waiting-keys', keysNeedMember: true, savedWrites: admission.savedWrites ?? 0,

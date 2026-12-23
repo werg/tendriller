@@ -382,7 +382,7 @@ function friendlySubmission(s) {
   if (!s.keyReady) return 'This browser isn’t set up to write here yet. Your draft is kept.';
   if (!s.storageReady) return 'This browser can’t store notes right now. Keep this tab open.';
   if (s.working) return 'Saving…';
-  if (s.waitingForKeys) return 'Waiting for this notebook’s key. Notes you save stay on this device and are sent once it arrives.';
+  if (s.keysLate) return 'Waiting for this notebook’s key. Notes you save stay on this device and are sent once it arrives.';
   return 'Saves on this device, even offline. ⌘/Ctrl + Enter saves.';
 }
 function renderDraftHelp() {
@@ -554,10 +554,11 @@ function renderCount() {
   // Machine-readable for test and chaos harnesses; people read the subtitle.
   Object.assign($('#count').dataset, { sync: sync.kind, snapshot: lastSnapshot.revision?.digest?.slice(0, 12) ?? '', current: String(!stale) });
 }
-// Admitted, but this device holds no key for the notebook yet: its notes cannot be read here yet
+// Admitted, but this device lacks the notebook's key: its notes cannot all be read here. Late, a person hears of it
 const waitingForKeys = () => admissionState?.waitingForKeys === true;
+const keysLate = () => admissionState?.keysLate === true;
 function renderEmpty() {
-  if (waitingForKeys()) {
+  if (keysLate()) {
     notesBox.hidden = true; emptyBox.hidden = false; emptyBox.dataset.state = 'waiting-keys';
     emptyBox.replaceChildren(emptyState({ icon: '🔑', title: admissionState?.homeUnlock ? 'Open this notebook with your Home' : 'Waiting for this notebook’s key',
       body: admissionState?.homeUnlock ? 'Your Home holds its key and opens it on this device, even when no other device is on.'
@@ -570,6 +571,8 @@ function renderEmpty() {
   const none = hasSnapshot && notes.length === 0;
   notesBox.hidden = none; emptyBox.hidden = !none; emptyBox.dataset.state = zero.kind;
   if (!none) return;
+  // Not empty: its key is on the way
+  if (waitingForKeys()) { emptyBox.dataset.state = 'opening'; emptyBox.replaceChildren(emptyState({ icon: 'cloud', title: 'Fetching notes…', body: 'They appear in a moment.' })); return; }
   emptyBox.replaceChildren(zero.kind === 'empty'
     ? emptyState({ icon: '📝', title: 'Your notebook is empty', body: 'Write the first note. Everyone you share this page with sees it.',
       action: { label: 'Write a note', icon: 'edit', run: () => noteInput.focus() },
@@ -595,7 +598,7 @@ function renderConnection() {
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
   else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
   else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
-  else if (lastStatus && (!lastStatus.canAuthor || waitingForKeys() || (admissionState && admissionState.phase !== 'admitted'))) {
+  else if (lastStatus && (!lastStatus.canAuthor || keysLate() || (admissionState && admissionState.phase !== 'admitted'))) {
     needsAccess = true; tone = 'warn';
     const access = describeAdmissionStatus(lastStatus, admissionState);
     text = access.phase === 'key-required' ? access.detail ?? '' : 'This browser cannot write to the notebook yet. Check Devices and access.';
@@ -664,11 +667,11 @@ async function connect() {
     stopAdmission?.();
     // The cast: the page session is what observeAdmission reads, typed more widely
     stopAdmission = observeAdmission(/** @type {Parameters<typeof observeAdmission>[0]} */ (/** @type {unknown} */ (session)), next => {
-      const wasWaiting = waitingForKeys();
+      const shown = `${waitingForKeys()}${keysLate()}`;
       admissionState = next;
       submission.admission(next);
       renderConnection();
-      if (wasWaiting !== waitingForKeys()) renderEmpty();
+      if (shown !== `${waitingForKeys()}${keysLate()}`) renderEmpty();
     }, () => { submission.admission(null); renderConnection(); });
 
     // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
