@@ -20,6 +20,15 @@ test('timeouts and recorded errors fail without depending on an optional failure
   }
 });
 
+test('one unusual run does not decide a count that follows from when messages arrive; most runs do, and other counts by their worst', () => {
+  const budgets = { newCounterAllowance: 50, scenarios: { cold: { times: {}, counters: { 'cbor.encode': 100, 'fold.rebuild:app': 2 } } } };
+  const failed = (/** @type {Record<string, unknown>} */ counters) => check({ scenarios: { cold: { summary: {}, counters } } }, budgets).filter(row => row.enforced && !row.ok).map(row => row.metric);
+  assert.deepEqual(failed({ 'cbor.encode': { n: 5, median: 90, max: 400 } }), []);
+  assert.deepEqual(failed({ 'cbor.encode': { n: 5, median: 101, max: 101 } }), ['cbor.encode']);
+  assert.deepEqual(failed({ 'cbor.encode': { n: 1, median: 400, max: 400 } }), []);
+  assert.deepEqual(failed({ 'fold.rebuild:app': { n: 5, median: 1, max: 3 } }), ['fold.rebuild:app']);
+});
+
 test('desktop interactions only accept local URLs and explicit scenarios', async () => {
   const { localUrl, runBench } = (await import('../bench/desktop-interactions.mjs'));
   assert.equal(localUrl('https://room.pages.localhost:19871/s/demo/').port, '19871');
