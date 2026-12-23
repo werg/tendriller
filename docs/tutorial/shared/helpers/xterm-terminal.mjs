@@ -118,7 +118,7 @@ function stripAnsi(text) {
  * @typedef {object} TerminalWidget
  * @property {HTMLDivElement} el
  * @property {TerminalSurface} terminal
- * @property {(block?: { command?: string | null, text?: string | null, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
+ * @property {(block?: { command?: string | null, text?: string | null, errorText?: string, error?: boolean, meta?: string, promptLabel?: string | null }) => void} appendBlock
  * @property {(text: string | null | undefined, options?: { force?: boolean, historical?: boolean, dropped?: number }) => void} setAnsiText `dropped`: how much went from the start of the text shown before
  * @property {(data: string | null | undefined) => boolean} predictRawInput
  * @property {(data: string) => void} feedbackRawInput
@@ -537,7 +537,7 @@ export function createXtermTerminal(container, {
   };
 
   /** @type {TerminalWidget['appendBlock']} */
-  const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
+  const appendBlock = ({ command, text, errorText = '', error = false, meta = '', promptLabel = null } = {}) => {
     clearRunningLine();
     const wasPrompt = promptActive;
     if (wasPrompt) clearInlinePrompt();
@@ -552,10 +552,11 @@ export function createXtermTerminal(container, {
       }
       added += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
     }
-    if (text !== undefined && text !== null && text !== '') {
-      const body = error ? `\x1b[38;2;240;123;77m${text}\x1b[0m\r\n` : `${text}\r\n`;
-      term.write(body);
-      added += `${text}\n`;
+    const red = (/** @type {string} */ said) => `\x1b[38;2;240;123;77m${said}\x1b[0m`;
+    const shown = text ?? '';
+    if (shown !== '' || errorText) {
+      term.write(`${error && shown ? red(shown) : shown}${errorText ? red(errorText) : ''}\r\n`);
+      added += `${shown}${errorText}\n`;
     }
     appendPlainDelta(added);
     if (wasPrompt && !busy) redrawInlinePrompt();

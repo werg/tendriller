@@ -81,18 +81,12 @@ export function createVmHubController(ctx) {
         const heading = titleEl.closest('.sb-workspace');
         if (heading) heading.hidden = name.toLowerCase() === 'chronolog os';
       }
-      const widgetTitle = $('widget-title');
-      if (widgetTitle) widgetTitle.textContent = name;
       const pageTitle = name.toLowerCase() === 'chronolog os' ? 'Chronolog OS' : `${name} · Chronolog OS`;
       onCustomPageTitle(pageTitle);
       document.title = pageTitle;
     }
-    const widgetDesc = $('widget-desc');
-    if (widgetDesc) {
-      // Without a description of its own, the widget follows the scope (page.mjs syncScopeButtons)
-      widgetDesc.dataset.custom = desc ? 'true' : '';
-      widgetDesc.textContent = desc || widgetScopeText(isPrivateMode() ? 'private' : 'shared');
-    }
+    const nameButton = $('sb-desktop-name');
+    if (nameButton) nameButton.title = desc || 'Name, description & look of this desktop';
     const nameEl = $('instance-name');
     if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
     const descEl = $('instance-description');
@@ -108,10 +102,8 @@ export function createVmHubController(ctx) {
     const copyUrl = () => roomMeta?.visibility === 'closed'
       ? (roomMeta.inviteUrl || location.href)
       : (roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href);
-    for (const btnId of ['session-copy-invite', 'instance-copy-invite']) {
-      const btn = $(btnId);
-      if (btn) btn.onclick = () => void copyWithFeedback(btn, copyUrl());
-    }
+    const copyBtn = $('session-copy-invite');
+    if (copyBtn) copyBtn.onclick = () => void copyWithFeedback(copyBtn, copyUrl());
     syncScopeButtons();
     updateRoomPills();
   };
@@ -184,13 +176,12 @@ export function createVmHubController(ctx) {
 
   const metaForm = $('instance-meta-form');
   if (metaForm) {
-    metaForm.addEventListener('submit', event => {
-      event.preventDefault();
-      void persistDesktopMeta({
-        name: $('instance-name')?.value ?? '',
-        description: $('instance-description')?.value ?? '',
-      });
-    });
+    // Saved as a field is left, or with Enter
+    const save = () => {
+      if (metaFormDirty) void persistDesktopMeta({ name: $('instance-name')?.value ?? '', description: $('instance-description')?.value ?? '' });
+    };
+    metaForm.addEventListener('submit', event => { event.preventDefault(); save(); });
+    metaForm.addEventListener('change', save);
   }
 
   const visToggleBtn = $('instance-vis-toggle');
@@ -394,11 +385,10 @@ export function createVmHubController(ctx) {
   };
 
   // The status bar's session popover, palette, widget and context menu open it through page.mjs (openSharedVms)
-  for (const triggerId of ['open-shared-rooms-drawer', 'hero-try-shared-vm', 'settings-open-rooms']) {
+  for (const triggerId of ['open-shared-rooms-drawer', 'hero-try-shared-vm']) {
     const btn = $(triggerId);
     if (btn) btn.addEventListener('click', () => {
       if (triggerId === 'hero-try-shared-vm') minimizeWelcome();
-      if (triggerId === 'settings-open-rooms') try { $('settings-pop')?.hidePopover?.(); } catch {}
       void openSharedRoomsHub().catch(reportError);
     });
   }
@@ -424,7 +414,3 @@ export function createVmHubController(ctx) {
     openSharedRoomsHub,
   };
 }
-
-export const widgetScopeText = (/** @type {string} */ scope) => scope === 'private'
-  ? 'Your private browser VM — files, terminals & theme persist locally.'
-  : 'Live multiplayer Shared VM — collaborate in real time with everyone here.';

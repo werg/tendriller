@@ -163,7 +163,7 @@ export function createLivePreview(container, {
     syncReleaseBar();
     void runBuildAndReload();
   };
-  const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in File Explorer') : null;
+  const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in Files') : null;
   const statusEl = document.createElement('span');
   statusEl.setAttribute('role', 'status');
   statusEl.style.cssText = 'font-size:11.5px;color:var(--deck-muted,#9bb2a6);margin-left:auto';

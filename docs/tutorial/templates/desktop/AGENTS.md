@@ -17,7 +17,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
 | `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
-| `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or File Explorer `/db` SQL runner) |
+| `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or Files `/db` SQL runner) |
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
 | `browser` | `app` (unified) | Shared Browser window: who hosts, seats, the open page, every signed action on one live website and where its recorded contents are; empty when the host chose **Do not record** (reducer in the generated `shared-browser-domain.mjs`) |
@@ -32,8 +32,8 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 | Mount | Backed By | Mode | Examples |
 | --- | --- | --- | --- |
 | `/mnt` | `chronolog/vfs` | **RW** | Shared demand-paged workspace (`/mnt/shared/app`, `/mnt/shared/apps`) |
-| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in File Explorer `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
-| `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` — **directly writable** (`sqlite3 /db/main.sqlite "INSERT ..."` auto-commits via `/db/exec`!), Python `sqlite3.connect('/db/main.sqlite')`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in File Explorer `/db` |
+| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
+| `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` — **directly writable** (`sqlite3 /db/main.sqlite "INSERT ..."` auto-commits via `/db/exec`!), Python `sqlite3.connect('/db/main.sqlite')`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in Files `/db` |
 | `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
 | `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
 | `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>` |
@@ -94,7 +94,7 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
 The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the File Explorer or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the Files or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh
   tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
