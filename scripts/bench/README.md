@@ -19,7 +19,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 |---|---|
 | `--runs N` | repetitions per load scenario (default 5) |
 | `--ops N` | operations per convergence scenario (default 10) |
-| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,navigation,agent,cold-agent,solo-join` (default all but `large`) |
+| `--scenarios LIST` | `cold,warm,converge,fresh-large,private,large,navigation,agent,cold-agent,solo-join` (default all but `large`) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
 | `--rate-limit N` | raise the host's rate-limit bindings to at least N per minute (default 100000; `0` keeps production values such as PAGE_RATE 600/min) |
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
@@ -42,6 +42,9 @@ Results are written as JSON to `test-results/bench/` (gitignored) after every
 scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)
 without losing the others. Convergence observes unique note titles independently of card metadata; missing local or remote rendering fails after a bounded wait. Any failed scenario makes the benchmark and budget gate exit unsuccessfully, including scenarios without timing budgets and load/readiness timeouts. The console report has the metric table, boot phases,
 the representative cold and warm waterfalls, and the busiest host endpoints.
+`requestSteps` counts the most requests that ran one after the other, each begun once the one
+before had ended: the round trips a slow connection adds. Like requests, bytes and the work counters
+it can be compared between machines, times cannot.
 `environment.loadAverageAtStart/AtEnd` record machine load; the run warns when
 the load average exceeds half the CPU count, because then absolute numbers are
 not comparable with a quiet run.
@@ -66,6 +69,13 @@ not comparable with a quiet run.
      page. Includes host attestation and automatic admission by the online owner.
    - `warm`: one admitted profile reloads the small page N times (IndexedDB and
      HTTP cache populated).
+   - `private` and `private-warm`: the small page published as a private page (`page publish
+     --publication encrypted`), whose app is in the page's log, sealed; the host has only the frame that
+     opens it. `private` is `cold` on it and `private-warm` is `warm`: same notes, and the
+     owner's tab is the one other member online, so the difference is what the sealed app costs
+     a visit. `private.configuration`, `private.owner`, `private.access`, `private.release` and
+     `private.mounted` say when the frame reached each step (`tendriller.private.*` marks): from
+     `release` on it has the release's record, at `mounted` the app runs.
    - `cold-agent` (runs last): the agent program is started and admitted, then the owner
      browser closes, so a new owner-account device must be admitted by the agent alone. Each
      run records when the agent reported the device admitted (`agentReportsAdmitted`, from its
@@ -133,7 +143,7 @@ still finds a member online (the agent program also opens `bulk` and replays its
 
 The perf gate budgets `large`, `large-warm`, `large-phone` and `large-phone-warm`, pinned to
 their fixture (`options.large`); see `gate.mjs`. A result without them fails the gate (a skipped
-scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,fresh-large,cold-agent,solo-join,large
+scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,private,fresh-large,cold-agent,solo-join,large
 --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object`. Before its first
 visit the large page waits, as the small and large ones do, until its writes are final and the
 owner's checkpoint covers them within one cadence step.

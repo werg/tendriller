@@ -13,7 +13,7 @@ import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, start
 import { hostLog as createHostLog } from './host.mjs';
 import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
-import { launchBrowser, measureLoad, meterHostFront, MILESTONES, newProfile, throttlePage } from './browser.mjs';
+import { launchBrowser, measureLoad, meterHostFront, MILESTONES, newProfile, PRIVATE_PHASES, throttlePage } from './browser.mjs';
 import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
 import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
@@ -21,7 +21,7 @@ import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
-const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', 'agent', 'cold-agent', 'solo-join'];
+const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'private', 'large', 'navigation', 'agent', 'cold-agent', 'solo-join'];
 // `large` (a long-lived page: thousands of ops, megabytes of notes) is opt-in.
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
@@ -157,7 +157,7 @@ try {
   // notes are older than the settlement window, as a reader of a page usually does, so the owner's
   // checkpoint can cover them (a checkpoint holds only final facts) and a warm reload sees no fact
   // turn final between two reloads.
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']),
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(scenarios.includes('private') ? ['private'] : []), ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']),
     pageSettlement: BENCH_PAGE_SETTLEMENT });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
@@ -188,7 +188,7 @@ try {
   await owner.context.addInitScript(captureSession);
   const ownerTabs = {};
   const seedSeq = await hostLog.seq();
-  for (const [slug, count] of /** @type {[string, number][]} */ ([['small', smallItems], ['large', items]])) {
+  for (const [slug, count] of /** @type {[string, number][]} */ ([['small', smallItems], ['large', items], ...(scenarios.includes('private') ? [['private', smallItems]] : [])])) {
     const tab = ownerTabs[slug] = await owner.context.newPage();
     const started = Date.now();
     await tab.goto(world.pages[slug].page_url);
@@ -246,7 +246,7 @@ try {
     }
     await checkpoint();
   };
-  /** Start the agent program once (admitted by the online owner browser); every stdout line is timestamped. */
+  /** Start the agent program (admitted by the online owner browser) unless it runs; every stdout line is timestamped. */
   let agentStart = null;
   const startAgent = () => agentStart ??= (async () => {
     log('bench: start agent program (admitted by the online owner browser)');
@@ -279,6 +279,7 @@ setInterval(() => {
     });
     return { hubMs, admittedMs: Date.now() - started };
   })();
+  const stopAgent = async () => { const running = agent; agent = null; agentStart = null; await running?.stop(); };
   const loadScenario = (name, loads) => {
     const summary = summarizeRuns(loads.map(load => load.metrics));
     const phases = summarizeRuns(loads.map(load => flattenPerf(load.perf)));
@@ -370,6 +371,23 @@ setInterval(() => {
     log(`bench: checkpoint publications: small ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.small.id))}, large ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.large.id))}`);
     if (!small.covered || !large.covered) throw Error(`seeded pages not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${small.waitMs + large.waitMs} ms`);
   });
+  /** Wait until the release is saved for offline use (the page's Service Worker activated); ms since navigation. */
+  const releaseSaved = (page, limitMs) => page.evaluate(async limit => {
+    const started = performance.now();
+    while (performance.now() - started < limit) {
+      const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+      if (registration?.active?.state === 'activated') return Math.round(performance.now());
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return null;
+  }, limitMs);
+  /** One retained reload of a visited page, after the preceding visit caught up: a provisional view can be usable before the device has verified its history. */
+  const warmReload = async ({ fresh, page }, name, index) => {
+    await page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
+    log(`bench: ${name} reload ${index + 1}/${runs}`);
+    await sleep(500);
+    return measureLoad({ profile: fresh, page, reload: true, hostLog, ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-reload`) } : {}) });
+  };
   let warm;
   if (scenarios.includes('cold')) await runScenario('cold', async () => {
     const loads = [];
@@ -389,25 +407,9 @@ setInterval(() => {
       // A retained reload is one after the first visit saved the release (the runtime registers the
       // page's Service Worker 3 s after ready, then on idle). A faster cold visit must not move the
       // first reload ahead of that and measure a network document instead.
-      const savedAtMs = await warm.page.evaluate(async limit => {
-        const started = performance.now();
-        while (performance.now() - started < limit) {
-          const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
-          if (registration?.active?.state === 'activated') return Math.round(performance.now());
-          await new Promise(resolve => setTimeout(resolve, 250));
-        }
-        return null;
-      }, 60_000);
+      const savedAtMs = await releaseSaved(warm.page, 60_000);
       log(`bench: warm profile's release saved offline at ${savedAtMs ?? 'never (60 s)'} ms`);
-      for (let index = 0; index < runs; index++) {
-        // A provisional view can be usable before the device has verified its history.
-        // Start each retained reload after the preceding visit has caught up.
-        await warm.page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
-        log(`bench: warm reload ${index + 1}/${runs}`);
-        await sleep(500);
-        loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog,
-          ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, 'warm-reload') } : {}) }));
-      }
+      for (let index = 0; index < runs; index++) loads.push(await warmReload(warm, 'warm', index));
       loadScenario('warm', loads);
       result.scenarios.warm.releaseSavedAtMs = savedAtMs;
     }
@@ -479,6 +481,36 @@ setInterval(() => {
     loadScenario('fresh-large', loads);
   });
 
+  // The small page published as a private page: its app is in the page's log, sealed, and the host
+  // has only the frame that opens it. Same notes and same members online as `cold` and `warm`, so
+  // the difference is what the sealed app costs a visit.
+  if (scenarios.includes('private')) await runScenario('private', async () => {
+    const { page_url: url } = world.pages.private, tab = ownerTabs.private;
+    await startAgent();
+    const { encrypted } = await world.tendril(['page', 'publish', 'private', '--publication', 'encrypted']);
+    if (encrypted !== true) throw Error('the private page was not published encrypted');
+    await stopAgent();
+    // The owner's tab comes back on the private release; it admits the new devices, as in `cold`
+    await tab.goto(url);
+    await tab.waitForFunction(count => performance.getEntriesByName('tendriller.private.mounted').length > 0 && document.querySelectorAll('#notes li').length >= count, smallItems, { timeout: 120_000 });
+    const settled = await awaitSettled('private', smallItems);
+    if (!settled.covered) throw Error(`private page not settled after ${settled.waitMs} ms`);
+    const loads = [];
+    let visited;
+    for (let index = 0; index < runs; index++) {
+      log(`bench: private cold load ${index + 1}/${runs} (fresh profile)`);
+      if (visited) { await visited.fresh.context.close(); profiles.splice(profiles.indexOf(visited.fresh), 1); }
+      visited = await coldLoad('private', smallItems, `private-${index}`);
+      loads.push(visited.load);
+    }
+    loadScenario('private', loads);
+    const savedAtMs = await releaseSaved(visited.page, 60_000), reloads = [];
+    for (let index = 0; index < runs; index++) reloads.push(await warmReload(visited, 'private-warm', index));
+    loadScenario('private-warm', reloads);
+    result.scenarios['private-warm'].releaseSavedAtMs = savedAtMs;
+    await visited.fresh.context.close(); profiles.splice(profiles.indexOf(visited.fresh), 1);
+  });
+
   // A long-lived page (scripts/bench/large-page.mjs): seeded once, then cold first visits on a
   // desktop and a phone profile (each followed by a warm reopen in a new tab of the same
   // profile once the release is saved), then one visit after the host went cold.
@@ -515,16 +547,6 @@ setInterval(() => {
       Object.assign(load, { backgroundSettled: settled, backgroundSpans: backgroundSpans ?? {}, historyTransitions: after.transitions.map(item => ({ ...item, t: round(item.t) })) });
       return load;
     };
-    /** Wait until the release is saved for offline use (the page's Service Worker activated); ms since navigation. */
-    const releaseSaved = page => page.evaluate(async limit => {
-      const started = performance.now();
-      while (performance.now() - started < limit) {
-        const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
-        if (registration?.active?.state === 'activated') return performance.now();
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      return null;
-    }, 120_000);
     const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
     let keep = null;
     for (const [name, viewport, cpu] of /** @type {[string, { width: number, height: number }, number][]} */ ([['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]])) {
@@ -535,8 +557,7 @@ setInterval(() => {
           ...(values['heap-snapshot'] && name === 'large' && index === 0 ? { heapSnapshot: outPath.replace(/\.json$/, '') + '-host.heapsnapshot' } : {}) });
         load.errors = fresh.errors;
         loads.push(await settle(page, load, fresh));
-        const saved = await releaseSaved(page);
-        load.metrics.releaseSaved = saved === null ? null : Math.round(saved * 10) / 10;
+        load.metrics.releaseSaved = await releaseSaved(page, 120_000);
         // Warm reopen: the tab is closed, then the same profile opens the page in a new tab.
         await page.close();
         const reopen = await fresh.context.newPage();
@@ -708,7 +729,7 @@ setInterval(() => {
   if (scenarios.includes('solo-join')) await runScenario('solo-join', async () => {
     for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
     await owner.context.close().catch(() => {});
-    if (agent) { await agent.stop().catch(() => {}); agent = null; }
+    await stopAgent().catch(() => {});
     log('bench: owner browser closed and agent program stopped; a new device joins alone');
     const loads = [];
     for (let index = 0; index < runs; index++) {
@@ -754,18 +775,18 @@ setInterval(() => {
 }
 
 function printReport(result) {
-  const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'transferBytes', 'hostRequests', 'idleGapMs'];
+  const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'requestSteps', 'transferBytes', 'hostRequests', 'idleGapMs'];
   const rows = [];
-  for (const name of ['cold', 'warm', 'fresh-large', ...LARGE_LOADS, 'solo-join']) {
+  for (const name of ['cold', 'warm', 'private', 'private-warm', 'fresh-large', ...LARGE_LOADS, 'solo-join']) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
-    for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable'] : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
+    for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable'] : []), ...(name.startsWith('private') ? PRIVATE_PHASES : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   for (const [name, keys] of /** @type {[string, string[]][]} */ ([['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]])) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of keys) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   console.log('\n' + table(rows, ['scenario', 'metric', 'n', 'median', 'p90', 'min', 'max']));
-  for (const name of ['cold', 'warm', 'fresh-large', 'large', 'large-phone']) {
+  for (const name of ['cold', 'warm', 'private', 'private-warm', 'fresh-large', 'large', 'large-phone']) {
     const phases = result.scenarios[name]?.phases; if (!phases || !Object.keys(phases).length) continue;
     console.log(`\n${name} boot phases (tendril.perf(): 'at' = ms since navigation start, 'span' = duration; medians over runs):`);
     console.log(table(Object.entries(phases).filter(([key]) => !key.endsWith('@start'))
@@ -784,7 +805,7 @@ function printReport(result) {
       console.log(table(profile.topFunctions.slice(0, 15), ['name', 'ms']));
     }
   }
-  for (const name of ['cold', 'warm']) {
+  for (const name of ['cold', 'warm', 'private', 'private-warm']) {
     const scenario = result.scenarios[name]; if (!scenario?.runs) continue;
     const run = scenario.runs[scenario.representative.run];
     console.log(`\n${name} waterfall (run ${scenario.representative.run}, ms since navigation start; * = worker request):`);
