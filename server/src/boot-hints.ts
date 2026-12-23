@@ -112,19 +112,18 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
  * the pinned publication base. Request modes match the document's own fetches, so each preload is
  * consumed: `fetch()` and `<link rel=preload as=fetch crossorigin>` (same-origin credentials) for
  * configuration and WASM; `as=script; crossorigin` (CORS, same-origin credentials) for module
- * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry
- * (it drops `modulepreload`).
+ * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry.
+ * Never `modulepreload`: in a header it starts a module before the document's import map is read,
+ * and Firefox then refuses the map, so that no bare specifier on the page resolves.
  */
 export function bootLinks(
   hints: BootHints,
   publicationBase: string,
-  options: { readonly modulePreload?: boolean } = {},
 ): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
-  const moduleHint = options.modulePreload ? "rel=modulepreload" : "rel=preload; as=script; crossorigin";
   return [
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
-    ...hints.modules.map(path => `${url(path)}; ${moduleHint}`),
+    ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
     ...startupWasm(hints).map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
   ];
 }

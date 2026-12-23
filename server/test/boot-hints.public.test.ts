@@ -64,18 +64,9 @@ describe('boot hints', () => {
     expect(other.headers.get('Link')!.split(', ').filter(link => !/tendril\.js|\.css/.test(link))).toEqual([]);
     expect(config(await other.text()).boot).toBeUndefined();
 
-    // Firefox gets `rel=modulepreload` for module scripts so Gecko consumes them without
-    // double-fetching or logging unused `rel=preload; as=script` warnings.
-    const ff = await req(h.page_url, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0' } });
-    expect(ff.status).toBe(200);
-    const ffLinks = ff.headers.get('Link')!.split(', ');
-    expect(ffLinks.slice(1)).toEqual([
-      `<${pinned}assets/style.css>; rel=preload; as=style`,
-      `<${pinned}configuration.json>; rel=preload; as=fetch; crossorigin`,
-      `<${pinned}page.mjs>; rel=modulepreload`,
-      `<${pinned}chunks/a%20b.mjs>; rel=modulepreload`,
-      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch; crossorigin`,
-    ]);
+    // Firefox gets the same: `modulepreload` in a header would make it refuse the page's import map
+    const firefox = await req(h.page_url, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0' } });
+    expect(firefox.headers.get('Link')).toBe(response.headers.get('Link'));
   });
 
   it('a page whose programs use SQL hands SQLite-CAS to the Worker from the document; another does not fetch it', async () => {
