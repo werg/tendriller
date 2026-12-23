@@ -43,7 +43,7 @@ import { checkChaos } from './desktop-chaos-scenario.mjs';
 import { exitedWithStatus } from './job-exit.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
-import { FIRST_APP_PAGE_SETTLEMENT,
+import {
   chooseSeparateAccess,
   createLocalDispatcher,
   FIXTURE_OWNER,
@@ -180,9 +180,7 @@ async function world(directory) {
   const RUN_MS = 300_000;
   const run = async (command, args) => (await execute(command, args, { cwd: app, env, timeout: RUN_MS, maxBuffer: 64 * 1024 * 1024 })).stdout;
   await step('unpack the engine', RUN_MS, () => run('tar', ['-xzf', archive('engine'), '-C', engine]));
-  const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT,
-    // The main scenario checks that the host settles a guest's fork, which takes five minutes by default
-    ...(scenarioName === MAIN_SCENARIO ? { pageSettlement: FIRST_APP_PAGE_SETTLEMENT } : {}) }));
+  const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT }));
   try {
     // The release's OS images, before anything else uses the host (the workspace, like a user's, has no image package)
     await provideHostImages({ step, say }, host);
@@ -204,7 +202,7 @@ async function world(directory) {
       assert.ok(code.includes(methods));
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
-          finality:['authority','os'].map(domain => app.session.finality(domain)),
+          finality:['authority',...app.session.genesis.domains.map(d => d.domain)].map(domain => app.session.finality(domain)),
           pending: app.status.pendingOperations,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
@@ -280,11 +278,12 @@ async function world(directory) {
           return ids;
         };
         window.fixtureWriter = () => session.can('write');
-        // The forks the page log's history lists: the child, its fold outcome and whether it is final
+        // The forks the page log's history lists: the child, its fold outcome and whether it is final. Every
+        // topic, as each process has its own (proc-tree/<pid>)
         window.fixtureForks = async () => {
           const forks = [];
           for (let cursor, page; !page || page.more; cursor = page.next) {
-            page = await session.history({ topics: ['procs'], limit: 200, ...(cursor ? { cursor } : {}) });
+            page = await session.history({ limit: 200, ...(cursor ? { cursor } : {}) });
             for (const command of page.commands ?? []) for (const part of command.parts ?? []) {
               const args = part.input?.arguments ?? part.input;
               if (!command.withdrawn && part.command === 'fork' && args?.childPid) forks.push({ childPid: args.childPid, outcome: part.outcome ?? null, final: command.final });
@@ -380,7 +379,6 @@ globalThis.fetch=async(...args)=>{
   }
 }
 
-const MAIN_SCENARIO = 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion';
 const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [lifeTest, 'Life reconnect and writer handoff'],
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
@@ -408,7 +406,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [chaosTest, 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
-  [true, MAIN_SCENARIO],
+  [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ]).find(([enabled]) => enabled)[1];
 
 const directory = ownedTempDir('tdesktop-');
@@ -827,7 +825,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // Ada lets Bob in while his fork is still on its way to the host. The host judges a guest's write
     // by who it was at the write's author time, so an admission after it takes nothing back (Chronolog
     // 6df87076; before it, the fork vanished from both tabs and from history): the fork lands in both
-    // tabs and in the page's history, final, and nothing is refused (refused-writes.mjs).
+    // tabs and in the page's history, and nothing is refused (refused-writes.mjs). Everything goes on
+    // from there; that it also became final is checked at the end.
     const bobKey = await tabB.evaluate(() => window.fixtureKey);
     assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await forkButton.click();
@@ -836,10 +835,11 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await forkedWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
     const guestForkPid = await forkedWinB.getAttribute('data-pid');
     await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
+    // Not waitForFunction: it takes a promise for a yes
+    const guestFork = (tab, final, timeout) => expect.poll(() => tab.evaluate(async pid => (await window.fixtureForks()).filter(f => f.childPid === pid), guestForkPid),
+      { timeout }).toEqual([{ childPid: guestForkPid, outcome: 'accepted', final }]);
     for (const tab of [tabA, tabB]) {
-      // Not waitForFunction: it takes a promise for a yes
-      await expect.poll(() => tab.evaluate(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final), guestForkPid),
-        { timeout: 90_000 }).toBe(true);
+      await guestFork(tab, expect.any(Boolean), 30_000);
       // In Ada's tab Bob's fork waits in her taskbar: she plays in Life and works in her Pi
       await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ state: 'attached', timeout: 30_000 });
     }
@@ -987,6 +987,12 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await (await inWelcome(tabA, '#launch-demo')).click();
     await tabB.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: 'total = 100  # live in memory' })
       .waitFor({ state: 'attached', timeout: 60_000 });
+
+    mark("11. The guest's fork is final in both tabs");
+    // 11. The host settles a Desktop's writes two minutes behind (osSettlement) and signs at most every
+    // 10 s; nothing above waited for it. Bob's fork from 3b, written as a guest, is final and still accepted.
+    for (const tab of [tabA, tabB]) await guestFork(tab, true, 180_000);
+
     // TENDRIL_SCREENSHOTS=<dir> saves how the desktop looks, for design review.
     if (process.env.TENDRIL_SCREENSHOTS) for (const [i, tab] of [tabA, tabB].entries()) await tab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/desktop-${i}.png` });
 
