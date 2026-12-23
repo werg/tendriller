@@ -231,6 +231,18 @@ test('where an administrator confirms last, a device that used its code opens Ho
   for (const s of [partner, phone]) await s.app.close();
 });
 
+test('two confirmations in the same moment let the device in: its code\'s and the other approver\'s', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2);
+  await laptop.app.close();
+  const phone = await open(OWNER);
+  await phone.app.sync(); await partner.app.sync();
+  await Promise.all([phone.home['homeRecovery.open'](CODES[0]), partner.methods['admission.approve'](phone.app.publicKeyHex)]);
+  await partner.app.sync();
+  assert.equal((await phone.state()).phase, 'admitted');
+  assert.equal(partner.app.proposals().length, 0);
+  for (const s of [partner, phone]) await s.app.close();
+});
+
 test('one person cannot require two approvals, whatever codes and devices they have, and reads why', { timeout: 120_000 }, async () => {
   const { devices: [laptop] } = await approvingHome([OWNER], null);
   await assert.rejects(laptop.methods['governance.setQuorum']({ threshold: 2, roles: ['owner'], accounts: [] }),
