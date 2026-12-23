@@ -5,6 +5,7 @@ import { encodeCasBody, encodeCasNode, hashCasNode } from '@chronolog/peer-sessi
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import runtimeRelease from '../src/runtime-release.json';
+import { hostedPageEnvKit } from '../src/page-env-kit';
 import { decodeSharedFrames, encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
 import {
   SHARED_COLLECT_DELAY_MS, SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
@@ -351,6 +352,31 @@ describe('the nixpkgs catalogue', () => {
     const swept = await sweepSharedRoots(env, { current: new Set(), now: T0 + 4000 * DAY });
     expect(swept.kept).toEqual([catalogue.root.hash]);
     expect(swept.collecting).toEqual([img.root.hash]);
+  });
+
+  it('hosted page_env names a package by its ref after one read of the list, and says where the rest is done', async () => {
+    const tool = node(random(4096)), installed = { packages: {}, envRevision: 0 };
+    const root = node(new TextEncoder().encode(JSON.stringify({ format: 'chronolog-nix-catalogue/v1', packages: [
+      { attr: 'figlet', pname: 'figlet', version: '2.2.5', description: 'Letters', license: [], target: 'wasi', primary: 'figlet', nixpkgsRev: 'r', overlaySha256: 'o', narHash: 'h', data: null,
+        commands: [{ name: 'figlet', ref: `cas:sha256-${tool.hash}`, sha256: tool.hash, bytes: 4096 }] },
+    ] })), [tool]);
+    release.nixCatalogue = [root.hash];
+    await expect(hostedPageEnvKit(env).lockSpecs(['nixpkgs:figlet'], installed)).rejects.toMatchObject({ status: 503, code: 'catalogue_unavailable' });
+    await admitSharedRoot(env, root.hash, T0);
+    await putSharedNodes(env, root.hash, [root, tool]);
+    await advanceSharedRoot(env, root.hash, T0);
+    clearSharedContentCaches();
+
+    const counted = countingWrites();
+    const kit = hostedPageEnvKit(counted.env);
+    expect((await kit.lockSpecs(['nixpkgs:figlet'], installed)).packages.figlet).toMatchObject({ ref: `cas:sha256-${tool.hash}` });
+    const once = counted.ops();
+    expect((await kit.search('letters')).map(found => found.spec)).toEqual(['nixpkgs:figlet']);
+    expect((await kit.lockSpecs(['figlet'], installed)).packages.figlet).toBeDefined();
+    expect(counted.ops()).toBe(once);
+    await expect(kit.lockSpecs(['pypi:rich'], installed)).rejects.toMatchObject({ status: 422, message: expect.stringContaining('tendril os env add pypi:rich') });
+    await expect(kit.lockSpecs(['nixpkgs:nothing'], installed)).rejects.toMatchObject({ status: 404, code: 'package_unknown' });
+    expect(counted.ops()).toBe(once);
   });
 });
 
