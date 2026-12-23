@@ -9,9 +9,9 @@ import {
   LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { connectPageOwner } from '../../session/native.mjs';
-import { readSourceTreeText, sourceExtensions } from '../../session/log-source.mjs';
+import { sourceExtensions } from '../../session/log-source.mjs';
 import { PAGE_SOURCE_TOPIC } from '../../session/log-page.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
 
 /** A public page whose host counts its content requests; `offline` refuses them. */
 async function publicPage(t) {

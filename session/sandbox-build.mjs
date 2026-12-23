@@ -21,6 +21,7 @@ import {
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.mjs';
 import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.mjs';
+export { readDriveFileList };
 import { createSlsaBuildProvenance, SLSA_PROVENANCE_FORMAT, verifySlsaBuildProvenance } from '../contract/build-provenance.mjs';
 import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.mjs';
 import { MACHINE_FORK_COMPARE_FORMAT, runSpeculativeMachineForks } from '../contract/machine-fork-compare.mjs';

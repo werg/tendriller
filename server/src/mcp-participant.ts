@@ -31,7 +31,7 @@ import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHos
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, unsavedFiles, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
   discoverLogTools,
@@ -210,6 +210,7 @@ export function hostedSourceSession(app: LogApplicationSession) {
     extensions: {
       call: async (name: string, args: unknown[] = []) => {
         if (name === 'source.meta') return meta();
+        if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         if (name === 'source.put') {
           // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
           const domain = app.genesis.domains.find(d => d.topics.includes('source')) ?? app.genesis.domains.find(d => d.isDefaultDomain);

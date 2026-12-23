@@ -19,6 +19,7 @@ import { upstreamLayers } from './source-layers.mjs';
 /** @typedef {import('./source-types.mjs').GitTreeEntry} GitTreeEntry */
 /** @typedef {import('./source-types.mjs').ParsedGitCommit} ParsedGitCommit */
 /** @typedef {import('./source-types.mjs').SourceContentRef} SourceContentRef */
+/** @typedef {import('./source-types.mjs').SourceObjectRef} SourceObjectRef */
 /** @typedef {import('./source-types.mjs').SourceCommit} SourceCommit */
 /** @typedef {import('./source-types.mjs').SourcePushResult} SourcePushResult */
 /** @typedef {import('./source-types.mjs').MergeReview} MergeReview */
@@ -449,6 +450,58 @@ export async function readDirectoryText(ref, load) {
   return { bytes, parsed };
 }
 
+/** @type {WeakMap<import('@chronolog/peer-session/log-service').LogApplicationSession, { readonly wanted: Set<string>, readonly done: Promise<void> }>} */
+const gathering = new WeakMap();
+/**
+ * Fetch the named nodes, in one request with those asked for at the same moment: the folders of one
+ * level of a tree are read side by side.
+ * @param {import('@chronolog/peer-session/log-service').LogApplicationSession} app @param {readonly string[]} hashes
+ */
+async function fetchTogether(app, hashes) {
+  const absent = [];
+  for (const hash of hashes) if (!(await app.cas.get(hash, 'public'))) absent.push(hash);
+  if (!absent.length) return;
+  let next = gathering.get(app);
+  if (!next) {
+    const wanted = new Set();
+    const done = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
+      gathering.delete(app);
+      await app.session.fetchContent([...wanted], undefined, { links: false });
+    });
+    next = { wanted, done };
+    gathering.set(app, next);
+  }
+  for (const hash of absent) next.wanted.add(hash);
+  await next.done;
+}
+
+/**
+ * What an owner answers to `source.tree`: the text of the source directory `ref`, a content list: its nodes and its text are fetched as this
+ * device lacks them, never what the list links besides.
+ * @param {import('@chronolog/peer-session/log-service').LogApplicationSession} app
+ * @param {string} ref
+ */
+export async function readSourceTreeText(app, ref) {
+  const missing = (/** @type {string} */ hash) => failure('source_object_unavailable', `${hash} is not available from this device or the page's log.`);
+  const { bytes } = await readDirectoryText(ref, {
+    nodes: async hashes => {
+      await fetchTogether(app, hashes);
+      return Promise.all(hashes.map(async hash => {
+        const node = await app.cas.get(hash, 'public');
+        if (!node) throw missing(hash);
+        return node;
+      }));
+    },
+    text: async text => {
+      await fetchTogether(app, contentResourceHashes([text]));
+      const held = await app.content.get(/** @type {Parameters<import('@chronolog/peer-session/log-service').LogApplicationSession['content']['get']>[0]} */ (text));
+      if (!held) throw missing(ref);
+      return held;
+    },
+  });
+  return bytes;
+}
+
 /**
  * Every regular file of a public source tree (`treeHash`, `cas:sha256-…`) read from CAS alone, each
  * directory and file verified against its Git SHA: `Map<path, { mode, bytes }>`. A verifier needs
@@ -525,7 +578,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
   /** By tree SHA. @type {ReturnType<typeof boundedMap<SourceTreeNode>>} */
   const trees = boundedMap(4096);
-  /** Blobs and trees, by Git SHA. @type {ReturnType<typeof boundedMap<SourceContentRef>>} */
+  /** Blobs and trees, by Git SHA. @type {ReturnType<typeof boundedMap<SourceObjectRef>>} */
   const objects = boundedMap(262_144);
 
   // The page's owner answers for the repository's binding (`source.meta|init`,
@@ -587,7 +640,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * @param {readonly { readonly bytes: Uint8Array, readonly mediaType: string }[]} items
    */
   async function putObjects(items) {
-    /** @type {SourceContentRef[]} */
+    /** @type {SourceObjectRef[]} */
     const refs = [];
     for (let at = 0; at < items.length;) {
       let size = 0, end = at;
@@ -607,7 +660,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /**
    * A directory of the tree, verified against its Git tree SHA. The page's owner reads its
    * content list (`source.tree`).
-   * @param {string} sha @param {SourceContentRef | string | null | undefined} ref @param {string} [path] its folder, for what is said of it
+   * @param {string} sha @param {SourceObjectRef | null | undefined} ref @param {string} [path] its folder, for what is said of it
    * @returns {Promise<SourceTreeNode>}
    */
   async function readTree(sha, ref, path = '') {
@@ -636,7 +689,10 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return node;
   }
 
-  /** @param {string} sha @param {SourceContentRef | string | null | undefined} ref @param {string} path */
+  /** The bytes a file's reference states; a directory's and a submodule's state none. @param {SourceObjectRef | null | undefined} ref */
+  const sizeOf = ref => ref && typeof ref === 'object' ? ref.bytes : 0;
+
+  /** @param {string} sha @param {SourceObjectRef | null | undefined} ref @param {string} path */
   async function readBlob(sha, ref, path) {
     let bytes = null, cause;
     if (ref && typeof ref === 'object') try { bytes = await session.content.get(ref); } catch (error) { cause = error; }
@@ -659,7 +715,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const checkPublic = publicCheck ?? !(await isPrivateLog());
     // What this write knows by Git SHA: a tree `{ ref, files, bytes }`, a blob `{ ref }`. Held here,
     // not in the bounded caches, which a large import could evict mid-write
-    /** @type {Map<string, { readonly ref: SourceContentRef, readonly files?: number, readonly bytes?: number }>} */
+    /** @type {Map<string, { readonly ref: SourceObjectRef, readonly files?: number, readonly bytes?: number }>} */
     const known = new Map();
     /** @param {string} sha */
     const knownTree = sha => {
@@ -711,7 +767,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         const resolved = entries.map(entry => {
           if (entry.mode === GITLINK_MODE) return { ...entry, ref: null };
           // Every blob was stored above, and `ready` waits for the subtrees
-          const held = /** @type {{ readonly ref: SourceContentRef, readonly files?: number, readonly bytes?: number }} */ (known.get(entry.sha));
+          const held = /** @type {{ readonly ref: SourceObjectRef, readonly files?: number, readonly bytes?: number }} */ (known.get(entry.sha));
           const { ref, files: subFiles = 1, bytes: subBytes = ref.bytes } = held;
           files += subFiles; bytes += subBytes;
           return { ...entry, ref };
@@ -729,7 +785,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         pending.delete(item.sha);
       });
     }
-    const root = /** @type {{ readonly ref: SourceContentRef, readonly files: number, readonly bytes: number }} */ (known.get(rootSha));
+    const root = /** @type {{ readonly ref: SourceObjectRef, readonly files: number, readonly bytes: number }} */ (known.get(rootSha));
     return { sha: rootSha, ref: /** @type {string} */ (root.ref), files: root.files, bytes: root.bytes };
   }
 
@@ -821,15 +877,15 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
 
   /**
    * Depth-first walk of a tree in path order.
-   * @param {string} sha @param {SourceContentRef | null} ref @param {string} [prefix]
-   * @returns {AsyncGenerator<{ readonly path: string, readonly mode: string, readonly sha: string, readonly ref: SourceContentRef | null, readonly bytes: number }, void, void>}
+   * @param {string} sha @param {SourceObjectRef | null} ref @param {string} [prefix]
+   * @returns {AsyncGenerator<{ readonly path: string, readonly mode: string, readonly sha: string, readonly ref: SourceObjectRef | null, readonly bytes: number }, void, void>}
    */
   async function* walk(sha, ref, prefix = '') {
     const node = await readTree(sha, ref, prefix);
     for (const entry of [...node.entries].sort((a, b) => compareBytes(treeSortKey(a), treeSortKey(b)))) {
       const path = prefix + entry.name;
       if (entry.mode === TREE_MODE) yield* walk(entry.sha, entry.ref, `${path}/`);
-      else yield { path, mode: entry.mode, sha: entry.sha, ref: entry.ref, bytes: entry.ref?.bytes ?? 0 };
+      else yield { path, mode: entry.mode, sha: entry.sha, ref: entry.ref, bytes: sizeOf(entry.ref) };
     }
   }
 
@@ -1136,8 +1192,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         if (changes.length === Math.min(limit, 10_000)) { next = changes[changes.length - 1].path; return; }
         changes.push(change);
       };
-      /** @typedef {{ readonly sha: string, readonly ref: SourceContentRef | null } | null | undefined} Side */
-      /** @param {string | undefined} sha @param {SourceContentRef | null | undefined} ref @returns {Promise<Map<string, SourceTreeEntry>>} */
+      /** @typedef {{ readonly sha: string, readonly ref: SourceObjectRef | null } | null | undefined} Side */
+      /** @param {string | undefined} sha @param {SourceObjectRef | null | undefined} ref @returns {Promise<Map<string, SourceTreeEntry>>} */
       const entriesOf = async (sha, ref) => sha ? new Map((await readTree(sha, ref)).entries.map(e => [e.name, e])) : new Map();
       /** @param {Side} a @param {Side} b @param {string} prefix @returns {Promise<void>} */
       const compare = async (a, b, prefix) => {
@@ -1151,7 +1207,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
           if (xDir || yDir) await compare(xDir ? x : null, yDir ? y : null, `${path}/`);
           const xf = xDir ? null : x, yf = yDir ? null : y;
           if (xf && !yf) emit({ path, status: 'deleted', oldSha: xf.sha, oldMode: xf.mode });
-          else if (!xf && yf) emit({ path, status: 'added', newSha: yf.sha, newMode: yf.mode, bytes: yf.ref?.bytes ?? 0 });
+          else if (!xf && yf) emit({ path, status: 'added', newSha: yf.sha, newMode: yf.mode, bytes: sizeOf(yf.ref) });
           else if (xf && yf && (xf.sha !== yf.sha || xf.mode !== yf.mode)) emit({ path, status: 'modified', oldSha: xf.sha, newSha: yf.sha, oldMode: xf.mode, newMode: yf.mode });
         }
       };
@@ -1174,7 +1230,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       // Seed `trees` & `objects` from `baseCommit` for both `patch` AND full `files` commits
       // so unchanged blobs and subtrees skip re-uploading completely (O(changed) uploads).
       const preloadLimit = createLimiter(SOURCE_CAS_CONCURRENCY);
-      /** @param {string} sha @param {SourceContentRef | null} treeRef @returns {Promise<void>} */
+      /** @param {string} sha @param {SourceObjectRef | null} treeRef @returns {Promise<void>} */
       const preloadBase = async (sha, treeRef) => {
         const node = await preloadLimit(() => readTree(sha, treeRef));
         await Promise.all(node.entries.filter(e => e.mode === TREE_MODE && e.ref).map(e => preloadBase(e.sha, e.ref)));
@@ -1311,7 +1367,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       }
       /** @type {Set<string>} */
       const written = new Set();
-      /** @param {string} sha @param {SourceContentRef | null} ref @returns {Promise<void>} */
+      /** @param {string} sha @param {SourceObjectRef | null} ref @returns {Promise<void>} */
       const writeTree = async (sha, ref) => {
         if (written.has(sha) || skip(sha)) return;
         if ((await checkHas([sha])).has(sha)) { written.add(sha); return; }

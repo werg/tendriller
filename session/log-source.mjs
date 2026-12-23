@@ -11,8 +11,8 @@ import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
 import { putContentBatch, sourceContentOptions } from '../contract/content-batch.mjs';
-import { casRef, contentListNodes, contentResourceHashes } from '@chronolog/peer-session/kernel';
-import { readDirectoryText } from '../contract/source.mjs';
+import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
+import { readSourceTreeText } from '../contract/source.mjs';
 import { readDriveListText } from '../contract/vfs-write-tree.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -97,58 +97,6 @@ export async function putSourceObjects(app, topic, items) {
   const state = sourceState(app, topic);
   if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic.');
   return putContentBatch(app, items, sourceContentOptions(state.privateLog, state.group));
-}
-
-/** @type {WeakMap<LogApplicationSession, { readonly wanted: Set<string>, readonly done: Promise<void> }>} */
-const gathering = new WeakMap();
-/**
- * Fetch the named nodes, in one request with those asked for at the same moment: the folders of one
- * level of a tree are read side by side.
- * @param {LogApplicationSession} app @param {readonly string[]} hashes
- */
-async function fetchTogether(app, hashes) {
-  const absent = [];
-  for (const hash of hashes) if (!(await app.cas.get(hash, 'public'))) absent.push(hash);
-  if (!absent.length) return;
-  let next = gathering.get(app);
-  if (!next) {
-    const wanted = new Set();
-    const done = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
-      gathering.delete(app);
-      await app.session.fetchContent([...wanted], undefined, { links: false });
-    });
-    next = { wanted, done };
-    gathering.set(app, next);
-  }
-  for (const hash of absent) next.wanted.add(hash);
-  await next.done;
-}
-
-/**
- * The text of the source directory `ref`, a content list: its nodes and its text are fetched as this
- * device lacks them, never what the list links besides.
- * @param {LogApplicationSession} app
- * @param {string} ref
- */
-export async function readSourceTreeText(app, ref) {
-  const missing = (/** @type {string} */ hash) => refused('source_object_unavailable', `${hash} is not available from this device or the page's log.`);
-  const { bytes } = await readDirectoryText(ref, {
-    nodes: async hashes => {
-      await fetchTogether(app, hashes);
-      return Promise.all(hashes.map(async hash => {
-        const node = await app.cas.get(hash, 'public');
-        if (!node) throw missing(hash);
-        return node;
-      }));
-    },
-    text: async text => {
-      await fetchTogether(app, contentResourceHashes([text]));
-      const held = await app.content.get(/** @type {Parameters<LogApplicationSession['content']['get']>[0]} */ (text));
-      if (!held) throw missing(ref);
-      return held;
-    },
-  });
-  return bytes;
 }
 
 /**

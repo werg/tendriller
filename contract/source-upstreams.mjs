@@ -11,7 +11,7 @@
 //   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
 import { composeLayers, changedRules, normalizeUpstreamAddress, parseManifest, planLayerUpdate, layersUnder, upstreamLayers, INHERITABLE_FIELDS, UPSTREAM_LIMITS } from './source-layers.mjs';
 import { readDirectoryText, PAGE_MANIFEST_FILE, PAGE_MANIFEST_FORMAT, SOURCE_BINDING, SOURCE_TOPIC, base64ToBytes, bytesToBase64, createSourceRepo, encodeGitTree, gitObjectSha,
-  parseGitCommit, sourcePathPolicy } from './source.mjs';
+  parseGitCommit, sourcePathPolicy, readSourceTreeText } from './source.mjs';
 
 export { composeLayers, hasConflictMarkers, mergeText, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.mjs';
 
@@ -444,7 +444,8 @@ export async function openUpstream({ from, log }, { fetch: doFetch = globalThis.
     content: { get: ref => app.content.get(ref), put: async () => { throw failure('upstream_read_only'); } },
     query: (topic, input) => app.query(topic, input),
     submit: async () => { throw failure('upstream_read_only'); },
-    extensions: { call: async (/** @type {string} */ name) => {
+    extensions: { call: async (/** @type {string} */ name, /** @type {readonly unknown[]} */ args = []) => {
+      if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
       if (name === 'source.meta') return { log: true, logId: log, privateLog: false, bound, available: true, canPush: false };
       throw failure('upstream_read_only');
     } },

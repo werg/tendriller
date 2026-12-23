@@ -228,6 +228,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
 
     // 1. Seed initial private source commit via createSourceRepo (sealed private content).
     const { putSourceObjects } = await import('../../../session/log-source.mjs');
+    const { readSourceTreeText } = await import('../../../contract/source.mjs');
     const owner = Object.assign(app, { extensions: {
       async call(/** @type {string} */ name, /** @type {unknown[]} */ args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
@@ -235,6 +236,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
           const rest = /** @type {Parameters<typeof putSourceObjects> extends [unknown, ...infer Rest] ? Rest : never} */ (args);
           return putSourceObjects(app, ...rest);
         }
+        if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         throw new Error(`Unexpected extension call: ${name}`);
       },
     } });

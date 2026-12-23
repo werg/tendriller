@@ -25,7 +25,7 @@ export interface SourceOwnerAnswers {
   'source.meta': SourceState;
   'source.init': { readonly topic: string; readonly bound: true; readonly created: boolean };
   /** A content reference per item; for one with `names`, its content list's (`cas:sha256-…`). */
-  'source.put': readonly (SourceContentRef | string)[];
+  'source.put': readonly SourceObjectRef[];
   'source.tree': Uint8Array;
   'source.seal': boolean;
   'branches.list': SourceReleases;
@@ -136,7 +136,9 @@ export interface TemplateUpstream {
 }
 export type GitObjectType = 'blob' | 'tree' | 'commit' | 'tag';
 /** One entry of a stored directory: `ref` is a file's content, a folder's content list (`cas:sha256-…`), or null for a submodule. */
-export interface SourceTreeEntry extends GitTreeEntry { readonly ref: SourceContentRef | string | null }
+/** How a tree names an object: a file by its content reference, a directory by its content list (`cas:sha256-…`). */
+export type SourceObjectRef = SourceContentRef | string;
+export interface SourceTreeEntry extends GitTreeEntry { readonly ref: SourceObjectRef | null }
 /** A stored directory: its entries, and the files and bytes under it. */
 export interface SourceTreeNode { readonly entries: readonly SourceTreeEntry[]; readonly files: number; readonly bytes: number }
 export interface GitTreeEntry { readonly name: string; readonly mode: string; readonly sha: string }
