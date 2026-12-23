@@ -3,7 +3,7 @@ import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
 import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
-import { runtimeAsset, immutableAsset } from "./runtime-assets";
+import { runtimeAsset, immutableAsset, COMPRESSED_RUNTIME_FILE } from "./runtime-assets";
 import runtimeRelease from "./runtime-release.json";
 import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
@@ -251,6 +251,12 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   }
   // Ahead of host resolution: every page host answers it without a lookup.
   if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
+  // This release's kernel entry and engines are public files that only come here to be sent
+  // compressed (scripts/deployment-defaults.mjs): passed on from the assets, with nothing looked up.
+  const current = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
+  if (current && current[1] === runtimeRelease.id && COMPRESSED_RUNTIME_FILE.test(current[2]!) && (req.method === "GET" || req.method === "HEAD")) {
+    return runtimeAsset(env, req, current[1], current[2]!, context);
+  }
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
@@ -276,14 +282,15 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   timing.add("route", Date.now() - started);
   const preview = isBranchPreview(env);
   if (onPagesDomain || preview) {
-    const headers = new Headers(res.headers);
-    timing.applyTo(headers);
+    // Made from the response itself, which keeps how its body is encoded: a body already
+    // compressed would otherwise be compressed a second time.
+    const out = res.status === 101 ? new Response(null, { status: 101, headers: res.headers, webSocket: res.webSocket }) : new Response(res.body, res);
+    timing.applyTo(out.headers);
     if (onPagesDomain && reqUrl.protocol === "https:") {
-      headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+      out.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
     }
-    if (preview) headers.set("X-Robots-Tag", "noindex, nofollow");
-    if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    if (preview) out.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return out;
   }
   if (res.status >= 400 && (req.method === "GET" || req.method === "POST") && req.headers.get("Sec-Fetch-Dest") === "document" &&
       (res.headers.get("Content-Type") ?? "").includes("application/json")) {

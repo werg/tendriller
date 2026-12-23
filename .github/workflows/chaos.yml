@@ -28,6 +28,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   artifacts:
@@ -132,3 +133,12 @@ jobs:
           path: .results/chaos/
           include-hidden-files: true
           if-no-files-found: ignore
+
+  # The packaged first app under real packet loss, delay and blocked UDP
+  network:
+    needs: [artifacts]
+    uses: ./.github/workflows/network-qualification.yml
+    with:
+      source: ${{ github.sha }}
+      manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
+      packages: chaos-public-packages

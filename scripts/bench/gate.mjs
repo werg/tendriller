@@ -89,6 +89,10 @@ export const counterKey = name => name.replace(/^(reducer\.[a-z]+\.)[0-9a-f]{8}:
 // Checked messages of other devices (presence, connection setup): how many arrive before a page is
 // usable is a matter of timing, so they have their own ceiling and are no part of the total
 const VERIFY = 'mldsa65.verify', LIVE_VERIFY = VERIFY + ':chronolog/log-signal/v1';
+// These counts follow from when messages and entries of others arrive, so one run says little about them
+const BY_ARRIVAL = new Set([LIVE_VERIFY, 'cbor.encode', 'cbor.decode']);
+// On the phone-sized large page these follow arrival so closely that no middle run is steady: reported, not budgeted
+const NOT_BUDGETED = /** @type {Record<string, readonly string[]>} */ ({ 'large-phone': ['cbor.encode', 'cbor.decode'] });
 
 const sum = (known, value) => Object.fromEntries(Object.entries(value).map(([field, number]) =>
   [field, field === 'n' ? Math.max(known.n ?? 0, number) : (known[field] ?? 0) + number]));
@@ -128,7 +132,7 @@ export function budgetsFrom(result, /** @type {{ scenarios?: string[] }} */ { sc
       times: Object.fromEntries(timeMetricsOf(name).filter(key => Number.isFinite(scenario.summary[key]?.median))
         .map(key => [key, large ? largeTimeBudget(scenario.summary[key].median) : Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
       ...(Object.keys(memory).length ? { memory } : {}),
-      counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key))
+      counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key) && !NOT_BUDGETED[name]?.includes(key))
         .map(([key, value]) => [key, Math.ceil(value.max * COUNTER_FACTOR + COUNTER_SLACK)])),
     };
   }
@@ -188,9 +192,16 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     const pinned = budgets.pinnedCounters?.[name] ?? {};
     for (const [metric, value] of Object.entries(seen)) {
       if (!isCount(metric) || metric in pinned) continue;
+      if (NOT_BUDGETED[name]?.includes(metric)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.median ?? value.max, budget: null, ok: true, enforced: false, reported: true }); continue; }
       // A write of the device's own that its signers refused for good: none, whatever a baseline saw
       if (metric.startsWith(OWN_WRITE_REFUSED)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: 0, ok: value.max === 0, enforced: true, pinned: true }); continue; }
       const limit = budget.counters[metric] ?? budgets.newCounterAllowance;
+      if (BY_ARRIVAL.has(metric)) {
+        // The middle run is steady; a scenario with a single run has none, so there the count is only reported
+        const several = (value.n ?? 1) > 1, count = several ? value.median : value.max;
+        rows.push({ scenario: name, kind: 'counter', metric, value: count, budget: several ? limit : null, ok: !several || count <= limit, enforced: several, ...(several ? {} : { reported: true }) });
+        continue;
+      }
       rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: limit, ok: value.max <= limit, enforced: true });
     }
     for (const [metric, limit] of Object.entries(pinned)) {

@@ -9,7 +9,7 @@ import { decryptFactFromGroup, type SignedFact, type StoredLogEntry } from '@chr
 import { activeGrant } from './accounts/oauth-data';
 import { pageAgents } from './agent-grants';
 import { selectedApplication } from './application';
-import { centralKeyringSecret } from './central-access';
+import { centralKeyring } from './central-access';
 import type { Env } from './env';
 import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
@@ -273,8 +273,8 @@ async function scanWrites(t: Tendril): Promise<void> {
     const named = envelope.author;
     if (named && !isHuman(hex(named))) return null;
     keys ??= (async () => {
-      const secret = centralKeyringSecret(t, (await pageLogRegisters(t))!);
-      return secret === null ? null : keyringGroupKeys(t, logId, secret);
+      const keyring = centralKeyring(t, (await pageLogRegisters(t))!);
+      return keyring === null ? null : keyringGroupKeys(t, logId, keyring);
     })();
     const key = await (await keys)?.(envelope.label, envelope.epoch);
     // No key and no author to see: it may be the assistant's own, so it wakes nobody

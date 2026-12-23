@@ -291,3 +291,31 @@ export async function setOwnerGrant(app, role) {
   if (grantsTo(registersOf(app), OWNERS_GROUP).length === 0 && role === 'owner') return;
   await setGrant(app, OWNERS_GROUP, role);
 }
+
+/**
+ * Give the account behind an accepted invitation the invitation's role by name, where signing in
+ * alone gives less (nothing at all on a page that follows a Home): the log gives it to the device
+ * that accepted, and the person's other devices join as the account. A device of anybody who may
+ * give that role does this once, so an invited administrator's own device does it as it accepts;
+ * a device that lost the role since, or left, names nobody.
+ * @param {LogApplicationSession} app
+ * @returns {Promise<string[]>} The accounts it named.
+ */
+export async function nameInvitedAccounts(app) {
+  const regs = registersOf(app);
+  if (!regs?.invites.size || !app.can('admit') || app.admissionMode === 'approval') return [];
+  const rank = (/** @type {string} */ role) => ROLE_ORDER.indexOf(role), given = app.can('bind') ? ['admin', 'writer', 'reader'] : ['writer', 'reader'];
+  const signedIn = signedInRoleOf(regs), members = new Map(app.members().map(m => [m.principalHex, m.accountId]));
+  /** @type {Map<string, string>} */
+  const roles = new Map();
+  for (const { role, redeemers } of regs.invites.values()) {
+    if (!given.includes(role) || (signedIn !== null && rank(signedIn) <= rank(role))) continue;
+    for (const device of redeemers) {
+      const accountId = members.get(device), before = accountId ? roles.get(accountId) : undefined;
+      if (!accountId || accountRoleOf(regs, accountId) !== null || !grantsTo(regs, deviceSubjectOf(device)).includes(role)) continue;
+      if (before === undefined || rank(role) < rank(before)) roles.set(accountId, role);
+    }
+  }
+  if (roles.size) await submitAssertions(app, [...roles].sort(([a], [b]) => (a < b ? -1 : 1)).map(([accountId, role]) => ({ relation: 'grant', subject: accountSubject(accountId), role, target: PAGE })));
+  return [...roles.keys()];
+}

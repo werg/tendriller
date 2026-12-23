@@ -81,6 +81,10 @@ export function strongestRole(roles: readonly string[]): string | null {
 
 /** The page owner's accounts (`grp:owners`, session/log-grants.mjs): its grant on the page is the owner grant. */
 export const OWNERS_GROUP = 'grp:owners';
+/** The page's agents. */
+export const AGENTS_GROUP = 'grp:agents';
+/** An account as the log's grants and groups name it. */
+export const accountSubject = (accountId: string): string => `acct:${accountId}`;
 
 /** The owner grant: the role `grp:owners` holds on the page, else `owner` (the creator account's genesis grant). */
 export function ownerGrantOf(regs: Grants): string {
@@ -89,12 +93,27 @@ export function ownerGrantOf(regs: Grants): string {
 
 /** The role an account holds on the page: its own grants, and the owner grant when it is one of `grp:owners`. */
 export function accountPageRole(regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'groupMembers'>, accountId: string): string | null {
-  const subject = `acct:${accountId}`;
+  const subject = accountSubject(accountId);
   const roles = pageGrantsTo(regs, subject);
   for (const m of regs.groupMembers.values()) {
     if (m.group === OWNERS_GROUP && m.member === subject && current(m.untilMs, regs.timeMs)) roles.push(...pageGrantsTo(regs, OWNERS_GROUP));
   }
   return strongestRole(roles);
+}
+
+/**
+ * Whether an invited person may join as their account: signing in then gives them no more than the
+ * invitation does, since every signed-in account holds the `@signed-in` role too. A reader invited
+ * to a page where that is writer joins with the invitation alone. A page that follows a Home gives
+ * that role to nobody, but gets it back when it stops (`stopFollowingHome`), so there what the page
+ * was made with counts. On a page that asks for approval
+ * the request of a signed-in device names its account and not the invitation's role, so only an
+ * invitation to write, which is what an approval gives, is joined that way.
+ */
+export function inviteSignsIn(genesis: Pick<DomainLogGenesis, 'grants'>, regs: Grants & Pick<AuthorityRegisters, 'admissionMode'>, inviteRole: string): boolean {
+  if (regs.admissionMode === 'approval') return inviteRole === 'writer';
+  const base = strongestRole(pageGrantsTo(regs, SIGNED_IN)) ?? genesis.grants.find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null;
+  return base === null || (inviteRole === base || inviteRole === 'owner' || inviteRole === 'admin' || base === 'reader');
 }
 
 /** Whether device `principalHex` holds `role` on the page by a grant to its own key. */
