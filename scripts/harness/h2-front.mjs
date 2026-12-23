@@ -12,6 +12,7 @@
 // Native clients (the agent program, the CLI) keep talking to the host directly.
 import { execFile } from 'node:child_process';
 import { X509Certificate, createHash } from 'node:crypto';
+import { existsSync, readdirSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import http2 from 'node:http2';
@@ -51,12 +52,30 @@ function upstreamHeaders(headers, authority) {
 }
 
 /**
+ * What makes the local host compress as production does, for a build under `publicDirectory`: where
+ * the build holds a brotli copy of a file, the request is passed on naming brotli first (Miniflare
+ * sends the first coding the browser lists, gzip from Chromium, and would recompress the copy);
+ * anywhere else the browser's own order stands, and the host compresses with gzip as before.
+ * @param {string} publicDirectory the build's server/public
+ * @returns {(path: string) => boolean}
+ */
+export function precompressedFiles(publicDirectory) {
+  const releases = join(publicDirectory, '_tendril/runtime');
+  return path => {
+    const [, sdk, engine] = /\/_tendril\/(?:sdk\/([A-Za-z0-9_./-]+\.mjs)|runtime\/[a-f0-9]+\/(tendril\.js|wasm\/[A-Za-z0-9_.-]+\.wasm))(?:\?|$)/.exec(path) ?? [];
+    const file = sdk ? `sdk/${sdk}` : engine;
+    return !!file && !file.includes('..') && existsSync(releases) &&
+      readdirSync(releases).some(id => existsSync(join(releases, id, `${file}.br`)));
+  };
+}
+
+/**
  * Start the front on `port` (0: any free port) forwarding to the host's port `upstreamPort`, over TLS
  * unless `plain` (standalone workerd listens in HTTP). `certificate` is made here when left out.
  * Returns { port, certificatePin, stats(), close() }. `stats()` counts sessions by protocol and the
  * bytes carried each way (`bytesToHost`, `bytesFromHost`).
  */
-export async function startH2Front(/** @type {{ upstreamPort: number, port?: number, host?: string, plain?: boolean, certificate?: { key: string, cert: string } }} */ { upstreamPort, port = 0, host = '127.0.0.1', plain = false, certificate }) {
+export async function startH2Front(/** @type {{ upstreamPort: number, port?: number, host?: string, plain?: boolean, certificate?: { key: string, cert: string }, precompressed?: (path: string) => boolean }} */ { upstreamPort, port = 0, host = '127.0.0.1', plain = false, certificate, precompressed }) {
   const { key, cert } = certificate ?? await localhostCertificate();
   const client = plain ? http : https;
   const agent = plain ? new http.Agent({ keepAlive: true, maxSockets: 512 }) : new https.Agent({ keepAlive: true, maxSockets: 512, rejectUnauthorized: false });
@@ -68,8 +87,10 @@ export async function startH2Front(/** @type {{ upstreamPort: number, port?: num
   server.on('request', (req, res) => {
     const authority = req.headers[':authority'] ?? req.headers.host ?? `localhost:${upstreamPort}`;
     if (req.httpVersionMajor === 2) counts.h2Requests++; else counts.h1Requests++;
+    const forwarded = upstreamHeaders(req.headers, authority);
+    if (precompressed?.(req.url ?? '') && /\bbr\b/.test(String(forwarded['accept-encoding']))) forwarded['accept-encoding'] = 'br, gzip';
     const upstream = client.request(/** @type {https.RequestOptions} */ ({ host: '127.0.0.1', port: upstreamPort, servername: authority.replace(/:\d+$/, ''), agent,
-      method: req.method, path: req.url, headers: upstreamHeaders(req.headers, authority) }), reply => {
+      method: req.method, path: req.url, headers: forwarded }), reply => {
       const headers = {};
       for (const [name, value] of Object.entries(reply.headers)) if (!HOP.has(name)) headers[name] = value;
       res.writeHead(reply.statusCode, headers);
