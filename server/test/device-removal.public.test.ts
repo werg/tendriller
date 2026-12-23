@@ -11,6 +11,7 @@ import { openAccountSession } from '../src/accounts/browsers';
 import { provisionHomeWithSteward } from '../src/steward';
 import { BASE, create, req } from './helpers';
 
+const signInTo = (page: { id: string; page_url: string }) => `/auth/page?tendril=${page.id}&key=${new URL(page.page_url).pathname.split('/')[2]}`;
 type Visit = { origin: string; fetcher: (input: string | URL | Request, init?: RequestInit) => Promise<Response> };
 /** A browser: its cookies for the service, and for each page it signed in to. */
 function browser() {
@@ -60,7 +61,7 @@ describe('removing one of a person’s devices, at the host', () => {
 
   it('names each key’s browser to its person alone, ends the browser’s sign-ins, and holds its keys until the logs removed them', { timeout: 120_000 }, async () => {
     const h = await create(), account = h.account!, home = await provisionHomeWithSteward(env, { accountId: account, name: 'Home' });
-    const pageUrl = `/auth/page?tendril=${h.id}`, laptop = browser(), phone = browser();
+    const pageUrl = signInTo(h), laptop = browser(), phone = browser();
     const onLaptop = await laptop.signIn(account), onPhone = await phone.signIn(account);
     const lost = { home: await laptop.open(onLaptop.cookie, home.open_url), page: await laptop.open(onLaptop.cookie, pageUrl) };
     const kept = { home: await phone.open(onPhone.cookie, home.open_url), page: await phone.open(onPhone.cookie, pageUrl) };
@@ -99,13 +100,18 @@ describe('removing one of a person’s devices, at the host', () => {
     const h = await create(), account = h.account!, home = await provisionHomeWithSteward(env, { accountId: account, name: 'Home' });
     const other = await create(), member = other.account!, theirHome = await provisionHomeWithSteward(env, { accountId: member, name: 'Theirs' });
     const mine = browser(), theirs = browser(), signedIn = await mine.signIn(account), them = await theirs.signIn(member);
-    const atHome = await mine.open(signedIn.cookie, home.open_url), atPage = await mine.open(signedIn.cookie, `/auth/page?tendril=${h.id}`), atTheirs = await theirs.open(them.cookie, theirHome.open_url);
+    const atHome = await mine.open(signedIn.cookie, home.open_url), atPage = await mine.open(signedIn.cookie, signInTo(h)), atTheirs = await theirs.open(them.cookie, theirHome.open_url);
     const info = (await atPage.fetcher(`${atPage.origin}/_tendril/log/page`).then(jsonOf)).body;
-    await createLog(client(atPage), { creator: createLogIdentity(), creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
+    const genesis = await createLog(client(atPage), { creator: createLogIdentity(), creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
       // The member administers the page and still is not its owner
       grants: [{ subject: `acct:${member}`, role: 'admin', target: 'page' }], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
-    const deviceHex = createLogIdentity().publicKeyHex, route = `account/t/${h.id}/log/attest`;
-    expect((await post(atHome, route, { deviceHex })).body).toMatchObject({ body: { accountId: account, deviceHex } });
+    const visit = await openLog(genesis, createLogIdentity(), atPage), deviceHex = visit.publicKeyHex, route = `account/t/${h.id}/log/attest`;
+    const attested = await post(atHome, route, { deviceHex });
+    expect(attested.status).toBe(200);
+    try {
+      await visit.join({ accountId: account, attestation: attested.body });
+      expect(visit.members().find(m => m.principalHex === deviceHex)?.accountId).toBe(account);
+    } finally { await visit.close(); }
     for (const path of [route, `account/t/${h.id}/log/hold-devices`, `account/t/${h.id}/log/home-seal`]) expect((await post(atTheirs, path, { deviceHex, keys: [], browser: null })).status, path).toBe(404);
     // Not from the page itself, nor with Home's cookie from elsewhere
     expect((await post(atPage, route, { deviceHex })).status).toBeGreaterThanOrEqual(400);
