@@ -16,6 +16,11 @@ export interface HomePageAnswers {
   'invite-email': { readonly link: string };
 }
 
+export interface HomePageJson {
+  <K extends keyof HomePageAnswers>(pageId: string, sub: K, body?: unknown): Promise<HomePageAnswers[K]>;
+  (pageId: string, sub: 'home-seal', body: unknown, method: 'PUT'): Promise<{ readonly stored?: boolean, readonly seal?: { readonly keyring: string, readonly inbox: string } | null }>;
+}
+
 /** Why Home's list did not go out. */
 export interface HomeListFailure { readonly code: string | null; readonly message: string }
 

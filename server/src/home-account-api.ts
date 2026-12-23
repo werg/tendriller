@@ -19,6 +19,7 @@ import { ownedPageSummaries } from './page-summary-cache';
  */
 import { completeHomeAccess, homeRecoveryBackup } from './home-recovery';
 import { handleGuardianAccountRequest } from './home-guardians';
+import { handleHostKeys, inboxKeyToRenew, type HostKeys } from './host-keys';
 import { hasAgentScope, type Principal } from './access';
 import { deleteAccountWithChecks } from './accounts/data';
 import { MAX_NAME, accountName, setAccountName, validName } from './accounts/names';
@@ -170,7 +171,12 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/home-inbox') {
     // Home publishes the public half of its inbox key; its private half stays in Home's access group
     requireOwnerBrowser();
-    if (m === 'GET') return json({ wrapKeyHex: await homeInboxKey(t.env, accountId) }, 200, HEADERS);
+    if (m === 'GET') {
+      const wrapKeyHex = await homeInboxKey(t.env, accountId);
+      // None while the host's keys are being taken away: the host could read the earlier one, so Home makes a new one
+      const renew = wrapKeyHex === null ? await inboxKeyToRenew(t.env, accountId) : null;
+      return json({ wrapKeyHex, ...(renew === null ? {} : { renew }) }, 200, HEADERS);
+    }
     if (m !== 'PUT') throw new HttpError(405, 'method_not_allowed');
     const { wrapKeyHex } = await readJson<{ wrapKeyHex?: unknown }>(req, 8192);
     await setHomeInboxKey(t.env, accountId, t.tid, wrapKeyHex);
@@ -185,6 +191,11 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/recovery-backup') {
     requireOwnerBrowser();
     return homeRecoveryBackup(t, req, accountId);
+  }
+  // "Only I hold the key": the host keeps no key to the account's Home and private pages (host-keys.ts)
+  if (sub === 'account/host-keys') {
+    requireOwnerBrowser();
+    return handleHostKeys(t, req, accountId);
   }
   if (sub === 'account/overview' && m === 'GET') {
     const limitParam = Number(url.searchParams.get('limit') || PAGE_LIST_MAX);
@@ -206,8 +217,8 @@ export async function handleHomeAccountRequest(
       getAccountHomes(t.env, accountId),
       listVerifiedOrgs(t.env, accountId).catch(() => []),
       listAccountTeams(t.env, accountId).catch(() => []),
-      t.env.ACCOUNTS.prepare('SELECT email, access_mode, default_paranoid, auto_delete_archived FROM accounts WHERE id = ?')
-        .bind(accountId).first<{ email: string | null; access_mode: string | null; default_paranoid: number; auto_delete_archived: number }>().catch(() => null),
+      t.env.ACCOUNTS.prepare('SELECT email, access_mode, default_paranoid, auto_delete_archived, host_keys FROM accounts WHERE id = ?')
+        .bind(accountId).first<{ email: string | null; access_mode: string | null; default_paranoid: number; auto_delete_archived: number; host_keys: HostKeys }>().catch(() => null),
       t.env.ACCOUNTS.prepare('SELECT DISTINCT provider FROM identities WHERE account_id = ?')
         .bind(accountId).all<{ provider: string }>().catch(() => ({ results: [] })),
       t.env.ACCOUNTS.prepare('SELECT kind, tendril_id, reason, created_at FROM account_notices WHERE account_id = ? ORDER BY created_at DESC LIMIT 25')
@@ -257,6 +268,8 @@ export async function handleHomeAccountRequest(
       account: {
         id: accountId,
         accessMode: acctRow?.access_mode ?? null,
+        // Whether the host may keep keys to Home and the private pages: kept, leaving or none (host-keys.ts)
+        hostKeys: acctRow?.host_keys ?? 'kept',
         email: acctRow?.email ?? null,
         // What to call an account that signed in without an address
         name: (await accountName(t.env, accountId)).suggested,
@@ -596,7 +609,7 @@ export async function handleHomeAccountRequest(
     const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(pageId)).fetch(new Request('https://tendril.internal/account/invite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-account-id': accountId },
-      body: JSON.stringify({ role, ...(label ? { label } : {}), ...(email ? { email } : {}) }),
+      body: JSON.stringify({ role, ...(label ? { label } : {}), ...(email ? { email } : {}), ...(body.keys === undefined ? {} : { keys: body.keys }) }),
     }));
     const data = await res.json().catch(() => ({}));
     return json(data, res.status, HEADERS);

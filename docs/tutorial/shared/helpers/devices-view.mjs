@@ -177,7 +177,8 @@ const STYLE = `
 .dv .device-removals li{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.dv .device-removals li>span{flex:1 1 13rem;min-width:0;overflow-wrap:anywhere}
 .dv .admission-notices li{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.6rem .8rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);font-size:.9rem}
 .dv .admission-notices li>span{flex:1 1 13rem;min-width:0}
-.dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
+.dv .admission-notices ul{list-style:none;margin:.4rem 0 0;padding:0;display:grid;gap:.4rem}
+.dv .admission-notices li[data-kind=new-device],.dv .admission-notices li[data-kind=own-device],.dv .admission-notices li[data-kind=passkey-added]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
 .dv .person{display:grid;grid-template-columns:auto minmax(8rem,1fr) minmax(0,auto);gap:.15rem .7rem;align-items:center;padding:.6rem .75rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .dv .person .ds-avatar{grid-row:1/3}
 .dv .person .who{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;font-weight:650;min-width:0}
@@ -238,6 +239,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       onAttentionEnd?.();
     } catch { /* the page's own concern */ }
   };
+  const mountedAt = Date.now();
   let inviteAttention = false, pendingAttention = readPendingAttention();
   const banner = element('div', { role: 'status', className: 'admission-banner' });
   const setBanner = (/** @type {string} */ text, /** @type {Node[]} */ ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
@@ -301,6 +303,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       if (!closed && (open.length || cameBack)) return removalView();
     }).catch(() => {});
   };
+  // Mostly this view is there before the person uses their code
+  const stopCameBack = personalHome ? session.extensions.subscribe?.(message => {
+    if (/** @type {{ topic?: string } | null} */ (message)?.topic === 'homeCameBack') void removalView().then(({ view }) => view.refresh());
+  }) : undefined;
   // What a recovery code gave to others, which stays when it is taken back
   const leftBehind = element('ul', { className: 'admission-notices', ariaLabel: 'Left by a recovery code' });
   const members = element('ul', { className: 'admission-members' }), pending = element('ul', { className: 'admission-pending' });
@@ -332,6 +338,68 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const modeLabel = element('label', { className: 'setting', htmlFor: ids.mode },
     element('span', {}, element('b', { textContent: 'Require approval for each new device' }),
       element('small', { textContent: 'New devices wait for approval from an administrator. Devices already connected keep their access. Also applies stricter limits to page code.' })), mode);
+  // What brings somebody back once every approved device is gone: said beside the switch, with the
+  // recovery code made here (on this device, never sent), before approval is switched on
+  const codeBox = element('div', { className: 'recovery-code', hidden: true });
+  /** The code shown and not yet confirmed as kept; `switching`: it goes with switching approval on. @type {{ readonly code: string, readonly switching: boolean } | null} */
+  let codeOffer = null;
+  let askedForNext = false;
+  let codeKey = '';
+  const offerCode = (/** @type {boolean} */ switching) => { codeOffer = { code: Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join(''), switching }; renderCode(); };
+  /** What lets the owner back in, by what this page really has. */
+  const wayBack = (/** @type {AdmissionState} */ value, /** @type {boolean} */ code) => {
+    const ways = [code ? 'the recovery code' : null, value.recovery ? 'your trusted contacts' : null].filter(way => way !== null);
+    return `${ways.length ? `If all your devices are gone, nobody gets back in without ${ways.join(' or ')}, not even we.`
+      : 'If all your devices are gone, nobody gets back into this page, not even we: it has no recovery code and no trusted contacts.'}${value.severalApprove ? ' Several people approve a change here, so the others confirm a new device too.' : ''}`;
+  };
+  const passes = async (/** @type {() => Promise<{ proposed?: unknown } | null | undefined>} */ work, /** @type {string} */ done) => { try { const result = await work(); codeOffer = null; toast(result?.proposed ? 'Proposed: it takes effect once the other approvers confirm it.' : done); } catch { /* The action error is displayed by call(). */ } renderCode(); };
+  const renderCode = () => {
+    const value = state;
+    const offer = codeOffer, has = value?.recoveryCode ?? 'none';
+    codeBox.hidden = !value?.administrator || !(offer || value.paranoid);
+    mode.checked = value?.paranoid === true || offer?.switching === true;
+    if (!value || codeBox.hidden) { codeKey = ''; return; }
+    // Kept as it is while nothing about it changed: a question may be open in it
+    const key = JSON.stringify([has, offer, value.severalApprove === true, value.owner, value.recovery != null, value.paranoid]);
+    if (key === codeKey) return;
+    codeKey = key;
+    if (!value.owner) {
+      codeBox.replaceChildren(element('p', { textContent: `${wayBack(value, has === 'set' || has === 'used')} An owner of the page makes its recovery code.` }),
+        ...(offer?.switching ? [element('div', { className: 'acts' }, button('Switch on approval', () => passes(() => call('admission.paranoid', true), 'New devices will need approval'), { className: 'ds-btn sm', dataset: { action: 'approval-on' } }),
+          button('Cancel', () => { codeOffer = null; renderCode(); }, { className: 'ds-btn ghost sm' }))] : []));
+      return;
+    }
+    if (offer) {
+      const { code, switching } = offer, shown = (code.match(/.{8}/gu) ?? []).join('-');
+      const field = element('input', { className: 'ds-input', readOnly: true, value: shown, ariaLabel: 'Recovery code for this page' });
+      codeBox.replaceChildren(element('p', {}, element('b', { textContent: 'Keep this recovery code first. ' }), wayBack(value, true)), field,
+        element('p', { className: 'dv-status', textContent: 'It is for this page only. Whoever has it is an owner of the page, so keep it in a password manager or on paper. After you have used it you get a new one.' }),
+        element('div', { className: 'acts' },
+          copyButton(shown, { label: 'Copy code' }),
+          button(switching ? 'I kept it: switch on approval' : 'I kept it', () => passes(() => (switching ? call('admission.paranoid', true, { recoveryCode: code }) : call('admission.recoveryCode.set', code)),
+            switching ? 'New devices will need approval' : 'The recovery code is set up'), { className: 'ds-btn sm', dataset: { action: 'code-kept' } }),
+          ...(switching ? [button('Go on without a code', async event => {
+            if (await ask(/** @type {HTMLButtonElement} */ (event.currentTarget), { message: wayBack(value, false), yes: 'Go on without a code', action: 'no-code' })) await passes(() => call('admission.paranoid', true), 'New devices will need approval');
+          }, { className: 'ds-btn ghost sm', dataset: { action: 'without-code' } })] : []),
+          button('Cancel', () => { codeOffer = null; renderCode(); }, { className: 'ds-btn ghost sm', dataset: { action: 'code-cancel' } })));
+      return;
+    }
+    codeBox.replaceChildren(element('p', { textContent: has === 'used' ? 'The recovery code of this page has been used. Make a new one, so that whoever saw it cannot use it too.' : wayBack(value, has === 'set') }),
+      button(has === 'none' ? 'Make a recovery code' : 'Make a new recovery code', () => offerCode(false), { className: has === 'set' ? 'ds-btn ghost sm' : 'ds-btn sm', dataset: { action: 'make-code' } }));
+  };
+  // On a device that waits for approval: the owner's code opens the page with nobody else there
+  const codeInput = element('input', { type: 'password', autocomplete: 'off', className: 'ds-input', ariaLabel: 'Recovery code for this page' });
+  const codeStatus = element('p', { role: 'status', className: 'dv-status' });
+  const codeForm = element('form', { className: 'card', hidden: true, noValidate: true },
+    element('b', { textContent: 'No approved device at hand?' }), element('p', { textContent: 'Open this page with its recovery code.' }), codeInput, element('div', {}, element('button', { type: 'submit', className: 'ds-btn sm' }, 'Open with the recovery code')), codeStatus);
+  codeForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const code = codeInput.value.replace(/[-\s]/gu, '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/u.test(code)) { codeStatus.textContent = 'That is not a whole recovery code: it has 64 letters and digits.'; return; }
+    codeStatus.textContent = 'Opening…';
+    session.extensions.call('admission.recoveryCode.open', [code]).then(() => { codeInput.value = ''; codeStatus.textContent = ''; offerCode(false); attention(); })
+      .catch((/** @type {{ message?: string }} */ error) => { codeStatus.textContent = error.message ?? 'The code could not open this page. Try again.'; });
+  });
   // The signed admission policy names the rights the owner's own signed-in devices receive.
   const ownerGrant = element('select', { id: ids.owner, className: 'ds-input' }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
   const ownerGrantRow = element('div', { className: 'setting' },
@@ -378,10 +446,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const adminTools = element('div', { className: 'dv' },
     element('section', {}, element('h3', {}, icon('send'), 'Invite someone'), inviteForm),
     element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
-    element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, ownerGrantRow));
+    element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, codeBox, ownerGrantRow));
   const whoSection = element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members);
   root.classList.add('dv');
-  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, pendingSection, homeUnlockCard, passkeyCard, linkCard, removals, departures, codes, leftBehind, notices,
+  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, pendingSection, codeForm, homeUnlockCard, passkeyCard, linkCard, removals, departures, codes, leftBehind, notices,
     whoSection, agentsHost, removedSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   /** @type {AdmissionState | undefined} */
@@ -449,8 +517,34 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       : 'It came in with your recovery code after this device did. Remove it from that device, or ask somebody else who manages access.',
     home ? element('a', { href: home, target: '_blank', rel: 'noopener', textContent: 'Open your Home' }) : null);
   };
-  const noticeText = (/** @type {Notice} */ item) => item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
+  const noticeText = (/** @type {Extract<Notice, { publicKey: string }>} */ item) => item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
     : `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label} (${short(item.publicKey)}).`;
+  /** @typedef {Extract<Notice, { devices: unknown }>} OwnNotice */
+  /** How and when one of the person's own devices got in. */
+  const cameIn = (/** @type {OwnNotice['devices'][number]} */ d) => {
+    const how = d.way === null ? 'joined earlier' : d.way === 'device' ? `was let in by ${d.byLabel ?? short(d.by ?? '')}` : {
+      account: 'signed in with your account', recovery: 'came in with your recovery code', home: 'came in through your Home', passkey: 'came in with a passkey',
+      invite: 'came in by an invite link', central: 'was let in with the key kept by the service', contacts: 'came back through your trusted contacts' }[d.way];
+    return `${d.label} (${short(d.publicKey)}) ${how}${d.atMs === null ? '' : ` on ${new Date(d.atMs).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`}`;
+  };
+  /** A device of the person's own account they have not seen here yet, or, the first time, all of them. */
+  const ownNotice = (/** @type {OwnNotice} */ item) => {
+    const first = item.kind === 'own-devices', keys = item.devices.map(d => d.publicKey);
+    const removeOne = (/** @type {OwnNotice['devices'][number]} */ d) => {
+      const remove = button('Remove', async () => {
+        if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message: `Remove ${d.label} (${short(d.publicKey)})? It stops getting new changes; the page key is rotated. If it wasn’t you, also change how you sign in: whoever has your account can sign in again.`, yes: 'Remove', action: 'remove-own' })) return;
+        try {
+          const result = await call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', d.publicKey);
+          toast(result?.proposed ? 'Proposed: other approvers can endorse the removal.' : `Removed ${d.label}`);
+        } catch { /* The action error is displayed by call(). */ }
+      }, { className: 'ds-btn sm', dataset: { action: 'remove-own' } });
+      return remove;
+    };
+    const known = button(first ? 'OK' : 'That was me', () => { void call('admission.confirmDevices', keys).catch(() => {}); }, { className: 'ds-btn ghost sm', dataset: { action: 'confirm-own' } });
+    return element('li', { dataset: { kind: item.kind } }, icon('devices'), first
+      ? element('span', {}, 'Your devices with access to this page:', element('ul', {}, ...item.devices.map(d => element('li', {}, element('span', { textContent: `${cameIn(d)}.` }), state?.administrator ? removeOne(d) : null))))
+      : element('span', { textContent: `New since you were last here: ${cameIn(item.devices[0])}. Was that you?` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
+  };
   const departureId = (/** @type {Departure} */ item) => `departed:${item.accountId}:${item.since}`;
   const departureText = (/** @type {Departure} */ item) => `${item.label} ${item.reason === 'left' ? `left ${item.groupName} on ${new Date(item.since).toLocaleDateString()}`
     : `has not confirmed being in ${item.groupName} since ${new Date(item.since).toLocaleDateString()}`}. ${item.can === null
@@ -511,14 +605,19 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const waiting = value.phase === 'waiting-approval';
     waitingName.hidden = !waiting;
     if (waiting && !waitingLine) waitingLine = mountNameLine(waitingName, { call: (name, ...args) => session.extensions.call(name, args) });
-    if (!removalsAsked && value.phase === 'admitted') askRemovals();
+    if (!removalsAsked && value.phase === 'admitted' && !value.waitingForKeys) askRemovals();
     void removing?.then(({ view }) => view.update(value));
     renderLink(value);
     renderHomeUnlock(value);
     renderPasskey(value);
-    renderList(notices, value.notices.filter(item => !seen.has(item.id)), item => item.id, item => element('li', { dataset: { kind: item.kind } },
+    renderList(notices, value.notices.filter(item => !seen.has(item.id)), item => item.id, item => 'devices' in item ? ownNotice(item) : element('li', { dataset: { kind: item.kind } },
       icon(item.kind === 'passkey-added' ? 'key' : 'devices'), element('span', { textContent: noticeText(item) }),
       dismiss(item.id)));
+    // One that joined while they were away is brought forward once, then stays in the list until answered
+    const strange = value.notices.filter(item => item.kind === 'own-device' && (item.devices[0].atMs ?? 0) < mountedAt).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
+    if (strange.length) { note(...strange); attention(); }
+    // A used code asks for the next at every opening, until that one is kept
+    if (value.recoveryCode === 'used' && value.owner && !askedForNext) { askedForNext = true; attention(); }
     renderList(departures, (value.departures ?? []).filter(item => !seen.has(departureId(item))), departureId, item => {
       const remove = button('Remove access', async () => {
         if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message: `Remove ${item.label} from this page? All their devices lose access and the page key is rotated. ${staysOut()}`, yes: 'Remove access', action: 'remove-departed' })) return;
@@ -558,16 +657,17 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
       // Another person's only device: removing it removes them (session/log-removal.mjs)
       const lastOfPerson = member.subject === 'device' && !!member.accountId && !value.members.some(other => other !== member && other.accountId === member.accountId);
-      const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
+      // A recovery code: Home's, or that of a page asking for approval of each device
+      const recoveryCode = isKeyring(member) && member.scopes?.includes('keyring:recovery');
       // Who made the code, when and on which device; its person takes it back, or an owner
-      const kit = recoveryKit ? value.keyrings.find(k => k.publicKey === member.publicKey) : undefined, made = kit?.made ?? null, admits = kit?.admits === true;
-      const onlyCode = value.keyrings.filter(k => k.scope === 'recovery').length === 1 && (made?.accountId == null || made.mine);
+      const kit = recoveryCode ? value.keyrings.find(k => k.publicKey === member.publicKey) : undefined, made = kit?.made ?? null, admits = kit?.admits === true;
+      const homeRecovery = recoveryCode && configuration?.homeSetup && value.keyrings.filter(k => k.scope === 'recovery').length === 1 && (made?.accountId == null || made.mine);
       const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
       // One's own device, in one's Home: it goes from every page as well
       const everywhere = personalHome && !isKeyring(member) && !!member.accountId && value.members.some(m => m.self && m.accountId === member.accountId);
-      const remove = value.administrator && !member.self && !member.visiting && !(admits && made?.accountId && !made.mine && !value.canModerate) ? button(recoveryKit ? onlyCode ? 'Turn off Home recovery' : 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : everywhere ? 'Remove from Home and all pages' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
-        const message = recoveryKit && !onlyCode ? `Take back the recovery code made ${madeText(made)}? It lets no device in after that.`
-          : recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
+      const remove = value.administrator && !member.self && !member.visiting && !(admits && made?.accountId && !made.mine && !value.canModerate) ? button(homeRecovery ? 'Turn off Home recovery' : recoveryCode ? 'Take this code back' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : everywhere ? 'Remove from Home and all pages' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
+        const message = homeRecovery ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
+          : recoveryCode ? `Take back the recovery code made ${madeText(made)}? It lets no device in after that.${configuration?.homeSetup ? '' : ` ${wayBack(value, false)}`}`
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
           : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
           : everywhere ? (await removalView()).question(member.label)
@@ -576,7 +676,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.${member.subject === 'device' && member.accountId && !member.self ? ' Only this device goes: the same person can sign in again with another browser. To remove the person, use “Remove all their devices”.' : ''}`;
         if (!await ask(/** @type {HTMLButtonElement} */ (remove), { message, action: 'remove' })) return;
         try {
-          if (recoveryKit && onlyCode) {
+          if (homeRecovery) {
             note(endedCodeId(member)); // Turned off here: nothing to tell its person
             await call('homeRecovery.disable');
             toast('Home recovery is off.');
@@ -587,9 +687,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
             if (outcome?.done) toast(`Removed ${member.label} from Home and your pages`);
             return;
           }
-          const result = recoveryKit ? await takeCodeBack(member.publicKey) : await call(configuration?.homeSetup && !isKeyring(member) ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey);
+          const result = recoveryCode ? await takeCodeBack(member.publicKey) : await call(configuration?.homeSetup && !isKeyring(member) ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey);
           if (result?.proposed) toast('Proposed: other approvers can endorse the removal in Home settings.');
-          else if (recoveryKit) toast('That recovery code no longer works.');
+          else if (recoveryCode) toast('That recovery code no longer works.');
           else if (result?.pendingRotations?.length) toast('Access removed. Private areas will finish updating when an authorized device opens them.');
           else if (result?.awaitsOwner) toast('Removed from Home. Pages that follow your Home’s list hear of it once an owner opens this Home: only an owner’s device passes the list on.');
           else if (result?.pendingAccess?.length) toast(`Removed from Home. ${result.pendingAccess.length} connected page${result.pendingAccess.length === 1 ? '' : 's'} still list${result.pendingAccess.length === 1 ? 's' : ''} it: see Access to connected pages.`);
@@ -608,7 +708,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
       const row = person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: member.visiting ? 'Here only while Home removes a device from this page. It leaves by itself; if it stays, open Home.' : recoveryKit ? `Restores Home management and connected-page access${made ? ` · ${made.mine ? 'yours, ' : ''}made ${madeText(made)}` : ''}` : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        detail: member.visiting ? 'Here only while Home removes a device from this page. It leaves by itself; if it stays, open Home.' : recoveryCode ? `${configuration?.homeSetup ? 'Restores Home management and connected-page access' : 'Lets its person back into this page'}${made ? ` · ${made.mine ? 'yours, ' : ''}made ${madeText(made)}` : ''}` : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject}${member.creator ? ' · created this page' : ''} · key ${short(member.publicKey)}`,
         acts: elsewhere.has(member.publicKey) ? [removeElsewhere(value)] : [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
       return row;
@@ -676,7 +776,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     }
     pendingSeen = pendingKeys;
     adminTools.hidden = !value.administrator;
-    mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
+    mode.disabled = !value.administrator;
+    renderCode();
+    codeForm.hidden = !(value.phase === 'waiting-approval') || configuration?.homeSetup?.kind === 'personal';
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;
     if (document.activeElement !== access) access.value = value.access ?? 'private';
     // An encrypted page stays with its members: opening it to everyone is a public copy
@@ -958,7 +1060,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       setBanner('That device’s sign-in did not arrive. Reload it and scan its code again.');
     } finally { delete banner.dataset.busy; }
   }
-  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).then(() => toast(mode.checked ? 'New devices will need approval' : 'Normal device sign-in restored')).catch(() => { mode.checked = state?.paranoid === true; }));
+  mode.addEventListener('change', () => {
+    if (mode.checked) offerCode(true); // the switch takes effect once the code is kept
+    else if (codeOffer?.switching) { codeOffer = null; renderCode(); }
+    else void call('admission.paranoid', false).then(() => toast('Normal device sign-in restored')).catch(() => {}).finally(renderCode);
+  });
   access.addEventListener('change', () => void call('admission.access', access.value).then(() => toast({ private: 'Only people you invite can open the page', read: 'Anyone can read this page', write: 'Anyone can read; signed-in people can edit', 'write-anonymous': 'Anyone can read and edit this page' }[access.value] ?? 'Saved')).catch(() => { access.value = state?.access ?? 'private'; }));
   ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).then(() => toast('Saved')).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
   inviteForm.addEventListener('submit', event => {
@@ -1002,14 +1108,18 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }
-  const bridge = /** @type {{ __tendrilOpenInvites?: () => void }} */ (/** @type {unknown} */ (typeof window !== 'undefined' ? window : {}));
+  const bridge = /** @type {{ __tendrilOpenInvites?: () => void, __tendrilHostKeyChanged?: () => Promise<unknown> }} */ (/** @type {unknown} */ (typeof window !== 'undefined' ? window : {}));
   const openInvitesBridge = typeof onAttention === 'function' ? () => { attention(); inviteForm.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } : null;
   if (openInvitesBridge && typeof window !== 'undefined') bridge.__tendrilOpenInvites = openInvitesBridge;
+  // The share window let the host keep a key to this page: this device admits it now
+  const hostKeyChanged = () => call('admission.hostKey');
+  if (typeof window !== 'undefined') bridge.__tendrilHostKeyChanged = hostKeyChanged;
   return Object.freeze({
     get state() { return state; },
     close() {
-      closed = true; void removing?.then(({ view }) => view.close()); clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); nameLine?.close(); waitingLine?.close(); stop();
+      closed = true; if (typeof stopCameBack === 'function') stopCameBack(); void removing?.then(({ view }) => view.close()); clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); nameLine?.close(); waitingLine?.close(); stop();
       if (openInvitesBridge && typeof window !== 'undefined' && bridge.__tendrilOpenInvites === openInvitesBridge) delete bridge.__tendrilOpenInvites;
+      if (bridge.__tendrilHostKeyChanged === hostKeyChanged) delete bridge.__tendrilHostKeyChanged;
     },
   });
 }

@@ -1,3 +1,4 @@
+import { endSignInKey, settleSignInLink } from './central-access';
 import { sendAttention } from './attention';
 import { releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
@@ -365,6 +366,7 @@ route("POST", /^links$/, async (t, req) => {
   const email = validOptionalEmail(b.email);
   const view = typeof b.view === "string" ? b.view.trim() || null : null;
   if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
+  await settleSignInLink(t, b.keys, false);
   return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email, view)), 201);
 });
 
@@ -381,6 +383,7 @@ route("DELETE", /^links\/([^/]+)$/, async (t, req, url, by, [id]) => {
   t.db.del(`link_invite:${id}`);
   t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
   t.closeLinkSockets(id);
+  endSignInKey(t);
   await revokeSponsoredAgentGrants(t, guests, by);
   return new Response(null, { status: 204 });
 });

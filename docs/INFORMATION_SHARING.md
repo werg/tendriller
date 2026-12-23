@@ -220,7 +220,7 @@ linked page. Agents never hold Home's access group: they link the pages they cre
 inbox key, and `tendril home link` sends them to the browser otherwise. The host could hand a
 creator a key of its own instead of Home's inbox key; in the default mode the host already vouches
 for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
-Home's bookmark does not. Paranoid pages have no keyrings, so Home cannot open their keys; they still follow Home's list of people for roles.
+Home's bookmark does not. Paranoid pages have no keyring for Home, so Home cannot open their keys; they still follow Home's list of people for roles.
 
 Home does not use observations: it publishes its list of people as a Chronolog delegation that
 linked pages follow. Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).

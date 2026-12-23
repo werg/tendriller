@@ -66,7 +66,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       // The team's roster log, next to the team Home's own (on a team's page, forwarded to Home's)
       const rosterCall = /^\/_tendril\/log\/roster\/([a-zA-Z]+)$/u.exec(url.pathname);
       if (rosterCall) return (home ?? self).handler(new Request(new URL(`/_tendril/log/${rosterCall[1]}${url.search}`, HOME), { method: request.method, headers: request.headers, ...(request.method === 'GET' ? {} : { body: await request.text() }) }));
-      const res = await handler(request);
+      const res = await handler(await homeSeal.request(request));
       if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
       return res;
     },

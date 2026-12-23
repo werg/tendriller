@@ -203,7 +203,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   });
   // The pinned sequence verifier ships with Chronolog's package (the session checks its hash)
   const verifier = async () => new Uint8Array(await (await import('node:fs/promises')).readFile(new URL(import.meta.resolve('@chronolog/peer-session/sequence-verifier.wasm'))));
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, observations, store, verifier, groups: groups ?? null });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, observations, store, verifier, groups: groups ?? null });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
@@ -211,7 +211,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   const stopNotices = extensions.subscribe(message => {
     const { state } = /** @type {{ state?: { notices?: readonly import('@tendriller/core/log-admission').AdmissionNotice[] } }} */ (message);
     for (const notice of state?.notices ?? []) {
-      if (reported.has(notice.id)) continue;
+      if (reported.has(notice.id) || !('publicKey' in notice)) continue;
       reported.add(notice.id);
       context.report({ admission: notice.kind, subject: notice.subject, publicKey: notice.publicKey });
     }

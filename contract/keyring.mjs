@@ -66,3 +66,16 @@ export async function recoveryEnrollmentId(publicKeyHex) {
   if (typeof publicKeyHex !== 'string' || !/^[0-9a-f]+$/u.test(publicKeyHex) || publicKeyHex.length % 2) throw failure('KEYRING_PUBLIC_KEY_INVALID');
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(publicKeyHex))));
 }
+
+/** The scope Home's keyring is admitted under (`keyring:home` names Home's keyrings on a page). */
+export const HOME_KEYRING_SCOPE = 'home';
+/** Home manages the page's access through its keyring: it is one of the page's owners. */
+export const HOME_KEYRING_ROLE = 'owner';
+
+/**
+ * The id of the key Home takes what is sealed to it with (its inbox key): SHA-256 of its bytes, in hex.
+ * @param {string} wrapKeyHex
+ */
+export async function homeInboxId(wrapKeyHex) {
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(wrapKeyHex))));
+}

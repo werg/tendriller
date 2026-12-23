@@ -3,7 +3,7 @@ import {observeAdmission, waitingApprovalWords} from '@tendriller/kit/connection
 import {openHome} from './home-session.mjs';
 import {accountGet, accountNameCall, accountPost, pageApiUrl} from './account-api.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
-import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
+import { accessFeedback, onlyWayIn } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountAgentAsks, mountCentralAccess, mountConnectedPageAccess, mountGovernance, mountHomeListNote } from '@tendriller/kit/helpers/home-access';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -75,6 +75,7 @@ const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgra
  * @typedef {object} Account
  * @property {string} id
  * @property {string | null} [accessMode]
+ * @property {'kept' | 'leaving' | 'none'} [hostKeys] Whether the host may keep keys to Home and the private pages.
  * @property {string | null} [email]
  * @property {string | null} [name]
  * @property {string} planName
@@ -393,12 +394,18 @@ const shell = mountAppShell(document.body, {
 document.getElementById('boot')?.remove();
 
 const systemTitles = /** @type {Record<string, string>} */ ({ devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' });
+/** What the open sheet was shown without: it shows itself again once that is there. */
+let systemSheetWaits = /** @type {'session' | 'pages' | null} */ (null);
+function showWaitingSheet() {
+  if (systemSheetWaits && (systemSheetWaits === 'session' ? session : connectedPages().length)) systemSheet.refresh();
+}
 const systemSheet = mountSheet({
   path: '/system',
   title: id => systemTitles[id] || 'Home settings',
   render(id, body) {
+    systemSheetWaits = !session ? 'session' : id === 'access' && !connectedPages().length ? 'pages' : null;
     if (!session) {
-      body.append(el('p.ds-muted', 'Connecting to your Home… try again in a moment.'));
+      body.append(el('p.ds-muted', 'Connecting to your Home…'));
       return;
     }
     if (id === 'devices') {
@@ -2678,6 +2685,7 @@ function rebuildMergedPages() {
     }
   }
   mergedPages = [...byId.values()];
+  showWaitingSheet();
   pagesTabCount.textContent = String(mergedPages.length);
   pagesTabCount.hidden = mergedPages.length === 0;
   renderHero();
@@ -2713,6 +2721,14 @@ function rebuildMergedPages() {
   }
 }
 
+let hostKeysResumed = false;
+/** "Only I hold the key" stopped half way (the window was closed): this device goes on with it. */
+function finishHostKeys() {
+  if (hostKeysResumed || accountOverview?.account?.hostKeys !== 'leaving' || !session || !admissionState?.administrator) return;
+  hostKeysResumed = true;
+  void session.extensions.call('hostKeys.leave', []).catch((/** @type {unknown} */ error) => { hostKeysResumed = false; console.warn('Replacing Home keys', error); });
+}
+
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
@@ -2720,6 +2736,7 @@ async function refreshAccountOverview() {
     if (!res.ok) return;
     accountOverview = await res.json();
     updateAccessSetup();
+    finishHostKeys();
     activePagesCursor = accountOverview?.pagesNextCursor || null;
     archivedPagesCursor = accountOverview?.archivedNextCursor || null;
     tabButtons.account.hidden = false;
@@ -3102,7 +3119,7 @@ async function pageLogInvite(item, pid, { role, email }) {
     const link = invite.link ?? Object.assign(new URL(item.url || /** @type {string} */ (item.accountPage?.summary?.page_url)), { hash: invite.fragment }).href;
     return { url: link, carriesKeys: invite.carriesKeys };
   } catch (error) {
-    if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_PAGE_LINK_OUTDATED', 'HOME_ACCESS_REQUIRED'].includes(codeOf(error) ?? '')) {
+    if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_ACCESS_REQUIRED'].includes(codeOf(error) ?? '')) {
       throw Object.assign(Error(`${messageOf(error)} Or invite from the page itself: Devices & access.`), { code: codeOf(error) });
     }
     throw error;
@@ -3142,6 +3159,7 @@ async function readDirectory() {
     ]);
     // Home's own keys (its inbox, its trusted-contact key) are kept in the same directory; they are not pages
     enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox' && row.pageId !== 'home-guardian');
+    finishHostKeys();
     if (holdsAccess && !inboxEnsured && opened.extensions?.call) {
       // Publish Home's inbox key, so the account's private pages link to Home on their own
       inboxEnsured = true;
@@ -3227,10 +3245,16 @@ function offerOrganizationApprovals() {
       el('button.ds-btn.ghost.sm', { type: 'button', onclick: () => dismiss('roles') }, 'Keep: each manager acts alone')));
 }
 
+/** Nothing but this device opens the person's pages: said until that is no longer so. */
+const onlyDeviceWarning = () => [
+  el('strong', 'If you lose this device, you lose your pages'),
+  el('p', { style: 'margin:0', dataset: { kind: 'only-device' } }, branded('No other device of yours is in Home, there is no recovery code, and Tendriller keeps no key.')),
+  el('div.home-bounce-actions', el('button.ds-btn.sm', { type: 'button', dataset: { action: 'only-device-code' }, onclick: () => manageHomeRecovery('renew') }, 'Make a recovery code')),
+];
 function updateAccessSetup() {
   if (scopeParam !== 'account' || !accountOverview || !session) return;
   if (accountOverview.account?.accessMode !== 'setting-up') {
-    setupSlot.replaceChildren();
+    setupSlot.replaceChildren(...(onlyWayIn(admissionState) ? onlyDeviceWarning() : []));
     return;
   }
   const ready = admissionState?.phase === 'admitted' && admissionState.administrator;
@@ -3252,7 +3276,9 @@ function updateAccessSetup() {
 function manageHomeRecovery(mode) {
   if (scopeParam !== 'account' || !session) return;
   return loadHomeRecovery().then(({ openHomeRecoveryDialog }) =>
-    openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration: /** @type {OpenHome['configuration']} */ (configuration), session: /** @type {OpenHome['session']} */ (session), logId:admissionState?.logId}));
+    openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled,
+      // Who keeps the keys to themselves is not asked again whether the service should
+      ...(mode === 'renew' && ['leaving', 'none'].includes(accountOverview?.account?.hostKeys ?? 'kept') ? {initialMethod:/** @type {const} */ ('private')} : {}), configuration: /** @type {OpenHome['configuration']} */ (configuration), session: /** @type {OpenHome['session']} */ (session), logId:admissionState?.logId}));
 }
 
 /** Whether this device is in Home but holds no key for some of it yet. @param {AdmissionState | null | undefined} state */
@@ -3381,8 +3407,8 @@ try {
     onAttentionEnd: () => { if (systemSheet.current === 'devices') systemSheet.close(); },
   });
 
+  showWaitingSheet();
   observeAdmission(session, renderAdmissionRecoveryBanner);
-
 
   // The directory feeds every tab's counts, so it follows changes while the page is shown; a
   // background tab reads it once when shown again

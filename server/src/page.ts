@@ -45,6 +45,7 @@ import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
 import { ephemeralExpiry } from "./lifetime";
 import { handleCloudAgent } from './cloud-agent';
+import { endSignInKey, settleSignInLink } from './central-access';
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -597,11 +598,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
     if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
+    const linkMade = b.role === "guest" ? await settleSignInLink(t, b.keys, allows(principal, "page.owner")) : null;
     const link = await t.createLink(b.role, label, expiresIn, false, () => {
       if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized");
       const total = t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
       if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
     }, email, view);
+    await linkMade?.();
     addActivity(t, { kind: "link", summary: `Created ${b.role} link${label ? ` (${label})` : ""}${view ? ` → ${view}` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
     return json(t.renderLink(link), 201);
   }
@@ -619,6 +622,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     t.db.del(`link_invite:${id}`);
     t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
     t.closeLinkSockets(id);
+    endSignInKey(t);
     addActivity(t, { kind: "link", summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
     return new Response(null, { status: 204 });
   }

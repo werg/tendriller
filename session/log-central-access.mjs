@@ -10,17 +10,15 @@
 // the page keys) and makes the host forget the secret.
 
 import { admitKeyringAs } from '@chronolog/peer-session';
-import { evaluateLogAuthority, groupAdmits, sealGroupLockbox } from '@chronolog/peer-session/log-service';
 import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
-/** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
-/** @typedef {Parameters<import('@chronolog/peer-session/log-service').LogServiceApi['openLog']>[0]} OpenLogParams */
-/** @typedef {{ readonly keyring?: string, readonly wrapKey?: string }} CentralAccessOffer The public keys of the keyring the host keeps for the page. */
+/** @typedef {{ readonly keyring?: string, readonly wrapKey?: string, readonly untilLinked?: boolean }} CentralAccessOffer The public keys of the keyring the host keeps for the page; `untilLinked`: only until the owner's Home opens the page. */
 /**
  * What the host's central access route answers.
  * @typedef {object} CentralAccessStatus
  * @property {CentralAccessOffer | null} [offer]
+ * @property {'on' | 'off' | 'unavailable'} [state]
  */
 /** @typedef {(method?: 'GET' | 'PUT' | 'DELETE') => Promise<CentralAccessStatus>} CentralAccessRoute */
 
@@ -40,34 +38,22 @@ export const centralKeyrings = app => app.keyrings({ scope: CENTRAL_KEYRING_SCOP
 const offered = offer => KEY.test(offer?.keyring ?? '') && WRAP_KEY.test(offer?.wrapKey ?? '');
 
 /**
- * Central access for a log that is being made: what its first fact says of the host's keyring, and
- * the page's keys sealed to it, for the request that opens the log. The host then holds the keys as
- * soon as the page exists, whatever becomes of the device that made it.
+ * The host's keyring for a log that is being made, on it from its first entry (null: the host
+ * offers none). It gets the page's keys in the request that makes the log (`firstLockboxes`).
  * @param {CentralAccessOffer | null | undefined} offer The host's `centralAccess`
- * @param {readonly { readonly group: string, readonly key: Uint8Array }[]} keys The first key of each of the log's groups
+ * @returns {import('./log-member-keys.mjs').FirstKeyring | null}
  */
-export function firstCentralAccess(offer, keys) {
-  if (!keys.length || !offered(offer)) return { assertions: [], lockboxes: async () => [] };
+export function firstCentralAccess(offer) {
+  if (!offered(offer)) return null;
   const { keyring, wrapKey } = offer;
-  return {
-    /** @type {AuthorityAssertion[]} */
-    assertions: [...admitKeyringAs(keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }],
-    /** Of the groups whose policy admits the keyring. @param {OpenLogParams} params */
-    lockboxes: ({ genesis, facts }) => {
-      const { registers } = evaluateLogAuthority(genesis, facts ?? []);
-      return Promise.all(keys.filter(k => groupAdmits(genesis, registers, k.group, keyring)).map(k => sealGroupLockbox({
-        logId: genesis.logId, group: k.group, epoch: 1, epochKey: k.key, recipientPublicKeyHex: keyring,
-        recipientWrapPublicKey: Uint8Array.from(wrapKey.match(/../gu) ?? [], b => parseInt(b, 16)),
-      })));
-    },
-  };
+  return { keyring, wrapKey, assertions: [...admitKeyringAs(keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
 }
 
 /**
  * The host took these lockboxes in the request that made the log. The session asks once, before the
  * page opens, which keys the host holds: that question is answered here, and every later one asked.
  * @param {{ lockboxPresence: import('@chronolog/peer-session/log-service').LogServiceApi['lockboxPresence'] }} host
- * @param {readonly Awaited<ReturnType<typeof sealGroupLockbox>>[]} lockboxes
+ * @param {readonly Awaited<ReturnType<typeof import('@chronolog/peer-session/log-service').sealGroupLockbox>>[]} lockboxes
  */
 export async function answerFirstPresence(host, lockboxes) {
   const digest = async (/** @type {string} */ hex) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(hex))), b => b.toString(16).padStart(2, '0')).join('');

@@ -48,7 +48,8 @@ import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomSt
 import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
-import { centralDue, deliverCentralIfDue } from './central-access';
+import { centralDue, deliverCentralIfDue, endSignInKey, leaveCentralAccess, settleSignInLink } from './central-access';
+import { hostMayKeepKeys, pageHostKey } from './host-keys';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
 import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
@@ -502,6 +503,7 @@ export class Tendril extends DurableObject<Env> {
           }
           return json(summary);
         }
+        if (url.pathname === "/account/host-key" && (req.method === "GET" || req.method === "DELETE")) return pageHostKey(this, req);
         if (url.pathname === "/account/subdomain" && req.method === "POST") {
           const body = await readJson(req, 4096);
           const next = body.subdomain === null ? null : typeof body.subdomain === "string" ? body.subdomain.trim().toLowerCase() || null : undefined;
@@ -657,6 +659,8 @@ export class Tendril extends DurableObject<Env> {
           const email = validOptionalEmail(body.email);
           const view = typeof body.view === "string" ? body.view.trim() || null : null;
           if (body.branch !== undefined && body.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
+          // Agents the owner trusts come this way too: letting the host keep a key is for the page itself
+          if (body.role === "guest") await settleSignInLink(this, body.keys, false);
           const link = await this.createLink(body.role, label, parseShareExpiry(body.expires_in), false, () => {
             owns();
             const total = this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
@@ -1564,6 +1568,8 @@ export class Tendril extends DurableObject<Env> {
         this.db.set('lifetime', pageLogId(this) !== null || this.db.get<string>('lifetime', 'ad_hoc') === 'resident' ? 'resident' : 'ad_hoc');
         this.db.del(LIFETIME_EXPIRES);
       });
+      // A key made before the page had an owner stays only as this owner wants it
+      if (!await hostMayKeepKeys(this)) await leaveCentralAccess(this);
       this.recordAccess();
       const label = (identities as { login?: unknown }[]).find((i) => typeof i?.login === "string")?.login;
       if (typeof label === "string") this.db.set("owner_label", label.slice(0, 80));
@@ -1936,6 +1942,7 @@ export class Tendril extends DurableObject<Env> {
     await this.pruneOrphanFiles(now);
     await this.reconcileStorage();
     this.db.run('DELETE FROM links WHERE expires_at IS NOT NULL AND expires_at < ?', now);
+    endSignInKey(this);
     this.db.run("DELETE FROM guest_accounts WHERE link_id != '__org__' AND link_id NOT IN (SELECT id FROM links)");
     this.db.run('DELETE FROM page_sessions WHERE expires_at < ?', now);
     // A page nobody uses has nothing new to clean: it is looked at once a month, until it is used again

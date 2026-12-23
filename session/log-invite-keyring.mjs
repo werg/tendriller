@@ -8,7 +8,7 @@
 // same keyring from the link and adopts the keys sealed to it: nobody else need be online. Later
 // rotations seal to the keyring like to any member, until it is retired: when the invite is withdrawn,
 // and by any administrator device that opens the page once the invite expired or was used up.
-// Paranoid (approval) pages have no keyrings.
+// Pages that ask for approval of each device have no such keyring: an invite's device waits there too.
 import { bytesToHex } from './log-primitives.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 

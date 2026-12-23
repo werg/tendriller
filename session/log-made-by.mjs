@@ -2,7 +2,7 @@
 // set up, and the roles it gave to other accounts. Removing a device, or taking a recovery code back,
 // leaves these standing (the log's registers do not say who made them), so they are read from the
 // log's own entries, each signed by its author.
-import { AUTHORITY_DOMAIN, inviteIdOf, partToAssertion } from '@chronolog/peer-session';
+import { AUTHORITY_DOMAIN, cameInThrough, deviceSubjectOf, inviteIdOf, partToAssertion } from '@chronolog/peer-session';
 import { PAGE, accountSubject, liveGrants, registersOf, submitAssertions } from './log-grants.mjs';
 import { inviteOfKeyring, retireRevokedInvite } from './log-invite-keyring.mjs';
 import { governed } from './log-governance.mjs';
@@ -92,6 +92,28 @@ export async function throughKeyring(app, keyring) {
   for (let size = 0; size !== keys.size;) { size = keys.size; for (const [device, via] of returned) if (keys.has(via.keyringHex)) keys.add(device); }
   const { invites, grants } = await madeBy(app, [...keys]);
   return { devices: [...keys].filter(key => key !== keyring && app.members().some(m => m.principalHex === key)), invites, grants };
+}
+
+/**
+ * This person's devices that came in through one of these recovery codes, this device aside.
+ * @param {App} app @param {readonly string[]} codes
+ */
+export function cameThroughCodes(app, codes) {
+  const returned = registersOf(app)?.returned ?? new Map(), account = registersOf(app)?.accounts.get(app.publicKeyHex);
+  const through = new Set(codes.flatMap(code => [...cameInThrough(returned, code)]));
+  return app.members().filter(m => through.has(m.principalHex) && m.keyringScope === undefined && m.principalHex !== app.publicKeyHex && m.accountId !== undefined && m.accountId === account)
+    .map(m => ({ publicKey: m.principalHex, label: m.displayName ?? '', atMs: returned.get(m.principalHex)?.atMs ?? null }));
+}
+
+/**
+ * Take a recovery code back. What came in through it stays but for `without`: only this moment can
+ * remove a device that came back with a code, no device from before it can later.
+ * @param {App} app @param {string} code @param {readonly string[]} without
+ */
+export function takeBackCode(app, code, without) {
+  if (without.length === 0) return governed(app, () => app.revokeKeyring(code));
+  const keeps = [...cameInThrough(registersOf(app)?.returned ?? new Map(), code)].filter(key => !without.includes(key)).map(key => deviceSubjectOf(key).slice('pid:'.length)).sort();
+  return governed(app, () => submitAssertions(app, [{ relation: /** @type {const} */ ('revoke_keyring'), principalHex: code, keeps }]));
 }
 
 /** Take back roles given to other accounts, all in one entry. @param {App} app @param {readonly Pick<MadeGrant, 'accountId' | 'role'>[]} grants */

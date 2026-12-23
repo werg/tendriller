@@ -5,7 +5,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogApplicationSession, LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, connectLogService, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, membersOf, pageRoleOf } from '@chronolog/peer-session';
-import { deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
+import { HOME_INBOX_ENTRY, deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.mjs';
 import { homeKeyringIdentity, openHomeSeal } from '../../session/log-home-keyring.mjs';
 import { accountSubject, registersOf } from '../../session/log-grants.mjs';
 import { madeBy } from '../../session/log-made-by.mjs';
@@ -53,7 +53,7 @@ function account({ central = false } = {}) {
       if (sub === 'home-seal') return seal.respond(request);
       if (sub === 'attest') { const { deviceHex } = await request.json(); note(deviceHex, who); return Response.json(attest(deviceHex, who.account)); }
       if (sub.startsWith('home/')) return pages.get(HOME_ID).handler(new Request(`${pages.get(HOME_ID).base}_tendril/log/${sub.slice(5)}${url.search}`, init));
-      const response = await handler(request);
+      const response = await handler(await seal.request(request));
       if (sub === 'openLog' && response.ok) { logId ??= JSON.parse(await response.clone().text()).result?.logId ?? null; }
       return response;
     };
@@ -83,7 +83,7 @@ function account({ central = false } = {}) {
     const page = pages.get(at[1]);
     if (state.down.has(at[1])) throw TypeError('fetch failed');
     if (at[2] === 'access') return Response.json(await page.access());
-    if (at[2] === 'home-seal') return page.seal.respond(new Request(url, { ...init, method: init.method === 'POST' ? 'PUT' : 'GET' }));
+    if (at[2] === 'home-seal') return page.seal.respond(new Request(url, init));
     if (at[2] === 'hold-devices') return Response.json({ held: [], access: await page.access() });
     if (at[2] === 'attest') return Response.json(page.attest(JSON.parse(String(init.body)).deviceHex, OWNER));
     const answer = await page.handler(new Request(`${page.base}_tendril/log/${at[2]}${url.search}`, init));
@@ -142,8 +142,8 @@ test('a removed device is out of Home and every page: it writes and reads nothin
     await until(async () => { await lost[id].app.sync(); return texts(lost[id].app).includes('before'); }, `the laptop to read ${id}`);
   }
   // What the laptop can keep: the secret of each page's Home keyring, opened with Home's inbox key
-  await until(async () => { await laptop.app.sync(); return Object.keys(laptop.app.topic('homeAccess') ?? {}).length > 0; }, 'the laptop to read Home’s directory');
-  const inboxSeed = /** @type {any} */ (laptop.app.topic('homeAccess'))['0'.repeat(64)]?.secret ?? Object.values(/** @type {any} */ (laptop.app.topic('homeAccess'))).find((/** @type {any} */ e) => e.secret).secret;
+  await until(async () => { await laptop.app.sync(); return Object.keys(/** @type {{ links?: object } | null} */ (laptop.app.topic('homeAccess'))?.links ?? {}).length > 0; }, 'the laptop to read Home’s directory');
+  const inboxSeed = /** @type {any} */ (laptop.app.topic('homeAccess')).links[HOME_INBOX_ENTRY].secret;
   const oldKeyrings = ids.filter(id => world.pages.get(id).seal.seal).map(id => world.pages.get(id).seal.seal);
   assert.equal(oldKeyrings.length, 2, 'both private pages are linked to Home');
 
@@ -301,12 +301,12 @@ test('a device that may not sign Home’s list yet says so, and the recovery cod
   const phone = await openHome(world, PHONE);
   /** @type {(string | null)[]} */
   const told = [];
-  phone.subscribe(message => { told.push(message.failure?.code ?? null); });
+  phone.subscribe(message => { told.push(message.topic === 'homeList' ? message.failure?.code ?? null : message.topic); });
   await phone.methods['homeDelegation.publish']();
   assert.equal(phone.methods['homeDelegation.failure']().code, 'VIEW_SIGNER_REQUIRED');
   await phone.methods['homeRecovery.open'](seed);
   assert.equal(phone.methods['homeDelegation.failure'](), null);
-  assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null]);
+  assert.deepEqual(told, ['VIEW_SIGNER_REQUIRED', null, 'homeCameBack']);
   assert.equal((await phone.methods['homeRemoval.state']()).cameBack, true);
 });
 
@@ -328,6 +328,97 @@ test('the only device is lost: a new one alone comes back with the recovery code
   const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex);
   assert.deepEqual([removed.home, states(removed)], [{ state: 'done' }, Object.fromEntries(ids.map(id => [id, 'done']))]);
   assert.equal(phone.app.members().some(m => m.principalHex === laptop.app.publicKeyHex), false);
+});
+
+/** Home with one private page and one code, on the laptop; both devices read Home's directory. */
+async function twoWithCode(/** @type {string} */ seed) {
+  const world = account();
+  world.add(HOME_ID);
+  const laptop = await openHome(world, LAPTOP);
+  await laptop.methods['homeInbox.ensure']();
+  const page = await openOn(world.add('privateaaaaa'), { account: OWNER, browser: LAPTOP }, { privateLog: true });
+  await add(page.app, 'before');
+  await laptop.methods['homeRecovery.enable'](seed);
+  await laptop.methods['homeDelegation.publish']();
+  const phone = await openHome(world, PHONE);
+  await until(async () => { await laptop.app.sync(); await phone.app.sync(); return phone.app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  await laptop.methods['homeDelegation.publish']();
+  await phone.app.sync();
+  return { world, laptop, phone, page };
+}
+/** What a new browser with this code gets of Home with everybody else offline: null when the code opens nothing. */
+async function backWith(/** @type {Account} */ world, /** @type {string} */ seed) {
+  world.state.closed.add(LAPTOP).add(PHONE);
+  try {
+    const tablet = await openHome(world, TABLET);
+    const opens = await tablet.methods['homeRecovery.open'](seed).then(() => true, () => false);
+    if (!opens) return null;
+    await until(async () => { await tablet.app.sync(); return tablet.app.topic('homeAccess') !== undefined; }, 'the tablet to read Home’s directory');
+    return tablet;
+  } finally { world.state.closed.clear(); }
+}
+
+test('“somebody else could have it”: the old code goes before Home’s new secrets, the next one opens Home alone', { timeout: 200_000 }, async () => {
+  const [old, next] = ['c'.repeat(64), 'e'.repeat(64)], { world, laptop, phone } = await twoWithCode(old);
+  const code = phone.app.keyrings({ scope: 'recovery' })[0].principalHex, inbox = world.state.inbox;
+  const holds = () => phone.app.members().some(m => m.principalHex === code);
+  /** Whether the code was still in Home at each new inbox key. @type {boolean[]} */
+  const at = [];
+  let held = inbox;
+  Object.defineProperty(world.state, 'inbox', { configurable: true, get: () => held, set: value => { if (value !== held) at.push(holds()); held = value; } });
+  assert.equal((await phone.methods['homeRemoval.code']()).code, true);
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Old laptop', { dropCode: true });
+  assert.deepEqual([removed.done, removed.home.state], [true, 'done']);
+  assert.deepEqual(at, [false], 'one new inbox key, made once the code was gone');
+  assert.equal((await phone.methods['homeRemoval.code']()).code, false);
+  // Whoever has the old code is nobody in Home, before there is a new one and after
+  assert.equal(await backWith(world, old), null);
+  await phone.methods['homeRecovery.enable'](next);
+  assert.equal(await backWith(world, old), null);
+  // The sole holder of the keys, with the one device left off, gets back in with the new code, and into the page
+  const tablet = await backWith(world, next);
+  assert.ok(tablet, 'the new code opens Home');
+  world.state.closed.add(PHONE).add(LAPTOP);
+  assert.ok((await tablet.methods['homePages.invite']('privateaaaaa', { role: 'writer' })).fragment, 'and acts on the page with its present keyring');
+});
+
+test('“no, only I have them” leaves the code as it is, and it opens Home after the removal', { timeout: 120_000 }, async () => {
+  const seed = 'c'.repeat(64), { world, laptop, phone } = await twoWithCode(seed);
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex);
+  assert.equal(removed.done, true);
+  assert.ok(await backWith(world, seed));
+});
+
+test('a stranger who came in with the code leaves with it, one’s own device that did stays', { timeout: 200_000 }, async () => {
+  const seed = 'c'.repeat(64), { world, laptop, phone } = await twoWithCode(seed);
+  // A Home that approves every device: signing in lets nobody in, the code does
+  assert.equal((await laptop.app.session.submitAuthority([{ relation: 'admission_mode', mode: 'approval' }, { relation: 'approval_scope', scope: 'every' }])).ok, true);
+  const [mine, theirs] = [await openHome(world, TABLET), await openHome(world, 'e'.repeat(32))];
+  for (const device of [mine, theirs]) await device.methods['homeRecovery.open'](seed);
+  await until(async () => { await laptop.app.sync(); return (await laptop.methods['homeRemoval.code']()).through.length === 2; }, 'both to be told of');
+  await laptop.methods['homeRemoval.start'](phone.app.publicKeyHex, 'Old phone', { dropCode: true, notMine: [theirs.app.publicKeyHex] });
+  await until(async () => (await laptop.methods['homeRemoval.state']()).removals.length === 0, 'both removals to finish');
+  const there = laptop.app.members().map(m => m.principalHex);
+  assert.deepEqual([phone, theirs, mine, laptop].map(d => there.includes(d.app.publicKeyHex)), [false, false, true, true]);
+});
+
+test('where several people approve, the code’s end is a proposal: Home keeps the removal open and makes no new secrets yet', { timeout: 120_000 }, async () => {
+  const seed = 'c'.repeat(64), { world, laptop, phone } = await twoWithCode(seed), inbox = world.state.inbox;
+  const partner = createLogIdentity();
+  assert.equal((await phone.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:partner'), role: 'owner', target: 'page' }])).ok, true);
+  const other = await openOn(world.pages.get(HOME_ID), { account: 'acct:partner', browser: null }, { identity: partner });
+  await until(async () => { await phone.app.sync(); return phone.app.members().some(m => m.accountId === 'acct:partner'); }, 'the partner in Home');
+  await phone.app.setQuorum({ gated: ['anchor', 'govern'], threshold: 2, approvers: 'holders:govern' });
+  await phone.app.sync();
+  const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Old laptop', { dropCode: true });
+  assert.deepEqual([removed.done, removed.home], [false, { state: 'open', reason: 'quorum' }]);
+  assert.equal(world.state.inbox, inbox, 'the old code would read a new key');
+  await other.app.sync();
+  for (const { proposalId } of other.app.proposals()) await other.app.endorse(proposalId);
+  await phone.app.sync();
+  const after = await phone.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+  assert.deepEqual([after.home.state, world.state.inbox === inbox], ['done', false]);
+  assert.equal(await backWith(world, seed), null);
 });
 
 test('a second device signs Home’s list by itself once the first has Home open', { timeout: 120_000 }, async () => {
@@ -393,7 +484,7 @@ test('after a removal, the person’s other device and a new one open Home and a
   await tablet.app.close();
   const tabletHome = await openHome(world, TABLET);
   await world.pages.get(HOME_ID).handOut();
-  await until(async () => { await tabletHome.app.sync(); return Object.keys(tabletHome.app.topic('homeAccess') ?? {}).length > 0; }, 'the new device to read Home');
+  await until(async () => { await tabletHome.app.sync(); return Object.keys(/** @type {{ links?: object } | null} */ (tabletHome.app.topic('homeAccess'))?.links ?? {}).length > 0; }, 'the new device to read Home');
   // Home manages the page from there, with the keyring the removal made
   assert.ok((await tabletHome.methods['homePages.invite'](id, { role: 'reader' })).fragment);
   await tabletHome.app.close();

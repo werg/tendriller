@@ -10,9 +10,11 @@
 // (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
+import { admitKeyringAs } from '@chronolog/peer-session';
 import { bytesToHex } from './log-primitives.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
-import { keyringIdentity } from '../contract/keyring.mjs';
+import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../contract/keyring.mjs';
+import { confirmMemberKeys } from './log-member-keys.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -42,21 +44,8 @@ import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
  * @property {DelegationOutcome} [roster]
  */
 
-/** The scope Home's keyring is admitted under (`keyring:home` names Home's keyrings on a page). */
-export const HOME_KEYRING_SCOPE = 'home';
-/** Home manages the page's access through its keyring: it is one of the page's owners. */
-export const HOME_KEYRING_ROLE = 'owner';
 export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
-
-/**
- * The id of an inbox key: SHA-256 of its bytes, in hex.
- * @param {string} wrapKeyHex
- */
-export async function homeInboxId(wrapKeyHex) {
-  const bytes = Uint8Array.from(wrapKeyHex.match(/../gu) ?? [], byte => parseInt(byte, 16));
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-}
 
 const sealContext = (/** @type {string} */ logId, /** @type {string} */ keyringHex) => JSON.stringify([logId, keyringHex]);
 
@@ -68,6 +57,30 @@ export async function homeKeyringIdentity(secret, logId) {
   return keyringIdentity(secret, logId);
 }
 const wipe = (/** @type {LogPrincipalIdentity} */ keyring) => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
+
+/**
+ * Home's keyring for a log that is being made, on it from its first entry, with the seal the host
+ * keeps beside the log (null: Home has published no inbox key). It gets the page's keys in the
+ * request that makes the log (`firstLockboxes`), which carries the seal too: Home opens the page
+ * from its first moment.
+ * @param {string | null | undefined} homeInbox @param {string} logId
+ * @returns {Promise<(import('./log-member-keys.mjs').FirstKeyring & { readonly seal: HomeSeal }) | null>}
+ */
+export async function firstHomeKeyring(homeInbox, logId) {
+  if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox)) return null;
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  let identity;
+  try {
+    identity = await homeKeyringIdentity(secret, logId);
+    const keyring = identity.publicKeyHex, wrapKey = bytesToHex(identity.wrapPublicKey);
+    const [inbox, box] = await Promise.all([homeInboxId(homeInbox), sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyring))]);
+    return { keyring, wrapKey, seal: { keyring, inbox, box },
+      assertions: [...admitKeyringAs(keyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
+  } finally {
+    secret.fill(0);
+    if (identity) wipe(identity);
+  }
+}
 
 /**
  * Link a private page to its owner's Home, if this device administers it and Home has an inbox
@@ -151,7 +164,7 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
   const inbox = await homeInboxId(homeInbox);
   const sealedMember = (/** @type {HomeSealRef | null | undefined} */ stored) => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === stored.keyring) : undefined;
   // The host's hint names this Home's keyring, and it is the only one: nothing to do
-  if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)?.role === HOME_KEYRING_ROLE) return null;
+  if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)) return null;
   let stored = await seal().catch(() => undefined);
   if (stored === undefined) return null; // offline: the next open links
   let synced = false;
@@ -163,13 +176,13 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
       await app.sync().catch(() => {});
       sealed = sealedMember(stored);
     }
-    if (sealed?.role === HOME_KEYRING_ROLE) {
+    if (sealed) {
       awaitedKeyring.delete(app);
       const removed = await retireOtherKeyrings(app, sealed.principalHex);
       return removed.length ? { linked: true, removed } : null;
     }
-    if (stored?.inbox === inbox && !sealed && awaitingAdmission(app, stored.keyring)) return { pending: true };
-    // None sealed, sealed to an earlier inbox, an older (reader) link, removed, or never admitted: replace it
+    if (stored?.inbox === inbox && awaitingAdmission(app, stored.keyring)) return { pending: true };
+    // None sealed, sealed to an earlier inbox, removed, or never admitted: replace it
     const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
     if ('linked' in answer) return answer;
     stored = answer.seal; // another device's replacement got there first: adopt it
@@ -236,27 +249,40 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
 }
 
 /**
- * As the page's Home keyring: put a new one in its place, sealed to Home's present inbox key, when a
- * device that may know the old secret was removed. Admitted before it is sealed, so the old one leads
- * to the page until the new one does. Answers the new secret (the caller zeroes it), or null when
- * another device's replacement got there first: the host's seal names that one. The caller retires the
- * old keyring as the new one.
+ * Home's side, acting as the page's present Home keyring (`app`): put a new one in its place, sealed
+ * to Home's current inbox key, since somebody may know the old secret (a removed device, or the host).
+ * On the log and with its keys before it is sealed: closed at any moment, Home still opens the page
+ * with one of the two. Then Home opens the page as the new keyring and retires the old one
+ * (`retireHomeKeyrings`). Answers the new secret (the caller zeroes it), or null when the host's seal
+ * is for this inbox already or another device's replacement got there first: that seal names the keyring.
  * @param {LogApplicationSession} app
- * @param {{ homeInbox: string, replaces: string | null, seal: (replacement: HomeSeal & { readonly replaces: string | null }) => Promise<HomeSealAnswer> }} options
+ * @param {{ homeInbox: string, seal: HomeSealRoute }} options
+ * @returns {Promise<Uint8Array | null>}
  */
-export async function renewHomeKeyring(app, { homeInbox, replaces, seal }) {
+export async function renewHomeKeyring(app, { homeInbox, seal }) {
+  const inbox = await homeInboxId(homeInbox), stored = await seal() ?? null;
+  if (stored?.inbox === inbox) return null;
   const secret = crypto.getRandomValues(new Uint8Array(32)), keyring = await homeKeyringIdentity(secret, app.logId);
   let kept = false;
   try {
     const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, keyringScope: HOME_KEYRING_SCOPE, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-    kept = (await seal({ keyring: keyring.publicKeyHex, inbox: await homeInboxId(homeInbox), box, replaces })).stored;
+    await confirmMemberKeys(app, keyring.publicKeyHex);
+    kept = (await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored;
     return kept ? secret : null;
   } finally {
     if (!kept) secret.fill(0);
     wipe(keyring);
   }
 }
+/** Remove every Home keyring of the page but the one `app` acts as. @param {LogApplicationSession} app */
+export const retireHomeKeyrings = app => retireOtherKeyrings(app, app.publicKeyHex);
+/**
+ * A page's Home seal by Home's route to the account's pages (`homePageRoutes`), as `HomeSealRoute`.
+ * @param {Pick<import('./log-home.mjs').HomePageRoutes, 'json'>} pages @param {string} pageId
+ */
+export const homeSealRoute = (pages, pageId) => /** @type {{ (): Promise<HomeSeal | null> } & HomeSealRoute} */ (/** @type {unknown} */ (async (/** @type {unknown} */ body) =>
+  (body === undefined ? (await pages.json(pageId, 'home-seal')).seal : pages.json(pageId, 'home-seal', body, 'PUT'))));
 
 /**
  * Home's side: open a page's Home seal with Home's inbox key pair and check it names the keyring

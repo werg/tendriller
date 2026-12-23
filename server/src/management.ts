@@ -1,3 +1,4 @@
+import { branded } from './brand';
 import type { Tendril } from './tendril';
 import { validOptionalEmail } from './tendril';
 import type { PagePrincipal } from './access';
@@ -20,6 +21,7 @@ import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPol
 import { createJoinCode, listAccountAgents, type AccountAgent } from './agents';
 import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, pageAgents, putAgentGrant, revokeSponsoredAgentGrants, setPrimaryAgent } from './agent-grants';
 import { accountCanManageTeamPage } from './teams';
+import { endSignInKey, settleSignInLink, signInWaitsForMember } from './central-access';
 
 export interface PageManagementView {
   tid: string;
@@ -38,6 +40,8 @@ export interface PageManagementView {
   createdLink?: { url: string; role: string; email: string | null } | null;
   createdAgentInvite?: { code: string; blurb: string; role: string; expires_at: number } | null;
   allowMemberAgents?: boolean;
+  /** The host keeps no key to this private page: whoever makes a sign-in link says what is to happen. */
+  signInWaits?: boolean;
   pendingGuests: number;
   pendingGuestList?: Array<{ account_id: string; link_id: string; email: string | null; link_label: string | null; created_at: number }>;
   primaryAgentId: string | null;
@@ -143,7 +147,8 @@ export function renderPageManagementHtml(view: PageManagementView): string {
             <form action="${actionURL}" method="post">
               <input type="hidden" name="action" value="create-link">
               <div class="field-row"><div class="field"><label class="field-label" for="link-email">Their email (optional)</label><input id="link-email" name="email" type="email" maxlength="254" placeholder="Anyone with the link"></div><div class="field"><label class="field-label" for="link-label">Label (optional)</label><input id="link-label" name="label" maxlength="100" placeholder="e.g. Alex or Living room tablet"></div></div>
-              <div class="field-row"><div class="field"><label class="field-label" for="link-role">Access</label><select id="link-role" name="role"><option value="guest">Guest — signs in and joins</option><option value="display">Page-only — page files, no sign-in</option></select></div><div class="field"><label class="field-label" for="link-expiry">Expires</label><select id="link-expiry" name="expires_in"><option value="604800">In 7 days</option><option value="86400">In 24 hours</option><option value="2592000">In 30 days</option><option value="">Never</option></select></div></div>
+              <div class="field-row"><div class="field"><label class="field-label" for="link-role">Access</label><select id="link-role" name="role"><option value="guest">Guest — signs in and joins</option><option value="display">Page-only — page files, no sign-in</option></select></div><div class="field"><label class="field-label" for="link-expiry">Expires</label><select id="link-expiry" name="expires_in"><option value="604800">In 7 days</option><option value="86400">In 24 hours</option><option value="2592000">In 30 days</option><option value="">Never</option></select></div></div>${view.signInWaits ? `
+              <div class="field"><label class="field-label" for="link-keys">${text(branded('Tendriller keeps no key to this private page'))}</label><select id="link-keys" name="keys"><option value="wait">Guests can read it only once a member’s device is online</option><option value="host">${text(branded('Let Tendriller keep a key while such a link is open: it could then read the page'))}</option></select><p class="fine">An invite made on the page itself lets people in at once without that.</p></div>` : ''}
               <div class="actions"><button>${icon('link')} Create share link</button></div>
             </form>${linkResult}</div>
           <div class="tab-panel" id="panel-agent"><h3${c('pageManage.add.agentTitle', pm.add.agentTitle)}>${txt(pm.add.agentTitle)}</h3><p class="muted" style="font-size:.9rem"${c('pageManage.add.agentLead', pm.add.agentLead)}>${txt(pm.add.agentLead)}</p>
@@ -365,6 +370,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       if (expiresIn !== null && (!Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 365 * 86400))
         throw new HttpError(400, 'bad_request', 'Invalid expiry');
       await requireHostApprovalPolicy(t, binding);
+      const linkMade = role === 'guest' ? await settleSignInLink(t, form.get('keys'), true) : null;
       const created = await t.createLink(role, label, expiresIn, false, () => {
         requireHostApprovalBinding(t, binding);
         if (!currentPrincipal(t, principal, req.headers.get('x-tendril-key') || undefined))
@@ -372,6 +378,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         const total = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM links')?.n ?? 0;
         if (total >= 50) throw new HttpError(429, 'link_limit', 'At most 50 links are allowed per page');
       }, email);
+      await linkMade?.();
       const createdUrl = t.renderLink(created).url;
       addActivity(t, { kind: 'link', summary: `Created ${role} link${label ? ` (${label})` : ''}${email ? ` for ${email}` : ''}`, by: `owner:${principal.accountId}` });
       message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}. Copy or share it below.`;
@@ -390,6 +397,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         t.db.del(`link_invite:${id}`);
         t.db.run('DELETE FROM guest_accounts WHERE link_id=?', id);
         t.closeLinkSockets(id);
+        endSignInKey(t);
         addActivity(t, { kind: 'link', summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ''}`, by: `owner:${principal.accountId}` });
       });
       await revokeSponsoredAgentGrants(t, guests, `owner:${principal.accountId}`);
@@ -509,6 +517,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     createdLink,
     createdAgentInvite,
     allowMemberAgents: t.db.get<boolean>('allow_member_agents', true),
+    signInWaits: await signInWaitsForMember(t),
     pendingGuests,
     pendingGuestList,
     primaryAgentId: roster.primary_agent_id,

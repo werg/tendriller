@@ -48,6 +48,8 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
   /** @typedef {'hosted' | 'passkey' | 'code'} Method */
   /** @type {string | undefined} */
   let seed;
+  // The service was sent this seed ("Automatic"): a key only the person holds needs another
+  let shared = false;
   /** @type {import('./passkey.mjs').PasskeyButton | undefined} */
   let broker;
   /** @type {Method | undefined} */
@@ -140,13 +142,29 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
       status.textContent = /** @type {Error} */ (error).message || 'Could not save your choice. Try again.';
     } finally { busy = false; body.inert = false; close.disabled = false; }
   }
-  const recoverySeed = () => seed ??= Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const newSeed = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const recoverySeed = () => seed ??= newSeed();
+  /** A seed the service never saw. */
+  const ownSeed = () => { if (shared) { seed = undefined; shared = false; reread = true; } return recoverySeed(); };
+  /** An attempt that failed may have set its method up all the same: the next one replaces what is there now. */
+  let reread = false;
   // Every screen is shown by `load` or later, once `methods` has been read
   const known = () => /** @type {RecoveryMethods} */ (methods);
   const enable = (/** @type {Method} */ method, /** @type {{ hosted?: boolean, passkey?: string }} */ options) => save(method, async () => {
-    const {proposed} = /** @type {{ proposed?: unknown }} */ (await call('enable', recoverySeed(), {...options, expectedEnrollment:known().enrollment ?? null}) ?? {});
-    // Where several people approve access changes, the code counts once they confirmed it
-    if (proposed) ready = 'Keep this code. It works once the other approvers confirm it, under Approvals for access changes.';
+    const own = method === 'hosted' ? recoverySeed() : ownSeed();
+    if (method === 'hosted') shared = true;
+    if (reread) { methods = /** @type {RecoveryMethods} */ (await call('methods')); reread = false; }
+    const {proposed} = /** @type {{ proposed?: unknown }} */ (await call('enable', own, {...options, expectedEnrollment:known().enrollment ?? null}) ?? {});
+    if (proposed) {
+      // Where several people approve access changes, the code counts once they confirmed it: until then the service's keys stay
+      ready = 'Keep this code. It works once the other approvers confirm it, under Approvals for access changes.';
+      if (method !== 'hosted' && known().passkeyStorage) ready += branded(' After that, choose “Only I hold the key” again, and Tendriller’s own keys go.');
+      return;
+    }
+    if (method === 'hosted') return;
+    // "Only I hold the key": the service gives up its keys to Home and the private pages too
+    progress(1, branded('Taking Tendriller’s keys off your Home and private pages…'));
+    await /** @type {PageSession} */ (session).extensions.call('hostKeys.leave', []);
   });
   const back = (/** @type {() => unknown} */ callback, label = 'Back') => action(label, callback, true);
   /** @type {boolean | undefined} */
@@ -158,7 +176,7 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
     void enable('hosted', {hosted:true});
   }
   function showCode() {
-    const field = el('input.ds-input.home-code-field', {readOnly:true, ariaLabel:'Home recovery code', value:(recoverySeed().match(/.{8}/gu) ?? []).join('-')});
+    const field = el('input.ds-input.home-code-field', {readOnly:true, ariaLabel:'Home recovery code', value:(ownSeed().match(/.{8}/gu) ?? []).join('-')});
     screen('Save your recovery code',
       el('p.ds-muted', 'Store this code somewhere safe (like a password manager or notebook). It unlocks your private pages on a new device.'),
       field,
@@ -172,7 +190,11 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
     screen('Keep the recovery key yourself',
       el('p.ds-muted', canPasskey
         ? 'Protect your pages with a synced passkey (Face ID, Touch ID, or password manager), or save a recovery code yourself.'
-        : 'Save a recovery code to unlock your private pages on another device.'));
+        : 'Save a recovery code to unlock your private pages on another device.'),
+      el('p.ds-muted', {dataset:{section:'host-keys'}}, branded(!known().passkeyStorage
+        // Home asks for approval of each device: it keeps no key to a page, so the service's is what opens one on a new device
+        ? 'This Home asks for approval of each device. Tendriller still keeps keys to those private pages that don’t, so that they open on your new devices. You can turn that off for each page.'
+        : 'From then on Tendriller keeps no key to your Home or your private pages, new ones included. A new device opens them through your Home, somebody else with an invite link. What was written before could be read until now.')));
     setEyebrow('Private key');
     const buttons = el('div.home-access-actions');
     if (canPasskey) {
@@ -190,7 +212,7 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
       })().catch((/** @type {Error} */ error) => { if (slot.isConnected) slot.textContent = error.message || 'Passkey unavailable.'; });
     }
     buttons.append(action('Use a recovery code', showCode, canPasskey));
-    if (known().accountStorage) buttons.append(back(chooseMethod, 'Other options'));
+    if (known().accountStorage && !(mode === 'renew' && initialMethod === 'private')) buttons.append(back(chooseMethod, 'Other options'));
     body.append(buttons);
   }
   /**
@@ -251,8 +273,8 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
           option('Trusted contacts', 'Let people you trust help you back in if you lose your devices.', trustedContacts, {compact:true}),
           el('div.home-access-notes',
             el('p', el('strong', 'Automatic: '), branded('Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though the service itself could theoretically open that backup.')),
-            el('p', el('strong', 'Only I hold the key: '), branded('The key that recovers your Home stays with you (passkey or recovery code). Tendriller still keeps keys to your Home and your private pages, so that they open on new devices, and could read them. You can turn that off in Home, for Home itself and for each page; after that, Tendriller cannot help if you lose your devices and your key.')),
-            el('p', el('strong', 'Trusted contacts: '), branded('Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data. Tendriller holds their parts of the recovery key only encrypted to them.'))))));
+            el('p', el('strong', 'Only I hold the key: '), branded('Tendriller keeps no key to your Home or your private pages, and cannot help if you lose your devices and your key. A new device opens them through your Home. Only approval for each device rules out that a device is let in as you.')),
+            el('p', el('strong', 'Trusted contacts: '), branded('Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data. Tendriller holds their parts of the recovery key only encrypted to them. It could open the parts of a contact whose own Home it keeps a key to.'))))));
   }
   /** @returns {Promise<void>} */
   async function load() {
@@ -269,7 +291,7 @@ async function setupHomeRecovery({mode, enabled, configuration, session, logId, 
       }
       canPasskey = await support();
       if (!active) return;
-      if (mode === 'renew') return chooseMethod();
+      if (mode === 'renew') return initialMethod === 'private' ? privateMethods() : chooseMethod();
       if (!enabled && !methods.enrollment) {
         if (initialMethod === 'private') return privateMethods();
         if (initialMethod === 'contacts') return trustedContacts();
@@ -334,7 +356,8 @@ export async function openHomeRecoveryDialog(options) {
   let busy = false, success = false;
   /** @type {import('./passkey.mjs').PasskeyButton | undefined} */
   let passkey;
-  const closed = /** @type {Promise<boolean>} */ (new Promise(resolve => dialog.addEventListener('close', () => resolve(success), {once:true})));
+  let replacing = false;
+  const closed = /** @type {Promise<boolean>} */ (new Promise(resolve => dialog.addEventListener('close', () => resolve(replacing ? setupHomeRecovery({...options, mode:'renew', initialMethod:'private'}) : success), {once:true})));
   const closeButton = el('button.ds-btn.ghost', {type: 'button', onclick: () => dialog.close()}, 'Close');
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   /**
@@ -370,7 +393,7 @@ export async function openHomeRecoveryDialog(options) {
   catch { status.textContent = 'Account storage is unavailable. You can still use a saved code.'; }
   if (!dialog.open) return closed;
   accountInfo.textContent = methods?.hosted
-    ? branded('Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. You can delete the account copy below.')
+    ? branded('Account recovery is on. Tendriller can restore full Home management and read the private content linked to recovery. To end that, choose “Only I hold the key” below: you get a new key, and Tendriller’s own keys go.')
     : opening && !methods?.accountStorage ? 'Enter the recovery code you saved. It opens Home on this device.'
     : !methods?.accountStorage ? 'Save a recovery code to open this Home on a new device.'
     : branded('Account recovery lets Tendriller restore full Home management and read the private content linked to recovery. Use a passkey or a saved code to keep the recovery key private.');
@@ -381,9 +404,10 @@ export async function openHomeRecoveryDialog(options) {
   } else {
     if (methods?.accountStorage && !methods.hosted) {
       const storeAccount = button('Store recovery with my account', () => save({hosted: true}), stored);
-      details.append(storeAccount);
+      details.append(el('p.ds-muted', branded('With the account, Tendriller also keeps keys to your Home and your private pages again.')), storeAccount);
     }
-    if (methods?.hosted) buttons.append(button('Delete account copy', () => call('removeHosted'), 'Account recovery copy deleted.'));
+    // The service has seen this key: whoever takes it back gets a new one
+    if (methods?.hosted) buttons.append(el('button.ds-btn.secondary', {type:'button', onclick:() => { replacing = true; dialog.close(); }}, 'Only I hold the key'));
     if (enabled) {
       buttons.append(el('button.ds-btn.secondary', {type:'button', onclick:() => { dialog.close(); void openHomeRecoveryDialog({...options, mode:'renew', methods}); }}, 'Make a new recovery code'));
       details.open = !methods?.hosted && !methods?.passkey;

@@ -4,6 +4,8 @@
 // keyring key's hash), so a new code leaves earlier copies unusable.
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { recoveryEnrollmentId } from '../../contract/keyring.mjs';
+import { forgetCentralChoice } from './central-access';
+import { accountHostKeys, allowHostKeys } from './host-keys';
 import { HttpError, json, readJson } from './http';
 import { keyringPublicKey, logServiceHost, pageLogId } from './log-service';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
@@ -83,10 +85,6 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     return json({ saved: true }, 200, headers);
   }
   if (input.action === 'open-passkey' && backup?.passkey) return json({ sealed: backup.passkey }, 200, headers);
-  if (input.action === 'remove-hosted') {
-    t.db.set(HOME_RECOVERY_SLOT, { enrollment: active.enrollment, ...(next.passkey ? {passkey:next.passkey} : {}) });
-    return json({ removed: true }, 200, headers);
-  }
   if (!t.env.OAUTH_CONFIG_KEY && !t.env.HOST_ATTESTATION_KEY) throw new HttpError(503, 'recovery_storage_unconfigured');
   if (input.action === 'save-hosted') {
     if (typeof input.seed !== 'string' || !/^[0-9a-f]{64}$/u.test(input.seed)) throw new HttpError(400, 'recovery_seed_invalid');
@@ -95,6 +93,12 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
       if (await keyringPublicKey(seed, log.logId) !== active.key) throw new HttpError(409, 'recovery_code_mismatch');
       const hosted = await sealHostConfigSecret(t.env, input.seed, 'home-recovery:' + context);
       t.db.set(HOME_RECOVERY_SLOT, { ...next, hosted });
+      // Recovery by signing in is a key the host keeps: whoever chooses it after "Only I hold the
+      // key" lets the host keep the others again, which the account's devices then admit
+      if (await accountHostKeys(t.env, account) !== 'kept') {
+        await allowHostKeys(t.env, account);
+        forgetCentralChoice(t);
+      }
     } finally { seed.fill(0); }
     return json({ saved: true }, 200, headers);
   }

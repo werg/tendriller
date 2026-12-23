@@ -12,6 +12,8 @@ const openLogPage = async options => { const opened = await openPageLog(options)
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
+import { recoveryExtensions } from '../../session/log-recovery.mjs';
+import { governanceExtensions } from '../../session/log-governance.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
 import { present } from './helpers/present.mjs';
 import { fake } from './helpers/fake.mjs';
@@ -40,7 +42,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
           ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
       return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && keys.includes(homeSeal.seal.keyring)), members });
     }
-    if (sub === 'home-seal') return Response.json({ seal: homeSeal.seal });
+    if (sub === 'home-seal') return request.method === 'PUT' ? homeSeal.respond(request) : Response.json({ seal: homeSeal.seal });
     if (sub === 'invite-email') {
       const { inviteId, email } = await request.json();
       emailBindings.set(inviteId, email);
@@ -65,7 +67,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       const { deviceHex } = await request.json();
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
     }
-    const res = await handler(request);
+    const res = await handler(await homeSeal.request(request));
     if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
   };
@@ -80,7 +82,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     if (answered) return answered;
     return handler(new Request(new URL(`/_tendril/log/${match[1]}${url.search}`, PAGE), { method: init.method, headers: init.headers, ...(init.method === 'GET' ? {} : { body: init.body }) }));
   };
-  return { fetchAs, homeFetch, emailBindings, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get central() { return central; },
+  return { fetchAs, homeFetch, emailBindings, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get central() { return central; }, get homeSeal() { return homeSeal.seal; }, offer,
     putCentral: () => { centralOff = false; central = createLogIdentity(); }, offCentral: () => { centralOff = true; central = null; } };
 }
 
@@ -302,4 +304,255 @@ test('a quorum for owners is extended to administrators by setting it again', { 
   assert.equal(after.coversAdministrators, true);
   assert.deepEqual(after.settings, before.settings);
   await owner.app.close();
+});
+
+for (const keptInHome of [false, true]) test(`"Only I hold the key": nothing the host held opens Home or the page any more, and Home still does, ${keptInHome ? 'with the page kept in Home' : 'with the page known only by its seal'}`, { timeout: 240_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const builtins = createBuiltinRuntime();
+  const homeHost = pageHost(), host = pageHost();
+  homeHost.putCentral();
+  const openHome = () => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
+  const homeDevice = await openHome();
+  let published = null, earlier = null, choice = 'kept', enrollment = null, hosted = false, stopAt = null;
+  const steps = [];
+  const extensions = (/** @type {typeof homeDevice} */ device) => homeExtensions(device.app, { identity: device.identity,
+    // As server/src/home-recovery.ts and host-keys.ts answer
+    backup: fake(async input => {
+      if (!input) return { accountStorage: true, passkeyStorage: true, enrollment, hosted, passkey: false };
+      if (input.action === 'forget') hosted = false;
+      return {};
+    }),
+    inbox: async input => {
+      if (input) { published = input.wrapKeyHex; return { ok: true }; }
+      return { wrapKeyHex: published, ...(published === null && choice === 'leaving' ? { renew: earlier ?? '' } : {}) };
+    },
+    central: async method => {
+      if (method === 'DELETE') homeHost.offCentral();
+      return { state: homeHost.offer() ? 'on' : 'off', offer: homeHost.offer() };
+    },
+    hostKeys: /** @type {any} */ (async (/** @type {any} */ input) => {
+      if ('action' in input) {
+        steps.push(input.action);
+        if (stopAt === input.action) { stopAt = null; throw Error('the connection broke'); }
+      }
+      if (!('action' in input)) return { state: choice, ...(input.after === undefined ? {} : { pages: [{ id: PAGE_ID, logId: host.logId, kept: Boolean(host.offer()) }], next: null }) };
+      if (input.action === 'leave' && choice !== 'leaving') { choice = 'leaving'; earlier = published; published = null; }
+      if (input.action === 'forget') { host.offCentral(); return { pages: [{ id: PAGE_ID, logId: host.logId, kept: false }], next: null }; }
+      if (input.action === 'finish') choice = 'none';
+      return { state: choice };
+    }),
+    pages: homePageRoutes(HOME, host.homeFetch) }).methods;
+  const methods = extensions(homeDevice);
+  host.setHomeInbox((await methods['homeInbox.ensure']()).inbox);
+  host.putCentral();
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'before' } })).finalized();
+  const seal = host.homeSeal;
+  if (keptInHome) await methods['homeLink.secret']({ logId: laptop.app.logId, origin: new URL(PAGE).origin, pageId: PAGE_ID, seal });
+  const held = { home: homeHost.central.publicKeyHex, page: host.central.publicKeyHex, link: seal.keyring };
+  assert.ok(homeDevice.app.isMember(held.home) && laptop.app.isMember(held.page) && laptop.app.isMember(held.link), 'the host held a key to each');
+  await laptop.app.close();
+
+  // Chosen before the person holds a code of their own: nothing happens
+  hosted = true; enrollment = 'e';
+  assert.deepEqual(await methods['hostKeys.leave']({ wait: true }), { state: 'kept', changed: false, later: [] });
+  hosted = false;
+  assert.deepEqual(await methods['hostKeys.status'](), { state: 'kept', pages: [PAGE_ID] });
+  // A run that stops half way goes on at the next one
+  stopAt = 'finish';
+  await assert.rejects(methods['hostKeys.leave']({ wait: true }), /connection broke/u);
+  assert.equal(choice, 'leaving');
+  const linkAfterFirst = host.homeSeal.keyring;
+  assert.deepEqual(await methods['hostKeys.leave']({ wait: true }), { state: 'none', changed: true, later: [] });
+  assert.equal(host.homeSeal.keyring, linkAfterFirst, 'a page already done is not done again');
+  assert.deepEqual(await methods['hostKeys.status'](), { state: 'none', pages: [] });
+  const count = steps.length;
+  assert.equal((await methods['hostKeys.leave']({ wait: true })).changed, false);
+  assert.equal(steps.length, count, 'and once through, nothing is asked again');
+
+  // None of the keys the host held is on a log any more; the page has one Home keyring, a new one
+  await homeDevice.app.sync();
+  assert.equal(homeDevice.app.isMember(held.home), false);
+  assert.notEqual(published, earlier);
+  const again = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  assert.equal(again.app.isMember(held.page), false);
+  assert.equal(again.app.isMember(held.link), false);
+  assert.deepEqual(again.app.keyrings({ scope: 'home' }).map(m => m.principalHex), [host.homeSeal.keyring]);
+  // Home still opens the page with nobody else online, what was written before included
+  const { secret } = await methods['homeLink.secret']({ logId: again.app.logId, origin: new URL(PAGE).origin, pageId: PAGE_ID, seal: host.homeSeal });
+  assert.equal((await admissionExtensions(again.app, { onJoined: again.bindTopics }).methods['admission.keyring.unlock'](secret)).unlocked, true);
+  await again.bindTopics();
+  assert.deepEqual((/** @type {{ text: string }[]} */ (again.app.topic('notes') ?? [])).map(n => n.text), ['before']);
+  await again.app.close();
+  await homeDevice.app.close();
+});
+
+test('a device names the devices of its own account that joined while it was away, until the person says they know them', { timeout: 240_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const host = pageHost(), builtins = createBuiltinRuntime();
+  const device = async () => {
+    const store = new MemoryBytesStore();
+    const opened = await openLogPage({ base: HOME, store, imports: home.imports, topics: home.topics, groups: home.groups, definition: home.definition, builtins,
+      settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+    // Each call is a new opening on this device: only its store remembers
+    const opening = () => admissionExtensions(opened.app, { store, home: true }).methods;
+    const notices = async () => { await opened.app.sync(); return (await opening()['admission.state']()).notices.map(n => ({ kind: n.kind, devices: 'devices' in n ? n.devices.map(d => d.publicKey) : [] })); };
+    const confirm = (/** @type {string[]} */ keys) => opening()['admission.confirmDevices'](keys);
+    const until = async (/** @type {() => boolean} */ met) => { for (let i = 0; !met(); i += 1) { assert.ok(i < 400, 'in time'); await opened.app.sync(); await new Promise(resolve => setTimeout(resolve, 25)); } };
+    const holdsKeys = () => until(() => opened.app.holdsGroup(opened.app.groupOfTopic('homeAccess')));
+    return { ...opened, key: opened.app.publicKeyHex, opening, notices, confirm, until, holdsKeys };
+  };
+  const phone = await device();
+  assert.deepEqual(await phone.notices(), [], 'nothing to compare with, and nobody else');
+
+  // The first opening on a second device lists what is there, plainly and once
+  const laptop = await device();
+  assert.deepEqual(await laptop.notices(), [{ kind: 'own-devices', devices: [phone.key] }]);
+  await laptop.holdsKeys();
+  await laptop.confirm([phone.key]);
+  assert.deepEqual(await laptop.notices(), []);
+
+  // The phone was away meanwhile, and names the laptop on every opening, with how and when it came
+  await phone.until(() => phone.app.isMember(laptop.key));
+  const [{ devices: [arrived] }] = /** @type {any} any: the notice's own fields */ ((await phone.opening()['admission.state']()).notices);
+  assert.equal(arrived.way, 'account');
+  assert.ok(Math.abs(arrived.atMs - Date.now()) < 240_000);
+  assert.deepEqual(await phone.notices(), [{ kind: 'own-device', devices: [laptop.key] }]);
+
+  // A tablet joins, and says itself that it is known: its own word counts for nothing
+  const tablet = await device();
+  await tablet.holdsKeys();
+  await tablet.confirm([tablet.key, laptop.key]);
+  assert.deepEqual(await laptop.notices(), [{ kind: 'own-device', devices: [tablet.key] }]);
+  await laptop.confirm([tablet.key]);
+  assert.deepEqual(await laptop.notices(), []);
+  // Nor does the laptop's, while the phone does not know the laptop; once it does, one confirmation was enough
+  await phone.until(() => /** @type {any} any: the program's own state */ (phone.app.topic('homeAccess'))?.confirmed?.[laptop.key]?.length === 2);
+  assert.deepEqual((await phone.notices()).map(n => n.devices).flat().sort(), [laptop.key, tablet.key].sort());
+  await phone.confirm([laptop.key]);
+  assert.deepEqual(await phone.notices(), []);
+  for (const open of [phone, laptop, tablet]) await open.app.close();
+});
+
+/** The owner's private page, asking for approval of each device, and what a device of an account can do with it. */
+async function approvalPage() {
+  const host = pageHost(), builtins = createBuiltinRuntime();
+  const open = async (/** @type {string | null} */ account) => {
+    const fetch = host.fetchAs(account);
+    const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 1_000, intervalMs: 20 }, syncIntervalMs: 50, fetch });
+    const signIn = async () => (await fetch(new URL('_tendril/log/attest', PAGE), { method: 'POST', body: JSON.stringify({ deviceHex: opened.app.publicKeyHex }) })).json();
+    const read = () => (/** @type {{ text: string }[]} */ (opened.app.topic('notes') ?? [])).map(note => note.text);
+    const write = async (/** @type {string} */ text) => { await (await opened.app.write('notes', 'add', { command: 'add', arguments: { text } })).finalized(); };
+    const until = async (/** @type {string} */ what, /** @type {() => unknown} */ met) => { for (let i = 0; !met(); i += 1) { assert.ok(i < 400, what); await opened.app.sync().catch(() => {}); await new Promise(resolve => setTimeout(resolve, 25)); } };
+    return { ...opened, read, write, until, methods: { ...admissionExtensions(opened.app).methods, ...recoveryExtensions(opened.app, { signIn: fake(signIn) }).methods } };
+  };
+  return { open, owner: await open('acct:owner') };
+}
+const newCode = () => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+
+test('a page that asks for approval of each device: its recovery code lets the owner back in with every other device gone, and is replaced after use', { timeout: 240_000 }, async () => {
+  const { open, owner } = await approvalPage();
+  await owner.write('before the switch');
+  await owner.methods['admission.keyring.enroll'](newCode());
+  const code = newCode();
+  await assert.rejects(owner.methods['admission.recoveryCode.set'](code), { code: 'RECOVERY_CODE_UNAVAILABLE' });
+  const { state } = await owner.methods['admission.paranoid'](true, { recoveryCode: code });
+  assert.equal(state.recoveryCode, 'set');
+  assert.deepEqual(state.keyrings.map(k => k.scope), ['recovery'], 'the passkey and Home went, the code stayed');
+
+  // Somebody else, approved after the switch, writes too; then everybody is gone
+  const partner = await open('acct:partner');
+  await owner.until('the partner asks', () => owner.app.joinRequests().length === 1);
+  await owner.methods['admission.approve'](partner.app.publicKeyHex, 'writer');
+  await partner.until('the partner reads', () => partner.read().length === 1);
+  await partner.write('after the switch, by somebody else');
+  await owner.until('the owner reads it', () => owner.read().length === 2);
+  await partner.app.close(); await owner.app.close();
+
+  const second = await open('acct:owner');
+  assert.equal((await second.methods['admission.state']()).phase, 'waiting-approval');
+  assert.equal((await second.methods['admission.state']()).homeRecoveryEnabled, true, 'the waiting device can offer the code');
+  await assert.rejects(second.methods['admission.recoveryCode.open'](newCode()), { code: 'RECOVERY_CODE_UNKNOWN' });
+  assert.equal(second.app.isMember(), false);
+  const opened = await second.methods['admission.recoveryCode.open'](code);
+  await second.until('the content opens', () => second.read().length === 2);
+  assert.deepEqual(second.read(), ['before the switch', 'after the switch, by somebody else']);
+  assert.equal(opened.administrator, true);
+  await second.write('back again');
+  // Used once, it is replaced: the old code opens nothing any more, the next one does
+  assert.equal((await second.methods['admission.state']()).recoveryCode, 'used');
+  const next = newCode();
+  assert.equal(/** @type {{ recoveryCode?: string | null }} */ (await second.methods['admission.recoveryCode.set'](next)).recoveryCode, 'set');
+  await second.app.close();
+  const third = await open('acct:owner');
+  await assert.rejects(third.methods['admission.recoveryCode.open'](code), { code: 'RECOVERY_CODE_UNKNOWN' });
+  await third.methods['admission.recoveryCode.open'](next);
+  await third.until('the content opens', () => third.read().length === 3);
+  await third.app.close();
+
+  // The code signs the approval itself: it does not matter whose device the host says this is, or that it says nothing
+  for (const account of ['acct:somebody-else', null]) {
+    const device = await open(account);
+    assert.equal(device.app.isMember(), false);
+    await device.methods['admission.recoveryCode.open'](next);
+    await device.until('the content opens', () => device.read().length >= 3);
+    assert.equal(device.app.can('admit'), true);
+    await device.write(`with the code alone: ${account}`);
+    await device.app.close();
+  }
+});
+
+test('a page where two people confirm each device: its code and the other approver in the same moment let the device in', { timeout: 240_000 }, async () => {
+  const { open, owner } = await approvalPage();
+  await owner.write('kept');
+  const code = newCode();
+  await owner.methods['admission.paranoid'](true, { recoveryCode: code });
+  const partner = await open('acct:partner');
+  await owner.until('the partner asks', () => owner.app.joinRequests().length === 1);
+  await addOwnerAccount(owner.app, 'acct:partner');
+  await owner.methods['admission.approve'](partner.app.publicKeyHex);
+  await partner.until('the partner reads', () => partner.read().length === 1);
+  await governanceExtensions(owner.app).methods['governance.setQuorum']({ threshold: 2, roles: ['owner'], accounts: [] });
+  await owner.app.sync(); await owner.app.close();
+
+  const back = await open('acct:owner');
+  await back.app.sync();
+  await partner.until('the device asks', () => partner.app.joinRequests().length === 1);
+  // The other approver confirms after this device looked for a proposal and before its own is on the log
+  const submit = back.app.session.submitAuthorityAs.bind(back.app.session);
+  back.app.session.submitAuthorityAs = async (keyring, assertions) => {
+    if (assertions[0].relation === 'propose') await partner.methods['admission.approve'](back.app.publicKeyHex);
+    return submit(keyring, assertions);
+  };
+  await back.methods['admission.recoveryCode.open'](code);
+  await back.until('the content opens', () => back.read().length === 1);
+  await partner.app.sync();
+  assert.equal(partner.app.proposals().length, 0);
+  for (const page of [back, partner]) await page.app.close();
+});
+
+for (const order of ['before', 'after']) test(`a page that asks for approval of each device: trusted contacts named ${order} the switch bring the owner back with every other device gone`, { timeout: 240_000 }, async () => {
+  const { open, owner } = await approvalPage();
+  await owner.write('kept');
+  const contacts = [await open('acct:ana'), await open('acct:ben')];
+  const name = () => owner.methods['recovery.setup']({ threshold: 2, delayMs: 1_000,
+    guardians: contacts.map(contact => ({ publicKey: contact.app.publicKeyHex, wrapKey: bytesToHex(contact.identity.wrapPublicKey) })) });
+  if (order === 'before') await name();
+  await owner.methods['admission.paranoid'](true);
+  if (order === 'after') await name();
+  await owner.app.sync(); await owner.app.close();
+
+  const back = await open('acct:owner');
+  await back.methods['recovery.request']({ label: 'New laptop' });
+  await new Promise(resolve => setTimeout(resolve, 2_500));
+  for (const contact of contacts) { await contact.app.sync(); await contact.methods['recovery.approve'](back.app.publicKeyHex); }
+  await back.app.sync();
+  await back.methods['recovery.complete']();
+  await back.until('the content opens', () => back.read().length === 1);
+  assert.deepEqual(back.read(), ['kept']);
+  assert.equal(back.app.can('admit'), true);
+  await back.write('and writable');
+  for (const contact of contacts) await contact.app.close();
+  await back.app.close();
 });

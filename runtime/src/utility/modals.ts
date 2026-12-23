@@ -305,6 +305,26 @@ export function createShareModal(
 
   const createInviteBtn = btn("Create invite link", "btn primary full");
   const readyCard = el("div", undefined, "card-box highlight"); readyCard.hidden = true;
+  // On a private page whose keys the service does not keep, people who only sign in would wait: the owner chooses
+  const keysCard = el("div", undefined, "card-box highlight"); keysCard.hidden = true;
+  keysCard.setAttribute("role", "group");
+  const askForKeys = (message: string) => {
+    const choose = (label: string, work: () => void, cls = "btn full") => {
+      const button = btn(label, cls);
+      button.addEventListener("click", () => { keysCard.hidden = true; work(); });
+      return button;
+    };
+    clearChildren(keysCard);
+    keysCard.append(el("p", message));
+    if (!unifiedInviteCard.hidden) keysCard.append(choose("Make an invite link instead", openOnLogInvites, "btn primary full"));
+    keysCard.append(
+      choose("Create it: they wait for a member", () => { void createLink("wait"); }),
+      choose(branded("Let Tendriller keep a key while such a link is open"), () => { void createLink("host"); }),
+      el("p", branded("With a key, Tendriller could read this page. It goes, and the page's keys are replaced, once no such link is open any more."), "muted"),
+    );
+    keysCard.hidden = false;
+    keysCard.querySelector("button")?.focus();
+  };
 
   const syncRoleUi = () => {
     guestCard.setAttribute("aria-checked", String(selectedRole === "guest"));
@@ -325,7 +345,7 @@ export function createShareModal(
   });
   syncRoleUi();
 
-  personOwnerWrap.append(unifiedInviteCard, roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
+  personOwnerWrap.append(unifiedInviteCard, roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, keysCard, readyCard);
   const agentInviteHint = el("div", undefined, "card-box");
   agentInviteHint.hidden = !onOpenAgents;
   const openAgentsFromShare = btn("Open Agents & MCP", "btn sm");
@@ -541,8 +561,9 @@ export function createShareModal(
     }
   };
 
-  createInviteBtn.addEventListener("click", async () => {
+  const createLink = async (keys?: "wait" | "host") => {
     if (createInviteBtn.disabled) return;
+    keysCard.hidden = true;
     if (selectedRole === "guest" && !emailInput.reportValidity()) return;
     createInviteBtn.disabled = true;
     setStatus(selectedRole === "guest" ? "Creating invite link…" : "Creating page-only link…");
@@ -552,16 +573,20 @@ export function createShareModal(
       if (labelInput.value.trim()) payload.label = labelInput.value.trim();
       if (!viewField.hidden && viewSelect.value) payload.view = viewSelect.value;
       if (selectedExpiry) payload.expires_in = Number(selectedExpiry);
+      if (keys) payload.keys = keys;
       const res = await fetch(`${api.identity.base}_tendril/links`, {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+        const err = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        if (err?.error?.code === "link_keys_choice" && err.error.message) { setStatus(""); askForKeys(err.error.message); return; }
         throw Error(err?.error?.message || "Could not create link.");
       }
       const created = await res.json() as ShareLink;
+      // This page's own device lets the key in now; without it the owner's next opening does
+      if (keys === "host") await (window as unknown as { __tendrilHostKeyChanged?: () => Promise<unknown> }).__tendrilHostKeyChanged?.().catch(() => {});
       emailInput.value = "";
       labelInput.value = "";
       viewSelect.value = "";
@@ -574,7 +599,8 @@ export function createShareModal(
     } finally {
       if (!disposed) createInviteBtn.disabled = false;
     }
-  });
+  };
+  createInviteBtn.addEventListener("click", () => { void createLink(); });
   linksRefreshBtn.addEventListener("click", () => { void refreshShare(); });
 
   let lastQrHref = "";
