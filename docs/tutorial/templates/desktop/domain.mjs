@@ -1298,7 +1298,12 @@ export default {
     const updates = tx.updates;
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
         tx.updateIndex !== 1 || updates.length !== 2 || updates[0].topic !== ctx.config.topic ||
-        row?.opId !== tx.opId || typeof row.command?.cmd !== 'string') return {ok:false,code:'journal:unmatched'};
+        row?.opId !== tx.opId) return {ok:false,code:'journal:unmatched'};
+    // A program started in a terminal is recorded by its words: the line that would start it
+    const word = value => /^[\\w./:=@%+,-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\\\''") + "'";
+    const line = typeof row.command?.cmd === 'string' ? row.command.cmd
+      : Array.isArray(row.command?.argv) && row.command.argv.length ? row.command.argv.map(String).map(word).join(' ') : null;
+    if (line === null) return {ok:false,code:'journal:unmatched'};
     const streams = state ?? [];
     const rows = streams.find(s=>s.id===stream)?.rows ?? [];
     if (rows.length && rows.at(-1).result.cwd !== row.command.cwd)
@@ -1307,7 +1312,7 @@ export default {
     const clip = value => value.length <= 4096 ? value : value.slice(0,4096) + '…';
     // The fact id and time make each line's provenance: which fact, when (a moment link's \`t\`).
     // \`opId\` is the write's id, which finds the OS's kept result; \`factId\` is the fact history names.
-    const entry = {operationId:tx.operationId, user, command:{cmd:clip(command.cmd),cwd:command.cwd},
+    const entry = {operationId:tx.operationId, user, command:{cmd:clip(line),cwd:command.cwd},
       by:String(tx.author), opId:tx.opId, factId:tx.factId, at:tx.authorTimestampMs,
       result:{cwd:result.cwd,stdout:clip(result.stdout),stderr:clip(result.stderr),exitCode:result.exitCode}};
     const next = [...rows, entry].slice(-64);

@@ -1157,6 +1157,22 @@ test('native shell submits the caller ID and validates the scoped receipt withou
   await assert.rejects(run(), (/** @type {Error & { operationId?: string, accepted?: boolean }} */ err) => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
 });
 
+test('a program started in a terminal is sent by its words, and its refusal is told', async () => {
+  /** @type {unknown[]} */
+  const sent = [];
+  const session = {
+    async submit(/** @type {{ readonly updates: readonly { readonly input?: unknown }[] }} */ { updates }) {
+      sent.push(updates[0]?.input);
+      return { async materialized() { return { outcome: 'rejected', rejectionCode: 'os:needs_terminal' }; } };
+    },
+  };
+  const os = createOsBridge(/** @type {typeof fake<OsSession>} */ (fake)(session), { topic: 'os/desktop' });
+  const result = await os.run('node ask.js', { mode: 'commit', cwd: '/mnt', terminal: ['node', 'ask.js'] });
+  assert.deepEqual(sent, [{ command: { argv: ['node', 'ask.js'], cwd: '/mnt' }, terminal: true }]);
+  assert.equal(result.accepted, false);
+  assert.equal(result.reason, 'os:needs_terminal');
+});
+
 test('file delete checks the revision opened by the editor and refuses a replacement', async () => {
   const path = '/shared/note.txt';
   const original = {version:1, pageRoot:'bytes', opId:'one'};

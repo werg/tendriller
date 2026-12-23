@@ -646,6 +646,9 @@ export function createOsBridge(page, {
     // Aborts the run while this device prepares it: a one-shot run on the session's run lane stops at
     // once, and nothing is recorded (an abort after the write is stored has no effect).
     signal = null,
+    // `cmd` as the words of a program started in a terminal: refused as `os:needs_terminal`, with
+    // nothing applied, once it wants to hear from the person there. Start it as a job then.
+    terminal = null,
   } = {}) => {
     if (journal && (consume || mode !== 'commit')) throw Error('A journal requires a standalone commit.');
     if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
@@ -657,7 +660,8 @@ export function createOsBridge(page, {
      * @param {string[]} topics
      * @returns {{ topic: string, command: string, input: unknown }[]}
      */
-    const buildUpdates = topics => [{ topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } }];
+    const buildUpdates = topics => [{ topic, command: 'run', input: { command: { ...(terminal ? { argv: terminal.map(String) } : { cmd: String(cmd) }), cwd, ...envOpt },
+      ...(topics.length ? { writes: topics } : {}), ...(terminal ? { terminal: true } : {}) } }];
     const messageOf = (/** @type {unknown} */ err) => String(/** @type {Caught} */ (err)?.message ?? err);
     const isCrossDomainOrUnknown = (/** @type {unknown} */ err) => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(messageOf(err));
     /** @returns {Promise<OsRunResult | { _retryWithAllWriteTopics: true }>} */

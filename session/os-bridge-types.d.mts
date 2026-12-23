@@ -123,6 +123,8 @@ export interface OsRunOptions {
    * once, and nothing is recorded (an abort after the write is stored has no effect).
    */
   readonly signal?: AbortSignal | null;
+  /** The command by its words, started in a terminal: refused as `os:needs_terminal` once it asks for input. */
+  readonly terminal?: readonly string[] | null;
 }
 /** A program's result as the OS keeps it. */
 export interface OsCommandResult extends SandboxCommandResult {
