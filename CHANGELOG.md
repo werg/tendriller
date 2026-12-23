@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: what we say about who can read a private page.** The front page, Home and the pages
+  themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
+  That was wrong: by default Tendriller keeps a key, so that a new device of yours opens your pages
+  when you sign in, and could therefore read them. The texts now say so, and where to turn it off
+  (**Central access**, in Home and on each page). A page that asks for approval of every device never
+  had such a key.
 - **Fix: publishing a page is no longer refused as reading too much.** Storing and serving a release
   read a whole table once for each file, so two publications of 400 files read 750,000 rows, and the
   second of two updates a minute apart could be refused (`429 read_budget_exhausted`). They now read

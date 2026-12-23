@@ -103,10 +103,15 @@ function confirmHere(h, host, message, confirmLabel) {
 export const CENTRAL_ACCESS_COPY = Object.freeze({
   title: 'Central access',
   on: branded('Tendriller keeps a key to this, so any new device you sign in on opens it right away, with nothing else online. The trade-off: the host could read it.'),
-  off: 'Only your own devices hold the keys. A new device opens it with another device of yours online, a passkey, your Home or a recovery code.',
+  off: branded('Tendriller keeps no key for new devices here. A new device opens it with another device of yours online, a passkey, your Home or a recovery code.'),
+  // Keys kept elsewhere that lead here too: Home's owns its linked pages, and an account backup opens Home
+  offHome: branded('If you recover Home through your account (Automatic), Tendriller could still open Home with that backup.'),
+  offPage: branded('If Tendriller keeps a key to your Home, it could still read this page through Home.'),
   paranoid: 'This requires approval for every device (paranoid mode): the host keeps no key, and central access stays off.',
   confirmOff: 'Turn central access off? The keys are replaced and the host forgets its copy. New devices will need another device of yours, a passkey, your Home or a recovery code.',
   confirmOn: branded('Turn central access on? Tendriller will keep a key so new devices you sign in on open it automatically. The host could then read it.'),
+  // Home keeps the keyrings that own its linked pages, so its key opens those too
+  home: branded('Because Home manages the private pages linked to it, Tendriller could also read those pages and act on them as their owner.'),
 });
 
 /**
@@ -138,9 +143,9 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
     }
     const on = state.state === 'on';
     badge.textContent = on ? (state.centralOnLog ? 'On' : 'Turning on…') : 'Off';
-    status.textContent = failure ?? `${on ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
+    status.textContent = failure ?? `${on ? `${CENTRAL_ACCESS_COPY.on} ${CENTRAL_ACCESS_COPY.home}` : `${CENTRAL_ACCESS_COPY.off} ${CENTRAL_ACCESS_COPY.offHome}`} It also lets this Home open your private pages on new devices.`;
     const toggle = button(h, on ? 'Turn central access off' : 'Turn central access on', async () => {
-      if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, on ? 'Turn off' : 'Turn on'))) return;
+      if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : `${CENTRAL_ACCESS_COPY.confirmOn} ${CENTRAL_ACCESS_COPY.home}`, on ? 'Turn off' : 'Turn on'))) return;
       toggle.disabled = true;
       // On only once the host holds the keys (homeCentral.set resolves then); until then it says so
       badge.textContent = on ? 'Turning off…' : 'Turning on…';
@@ -225,7 +230,7 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       const centralOn = central.state === 'on';
       const centralLine = h('div', { dataset: { section: 'central' }, style: 'display:grid;gap:.35rem' },
         h('strong', `${CENTRAL_ACCESS_COPY.title}: ${central.state === 'unavailable' ? 'not available' : centralOn ? (central.onLog ? 'on' : 'on (waiting for a device of yours to admit it)') : 'off'}`),
-        h('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, central.state === 'unavailable' ? (central.reason === 'paranoid' ? CENTRAL_ACCESS_COPY.paranoid : 'Public pages have no keys to keep.') : centralOn ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off));
+        h('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, central.state === 'unavailable' ? (central.reason === 'paranoid' ? CENTRAL_ACCESS_COPY.paranoid : 'Public pages have no keys to keep.') : centralOn ? CENTRAL_ACCESS_COPY.on : `${CENTRAL_ACCESS_COPY.off} ${CENTRAL_ACCESS_COPY.offPage}`));
       if (managed && central.state !== 'unavailable') {
         const toggle = button(h, centralOn ? 'Turn off' : 'Turn on', async () => {
           if (!(await confirmHere(h, centralLine, centralOn ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, centralOn ? 'Turn off' : 'Turn on'))) return;
