@@ -2,7 +2,7 @@
 /** The names of each file of `@tendriller/kit`. */
 export const KIT_FILES = Object.freeze({
   '@tendriller/kit/connect-view': 'mountConnectionView',
-  '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission',
+  '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission waitingApprovalWords',
   '@tendriller/kit/helpers/access-feedback': 'accessFeedback inviteLinkHint',
   '@tendriller/kit/helpers/activity-progress': 'createActivityTracker formatActivityBytes mountActivityHud',
   '@tendriller/kit/helpers/agent-connect': 'createAgentConnectGuide directAgentPrompt',
@@ -31,7 +31,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/governance': 'describeGovernance hostedAgentCount mountGovernanceBanner',
   '@tendriller/kit/helpers/gui-reconcile': 'guiCheckpointFormat guiPng guiRecoveryBasis guiSameCheckpoint guiSameProject mergeGuiPixels mergeGuiText reconcileGuiCheckpoint',
   '@tendriller/kit/helpers/gui-runtime': 'GUI_CHECKPOINT_LIMIT compareGuiSuccessors decodeGuiCheckpoint encodeGuiCheckpoint guiCheckpointBytes guiCheckpointLength guiCommand guiDigest guiFingerprint guiReplayPlan guiRestoreReply replayGuiCommand',
-  '@tendriller/kit/helpers/home-access': 'CENTRAL_ACCESS_COPY mountAgentAsks mountCentralAccess mountConnectedPageAccess mountGovernance',
+  '@tendriller/kit/helpers/home-access': 'CENTRAL_ACCESS_COPY mountAgentAsks mountCentralAccess mountConnectedPageAccess mountGovernance mountHomeListNote',
   '@tendriller/kit/helpers/home-recovery': 'openHomeRecoveryDialog',
   '@tendriller/kit/helpers/home-setup': 'approveHomeDevice requireHomeSetup',
   '@tendriller/kit/helpers/hosted-mcp': 'connectHostedMcpGrant createHostedIdentity disconnectHostedMcpGrant enableHostedMcp sealHostedKeys',
