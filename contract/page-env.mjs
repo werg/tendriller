@@ -6,10 +6,12 @@
 // administrator may write. A page's members can approve one instead: `pkg add` in the terminal.
 import { findOsTopic, readVfsBinary, resolveSandboxDomain } from './sandbox-tools.mjs';
 
-/** @import { EnvLock, EnvManifest, EnvPackage, InstalledPackage, OsEnvironment, OsPolicy, PageEnvKit, PageEnvRequest, PageEnvResult, SandboxWriter } from './sandbox-tools-types.mjs' */
+/** @import { EnvLock, EnvManifest, EnvPackage, InstalledPackage, OsEnvironment, OsPackage, OsPolicy, PageEnvKit, PageEnvRequest, PageEnvResult, SandboxWriter } from './sandbox-tools-types.mjs' */
 
 const REF = /^cas:sha256-[0-9a-f]{64}$/u;
 const NAME = /^[A-Za-z0-9._+-]{1,64}$/u;
+/** In `requiredBy`: somebody asked for the package itself. */
+const ASKED = '*';
 /** Another writer's change between plan and write: plan again, this often. */
 const MAX_ATTEMPTS = 3;
 
@@ -162,9 +164,10 @@ async function readEnvironment(session, topic) {
 async function describePackages(packages, kit) {
   // The page keeps refs. The catalogue says which package a ref came from; without it, names do
   const { packages: known } = await kit.catalogue().catch(() => ({ packages: [] }));
-  const from = new Map(known.flatMap(p => p.commands.map(c => /** @type {const} */ ([c.ref, { spec: `nixpkgs:${p.attr}`, version: p.version }]))));
-  return packages.map(([name, { ref, source, version, description }]) => ({ name, ref,
-    ...(source ? { spec: source } : {}), ...(version ? { version } : {}), ...from.get(ref), ...(description ? { description } : {}) }));
+  const from = new Map(known.flatMap(p => p.commands.map(c => /** @type {const} */ ([c.ref, { spec: `nixpkgs:${p.attr}`, version: p.version, ...kit.unavailable(p.imports) }]))));
+  return packages.map(([name, { ref, source, version, description, requiredBy }]) => ({ name, ref,
+    ...(source ? { spec: source } : {}), ...(version ? { version } : {}), ...from.get(ref), ...(description ? { description } : {}),
+    ...(requiredBy && !requiredBy.includes(ASKED) ? { requiredBy } : {}) }));
 }
 
 /**
@@ -204,7 +207,7 @@ export async function pageEnv(session, kit, { add = [], remove = [], manifest = 
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
 
   let current = await readEnvironment(session, osTopic);
-  /** @type {EnvLock} */
+  /** @type {EnvLock & Pick<EnvManifest, 'requiredBy'>} */
   let lock;
   if (manifest !== null) {
     if (isLock(manifest)) lock = manifest;
@@ -232,13 +235,25 @@ export async function pageEnv(session, kit, { add = [], remove = [], manifest = 
   const id = operationId || `env.${crypto.randomUUID()}`;
   let provided = false;
   for (let attempt = 1; ; attempt++) {
-    const gone = remove.length ? await removedNames(remove, current.packages, kit) : new Set();
+    const named = remove.length ? await removedNames(remove, current.packages, kit) : new Set();
+    const { policy: asked, mergePolicy, requiredBy: needs = {}, ...settings } = lock;
     /** @type {Record<string, EnvPackage>} */
-    const desired = {
-      ...(prune ? {} : Object.fromEntries(Object.entries(current.packages).filter(([name]) => !gone.has(name)))),
-      ...lock.packages,
-    };
-    const { policy: asked, mergePolicy, ...settings } = lock;
+    const desired = prune ? { ...lock.packages } : { ...current.packages };
+    if (!prune) {
+      // Why the page has a package adds up: what one of its packages came with, another may need too
+      const why = { ...needs, ...Object.fromEntries(Object.entries(lock.packages).map(([name, item]) => [name, item.requiredBy])) };
+      for (const [name, by] of Object.entries(why)) {
+        const item = lock.packages[name] ?? desired[name];
+        if (!item) continue;
+        const { requiredBy: _, ...rest } = item;
+        const requiredBy = Object.hasOwn(current.packages, name) ? kit.joinRequiredBy(current.packages[name].requiredBy, by) : by;
+        desired[name] = { ...rest, ...(requiredBy ? { requiredBy } : {}) };
+      }
+    }
+    const removal = kit.planRemoval(desired, [...named].filter(name => !Object.hasOwn(lock.packages, name)));
+    const refusal = kit.removalRefusal(removal);
+    if (refusal) throw fail('env_package_needed', `${refusal}.`);
+    for (const name of removal.remove) delete desired[name];
     const replaces = asked !== undefined && mergePolicy !== true;
     const env = libraryEnv(replaces && prune ? {} : replaces ? libraryOnly(current.policy.env) : current.policy.env, asked?.env,
       name => Object.hasOwn(desired, name), new Set(Object.keys(lock.packages).filter(name => current.packages[name]?.ref !== lock.packages[name].ref)));
@@ -246,15 +261,19 @@ export async function pageEnv(session, kit, { add = [], remove = [], manifest = 
     const policy = { ...grants, ...(Object.keys(env).length ? { env } : {}) };
     const diff = await kit.diffEnv({ query: (at, input) => session.query(at, input) }, {
       lock: { ...settings, packages: desired, ...(same(policy, current.policy) ? {} : { policy }) }, osName: osTopic.slice('os/'.length), prune: true });
+    // The rest of what is written about packages is only why they are there
+    const fresh = Object.keys(diff.packages).filter(name => current.packages[name]?.ref !== desired[name].ref).sort();
+    const kept = Object.keys(diff.packages).filter(name => !fresh.includes(name) && isAsked(desired[name]) && !isAsked(current.packages[name])).sort();
+    const note = [kit.removalNote(removal), kept.length ? `${kept.join(', ')} ${kept.length > 1 ? 'were' : 'was'} here already, and now ${kept.length > 1 ? 'stay' : 'stays'} until removed by name` : null].filter(Boolean).join('. ');
     const change = {
       topic: osTopic, changed: diff.changed, preview,
-      installed: await describePackages(Object.keys(diff.packages).sort().map(name => /** @type {const} */ ([name, desired[name]])), kit),
-      removed: diff.remove,
+      installed: await describePackages(fresh.map(name => /** @type {const} */ ([name, desired[name]])), kit),
+      removed: diff.remove, ...(note ? { note } : {}),
       writes: diff.updates.map(update => `${update.topic}:${update.command}`),
     };
     if (!diff.changed || preview) return change;
 
-    const installs = Object.keys(diff.packages).map(name => desired[name]);
+    const installs = fresh.map(name => desired[name]);
     const refs = [...new Set(installs.map(item => item.ref))];
     // The host may hold the catalogue: name those by ref alone, and send them only when it does not
     const sent = provided ? refs : [...new Set(installs.filter(item => !item.catalogue).map(item => item.ref))];
@@ -270,7 +289,7 @@ export async function pageEnv(session, kit, { add = [], remove = [], manifest = 
     if (done.outcome === 'accepted') return { ...change, operationId: attemptId };
 
     const code = done.rejectionCode ?? 'refused';
-    if (code === 'os:admin_only') return await runAsked(session, kit, { change, diff, domain: resolvedDomain, onlyPackages: diff.updates.length === 1 && same(policy, current.policy) });
+    if (code === 'os:admin_only') return await runAsked(session, kit, { change, diff: { packages: Object.fromEntries(fresh.map(name => [name, diff.packages[name]])), remove: diff.remove }, domain: resolvedDomain, onlyPackages: diff.updates.length === 1 && same(policy, current.policy) });
     if (code === 'CONTENT_UNAVAILABLE' && !provided && kit.provide) provided = true;
     else if (!/^os:stale_/u.test(code) || attempt >= MAX_ATTEMPTS) {
       throw fail(code, code === 'CONTENT_UNAVAILABLE' ? 'This page\'s host does not hold these packages yet. From a terminal, `tendril os env add` sends them.'
@@ -281,6 +300,7 @@ export async function pageEnv(session, kit, { add = [], remove = [], manifest = 
   }
 }
 
+const isAsked = (/** @type {OsPackage | undefined} */ item) => item?.requiredBy?.includes(ASKED) ?? true;
 const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => stable(a) === stable(b);
 const stable = (/** @type {unknown} */ value) => JSON.stringify(value, (_key, v) => (v && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));

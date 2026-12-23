@@ -63,13 +63,13 @@ export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
 export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[]} */ ([
   {
     name: 'page_env',
-    description: 'Set up what a page\'s Linux has installed, in one call: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. With no change it lists what is installed; search finds packages. nixpkgs:<name> works everywhere; a program built on the page installs as page:/shared/tool.wasm (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or its local MCP server. manifest takes a whole chronolog.env.json or its lock. Changes need an administrator; for others the error says how to ask the page\'s members.',
+    description: 'Set up what a page\'s Linux has installed, in one call: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. With no change it lists what is installed; search finds packages (skip one marked unavailable). nixpkgs:<name> works everywhere; a program built on the page installs as page:/shared/tool.wasm (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or its local MCP server. manifest takes a whole chronolog.env.json or its lock. Changes need an administrator; for others the error says how to ask the page\'s members.',
     scope: 'applications:write',
     readOnly: false,
     administers: true,
     properties: {
       add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 1024 }, maxItems: 64 },
-      remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from.' },
+      remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from. What came only with them goes too.' },
       search: { type: 'string', maxLength: 128, description: 'Words to find in names, commands and descriptions; empty lists everything.' },
       manifest: { type: 'object' },
       prune: { type: 'boolean', description: 'With manifest: also remove what it does not list.' },

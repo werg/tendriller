@@ -120,7 +120,11 @@ export interface OsTopicState {
   readonly staged?: { readonly topics?: Readonly<Record<string, unknown>> } | null;
 }
 /** A package an OS has installed (`/pkg/<name>`). */
-export interface OsPackage { readonly ref: string; readonly description?: string | null; readonly schema?: unknown }
+export interface OsPackage {
+  readonly ref: string; readonly description?: string | null; readonly schema?: unknown;
+  /** The packages that need it, with `*` when somebody asked for it as well. Absent: asked for. */
+  readonly requiredBy?: readonly string[];
+}
 /** An OS's own settings: `env` reaches every run, and names the installed Python and JavaScript libraries. */
 export interface OsPolicy { readonly env?: Readonly<Record<string, string>>; readonly [field: string]: unknown }
 /** An OS topic's `environment`. */
@@ -153,11 +157,17 @@ export interface EnvLock extends EnvSettings {
 export interface EnvManifest extends EnvSettings {
   readonly format: string;
   readonly packages?: Readonly<Record<string, string>>;
+  /** Why a package is listed, as `requiredBy` of a package. */
+  readonly requiredBy?: Readonly<Record<string, readonly string[]>>;
 }
-export interface EnvSearchResult { readonly spec: string; readonly version: string | null; readonly description: string; readonly commands: readonly string[] }
+/** What a removal takes (`planRemoval` of `@chronolog/wasm-os/converge`). */
+export interface PackageRemoval { readonly remove: string[]; readonly along: string[]; readonly needed: Record<string, string[]> }
+export interface EnvSearchResult { readonly spec: string; readonly version: string | null; readonly description: string; readonly commands: readonly string[];
+  /** Why it cannot run here yet. */
+  readonly unavailable?: string }
 /** The nixpkgs catalogue's list, as far as naming what is installed needs it. */
 export interface EnvCatalogue {
-  readonly packages: readonly { readonly attr: string; readonly version: string; readonly commands: readonly { readonly name: string; readonly ref: string }[] }[];
+  readonly packages: readonly { readonly attr: string; readonly version: string; readonly imports?: readonly string[]; readonly commands: readonly { readonly name: string; readonly ref: string }[] }[];
 }
 /** What a change of an OS's environment writes (`diffEnv` of `@chronolog/wasm-os/converge`). */
 export interface EnvDiff {
@@ -172,8 +182,16 @@ export interface PageEnvKit {
     options: { lock: EnvLock; osName: string; prune: boolean }): Promise<EnvDiff>;
   catalogue(): Promise<EnvCatalogue>;
   search(query: string): Promise<readonly EnvSearchResult[]>;
-  /** Resolve `nixpkgs:`, `pypi:`, … specs. `installed` is what the page has. */
-  lockSpecs(specs: readonly string[], installed: OsEnvironment): Promise<EnvLock>;
+  /** What a list says of a package whose `imports` this version cannot provide. */
+  unavailable(imports: readonly string[] | undefined): { unavailable?: string };
+  joinRequiredBy(a: readonly string[] | undefined, b: readonly string[] | undefined): string[] | undefined;
+  planRemoval(packages: Readonly<Record<string, { readonly requiredBy?: readonly string[] }>>, names: Iterable<string>): PackageRemoval;
+  /** One line on what went along, or null. */
+  removalNote(removal: PackageRemoval): string | null;
+  /** Why the removal would break a package that stays, or null. */
+  removalRefusal(removal: PackageRemoval): string | null;
+  /** Resolve `nixpkgs:`, `pypi:`, … specs. `installed` is what the page has; `requiredBy` of the lock names what they need of that. */
+  lockSpecs(specs: readonly string[], installed: OsEnvironment): Promise<EnvLock & Pick<EnvManifest, 'requiredBy'>>;
   /** A program built on this machine (`./tool.wasm`, a project's folder, a flake); null when `spec` names none. */
   program?(spec: string, name: string | null): Promise<{ readonly name: string; readonly bytes: Uint8Array } | null>;
   lockManifest(manifest: EnvManifest): Promise<EnvLock>;
@@ -198,7 +216,11 @@ export interface PageEnvRequest {
   readonly domain?: string | null;
   readonly operationId?: string | null;
 }
-export interface InstalledPackage { readonly name: string; readonly ref: string; readonly spec?: string; readonly version?: string; readonly description?: string }
+export interface InstalledPackage { readonly name: string; readonly ref: string; readonly spec?: string; readonly version?: string; readonly description?: string;
+  /** The packages it came with, unless somebody asked for it too. */
+  readonly requiredBy?: readonly string[];
+  /** Why it cannot run here yet. */
+  readonly unavailable?: string }
 /** What `pageEnv` answers: what was found, what is installed, or what it changed. */
 export type PageEnvResult =
   | { readonly found: readonly EnvSearchResult[]; readonly next?: string }
@@ -206,6 +228,8 @@ export type PageEnvResult =
   | {
     readonly topic: string; readonly changed: boolean; readonly preview: boolean;
     readonly installed: readonly InstalledPackage[]; readonly removed: readonly string[];
+    /** One line on what else changed: what went with a removed package, or what now stays on its own. */
+    readonly note?: string;
     /** The topics written, and the settings among them (seed files, SQL, daemons, policy). */
     readonly writes: readonly string[];
     readonly operationId?: string;

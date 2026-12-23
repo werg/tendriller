@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
+import { joinRequiredBy, planRemoval, removalNote, removalRefusal } from '@chronolog/wasm-os/converge';
 import { fake } from './helpers/fake.mjs';
 import assert from 'node:assert/strict';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
@@ -208,6 +209,7 @@ test('an own program is not installed on a page whose content is encrypted', asy
     catalogue: async () => ({ packages: [] }), search: async () => [],
     lockSpecs: async () => assert.fail('nothing to resolve'), lockManifest: async () => assert.fail('no manifest'),
     program: async () => ({ name: 'tool', bytes }),
+    joinRequiredBy, planRemoval, removalNote, removalRefusal, unavailable: () => ({}),
     diffEnv: async (_app, { lock }) => ({ changed: true, packages: lock.packages, remove: [], updates: [] }),
   };
   const request = { add: ['./tool.wasm'], topic: 'os/desktop', domain: 'app' };

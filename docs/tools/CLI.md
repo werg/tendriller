@@ -502,6 +502,10 @@ tendril os env remove figlet --page <slug>
 tendril os env apply --page <slug>          # chronolog.env.json in this folder, or its lock; --prune removes the rest
 ```
 
+`remove` also takes what came only with the package, and `note` in its answer says so: removing `rich` removes
+`markdown-it-py` and `mdurl`, unless you added one by name or another package needs it. In `search` and `list`,
+`"unavailable": "needs a newer page version"` marks a package that cannot run yet; adding it is refused.
+
 | Spec | What it installs |
 | --- | --- |
 | `nixpkgs:figlet` | A nixpkgs package of the catalogue. The host holds these already. One outside the catalogue is converted with this machine's Nix, which takes minutes |
