@@ -105,7 +105,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-demand', '@tendriller/kit/helpers/demand', 'kit', 'helpers/demand'],
   ['kit-derived-binding', '@tendriller/kit/helpers/derived-binding', 'kit', 'helpers/derived-binding'],
   ['kit-derived-command', '@tendriller/kit/helpers/derived-command', 'kit', 'helpers/derived-command'],
-  ['kit-http-egress', '@tendriller/kit/helpers/http-egress', 'kit', 'helpers/http-egress'],
   ['kit-lazy-media', '@tendriller/kit/helpers/lazy-media', 'kit', 'helpers/lazy-media'],
   ['kit-live-presence', '@tendriller/kit/helpers/live-presence', 'kit', 'helpers/live-presence'],
   ['kit-network-status', '@tendriller/kit/helpers/network-status', 'kit', 'helpers/network-status'],

@@ -779,7 +779,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   }
 
   // Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
-  //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
+  //    not OS policy: each request's owner approves it in their own tab (the Desktop's egress-approval.mjs).
   const policy = /** @type {{ maxFuel?: number, writes?: readonly string[], env?: Readonly<Record<string, string>> }} */ ({});
   if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
   if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;

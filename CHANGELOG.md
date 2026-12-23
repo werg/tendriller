@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: one question for a program's request to the internet.** The Desktop's dialog names the
+  program and the full address, and asks every time before a program sends data. Allowed sites are
+  under *Network access you allowed…*; sites allowed in the settings before are asked about again.
+  `@tendriller/kit/helpers/http-egress` is gone; the gateway itself is `@chronolog/wasm-os/http`.
+
 - **Home removes a device from all your pages.** *Remove from Home and all pages* signs a browser out
   of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
   Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by

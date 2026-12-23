@@ -1,8 +1,9 @@
-// A desktop guest's HTTP request in a real browser: the owner's tab asks per origin with the
-// desktop's own prompt markup, fetches a CORS origin directly, answers an origin that refuses
+// A desktop guest's HTTP request in a real browser: the owner's tab asks per site with the
+// Desktop's own dialog, fetches a CORS origin directly, answers an origin that refuses
 // CORS with an error receipt (no host relays it), and completes a denial with an error receipt.
 // The session is an in-page stand-in: the real gateway (`@chronolog/wasm-os/http`) and the
-// kit helper run unchanged against it; Chronolog's reducer checks are covered in Chronolog.
+// Desktop's approval (egress-approval.mjs) run unchanged against it; Chronolog's reducer checks
+// are covered in Chronolog.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -33,8 +34,6 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
 
   const hostRequests = [];
   const missing = [];
-  const markup = /<div id="http-prompt"[\s\S]*?\n {6}<\/div>\n/u.exec(await readFile(new URL('docs/tutorial/templates/desktop/index.html', root), 'utf8'))?.[0];
-  assert.ok(markup, 'the desktop ships the internet access prompt');
   const page = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://fixture').pathname;
     try {
@@ -48,12 +47,12 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
         response.setHeader('Content-Type', 'text/html');
         response.end(`<!doctype html><meta charset="utf-8"><title>http egress</title>
 <script type="importmap">{"imports":{"@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/wasm-os/http":"/wasm-os/http.mjs"}}</script>
-<body>${markup}<script type="module" src="/harness.mjs"></script></body>`);
+<body><script type="module" src="/harness.mjs"></script></body>`);
         return;
       }
       let file = null;
       if (path === '/harness.mjs') file = new URL('scripts/test/browser/fixtures/http-egress-harness.mjs', root);
-      else if (path === '/http-egress.mjs') file = new URL('docs/tutorial/shared/helpers/http-egress.mjs', root);
+      else if (/^\/desktop\/[a-z-]+\.mjs$/u.test(path)) file = new URL('docs/tutorial/templates' + path, root);
       // Any module of the wasm-os source the gateway imports (http.mjs reaches base64.mjs, which a
       // letters-only pattern refused, leaving the page waiting with no error)
       else if (/^\/wasm-os\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/wasm-os/'.length), wasmOs);
@@ -85,7 +84,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   assert.deepEqual(missing, [], 'the page loads every module it imports');
 
   const cors = `https://cors.localhost:${remotePort}`, plain = `https://plain.localhost:${remotePort}`;
-  const prompt = tab.locator('#http-prompt');
+  const prompt = tab.getByRole('dialog');
   const request = (pid, owner, url, program = 'weather') => tab.evaluate(args => window.egress.wait(args), { pid, owner, url, program });
   const receipt = pid => tab.waitForFunction(id => window.egress.delivered[id], pid).then(handle => handle.jsonValue());
 
@@ -94,9 +93,8 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
 
   await request('p1', 'alice', `${cors}/data`);
   await prompt.waitFor({ state: 'visible' });
-  assert.equal(await prompt.getAttribute('role'), 'alertdialog');
-  assert.equal(await prompt.locator('[data-http-program]').textContent(), 'weather');
-  assert.equal(await prompt.locator('[data-http-origin]').textContent(), cors);
+  assert.match(await prompt.innerText(), /Allow weather to use the network\?/u);
+  assert.equal(await prompt.locator('.egress-url').textContent(), `${cors}/data`);
   await prompt.getByRole('button', { name: 'Allow once' }).click();
   const first = await receipt('p1');
   assert.deepEqual({ status: first.status, via: first.via, approval: first.approval, origin: first.origin, body: atob(first.base64) },
@@ -108,8 +106,8 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   // completes with an error instead of leaving the program hanging.
   await request('p2', 'alice', `${plain}/feed`);
   await prompt.waitFor({ state: 'visible' });
-  assert.equal(await prompt.locator('[data-http-origin]').textContent(), plain);
-  await prompt.getByRole('button', { name: 'Always for this origin' }).click();
+  assert.equal(await prompt.locator('.egress-url').textContent(), `${plain}/feed`);
+  await prompt.getByRole('button', { name: /^Always allow plain\.localhost/u }).click();
   const second = await receipt('p2');
   assert.deepEqual({ status: second.status, via: second.via, approval: second.approval, error: second.error },
     { status: undefined, via: 'direct', approval: 'origin', error: 'network' });
@@ -119,25 +117,25 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   const third = await receipt('p3');
   assert.deepEqual({ approval: third.approval, via: third.via, error: third.error }, { approval: 'origin', via: 'direct', error: 'network' });
   assert.equal(await prompt.isVisible(), false);
-  assert.deepEqual(await tab.evaluate(() => window.egress.origins.list().map(row => row.origin)), [plain]);
+  assert.deepEqual(await tab.evaluate(() => window.egress.memory.list().map(row => row.origin)), [plain]);
 
   // Deny completes the wait with an error instead of leaving the program hanging.
   await request('p4', 'alice', `${cors}/secret`);
   await prompt.waitFor({ state: 'visible' });
-  await prompt.getByRole('button', { name: 'Deny' }).click();
+  await prompt.getByRole('button', { name: 'Don’t allow' }).click();
   const fourth = await receipt('p4');
   assert.deepEqual({ approval: fourth.approval, error: fourth.error, origin: fourth.origin, status: fourth.status }, { approval: 'denied', error: 'denied', origin: cors, status: undefined });
 
-  // Revoking the origin asks again.
-  await tab.evaluate(origin => window.egress.origins.revoke(origin), plain);
+  // Revoking the site asks again; closing the question refuses.
+  await tab.evaluate(origin => window.egress.memory.revoke(origin), plain);
   await request('p5', 'alice', `${plain}/revoked`);
   await prompt.waitFor({ state: 'visible' });
   await tab.keyboard.press('Escape');
   assert.equal((await receipt('p5')).error, 'denied');
 
-  await tab.evaluate(() => window.egress.gateway.idle());
   assert.deepEqual(await tab.evaluate(() => Object.keys(window.egress.delivered).sort()), ['p1', 'p2', 'p3', 'p4', 'p5']);
   assert.deepEqual(await tab.evaluate(() => window.egress.asked), ['p1', 'p2', 'p4', 'p5']);
+  assert.deepEqual(await tab.evaluate(() => window.egress.errors), []);
   assert.equal(upstream.some(row => row.path === '/bob' || row.path === '/secret'), false, "denied and other members' requests are never sent");
   assert.equal(upstream.some(row => row.cookie), false, 'the browser sends no cookies upstream');
   assert.equal(upstream.filter(row => row.host === 'cors.localhost' && row.path === '/data').every(row => row.origin === `http://127.0.0.1:${pagePort}`), true);

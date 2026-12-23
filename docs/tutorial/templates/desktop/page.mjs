@@ -422,7 +422,6 @@ const boot = async () => {
   const tabId = crypto.randomUUID().slice(0, 8);
   /** @type {import('./name-prompt.mjs').NameState | null} */
   let names = null;
-  let syncHttpEgress = () => {};
   let administrator = false;
   /** @type {Awaited<ReturnType<Awaited<ReturnType<typeof loadInlineCopy>>['mountInlineCopy']>> | null} */
   let welcomeCopy = null;
@@ -3020,52 +3019,6 @@ const boot = async () => {
     window.tendril?.transport?.install?.(attachment.session);
     ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
-    // Internet access for this account's own programs: asked here, fetched by this browser.
-    const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
-    const askHttp = runtime.httpPrompter($('http-prompt'), { origins: httpOrigins });
-    const renderHttpOrigins = () => {
-      const rows = httpOrigins.list();
-      $('http-origins').replaceChildren(...rows.map(({ origin }) => {
-        const item = document.createElement('li');
-        const label = document.createElement('span');
-        label.textContent = origin;
-        const revoke = document.createElement('button');
-        revoke.type = 'button';
-        revoke.textContent = 'Revoke';
-        revoke.setAttribute('aria-label', 'Stop allowing ' + origin);
-        revoke.onclick = () => { httpOrigins.revoke(origin); renderHttpOrigins(); };
-        item.append(label, revoke);
-        return item;
-      }));
-      $('http-origins-empty').hidden = rows.length > 0;
-    };
-    renderHttpOrigins();
-    $('settings-pop').addEventListener('toggle', renderHttpOrigins);
-    /** @type {ReturnType<Runtime['startHttpEgress']> | null} */
-    let httpGateway = null;
-    /** @type {string | null | undefined} */
-    let httpOwner = null;
-    syncHttpEgress = () => {
-      const owner = names?.account || session.publicKeyHex;
-      // Anyone who may run processes here releases their own requests.
-      const able = mayWrite();
-      if (httpGateway && (!able || owner !== httpOwner)) { httpGateway.stop(); httpGateway = null; }
-      if (httpGateway || !able || !owner) return;
-      httpOwner = owner;
-      httpGateway = runtime.startHttpEgress({
-        session: /** @type {import('@chronolog/wasm-os/http').GatewayApp} the page session */ (/** @type {unknown} */ (session)), owner, origins: httpOrigins, procTopic: PROCS_TOPIC, driveTopic: 'vfs', domain: resolveDesktopDomain(session),
-        prompt: async request => { const answer = await askHttp(request); renderHttpOrigins(); return answer; },
-        programOf: proc => {
-          const win = allWindows().find(w => !w.isLocal && w.pid === proc.pid);
-          return win ? displayTitle(win) : proc.argv?.[0] || proc.pid;
-        },
-        onReceipt: receipt => {
-          if (receipt.error) status.textContent = `Request to ${receipt.origin} ${receipt.error === 'denied' ? 'denied' : 'failed: ' + receipt.error}`;
-          void live.refresh().catch(reportError);
-        },
-        onError: error => { status.textContent = `Internet request did not complete: ${/** @type {Error | undefined} */ (error)?.message ?? error}`; },
-      });
-    };
     const rebasing = rebasePreference(/** @type {HTMLSelectElement} */ (/** @type {HTMLElement} */ ($('rebase-mode'))), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
@@ -3596,7 +3549,6 @@ const boot = async () => {
         }
         pageAccess = admission?.access ?? null;
         anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
-        syncHttpEgress();
         syncWindows();
         renderStatus();
         syncRoomChat();

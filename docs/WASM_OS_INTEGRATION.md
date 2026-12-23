@@ -226,9 +226,9 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 
 ## Outbound HTTP (`await_http`)
 
-A desktop guest reaches the internet through the browser of the person who started it. A process that calls `await_http` (an `https://` URL only) waits; the Desktop tab of the process owner's account runs the portable gateway from `@chronolog/wasm-os/http` (kit `helpers/http-egress.mjs`) for that account's processes only. Other members' tabs never touch the request.
+A desktop guest reaches the internet through the browser of the person who started it. A process that calls `await_http` (an `https://` URL only) waits; the Desktop tab of the process owner's account runs the portable gateway from `@chronolog/wasm-os/http` ([egress-approval.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/egress-approval.mjs)) for that account's processes only. Other members' tabs never touch the request.
 
-1. The tab asks once per origin: **<program> wants to reach https://host — Allow once / Always for this origin / Deny**. "Always" is remembered in this browser profile's page storage; revoke it under **Settings → Internet access**.
+1. The tab asks with a dialog that names the program, the site and the full address: **Allow once**, **Always allow <site>** or **Don’t allow**. A request that sends data asks every time. What you always allow is remembered in this browser profile's page storage; see and revoke it under **Network access you allowed…** in the session menu's Connection row.
 2. The tab fetches with the browser's own `fetch` (no cookies, no redirects, writes always preflighted). No host relays the request: an origin that refuses cross-origin requests answers with a `network` error.
 3. The tab delivers a `chronolog-http-response/v2` receipt recording the origin, the approval (`once`, `origin` or `denied`), `via: direct` and the response or an error. The Worker-signed fact covers it, Chronolog's process tree accepts it only from a device of the owning account, and every replica replays those bytes without fetching. A denial or failed fetch completes the wait with an error, so the program never hangs.
 

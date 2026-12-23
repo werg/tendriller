@@ -1050,18 +1050,6 @@
     #workspace-inspector { border-top: 1px solid var(--deck-line); padding-top: 10px; }
     #workspace-inspector summary { cursor: pointer; font-weight: 600; color: var(--deck-muted); }
     #inspector-data { margin: 8px 0 0; padding: 8px; border-radius: 8px; background: var(--deck-bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted); }
-    /* Internet access: one prompt per origin, answered by the person whose program asked. */
-    #http-prompt { width: min(380px, calc(100vw - 16px)); }
-    #http-prompt p { margin: 0 0 6px; line-height: 1.45; }
-    #http-prompt .http-origin { font: 650 12.5px var(--mono); color: var(--accent); overflow-wrap: anywhere; }
-    #http-prompt small { display: block; color: var(--deck-muted); font-size: 11.5px; line-height: 1.4; margin-bottom: 10px; }
-    #http-prompt .http-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-    #http-prompt button.primary { background: var(--mint); color: var(--on-mint); border-color: transparent; }
-    #http-settings > span { display: flex; flex-direction: column; gap: 2px; font-weight: 600; }
-    #http-settings > span small { font: 450 11.5px var(--sans); color: var(--deck-muted); }
-    #http-origins { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-    #http-origins li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 12px var(--mono); overflow-wrap: anywhere; }
-    #http-origins-empty { color: var(--deck-muted); font-size: 11.5px; }
     #presence-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-muted); margin-bottom: 6px; }
     .presence-pill { padding: 6px 9px; border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-size: 12.5px; }
     .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
@@ -2102,7 +2090,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-pop { top: calc(var(--sb-h) + env(safe-area-inset-top, 0px) + 6px); max-height: min(740px, calc(100dvh - var(--sb-h) - env(safe-area-inset-top, 0px) - 16px));
   overscroll-behavior: contain; overflow-wrap: break-word; }
 .sb-coach { top: calc(var(--sb-h) + env(safe-area-inset-top, 0px) + 8px); }
-@media (max-width: 520px) { .sb-pop:not(#http-prompt) { left: 8px !important; right: 8px !important; width: auto; } }
+@media (max-width: 520px) { .sb-pop { left: 8px !important; right: 8px !important; width: auto; } }
 /* Focus rings in scrolling strips are drawn inside the control, so the strip never clips them */
 #window-tabs button:focus-visible, #taskbar .tb-pinned button:focus-visible, #computer-chassis .dock-grid > button:focus-visible,
 #room-packages button:focus-visible, #app-copies button:focus-visible, .welcome-nav a:focus-visible { outline-offset: -2px; }
@@ -2256,11 +2244,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           </select>
           <small id="rebase-help"></small>
         </div>
-        <div class="pop-row pop-stack" id="http-settings" data-panel-only="settings">
-          <span>Internet access<small>Sites your programs may reach without asking. Requests go from this browser only. A site that refuses them answers with an error.</small></span>
-          <ul id="http-origins" role="list"></ul>
-          <small id="http-origins-empty">No sites allowed yet. Programs ask first.</small>
-        </div>
         <div class="pop-row pop-stack" id="instance-actions" data-panel-only="settings">
           <span>This VM</span>
           <div class="cust-actions">
@@ -2279,17 +2262,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <summary>Debug details</summary>
           <pre id="inspector-data"></pre>
         </details>
-      </div>
-
-      <div id="http-prompt" class="sb-pop" popover="manual" role="alertdialog" aria-labelledby="http-prompt-title" aria-describedby="http-prompt-detail">
-        <h3 id="http-prompt-title">Internet access</h3>
-        <p><b data-http-program>A program</b><span data-http-method></span> wants to reach <span class="http-origin" data-http-origin></span></p>
-        <small id="http-prompt-detail">Your browser makes the request. Everyone in this Shared VM sees the answer it gets.</small>
-        <div class="http-actions">
-          <button type="button" data-http-answer="denied">Deny</button>
-          <button type="button" data-http-answer="origin">Always for this origin</button>
-          <button type="button" class="primary" data-http-answer="once">Allow once</button>
-        </div>
       </div>
 
       <div id="shell-layout">

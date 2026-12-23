@@ -1,6 +1,9 @@
 // In-page stand-in for the desktop's page session (desktop-http-egress.test.mjs): a process
-// table, content store and submit surface (a write is done when it folds here). The gateway and helper are the real ones.
-const { startHttpEgress, httpPrompter, rememberedOrigins } = await import(('/http-egress.mjs'));
+// table, content store and submit surface (a write is done when it folds here). The gateway, the
+// Desktop's approval and its dialog are the real ones.
+import { createEgressGateway } from '@chronolog/wasm-os/http';
+const { askWithDialog, mountEgress } = await import(('/desktop/egress-approval.mjs'));
+const { openDialog } = await import(('/desktop/desktop-design.mjs'));
 
 const procs = {};
 const listeners = new Set();
@@ -39,22 +42,20 @@ const session = {
     async get(ref) { return blobs.get(ref); },
   },
   onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  async readView() { return { query: session.query, release() {} }; },
 };
 
-const origins = rememberedOrigins(localStorage);
-const ask = httpPrompter(document.getElementById('http-prompt'), { origins });
-const memory = new Map();
-const gateway = startHttpEgress({
-  session, owner: 'alice', origins,
-  journal: { get: async key => memory.get(key) ?? null, set: async (key, value) => { memory.set(key, value); } },
-  prompt: request => { asked.push(request.pid); return ask(request); },
-  programOf: proc => proc.argv[0],
+const ask = askWithDialog({ openDialog });
+const egress = mountEgress({
+  session, simulate: async () => ({ states: {} }), storage: localStorage, createEgressGateway,
+  ask: request => { asked.push(request.pid); return ask(request); },
   onError: error => { window.egress.errors.push(error.message); },
 });
+egress.setOwner('alice');
 
 let step = 0;
 window.egress = {
-  ready: true, delivered, asked, origins, gateway, errors: [],
+  ready: true, delivered, asked, memory: egress.memory, errors: [],
   wait({ pid, owner, url, program }) {
     const id = 'req-' + pid;
     step += 1;
