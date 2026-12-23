@@ -14,7 +14,7 @@ import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accoun
 import { sourceExtensions } from './log-source.mjs';
 import { upstreamExtensions } from './log-upstreams.mjs';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.mjs';
-import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
+import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite, takeKeyringBack } from './log-invite-keyring.mjs';
 import { approvalNeeded, approves, codeForWaiting, confirmOthers, keyringOrigin } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
@@ -719,7 +719,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         ...(app.approvalScope !== scope ? [{ relation: /** @type {const} */ ('approval_scope'), scope: /** @type {'every' | 'unnamed'} */ (scope) }] : []),
       ]));
       if (changed.applied === false && !changed.proposed.applied) return { proposed: changed.proposed, state: await state() };
-      if (on) for (const m of app.keyrings()) await governed(app, () => app.removeMember(m.principalHex));
+      if (on) for (const m of app.keyrings()) await governed(app, () => takeKeyringBack(app, m.principalHex));
       return { paranoid: on, state: await state() };
     },
     /**
