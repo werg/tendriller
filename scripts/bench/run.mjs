@@ -267,9 +267,9 @@ try {
     for (const left of TURNS[name] ?? [name]) await turns?.leave(left);
     await checkpoint();
   };
-  /** Start the agent program (admitted by the online owner browser) unless it runs; every stdout line is timestamped. */
+  /** The agent program (admitted by the online owner browser), started unless it runs; every stdout line is timestamped. */
   let agentStart = null;
-  const startAgent = () => agentStart ??= (async () => {
+  const agentProgram = () => agentStart ??= (async () => {
     log('bench: start agent program (admitted by the online owner browser)');
     const events = [], started = Date.now();
     // The agent's own boot/admission timeline (same clock as the browser's), one JSON line per entry.
@@ -292,15 +292,21 @@ setInterval(() => {
     agent = startAgentProgram({ cwd: world.app, preload: agentPreload, cli: world.cli, events,
       onLine: line => { try { agentLines.push({ at: Date.now(), value: JSON.parse(line) }); } catch {} } });
     await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
-    const hubMs = Date.now() - started;
-    // Every page this program serves must be open: a page still replaying blocks the others. One the
-    // owner has not opened yet has nobody who could admit the agent.
-    for (const slug of Object.keys(ownerTabs)) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
+    return { events, started, hubMs: Date.now() - started };
+  })().catch(async error => { await stopAgent(); throw error; }); // the next scenario starts one of its own
+  /**
+   * The running agent program, once it is admitted on `slugs`. Without any: on every page the owner has
+   * opened, since a page it still replays blocks the others. A page nobody has opened yet (`bulk` before
+   * `large`) admits no agent, so no scenario waits for one.
+   */
+  const startAgent = async (slugs = Object.keys(ownerTabs)) => {
+    const { events, started, hubMs } = await agentProgram();
+    for (const slug of slugs) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
       // Keep the agent program's own status reports with the failure.
       throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
     });
     return { hubMs, admittedMs: Date.now() - started };
-  })();
+  };
   const stopAgent = async () => { const running = agent; agent = null; agentStart = null; await running?.stop(); };
   const loadScenario = (name, loads) => {
     const summary = summarizeRuns(loads.map(load => load.metrics));
@@ -512,10 +518,11 @@ setInterval(() => {
   // the difference is what the sealed app costs a visit.
   if (scenarios.includes('private')) await runScenario('private', async () => {
     const { page_url: url } = world.pages.private, tab = ownerTabs.private;
-    await startAgent();
-    const { encrypted } = await world.tendril(['page', 'publish', 'private', '--publication', 'encrypted']);
-    if (encrypted !== true) throw Error('the private page was not published encrypted');
-    await stopAgent();
+    try {
+      await startAgent(['private']);
+      const { encrypted } = await world.tendril(['page', 'publish', 'private', '--publication', 'encrypted']);
+      if (encrypted !== true) throw Error('the private page was not published encrypted');
+    } finally { await stopAgent(); }
     // The owner's tab comes back on the private release; it admits the new devices, as in `cold`.
     // The open tab may be reloading onto that release by itself: then its own navigation stands
     await tab.goto(url).catch(error => { if (!String(error).includes('interrupted by another navigation')) throw error; });
@@ -788,6 +795,7 @@ setInterval(() => {
   // private-alone: the same with the private page, until its notes are on the screen: the keys, the
   // sealed app and the notes all have to reach a new device that finds nobody else there.
   if (scenarios.includes('private')) await runScenario('private-alone', async () => {
+    if (!result.scenarios.private?.summary) throw Error('the private page was never measured, so there is none to open alone');
     await everyoneElseLeaves();
     log('bench: owner browser closed and agent program stopped; a new device opens the private page alone');
     const loads = [];
