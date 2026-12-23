@@ -55,6 +55,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   stopped there with the reason. A long program also runs on past 128 steps in its open window, as it
   does with the window closed. The hosted MCP tools that start or signal a process, or send it input,
   don't save its files yet; they now say so.
+  `os.job.flushVfs` is gone: it never saved anything, and `os.job`'s own calls now do.
 
 - **Chronolog 0.3.6: more programs end with a recorded outcome, and long output is kept.** A process
   that has printed more than its page keeps shows the end of it and how much there was. In the
