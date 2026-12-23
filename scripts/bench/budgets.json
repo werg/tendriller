@@ -334,8 +334,6 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 220,
-        "cbor.encode": 560,
         "decrypt.lockbox": 18,
         "finality.evaluations": 18,
         "finality.jetHits": 18,

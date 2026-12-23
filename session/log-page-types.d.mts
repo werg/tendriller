@@ -199,6 +199,8 @@ export interface OpenedLogPage {
   finishHandover?(): Promise<void>;
   /** Binds a log invite to an email address on the host (`admission.invite` with an email binding). */
   readonly inviteEmail: InviteEmail;
+  /** The sign-in an invitation is redeemed with (`pageOwnerExtensions` takes it); null: without an account. Not on an offline open. */
+  inviteSignIn?(): Promise<{ readonly accountId: string; readonly attestation: JoinAttestation } | null>;
   /** Whose membership of an organization ended (`pageOwnerExtensions` takes it). */
   readonly departures: FetchDepartures;
   /**

@@ -9,10 +9,12 @@ import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build } from "esbuild";
 import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
+import { groupChunks } from "./lib/group-chunks.mjs";
+import { pageRoots } from "./lib/page-roots.mjs";
 import { precompress } from "./lib/precompress.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -60,9 +62,9 @@ export async function buildPublicArtifacts() {
   rmSync(sdk, { recursive: true, force: true });
   rmSync(kit, { recursive: true, force: true });
   mkdirSync(assets, { recursive: true }); mkdirSync(sdk, { recursive: true }); mkdirSync(kit, { recursive: true });
-  const common = { bundle: true, format: "iife", target: "es2022", minify: !watching && !process.env.NO_MINIFY, sourcemap: watching ? "inline" : false, logLevel: "warning" };
+  const common = /** @satisfies {import("esbuild").BuildOptions} */ ({ bundle: true, format: "iife", target: "es2022", minify: !watching && !process.env.NO_MINIFY, sourcemap: watching ? "inline" : false, logLevel: "warning" });
   const graphs = {}, bootGraph = {};
-  for (const [source, target, format] of [["runtime/src/index.ts", "tendril.js", "iife"], ["runtime/src/kernel.ts", "kernel.mjs", "esm"], ["runtime/src/sw.ts", "sw.js", "iife"], ["runtime/src/voice/index.ts", "voice.mjs", "esm"], ["runtime/src/voice/worker.ts", "voice-worker.js", "iife"], ["runtime/src/voice/pcm-worklet.ts", "voice-pcm-worklet.js", "iife"]]) {
+  for (const [source, target, format] of /** @type {[string, string, "iife" | "esm"][]} */ ([["runtime/src/index.ts", "tendril.js", "iife"], ["runtime/src/kernel.ts", "kernel.mjs", "esm"], ["runtime/src/sw.ts", "sw.js", "iife"], ["runtime/src/voice/index.ts", "voice.mjs", "esm"], ["runtime/src/voice/worker.ts", "voice-worker.js", "iife"], ["runtime/src/voice/pcm-worklet.ts", "voice-pcm-worklet.js", "iife"]])) {
     const result = await build({ ...common, format, entryPoints: [join(root, source)], outfile: join(assets, target), metafile: true });
     addRuntimeOutputs(bootGraph, result.metafile, { assets });
     const inputs = Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort();
@@ -643,7 +645,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   }));
   const isolatedEntries = new Set(["kit-private-shell"]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
-  const sdkCommon = {
+  const sdkCommon = /** @satisfies {import('esbuild').BuildOptions} */ ({
     outdir: sdkOut,
     bundle: true,
     format: "esm",
@@ -655,15 +657,16 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     outExtension: { ".js": ".mjs" },
     plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: "warning",
-  };
+  });
   // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) in its
   // own isolated pass so cold private opens load 3 tiny files (~167 KB) instead of dozens of shared
   // SDK micro-chunks, while keeping its lazy unlock UI split out.
-  await Promise.all([
+  const [shared] = await Promise.all([
     build({
       ...sdkCommon,
       entryPoints: sharedEntryMap,
       chunkNames: "chunks/[name]-[hash]",
+      metafile: true,
     }),
     ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
       ...sdkCommon,
@@ -671,6 +674,15 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       chunkNames: "chunks/shell-[name]-[hash]",
     })] : []),
   ]);
+  // Splitting leaves hundreds of small chunks; join those that pages load together.
+  const entries = Object.keys(sharedEntryMap).map(name => `${name}.mjs`);
+  await groupChunks({
+    directory: sdkOut, entries,
+    chunks: Object.keys(/** @type {import("esbuild").Metafile} */ (shared.metafile).outputs)
+      .map(path => relative(sdkOut, resolve(path)).replaceAll("\\", "/")).filter(path => !entries.includes(path)),
+    roots: pageRoots(join(root, "docs/tutorial/templates")),
+    minify: sdkCommon.minify,
+  });
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
