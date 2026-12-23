@@ -56,6 +56,18 @@ The page's Worker holds a key for each connected Space, so createNamlu needs the
 
 Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
 
+<a id="2026-12-23-kit-main-file"></a>
+
+### 2026-12-23 · [Breaking] @tendriller/kit holds only what every page needs
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-kit-main-file` · Changelog only
+
+Importing from @tendriller/kit loaded the whole kit. It now has ten names; everything else is imported from its own file.
+
+`@tendriller/kit` keeps `pageElement`, `untilLocalOpen`, `openPageStorage`, `loadPublicConfiguration`, `browserProfileId`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `syncState` and `zeroRecordState`. Import other helpers from their file, for example `mountDevices` from `@tendriller/kit/helpers/devices-view`. docs/KIT.md lists every file and its names, and a build says which file has a name imported from the wrong place. A page that is already published and imports another name from `@tendriller/kit` has to be built and published again.
+
+Reference: [/docs/KIT.md](https://tendriller.dev/docs/KIT.md)
+
 <a id="2026-12-23-invited-devices"></a>
 
 ### 2026-12-23 · [Feature] Fix: people who were invited can open the page on their other devices too

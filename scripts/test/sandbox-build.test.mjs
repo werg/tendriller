@@ -108,6 +108,12 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.equal(built.lint?.ok, true);
     assert.deepEqual(built.lint?.builtins, ['chronolog:sqlite']);
     assert.ok(built.treeRoot.startsWith('cas:sha256-'));
+    const /** @type {any} */ unknown = await buildPageOnSandbox(app, {
+      topic: 'os/commons', pageDir: '/mnt/demo', outDir: '/mnt/demo-dist', preview: true, minify: true,
+      sourceFiles: { ...pageFiles, 'helper.ts': "import { mountDevices, syncState } from '@tendriller/kit';\nexport const formatGreeting = (who: string): string => `${mountDevices}${syncState}${who}`;\n" },
+    });
+    assert.equal(unknown.ok, false);
+    assert.match(unknown.stderr, /helper\.mjs imports mountDevices from '@tendriller\/kit'/u);
 
     const names = built.files.map(f => f.path).sort();
     assert.deepEqual(names, ['domain.mjs', 'helper.mjs', 'index.html', 'page.mjs', 'tendriller-boot.json', 'worker.mjs']);

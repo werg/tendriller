@@ -181,6 +181,33 @@ export const SHARED_SDK_STATIC_IMPORTS = Object.freeze({
   '@chronolog/peer-session/sequence-verifier.wasm': 'chronolog-sequence-verifier.mjs',
 });
 
+/** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
+export const KIT_MAIN_NAMES = Object.freeze(['browserProfileId', 'liveViewKey', 'liveViewStorage', 'loadPublicConfiguration',
+  'openPageStorage', 'pageElement', 'persistedSnapshot', 'syncState', 'untilLocalOpen', 'zeroRecordState']);
+
+const KIT_MAIN_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*["']([^"']+)["']/gu;
+
+/**
+ * What is wrong when `code` imports a name from `@tendriller/kit` that is not in it, and which file has
+ * it; else null. The compiler leaves SDK imports to the browser, where the page would stay empty.
+ * `main`: where the build's import map has `@tendriller/kit`, when that is no `/…/kit.mjs`.
+ * @param {string} path @param {string} code @param {string} [main] @returns {Promise<string | null>}
+ */
+export async function kitImportProblem(path, code, main) {
+  const missing = new Set();
+  for (const [, names, from] of code.matchAll(KIT_MAIN_IMPORT)) {
+    if (from !== '@tendriller/kit' && from !== main && !/^\/.+\/kit\.mjs$/u.test(from)) continue;
+    for (const name of names.split(',').map(name => name.trim().split(/\s+as\s+/u)[0])) if (name && !KIT_MAIN_NAMES.includes(name)) missing.add(name);
+  }
+  if (!missing.size) return null;
+  const { KIT_FILES } = await import('./kit-names.mjs');
+  const where = [...missing].map(name => {
+    const files = Object.entries(KIT_FILES).filter(([, names]) => names.split(' ').includes(name)).map(([file]) => `'${file}'`);
+    return files.length ? `${name} is in ${files.join(' or ')}.` : `The kit has no ${name}.`;
+  });
+  return `${path} imports ${[...missing].join(', ')} from '@tendriller/kit', which doesn't have ${missing.size > 1 ? 'them' : 'it'}. ${where.join(' ')}`;
+}
+
 /** Build the `{ [specifier]: url }` import map for a given SDK base URL. @returns {Record<string, string>} */
 export function buildSdkImportmap(baseUrl = '/_tendril/sdk') {
   const b = String(baseUrl).replace(/\/+$/u, '');

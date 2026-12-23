@@ -17,7 +17,7 @@ retain a second administrator device.
 
 ## 1. The minimal self-hosted Tendril (`tendril.json` + `@tendriller/kit`)
 
-Promote shared UI, worker, media, and build helpers into bare imports from `@tendriller/kit` instead of relative `../../shared/*` paths, and use declarative `tendril.json` (`format: "tendriller-page/v1"`) so per-page `build.mjs`, `publish.mjs`, `setup.mjs`, and `agent.mjs` shims are optional:
+Promote shared UI, worker, media, and build helpers into bare imports from `@tendriller/kit` and its files instead of relative `../../shared/*` paths, and use declarative `tendril.json` (`format: "tendriller-page/v1"`) so per-page `build.mjs`, `publish.mjs`, `setup.mjs`, and `agent.mjs` shims are optional:
 
 ```text
 tendril.json   # name, entry, reducers, starter metadata
@@ -26,6 +26,9 @@ page.mjs       # Browser UI importing from '@tendriller/kit'
 index.html     # Page shell (worker.mjs is generated automatically if omitted)
 README.md      # Human & agent instructions
 ```
+
+`@tendriller/kit` itself has only what every page needs before it shows anything. Everything else is imported
+from its own file: [What is in the kit](KIT.md).
 
 Example `tendril.json`:
 

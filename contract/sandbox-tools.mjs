@@ -107,6 +107,7 @@ export function decodeBase64Bytes(b64) {
 }
 
 import { summarizeStops, withStops } from './page-stops.mjs';
+import { kitImportProblem } from './sdk-importmap.mjs';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.mjs';
 import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
@@ -1006,6 +1007,13 @@ export async function runSandboxPageBuild(session, {
           entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
         }
       }));
+    }
+
+    const problem = (await Promise.all(entries.filter(entry => /\.m?js$/u.test(entry.path))
+      .map(entry => kitImportProblem(entry.path, UTF8_DECODER.decode(entry.bytes))))).find(Boolean);
+    if (problem) {
+      return { ok: false, protocol: SANDBOX_BUILD_PROTOCOL, stage: 'build', topic: osTopic, pageDir: cleanPageDir, outDir,
+        preview, buildMs: Date.now() - started, rejectionCode: null, exitCode: 1, stderr: problem, stdout: '', lint: lintResult };
     }
 
     const pub = await prepareEntries(entries);
