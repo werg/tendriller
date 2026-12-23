@@ -10,7 +10,7 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
     ['/shared/app/data.json', '{"v":1}'],
   ]);
   const fakeOs = {
-    async run(cmd, opts) {
+    async run(_cmd, opts) {
       const req = JSON.parse(opts.env.cl_preview_req);
       if (req.url === '/api/boom') return { ok: false, stderr: 'ReferenceError: boom' };
       return {

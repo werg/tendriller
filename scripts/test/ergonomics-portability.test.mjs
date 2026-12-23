@@ -43,7 +43,6 @@ import { openExclusiveSqliteFence } from '@chronolog/peer-session/native';
 import { connectOrStartNativeSession } from '../../session/native.mjs';
 import { exportSourceHandoff } from '../../tools/cli/lib/handoff.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
-import { fake } from './helpers/fake.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');

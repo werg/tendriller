@@ -181,6 +181,7 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
 
 test('a stalled terminal job offers the way out: retry the network wait, or stop the program', async () => {
   const { diagnoseStalledJob } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+  /** @type {Parameters<typeof diagnoseStalledJob>[0]} */
   const waiting = fake({ argv: ['npm', 'install'], status: 'waiting', waitReason: 'http:r', owner: 'me', httpRequest: { id: 'r', url: 'https://registry.npmjs.org/x' } });
   assert.equal(diagnoseStalledJob(waiting, { pid: 'npm-1', elapsedMs: 5_000, me: ['me'] }), null);
   assert.equal(diagnoseStalledJob(waiting, { pid: 'npm-1', elapsedMs: 16_000, me: ['me'] })?.action, 'retry-network');

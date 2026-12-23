@@ -9,11 +9,6 @@ const bytes = s => new TextEncoder().encode(s);
 const text = b => new TextDecoder().decode(b);
 const params = { protocol: RUNTIME_PAGE_PROTOCOL, entry: 'page.mjs', root: 'page', configuration: { b: 1, a: 2 } };
 const imports = { '@tendriller/kit': './runtime/sdk-1.mjs', '@tendriller/kit/helpers/page-worker': './runtime/sdk-2.mjs' };
-const runtime = { files: new Map([
-  ['importmap.json', bytes(JSON.stringify({ imports }))],
-  ['runtime/sdk-1.mjs', bytes('export const a = 1;')],
-  ['runtime/sdk-2.mjs', bytes('export const servePageWorker = () => {};')],
-]) };
 const files = new Map([['page/index.html', bytes('<head><script type="module"></script></head>')],
   ['page/page.mjs', bytes("import '@tendriller/kit'")], ['page/domain.mjs', bytes('export const definition = {};')]]);
 

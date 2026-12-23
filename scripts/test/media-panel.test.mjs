@@ -133,7 +133,7 @@ test('an uncertain review accepts only its original durable acknowledgment, not 
 
 test('capability gating inspects only camera and microphone and preserves file and typed fallbacks', async t => {
   const ui = panel(t, { prepareCommit: async () => {}, commit: async () => ({}),
-    capabilities: (async filter => { return { capabilities: {
+    capabilities: (async () => { return { capabilities: {
       camera: { available: false, permission: /** @type {const} */ ('unknown') }, microphone: { available: true, permission: /** @type {const} */ ('denied') },
     } }; }),
   });
