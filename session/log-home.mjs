@@ -753,8 +753,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       /** Make (once) and publish Home's inbox key, so the account's private pages link to Home on their own. */
       'homeInbox.ensure': async () => {
         if (!app.can('admin') || app.admissionMode === 'approval') return { inbox: null };
+        const first = !links()[HOME_INBOX_ENTRY];
         const pair = await inbox({ publish: true });
         pair.privateKey.fill(0);
+        // Pages link to Home from now on, and follow its list only if it has one by then
+        if (first) await delegation.flush();
         return { inbox: pair.publicKey };
       },
       'homeLink.unlink': async (/** @type {string} */ logId) => {
