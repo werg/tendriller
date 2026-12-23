@@ -722,6 +722,7 @@ const boot = async () => {
   const procRunning = (/** @type {{ status?: string } | null | undefined} */ proc) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
   const myPrincipal = () => names?.account || session?.publicKeyHex;
   // What the room may know this person by: a member admitted by device key owns windows as that key, signed in or not
+  /** @returns {Set<unknown>} */
   const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   function closeRestriction(/** @type {PageWindow} */ win) {
     if (win.isLocal) return '';
