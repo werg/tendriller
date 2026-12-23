@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
-import { addOwnerAccount } from '../../session/log-grants.mjs';
+import { accountSubject, addOwnerAccount, setGrant } from '../../session/log-grants.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { HOME_LINK_SOURCE, requestHomeUnlock } from '../../session/home-link.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
@@ -109,27 +109,28 @@ test('Home recovery on an approval-required Home: the private code approves its 
   for (const s of [phone, stranger]) await s.app.close();
 });
 
-/** An approval-required Home of `people`, each with one device and a recovery code; a quorum of `threshold` of them. */
-async function approvingHome(/** @type {string[]} */ people, /** @type {number | null} */ threshold) {
+/** An approval-required Home of `people`, each with one device and, the owners, a recovery code; a quorum of `threshold` of them. */
+async function approvingHome(/** @type {string[]} */ people, /** @type {number | null} */ threshold, /** @type {'owner' | 'admin'} */ othersRole = 'owner') {
   const host = pageHost(), builtins = createBuiltinRuntime();
+  const template = await import('../../docs/tutorial/templates/home/domain.mjs');
   const backup = async (/** @type {object | undefined} */ input) => { if (!input) return { accountStorage: false, passkeyStorage: false }; throw Error('an approval-required Home keeps no copies'); };
   const open = async (/** @type {string} */ account) => {
-    const { app, identity } = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+    const { app, identity } = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: template.imports, topics: template.topics, groups: template.groups, definition: template.definition, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
     const methods = pageOwnerExtensions(app).methods, home = homeExtensions(app, { identity, backup: fake(backup) }).methods;
     return { app, methods, home, state: async () => { await app.sync(); return methods['admission.state'](); } };
   };
   const [owner, ...others] = people, first = await open(owner);
   const devices = [first];
   for (const account of others) {
-    await addOwnerAccount(first.app, account);
+    await (othersRole === 'owner' ? addOwnerAccount(first.app, account) : setGrant(first.app, accountSubject(account), othersRole));
     const device = await open(account);
     await first.app.sync();
     // The page takes the device for this person's itself, not by the sign-in's word
-    await first.app.admitMember({ principalHex: device.app.publicKeyHex, role: 'owner', accountId: account });
+    await first.app.admitMember({ principalHex: device.app.publicKeyHex, role: othersRole, accountId: account });
     devices.push(device);
   }
   await first.methods['admission.paranoid'](true);
-  for (const [i, device] of devices.entries()) { await device.app.sync(); await device.home['homeRecovery.enable'](CODES[i], {}); await first.app.sync(); }
+  for (const [i, device] of devices.entries()) { await device.app.sync(); if (device.app.can('admin')) await device.home['homeRecovery.enable'](CODES[i], {}); await first.app.sync(); }
   if (threshold !== null) await first.methods['governance.setQuorum']({ threshold, roles: [], accounts: people });
   for (const device of devices) await device.app.sync();
   return { open, devices };
@@ -205,6 +206,23 @@ test('with a quorum of two, a recovery code is its own person\'s confirmation; a
   assert.equal((await phone.home['homeRecovery.enable'](CODES[2], {})).proposed, undefined, 'confirmed: the same code finishes');
   assert.deepEqual((await codes()).map(k => [k.made?.accountId, k.made?.deviceGone]).sort(), [[OWNER, false], [PARTNER, false]].sort());
   await assert.rejects(phone.home['homeRecovery.open'](CODES[0]), { code: 'HOME_RECOVERY_CODE_STALE' });
+  for (const s of [partner, phone]) await s.app.close();
+});
+
+test('where an administrator confirms last, a device that used its code opens Home by itself, the access list included', { timeout: 120_000 }, async () => {
+  const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, 'admin');
+  await laptop.app.close();
+  const list = partner.app.groupOfTopic('homeAccess');
+  assert.ok(list);
+  assert.equal(partner.app.holdsGroup(list), false, 'an administrator does not read the access list');
+  const phone = await open(OWNER);
+  assert.equal((await phone.home['homeRecovery.open'](CODES[0])).recovered, false);
+  await partner.app.sync();
+  await partner.methods['admission.approve'](phone.app.publicKeyHex);
+  let state = await phone.state();
+  for (let i = 0; i < 40 && state.waitingForKeys; i++) { await new Promise(done => setTimeout(done, 50)); state = await phone.state(); }
+  assert.deepEqual([state.phase, state.waitingForKeys], ['admitted', false]);
+  assert.equal(phone.app.can('admin'), true);
   for (const s of [partner, phone]) await s.app.close();
 });
 
