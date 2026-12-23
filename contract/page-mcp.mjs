@@ -219,6 +219,9 @@ export const PUBLIC_SANDBOX_TOOLS = Object.freeze([
   ...DEVBOX_MCP_TOOL_SPECS.filter(spec => !spec.administers).map((spec) => mcpToolSchema(spec.name, spec.description, spec.properties, [...spec.required], spec.readOnly)),
 ]);
 
+/** Tools that run a program of the page, which only a device of its own does (server/src/mcp-programs.ts). */
+export const PROGRAM_TOOLS = new Set(['page_os_exec', 'page_fork_and_test', 'page_build', 'desktop_notebook_run', 'source_check', 'page_test', 'page_machine_fork']);
+
 /** @param {{ readonly scope?: 'sandbox' | 'chat' }} [options] */
 export function buildPublicMcpTools({ scope = 'sandbox' } = {}) {
   const base = [
@@ -253,7 +256,7 @@ export function buildPublicMcpTools({ scope = 'sandbox' } = {}) {
     ...base,
     mcpToolSchema('query_application', 'Run a declared read-only application query on this page.', { query: schemaString, input: {} }, ['query'], true),
     mcpToolSchema('call_application_command', 'Run a declared guest-permitted application command on this page.', { command: schemaString, input: {}, operationId: schemaString }, ['command', 'input'], false),
-    ...PUBLIC_SANDBOX_TOOLS,
+    ...PUBLIC_SANDBOX_TOOLS.filter(tool => !PROGRAM_TOOLS.has(tool.name)),
   ];
 }
 
@@ -300,6 +303,7 @@ export function buildAgentMessageInput(args, { defaultHandle = null, requireText
     : crypto.randomUUID();
   const input = {
     channel,
+    to: [],
     text,
     ...(handle ? { fromHandle: handle } : {}),
     ...(args?.data !== undefined ? { data: args.data } : {}),

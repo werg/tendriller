@@ -689,6 +689,7 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  * @typedef {object} McpPages
  * @property {() => Promise<ListedPage[]>} list
  * @property {(ref: string, options?: { signal?: AbortSignal }) => Promise<McpPage>} open
+ * @property {string} [only] the one page it serves, for a call that names none (`mcp-stdio --url`)
  * @property {() => unknown} [self]
  * @property {string | null} [service]
  * @property {(filters?: import('./page-lifecycle.mjs').PageFilters, signal?: AbortSignal) => Promise<unknown>} [search]
@@ -746,6 +747,19 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 /** Not an integer of `low`..`high`. */
 const outside = (/** @type {unknown} */ value, /** @type {number} */ low, /** @type {number} */ high) =>
   !Number.isSafeInteger(value) || /** @type {number} */ (value) < low || /** @type {number} */ (value) > high;
+
+/** What an error goes back to, where its message does not say it: the program runs on this device, and whoever fixes it sees only this. @param {unknown} error @returns {string | undefined} */
+function rootCause(error) {
+  let at = error;
+  for (let depth = 0; at instanceof Error && at.cause instanceof Error && depth < 16; depth++) at = at.cause;
+  return at !== error && at instanceof Error && !(error instanceof Error && error.message.includes(at.message)) ? at.message.slice(0, 500) : undefined;
+}
+
+/** A tool as a server of one page lists it: `page` may be left out. @template {{ inputSchema: object }} T @param {T} tool @returns {T} */
+function pageOptional(tool) {
+  const { required, ...schema } = /** @type {{ required?: string[] }} */ (tool.inputSchema);
+  return { ...tool, inputSchema: { ...schema, ...(required ? { required: required.filter(key => key !== 'page') } : {}) } };
+}
 
 /**
  * Throws unless the call fits its tool; `args` then has the shape its handler reads.
@@ -1042,7 +1056,10 @@ async function answerFrame(pages, message, signal, used) {
   const ok = (/** @type {unknown} */ result) => ({ jsonrpc: '2.0', id, result });
   const err = (/** @type {number} */ code, /** @type {string} */ msg) => ({ jsonrpc: '2.0', id, error: { code, message: msg } });
   const toolOk = (/** @type {unknown} */ value, /** @type {string=} */ text = undefined) => ok({ structuredContent: value, content: [{ type: 'text', text: text ?? JSON.stringify(value) }] });
-  const toolErr = (/** @type {string} */ code, /** @type {string} */ msg) => ok({ isError: true, structuredContent: { code, message: msg }, content: [{ type: 'text', text: JSON.stringify({ code, message: msg }) }] });
+  const toolErr = (/** @type {string} */ code, /** @type {string} */ msg, /** @type {string=} */ details = undefined) => {
+    const said = { code, message: msg, ...(details ? { details } : {}) };
+    return ok({ isError: true, structuredContent: said, content: [{ type: 'text', text: JSON.stringify(said) }] });
+  };
 
   if (!plain(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
       (message.id !== undefined && message.id !== null && typeof message.id !== 'string' && !(typeof message.id === 'number' && Number.isFinite(message.id)))) {
@@ -1087,12 +1104,12 @@ async function answerFrame(pages, message, signal, used) {
       });
     }
     if (message.method === 'ping') return ok({});
-    if (message.method === 'tools/list') return ok({ tools: await listTools() });
+    if (message.method === 'tools/list') return ok({ tools: pages.only === undefined ? await listTools() : (await listTools()).map(pageOptional) });
     if (message.method === 'tools/call') {
       const name = /** @type {string} a tool's name, or `validateArguments` refuses it */ (message.params?.name);
       const params = /** @type {{ arguments?: ToolArguments, name?: unknown } | undefined} */ (message.params);
       if (!plain(params) || typeof params.name !== 'string') return err(-32602, 'Invalid tool call');
-      const args = params.arguments ?? {};
+      const args = pages.only !== undefined && !GLOBAL_TOOLS.has(name) && plain(params.arguments ?? {}) ? { page: pages.only, ...params.arguments } : params.arguments ?? {};
       try { validateArguments(name, args, await listTools()); } catch (error) { const { code, message: text } = /** @type {Error & { code: string }} */ (error); return toolErr(code, text); }
       signal.throwIfAborted();
       if (name === 'pages_list') {
@@ -1397,7 +1414,7 @@ async function answerFrame(pages, message, signal, used) {
     return err(-32601, `Unknown method: ${message.method}`);
   } catch (error) {
     const { code, message: text } = /** @type {{ code?: string, message?: string }} */ (error ?? {});
-    return message.method === 'tools/call' ? toolErr(code ?? 'tool_failed', text ?? String(error)) : err(-32000, text ?? String(error));
+    return message.method === 'tools/call' ? toolErr(code ?? 'tool_failed', text ?? String(error), rootCause(error)) : err(-32000, text ?? String(error));
   }
 }
 
