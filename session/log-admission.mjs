@@ -353,20 +353,39 @@ async function keyringIdentity(app, secret) {
 }
 
 /**
- * Whether this device lacks a key it needs to read the page: the current epoch of a group it is
- * entitled to, or a fact it stopped at. A group whose policy leaves this device out (an owner-only
- * journal, `agents: false` for an agent) is never sealed to it, and one with no epoch yet has no key
- * to wait for: neither keeps the device waiting.
+ * The keys this device lacks to read the page: the current epoch of each group it is entitled to, and
+ * of a fact it stopped at. A group whose policy leaves this device out (an owner-only journal,
+ * `agents: false` for an agent) is never sealed to it, and one with no epoch yet has no key to wait
+ * for: neither keeps the device waiting.
  * @param {LogApplicationSession} app
+ * @returns {{ readonly group: string, readonly epoch: number }[]}
  */
-function needsKeys(app) {
+function lackedKeys(app) {
   const groups = app.session.authority?.latest().registers.groups;
-  if (!groups || groups.size === 0) return false;
-  if (app.status.awaitingKeys) return true;
-  for (const [group, g] of groups) {
-    if (g.currentEpoch > 0 && app.holdsGroup(group) && app.session.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch) return true;
-  }
-  return false;
+  if (!groups || groups.size === 0) return [];
+  return [...app.status.missingKeys, ...[...groups]
+    .filter(([group, g]) => g.currentEpoch > 0 && app.holdsGroup(group) && app.session.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch)
+    .map(([group, g]) => ({ group, epoch: g.currentEpoch }))];
+}
+const needsKeys = (/** @type {LogApplicationSession} */ app) => lackedKeys(app).length > 0;
+
+// A new key (somebody was removed) is on the log a moment before it reaches the other members
+const KEY_CHANGE_MS = 10_000;
+/** Since when each page lacks a key. @type {WeakMap<LogApplicationSession, number>} */
+const lackingSince = new WeakMap();
+/**
+ * How long until a person should hear that this device waits for a key: 0 now, null never. A device
+ * that held each key until it changed gets the new one by itself: it waits only after `KEY_CHANGE_MS`.
+ * @param {LogApplicationSession} app
+ * @param {number} now
+ * @returns {number | null}
+ */
+function untilWaiting(app, now) {
+  const lacked = lackedKeys(app);
+  if (lacked.length === 0) { lackingSince.delete(app); return null; }
+  const since = lackingSince.get(app) ?? now;
+  lackingSince.set(app, since);
+  return lacked.every(({ group, epoch }) => (app.session.getGroupKey(group)?.epoch ?? epoch) < epoch) ? Math.max(0, since + KEY_CHANGE_MS - now) : 0;
 }
 
 /**
@@ -420,7 +439,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
     .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
-  const waitingForKeys = member && needsKeys(app);
+  const waitingForKeys = member && untilWaiting(app, now) === 0;
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
   const paranoid = app.admissionMode === 'approval';
   const requests = app.joinRequests?.() ?? [];
@@ -1044,15 +1063,19 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     methods,
     access,
     subscribe(/** @type {(message: { readonly topic: 'admission', readonly state: AdmissionState }) => void} */ emit) {
-      let last = '', queued = false;
+      let last = '', queued = false, /** @type {ReturnType<typeof setTimeout> | undefined} */ waits, ended = false;
       const push = () => {
-        if (queued) return;
+        if (queued || ended) return;
         queued = true;
         queueMicrotask(() => {
           queued = false;
           void state().then(next => {
             const key = JSON.stringify(next);
             if (key !== last) { last = key; emit({ topic: 'admission', state: next }); }
+            // A key that is on its way and does not come is news later, without a change
+            const wait = untilWaiting(app, Date.now());
+            clearTimeout(waits);
+            if (wait && !ended) waits = setTimeout(push, wait);
           }).catch(() => {});
         });
       };
@@ -1061,7 +1084,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       // A keyring this device set up is confirmed (or failed) without a change on the log
       const stopSetup = onKeyringSetup(app, push);
       pushes.add(push);
-      return () => { stopChange(); stopStatus(); stopSetup(); pushes.delete(push); };
+      return () => { ended = true; clearTimeout(waits); stopChange(); stopStatus(); stopSetup(); pushes.delete(push); };
     },
   };
 }
