@@ -101,7 +101,9 @@ const PAGE_DOMAIN = 'app';
  */
 
 /**
- * How far this device has caught up with the page, for zero-record copy and sync badges.
+ * How far this device has caught up with the page, for zero-record copy and sync badges. Before the
+ * first sync, a browser that says it is offline makes it `unknown`: Chronolog's `status.online` is
+ * whether the session means to sync, and it keeps trying (a host on this machine still answers).
  * @param {Pick<LogSession, 'isMember' | 'status'>} session
  * @param {Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online'>} [status]
  * @returns {PageStatus['extensions']['history']}
@@ -109,7 +111,7 @@ const PAGE_DOMAIN = 'app';
 export function pageHistory(session, status = session.status) {
   if (!session.isMember()) return 'awaiting-admission';
   if (status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined) return 'current';
-  return status.online ? 'catching-up' : 'unknown';
+  return status.online && globalThis.navigator?.onLine !== false ? 'catching-up' : 'unknown';
 }
 
 /**
