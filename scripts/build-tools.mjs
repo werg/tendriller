@@ -1,7 +1,7 @@
 import { packArchive } from './archive-metadata.mjs';
 // Optional Node artifacts consume the built public packages. They are never
 // imported by the Worker or the browser runtime.
-import { createBuildCache } from './lib/build-cache.mjs';
+import { build } from 'esbuild';
 import { writeEntryTypes } from './lib/package-types.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +10,6 @@ import { resolve, join, basename } from 'node:path';
 import { assets, manifest as runtimeManifest } from '../tools/preview/lib/preview-bundle.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const buildCache = createBuildCache({ root, scripts: [import.meta.filename] });
 const dist = join(root, 'dist');
 const out = join(dist, 'tools');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -48,7 +47,6 @@ const embeddedRuntime = { name: 'target-preview-runtime', setup(builder) {
   }));
 } };
 // The embedded runtime plugin closes over the built runtime's manifest and assets.
-const embeddedRuntimeKey = sha256(JSON.stringify({ runtimeManifest, assets }));
 const previewLibrary = { name: 'shared-preview-library', setup(builder) {
   builder.onResolve({ filter: /^\.\.\/lib\/preview\.mjs$/ }, () => ({ path: '../lib/preview.mjs', external: true }));
 } };
@@ -65,7 +63,7 @@ const upstreamReader = { name: 'upstream-reader', setup(builder) {
 } };
 
 async function bundle(source, target, plugins = []) {
-  const result = await buildCache.build({ absWorkingDir: root, entryPoints: [join(root, source)], outfile: join(out, target),
+  const result = await build({ absWorkingDir: root, entryPoints: [join(root, source)], outfile: join(out, target),
     bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'warning', metafile: true,
     // Native ownership loads the application's own Chronolog and core packages at run time.
     // @chronolog/pack (the pinned page and reducer builds) is bundled: it is tooling, not part of
@@ -73,7 +71,7 @@ async function bundle(source, target, plugins = []) {
     // dependencies (see `dependencies` below).
     external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/source-upstreams', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, upstreamReader, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
-  }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1', 'command-libraries': 'v1', 'upstream-reader': 'v1', 'terminal-entry': 'v1' } });
+  });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);
   recordNotices(result.metafile.inputs);
 }
@@ -129,4 +127,4 @@ writeJson(join(dist, 'tools-manifest.json'), { format: 'tendriller-tools', versi
   contract: runtimeManifest.contract, runtime: runtimeManifest.id,
   artifacts: [{ file: archive, sha256: sha256(bytes), size: bytes.length }],
 });
-console.log(`Built ${basename(archive)} against runtime ${runtimeManifest.id} (${buildCache.summary()})`);
+console.log(`Built ${basename(archive)} against runtime ${runtimeManifest.id}`);

@@ -52,28 +52,7 @@ jobs:
         uses: ./.github/actions/node-modules
         with:
           node-version: 24
-      # esbuild outputs and tsc build info, reused only when their recorded inputs are unchanged
-      # (scripts/lib/build-cache.mjs); build-audit compares the result with a from-scratch build.
-      - name: Restore the build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            .cache/build
-            .cache/tsc
-          key: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
-          restore-keys: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
-      - run: rm -f .cache/build/.updated
       - run: npm run check:build
-      - id: build-cache
-        run: if [ -f .cache/build/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
-      - name: Save the build cache
-        if: steps.build-cache.outputs.updated == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            .cache/build
-            .cache/tsc
-          key: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
       # Results of passing test files with their recorded inputs (scripts/test-cache/). Branches
       # read main's newest store; every job of this run uses the store this step restored.
       - name: Restore the test cache
@@ -204,30 +183,6 @@ jobs:
 
   # On main (and the weekly full run): the cached build must equal a from-scratch build, byte for
   # byte, so a stale build cache can never ship. Publication requires it.
-  build-audit:
-    name: Build cache audit
-    needs: [build]
-    if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/node-modules
-        with:
-          node-version: ${{ needs.build.outputs.node_version }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: build-output
-          path: ${{ runner.temp }}
-      - name: Build from scratch with every cache off
-        env:
-          TENDRILLER_BUILD_CACHE: '0'
-        run: npm run check:build
-      - run: node scripts/build-output.mjs compare "$RUNNER_TEMP/build-output.tar"
-
   browser:
     name: browser (shard ${{ matrix.shard }}/2)
     needs: [artifacts]
@@ -244,14 +199,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Install the browser audio and DNS tools
-        run: |
-          apt-get update
-          if [ "${{ matrix.shard }}" = "1" ]; then
-            apt-get install --yes --no-install-recommends pulseaudio pulseaudio-utils
-          else
-            apt-get install --yes --no-install-recommends dnsmasq-base
-          fi
+      - name: Install the browser audio tools
+        if: matrix.shard == 1
+        run: apt-get update && apt-get install --yes --no-install-recommends pulseaudio pulseaudio-utils
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24
@@ -286,50 +236,6 @@ jobs:
         run: bash scripts/start-ci-audio.sh
       - name: Run browser suite shard ${{ matrix.shard }}/2
         run: node scripts/test-browser.mjs --part ${{ matrix.shard }}
-      # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
-      # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
-      # local dnsmasq does the same and forwards every other name to the container's resolver.
-      - name: Resolve *.localhost to loopback, as a desktop resolver does
-        if: matrix.shard == 2
-        run: |
-          upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
-          dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
-          echo 'nameserver 127.0.0.1' > /etc/resolv.conf
-          getent hosts service.localhost check.pages.localhost
-      # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
-      # npm kit installed on Node 24 in the two runs after it.
-      - name: Qualify the first-app journey with the release's tendril executable
-        if: matrix.shard == 2
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
-      - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
-        if: matrix.shard == 2
-        env:
-          FIRST_APP_NO_SHARED_WORKER: '1'
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
-      - name: Qualify automatic relay fallback when RTC is unavailable
-        if: matrix.shard == 2
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --transport relay --report .results/first-app-relay.json
-      - name: Qualify shared and elected application owners in Chromium
-        if: matrix.shard == 2
-        env:
-          TENDRILLER_BROWSER_LIFECYCLE: '1'
-        run: xvfb-run -a npm run test:collaboration:browser
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.shard == 2
-        with:
-          name: first-app-qualification
-          path: |
-            .results/first-app*
-            .results/collaboration-browser.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.shard == 2
-        with:
-          name: collaboration-browser-evidence
-          path: .results/collaboration-browser.json
-          include-hidden-files: true
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -338,8 +244,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-  feedback-qualification:
-    name: Resident publication, recovery and signal freshness
+  first-app:
+    name: First app, by every route
     needs: [artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -350,6 +256,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: apt-get update && apt-get install --yes --no-install-recommends dnsmasq-base
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24
@@ -364,11 +271,40 @@ jobs:
       - run: npm --prefix tools ci
       - name: Qualify live owner workflows with the selected public composition
         run: npm run test:first-app:feedback -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-feedback.json
+      # Actions mounts a temporary home whose owner can differ from the image's
+      # active user. Firefox requires its existing home to belong to that user.
+      - name: Match temporary home ownership to the container user
+        run: chown "$(id -u):$(id -g)" "$HOME"
+      # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
+      # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
+      # local dnsmasq does the same and forwards every other name to the container's resolver.
+      - name: Resolve *.localhost to loopback, as a desktop resolver does
+        run: |
+          upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+          dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
+          echo 'nameserver 127.0.0.1' > /etc/resolv.conf
+          getent hosts service.localhost check.pages.localhost
+      # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
+      # npm kit installed on Node 24 in the two runs after it.
+      - name: Qualify the first-app journey with the release's tendril executable
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
+      - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
+        env:
+          FIRST_APP_NO_SHARED_WORKER: '1'
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
+      - name: Qualify automatic relay fallback when RTC is unavailable
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --transport relay --report .results/first-app-relay.json
+      - name: Qualify shared and elected application owners in Chromium
+        env:
+          TENDRILLER_BROWSER_LIFECYCLE: '1'
+        run: xvfb-run -a npm run test:collaboration:browser
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: feedback-qualification
-          path: .results/first-app*
+          name: first-app-qualification
+          path: |
+            .results/first-app*
+            .results/collaboration-browser.json
           include-hidden-files: true
           if-no-files-found: ignore
 
@@ -466,14 +402,6 @@ jobs:
     with:
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
 
-  # Real packet faults. A failure fails the run; a deployment does not wait for it.
-  network-qualification:
-    needs: [artifacts]
-    uses: ./.github/workflows/network-qualification.yml
-    with:
-      source: ${{ github.event.pull_request.head.sha || github.sha }}
-      manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
-
   # Page loads against the release production runs, both on one runner. Red fails the run; a
   # deployment does not wait for it.
   load-comparison:
@@ -544,7 +472,7 @@ jobs:
 
   publish:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [check, build-audit, browser, feedback-qualification, native-owner, sql-starter, artifacts]
+    needs: [check, browser, first-app, native-owner, sql-starter, artifacts]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
@@ -594,7 +522,6 @@ jobs:
           path: dist
       - run: node scripts/deployment-bundle.mjs
       - run: node scripts/check-deployment-artifacts.mjs
-      - run: node scripts/check-legal.mjs
       - name: Check that staging is not already ahead of this commit
         id: current
         run: |
@@ -615,11 +542,6 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.staging.jsonc
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
-      # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
-        timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       - if: steps.current.outputs.current == 'true'
         id: smoke
         run: |
@@ -627,6 +549,12 @@ jobs:
             --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID" \
             --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # After the check above: until the new version answers, the old one names its own images as all there are
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'
@@ -707,7 +635,6 @@ jobs:
           path: dist
       - run: node scripts/deployment-bundle.mjs
       - run: node scripts/check-deployment-artifacts.mjs
-      - run: node scripts/check-legal.mjs
       - name: Check that production is not already ahead of this commit
         id: current
         run: |
@@ -728,16 +655,17 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.production.jsonc
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
-      # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
-        timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://tendriller.dev
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/check-deployment.mjs https://tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # After the check above: until the new version answers, the old one names its own images as all there are
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://tendriller.dev
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
       # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'

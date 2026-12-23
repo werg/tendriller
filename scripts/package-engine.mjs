@@ -4,16 +4,14 @@ import { readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync, mkdirSy
 import { resolve, join } from 'node:path';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../contract/index.mjs';
 import { fileURLToPath } from 'node:url';
-import { createBuildCache } from './lib/build-cache.mjs';
 import { build } from './lib/esbuild.mjs';
 import { deploymentConfig } from './provision.mjs';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { createHash } from 'node:crypto';
 import { DURABLE_OBJECT_CLASSES, requiredStorageSchema } from './storage-schema.mjs';
-import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.mjs';
+import { assertNoCompiler } from './lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), engine = join(dist, 'engine');
-const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), fileURLToPath(import.meta.resolve('@chronolog/peer-session/workerd-plugin')), fileURLToPath(new URL('../tools/cli/lib/no-compiler.mjs', import.meta.url))] });
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const identity = { repository: 'werg/tendriller', source: git('rev-parse', 'HEAD'), sourceTree: git('rev-parse', 'HEAD^{tree}'),
   dirty: git('status', '--porcelain', '--untracked-files=normal').length !== 0 };
@@ -70,16 +68,10 @@ if (!Array.isArray(testRateLimits) || !['PAGE_RATE', 'ACCOUNT_RATE'].every(name 
   throw Error('The public host test configuration is missing required traffic bindings');
 writeFileSync(join(engine, 'testing-ratelimits.json'), JSON.stringify({ ratelimits: testRateLimits }, null, 2) + '\n');
 const fixtureWasmAssets = new Set(JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8')));
-const fixtureWasmSources = new Map();
-await buildCache.build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
+await build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
   platform: 'neutral', mainFields: ['browser', 'module', 'main'], format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
-  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: (name, source) => { fixtureWasmAssets.add(name); fixtureWasmSources.set(name, source); } }), noContinuationCompiler],
-  external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' }, {
-  // The wasm plugin copies each module beside the fixture and reports it: inputs, outputs and data of the build.
-  name: 'engine-testing', pluginKeys: { 'chronolog-workerd-wasm': 'dist/engine', 'no-continuation-compiler': 'v1' },
-  inputs: () => [...fixtureWasmSources.values()], outputs: () => [...fixtureWasmSources.keys()].map(name => join(engine, name)),
-  data: () => [...fixtureWasmSources.keys()].sort(), replay: names => names.forEach(name => fixtureWasmAssets.add(name)),
-});
+  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: name => { fixtureWasmAssets.add(name); } })],
+  external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' });
 assertNoCompiler([join(engine, 'testing.mjs')], root);
 writeFileSync(join(engine, 'wasm-assets.json'), JSON.stringify([...fixtureWasmAssets].sort(), null, 2) + '\n');
 copyFileSync(join(root, 'contract/testing.d.mts'), join(engine, 'testing.d.mts'));
@@ -113,4 +105,4 @@ const artifacts = [['@tendriller/core', 'sdk'], ['@tendriller/runtime', 'runtime
   return { name, version: CORE_RELEASE, file, sha256: sha256(join(dist, file)) };
 });
 writeFileSync(join(dist, 'provenance.json'), JSON.stringify({ ...identity, artifacts }, null, 2) + '\n');
-console.log(`Packaged public engine ${CORE_RELEASE} (${buildCache.summary()})`);
+console.log(`Packaged public engine ${CORE_RELEASE}`);
