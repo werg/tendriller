@@ -27,6 +27,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   use the notice for its own messages (`@tendriller/core/page-notices`). A page gets this when it is
   next published.
 
+- **Several people approve who is an administrator.** Where access changes need several approvals,
+  making someone an administrator, or no longer one, waits for them, like a change of owners. Home
+  says what a page's approvals cover and can extend them. Readers and writers are still let in by one
+  administrator. `admission.invite` refuses administrator invitations there (`ADMISSION_INVITE_QUORUM`).
+
 - **Removing someone keeps them out until an administrator lets them back in.** One action removes a
   person's devices and roles, with every browser, account sign-in and invitation of theirs. People
   removed are listed in Devices and access, with *Let back in*; also `tendril page let-back-in` and
