@@ -49,7 +49,7 @@ jobs:
     env:
       SELF: ${{ matrix.candidate == 'the live release' && '1' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -59,7 +59,7 @@ jobs:
           node-version: 24
           flavor: playwright-v1.65.0-noble
       # Before the live release is checked out: the packages are only taken in a clean checkout
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: env.SELF == '' && inputs.packages != ''
         with:
           name: ${{ inputs.packages }}
@@ -76,7 +76,7 @@ jobs:
         run: |
           commit=${AGAINST:-$(node scripts/bench/live-release.mjs commit)}
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.live.outputs.commit }}
           path: live-release
@@ -109,7 +109,7 @@ jobs:
         run: |
           files() { ls .results/load-comparison/$1-*.log | sed 's/\.log$/.json/' | paste -sd,; }
           node scripts/bench/compare.mjs --gate "$(files live)" "$(files candidate)" --title "$TITLE" --summary "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: load-comparison-${{ matrix.pages }}-${{ matrix.candidate }}

@@ -44,7 +44,7 @@ jobs:
       node_version: ${{ steps.deps.outputs.version }}
       test_cache_key: ${{ steps.test-cache.outputs.cache-matched-key }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -57,7 +57,7 @@ jobs:
       # read main's newest store; every job of this run uses the store this step restored.
       - name: Restore the test cache
         id: test-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .cache/test-results
           key: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
@@ -65,14 +65,14 @@ jobs:
       - name: Assign every test unit to a shard
         run: node scripts/test-cache/run.mjs --plan .results/test-plan.json --shards 6 --server-parts 3
       - run: node scripts/build-output.mjs pack "$RUNNER_TEMP/build-output.tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: build-output
           path: ${{ runner.temp }}/build-output.tar
           compression-level: 3
           retention-days: 7
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: test-plan
           path: .results/test-plan.json
@@ -90,18 +90,18 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/node-modules
         with:
           node-version: ${{ needs.build.outputs.node_version }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: build-output
           path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: test-plan
           path: .results
@@ -109,7 +109,7 @@ jobs:
       - run: npm --prefix tools ci
       - name: Restore the test cache the plan was made with
         if: needs.build.outputs.test_cache_key != ''
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .cache/test-results
           key: ${{ needs.build.outputs.test_cache_key }}
@@ -117,7 +117,7 @@ jobs:
         run: >-
           node scripts/test-cache/run.mjs --plan-file .results/test-plan.json --shard ${{ matrix.shard }} --keep-going
           --report .results/test-shard/report.json --new-entries .results/test-shard/entries
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-shard-${{ matrix.shard }}
@@ -138,25 +138,25 @@ jobs:
         run: |
           echo "::error::The build failed (${{ needs.build.result }}): no test unit has evidence"
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.build.outputs.node_version }}
       - name: Restore the test cache the plan was made with
         if: needs.build.outputs.test_cache_key != ''
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .cache/test-results
           key: ${{ needs.build.outputs.test_cache_key }}
       - run: rm -f .cache/test-results/.updated
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: test-plan
           path: .results
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: test-shard-*
           path: .results/test-shards
@@ -171,7 +171,7 @@ jobs:
       # Only passes are stored; a failed shard's passes are kept too, since each stands on its own inputs.
       - name: Save the test cache with this run's passes
         if: always() && steps.test-cache.outputs.updated == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .cache/test-results
           key: test-results-v1-${{ runner.os }}-${{ needs.build.outputs.node }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -194,7 +194,7 @@ jobs:
     timeout-minutes: 45
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -206,7 +206,7 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
@@ -236,7 +236,7 @@ jobs:
         run: bash scripts/start-ci-audio.sh
       - name: Run browser suite shard ${{ matrix.shard }}/2
         run: node scripts/test-browser.mjs --part ${{ matrix.shard }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: browser-failure-traces-shard-${{ matrix.shard }}
@@ -251,7 +251,7 @@ jobs:
     timeout-minutes: 15
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -261,7 +261,7 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
@@ -298,7 +298,7 @@ jobs:
         env:
           TENDRILLER_BROWSER_LIFECYCLE: '1'
         run: xvfb-run -a npm run test:collaboration:browser
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: first-app-qualification
@@ -314,14 +314,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
@@ -350,7 +350,7 @@ jobs:
       engine_sha256: ${{ steps.composition.outputs.engine_sha256 }}
       starter_sha256: ${{ steps.composition.outputs.starter_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Consumers pin a source commit, not GitHub's temporary PR merge ref.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -358,7 +358,7 @@ jobs:
       - uses: ./.github/actions/node-modules
         with:
           node-version: ${{ needs.build.outputs.node_version }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: build-output
           path: ${{ runner.temp }}
@@ -382,7 +382,7 @@ jobs:
             starter_sha256: manifest.artifacts.find(item => item.role === 'starter').sha256};
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key,value]) => `${key}=${value}\n`).join(''));
           JS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: public-packages
           if-no-files-found: error
@@ -422,7 +422,7 @@ jobs:
     timeout-minutes: 75
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -431,7 +431,7 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
@@ -464,7 +464,7 @@ jobs:
       - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
         run: node scripts/bench/gate.mjs --result .results/performance/bench.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: performance-report
@@ -506,7 +506,7 @@ jobs:
       TENDRILLER_EXPECTED_ENGINE_SHA256: ${{ needs.artifacts.outputs.engine_sha256 }}
       TENDRILLER_EXPECTED_STARTER_SHA256: ${{ needs.artifacts.outputs.starter_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -518,7 +518,7 @@ jobs:
       # Keep intentional unpublished branch previews in their separate workflow.
       - name: Require the exact public release before deployment
         run: node scripts/check-published-release.mjs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
@@ -621,7 +621,7 @@ jobs:
       TENDRILLER_EXPECTED_ENGINE_SHA256: ${{ needs.artifacts.outputs.engine_sha256 }}
       TENDRILLER_EXPECTED_STARTER_SHA256: ${{ needs.artifacts.outputs.starter_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -631,7 +631,7 @@ jobs:
           node-version: 24
       - name: Require the exact public release before deployment
         run: node scripts/check-published-release.mjs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
