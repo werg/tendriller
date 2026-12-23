@@ -3,7 +3,7 @@ import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
 import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
-import { runtimeAsset, immutableAsset } from "./runtime-assets";
+import { runtimeAsset, immutableAsset, COMPRESSED_RUNTIME_FILE } from "./runtime-assets";
 import runtimeRelease from "./runtime-release.json";
 import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
@@ -251,6 +251,12 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   }
   // Ahead of host resolution: every page host answers it without a lookup.
   if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
+  // This release's kernel entry and engines are public files that only come here to be sent
+  // compressed (scripts/deployment-defaults.mjs): passed on from the assets, with nothing looked up.
+  const current = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
+  if (current && current[1] === runtimeRelease.id && COMPRESSED_RUNTIME_FILE.test(current[2]!) && (req.method === "GET" || req.method === "HEAD")) {
+    return runtimeAsset(env, req, current[1], current[2]!, context);
+  }
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
