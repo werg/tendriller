@@ -40,9 +40,9 @@ test('Home shows who holds access to each page, removes a device and switches ce
         if (name === 'homePages.remove') { state.members = state.members.filter(m => m.publicKey !== args[1]); return true; }
         if (name === 'homePages.central') { state.central = args[1] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.approve' || name === 'homePages.decline') { state.requests = state.requests.filter(r => r.publicKey !== args[1]); return true; }
-        if (name === 'governance.state') return { quorum: state.quorum, approvers: state.quorum ? ['account:me@example.test', 'account:boss@example.test'] : [], approver: true, canManage: true, proposals: [] };
+        if (name === 'governance.state') return { quorum: state.quorum, settings: state.quorum, coversAdministrators: state.covers !== false, approvers: state.quorum ? ['account:me@example.test', 'account:boss@example.test'] : [], approver: true, canManage: true, proposals: [] };
         if (name === 'admission.state') return { members: [{ accountId: 'me@example.test', subject: 'device', administrator: true }, { accountId: 'boss@example.test', subject: 'device', administrator: true }, { accountId: 'agent:x', subject: 'agent', administrator: true }] };
-        if (name === 'governance.setQuorum') { state.quorum = args[0]; return { proposed: null }; }
+        if (name === 'governance.setQuorum') { state.quorum = args[0]; state.covers = window.coversNext ?? true; return { proposed: null }; }
         throw Error(`unexpected ${name}`);
       } } };
       const main = document.querySelector('main');
@@ -95,6 +95,19 @@ test('Home shows who holds access to each page, removes a device and switches ce
     await page.getByRole('button', { name: 'Require these approvals' }).click();
     await page.getByText('2 of 2 approvers must agree', { exact: false }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.calls.find(c => c[0] === 'governance.setQuorum')), ['governance.setQuorum', { threshold: 2, roles: [], accounts: ['boss@example.test', 'me@example.test'] }]);
+    await page.getByText('must agree to change owners, administrators, approval rules', { exact: false }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Require approval for administrators too' }).count(), 0);
+
+    // Approvals that cover owners alone: one click asks for the same ones, administrators included
+    await page.evaluate(() => { window.coversNext = false; window.calls.length = 0; });
+    await page.getByRole('button', { name: 'Require these approvals' }).click();
+    const extend = page.getByRole('button', { name: 'Require approval for administrators too' });
+    await extend.waitFor();
+    await page.getByText('must agree to change owners, approval rules', { exact: false }).waitFor();
+    const settings = await page.evaluate(() => { window.coversNext = true; return window.calls.find(c => c[0] === 'governance.setQuorum')[1]; });
+    await extend.click();
+    await extend.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(c => c[0] === 'governance.setQuorum').at(-1)), ['governance.setQuorum', settings]);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert.equal(overflow, false, 'fits a phone screen');
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
