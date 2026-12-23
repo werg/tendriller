@@ -89,9 +89,10 @@ const carried = (/** @type {(bytes: number) => number} */ book) => new Transform
 export function precompressedFiles(publicDirectory) {
   const releases = join(publicDirectory, '_tendril/runtime');
   return path => {
-    const sdk = /\/_tendril\/sdk\/([A-Za-z0-9_./-]+\.mjs)(?:\?|$)/.exec(path)?.[1];
-    return !!sdk && !sdk.includes('..') && existsSync(releases) &&
-      readdirSync(releases).some(id => existsSync(join(releases, id, 'sdk', `${sdk}.br`)));
+    const [, sdk, engine] = /\/_tendril\/(?:sdk\/([A-Za-z0-9_./-]+\.mjs)|runtime\/[a-f0-9]+\/(tendril\.js|wasm\/[A-Za-z0-9_.-]+\.wasm))(?:\?|$)/.exec(path) ?? [];
+    const file = sdk ? `sdk/${sdk}` : engine;
+    return !!file && !file.includes('..') && existsSync(releases) &&
+      readdirSync(releases).some(id => existsSync(join(releases, id, `${file}.br`)));
   };
 }
 

@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http2 from 'node:http2';
 import https from 'node:https';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { localhostCertificate, precompressedFiles, startH2Front } from '../harness/h2-front.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 test('a slow line delays every reply by its round trip and makes them share its rate', async t => {
   const { key, cert } = await localhostCertificate();
@@ -34,15 +34,17 @@ test('a slow line delays every reply by its round trip and makes them share its 
 });
 
 test('brotli is asked for first only where the measured build holds a copy, as production sends it', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'h2-precompressed-'));
+  const directory = tempDir(t, 'h2-precompressed-');
   await mkdir(join(directory, '_tendril/runtime/abc/sdk/chunks'), { recursive: true });
+  await mkdir(join(directory, '_tendril/runtime/abc/wasm'));
   await writeFile(join(directory, '_tendril/runtime/abc/sdk/chunks/x.mjs.br'), 'x');
+  await writeFile(join(directory, '_tendril/runtime/abc/wasm/engine.wasm.br'), 'x');
   const { key, cert } = await localhostCertificate();
   const upstream = https.createServer({ key, cert }, (req, res) => res.end(String(req.headers['accept-encoding'])));
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const front = await startH2Front({ upstreamPort: upstream.address().port, precompressed: precompressedFiles(directory) });
   const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
-  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); await rm(directory, { recursive: true, force: true }); });
+  t.after(async () => { client.close(); await front.close(); upstream.close(); upstream.closeAllConnections(); });
   const asked = async (path, accept = 'gzip, deflate, br') => {
     const stream = client.request({ ':path': path, 'accept-encoding': accept }); stream.end();
     let text = '';
@@ -51,6 +53,8 @@ test('brotli is asked for first only where the measured build holds a copy, as p
   };
   assert.equal(await asked('/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
   assert.equal(await asked('/s/abc/_tendril/sdk/chunks/x.mjs'), 'br, gzip');
+  assert.equal(await asked('/_tendril/runtime/abc/wasm/engine.wasm'), 'br, gzip');
+  assert.equal(await asked('/_tendril/runtime/abc/kernel.mjs'), 'gzip, deflate, br');
   assert.equal(await asked('/_tendril/sdk/chunks/y.mjs'), 'gzip, deflate, br');
   assert.equal(await asked('/_tendril/sdk/chunks/x.mjs', 'gzip'), 'gzip');
 });

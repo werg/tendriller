@@ -317,3 +317,27 @@ test('wait_for_messages and agent_message listenAfter hold the listen loop witho
   const goodbye = await mcp(owned, call('agent_message', { text: 'Goodbye!', expectReply: false }));
   assert.equal(goodbye.result.structuredContent.listened, false);
 });
+test('a server of one page needs no page argument and takes no other page', async () => {
+  const opened = [];
+  /** @type {Parameters<typeof handleStdioMcpMessage>[0]} */
+  const pages = fake({ only: 'notes', list: async () => [{ slug: 'notes', id: 'notes' }], open: async page => {
+    opened.push(page);
+    if (page !== 'notes') throw Object.assign(new Error('Unknown page'), { code: 'page_not_found' });
+    return { session: { operations: { get: async () => null } } };
+  } });
+  const inspect = args => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'operation_inspect', arguments: { operationId: 'x', ...args } } });
+  assert.equal((await inspect({})).result.isError, undefined);
+  assert.equal((await inspect({ page: 'other' })).result.isError, true);
+  assert.deepEqual(opened, ['notes', 'other']);
+  const { result } = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.deepEqual(result.tools.find(tool => tool.name === 'operation_inspect').inputSchema.required, ['operationId']);
+  // A server of several pages still asks which
+  const several = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'operation_inspect', arguments: { operationId: 'x' } } });
+  assert.equal(several.result.structuredContent.code, 'invalid_arguments');
+});
+test('a failed call says what it goes back to', async () => {
+  const fault = new Error('OS_RUN_FAULT: This device could not finish this command.', { cause: new Error('FOLD_INTERRUPTED: host fault', { cause: new Error('disk full') }) });
+  const refused = await mcp({ session: { operations: { get: async () => { throw Object.assign(fault, { code: 'OS_RUN_FAULT' }); } } } }, call('operation_inspect', { operationId: 'x' }));
+  assert.equal(refused.result.isError, true);
+  assert.deepEqual(refused.result.structuredContent, { code: 'OS_RUN_FAULT', message: fault.message, details: 'disk full' });
+});

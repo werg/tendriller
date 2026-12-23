@@ -307,6 +307,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       onUpdate: listener => updates.onUpdate(listener),
       onBeforeReload: handler => updates.onBeforeReload(handler),
       hold: reason => updates.hold(reason),
+      privateRelease: newer => updates.privateRelease(newer),
       update: () => updates.update(),
       registerP2pAssetProvider(provider) {
         p2pAssetProvider = provider;

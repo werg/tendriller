@@ -53,7 +53,7 @@ import {
   listenLoopInstructions,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
-import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome } from '../../contract/page-mcp.mjs';
+import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.mjs';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
 const PROTOCOL = '2025-11-25';
@@ -552,9 +552,9 @@ const tools = [
     'applications:read', app, ['applicationId']),
 ];
 
-/** A tool hosted MCP refuses until the page log offers what it needs. */
+/** A tool hosted MCP refuses: it runs a program, or the page log does not offer what it needs yet. */
 function hostedToolUnported(name: string): boolean {
-  return Object.hasOwn(UNPORTED_TOOLS, name);
+  return Object.hasOwn(UNPORTED_TOOLS, name) || PROGRAM_TOOLS.has(name);
 }
 
 /** The hosted tool table (tests compare its source tools with the stdio server's). */

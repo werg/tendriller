@@ -83,7 +83,7 @@ export function deploymentConfig(plan, databaseId, account) {
     d1_databases: [{ binding: 'ACCOUNTS', database_name: plan.database, database_id: databaseId, migrations_dir: 'migrations' }],
     r2_buckets: [{ binding: 'FILES', bucket_name: plan.bucket }], triggers: { crons: ['*/15 * * * *'] },
     ratelimits: [
-      ['CREATE_RATE', '101', 5], ['AGENT_RATE', '102', 300], ['PAGE_RATE', '107', 3000],
+      ['CREATE_RATE', '101', 30], ['AGENT_RATE', '102', 300], ['PAGE_RATE', '107', 3000],
       ['ACCOUNT_RATE', '108', 6000], ['AUTH_RATE', '104', 20],
       ['FAILED_AUTH_RATE', '105', 20], ['REPORT_RATE', '106', 5], ['SHARED_RATE', '109', 3000],
     ].map(([name, namespace_id, limit]) => ({ name, namespace_id, simple: { limit, period: 60 } })),

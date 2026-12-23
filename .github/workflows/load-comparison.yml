@@ -12,6 +12,10 @@ on:
         description: This run's artifact with the candidate's release packages (empty builds them here)
         type: string
         default: ''
+      pages:
+        description: JSON list of the kinds of pages to measure (empty measures all)
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       self:
@@ -20,6 +24,10 @@ on:
         default: false
       against:
         description: Commit of an earlier published release to compare with (empty takes what production runs)
+        type: string
+        default: ''
+      pages:
+        description: JSON list of the kinds of pages to measure (empty measures all)
         type: string
         default: ''
 
@@ -36,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pages: [public, private, large, slow-line]
+        pages: ${{ fromJSON(inputs.pages || '["public", "private", "large", "slow-line"]') }}
         candidate: ["${{ inputs.self && 'the live release' || 'this commit' }}"]
     env:
       SELF: ${{ matrix.candidate == 'the live release' && '1' || '' }}
@@ -50,6 +58,17 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
+      # Before the live release is checked out: the packages are only taken in a clean checkout
+      - uses: actions/download-artifact@v4
+        if: env.SELF == '' && inputs.packages != ''
+        with:
+          name: ${{ inputs.packages }}
+          path: dist
+      - name: Restore the candidate from its packages
+        if: env.SELF == '' && inputs.packages != ''
+        run: |
+          TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.mjs
+          npm --prefix tools ci
       - name: The commit to compare with
         id: live
         env:
@@ -67,16 +86,6 @@ jobs:
           directory: live-release
       - name: The live release's published packages
         run: node scripts/bench/live-release.mjs fetch live-release
-      - uses: actions/download-artifact@v4
-        if: env.SELF == '' && inputs.packages != ''
-        with:
-          name: ${{ inputs.packages }}
-          path: dist
-      - name: Restore the candidate from its packages
-        if: env.SELF == '' && inputs.packages != ''
-        run: |
-          TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.mjs
-          npm --prefix tools ci
       - name: Build the candidate
         if: env.SELF == '' && inputs.packages == ''
         run: npm run build && npm run build:tools

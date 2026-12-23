@@ -17,6 +17,13 @@ function cacheForever(headers: Headers, varies: boolean): void {
   if (varies) headers.set('Vary', 'Accept-Encoding');
 }
 
+/**
+ * The runtime files the build keeps a brotli 11 copy of (scripts/lib/precompress.mjs): the shared SDK
+ * modules, the kernel entry and the engines. The edge's own compression is far weaker, so a browser that
+ * takes brotli gets the copy as it is.
+ */
+export const COMPRESSED_RUNTIME_FILE = /^(?:sdk\/[A-Za-z0-9_./-]+\.mjs|tendril\.js|wasm\/[A-Za-z0-9_.-]+\.wasm)$/;
+
 /** Immutable runtime objects persist in the existing service asset bucket across deployments. */
 export async function runtimeAsset(env: Env, request: Request, id: string, path: string, context?: CacheContext): Promise<Response> {
   if (!/^[a-f0-9]{64}$/.test(id) || !/^[A-Za-z0-9_./-]+$/.test(path) || path.split('/').some(part => part === '..' || part === '.'))
@@ -27,14 +34,12 @@ export async function runtimeAsset(env: Env, request: Request, id: string, path:
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  // The build keeps a brotli 11 copy beside each shared SDK module (scripts/lib/precompress.mjs).
-  // The edge's own compression is far weaker, so a browser that takes brotli gets the copy as it is.
-  const precompressed = path.startsWith('sdk/') && path.endsWith('.mjs');
+  const precompressed = COMPRESSED_RUNTIME_FILE.test(path);
   if (precompressed && acceptsBrotli(request) && !headers.has('Range')) {
     const small = await env.ASSETS.fetch(new Request(new URL(`${pathname}.br`, request.url), { method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers }));
     if (small.ok || small.status === 304) {
       const copy = new Headers(small.headers);
-      copy.set('Content-Type', 'text/javascript; charset=utf-8');
+      copy.set('Content-Type', path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
       copy.set('Content-Encoding', 'br');
       cacheForever(copy, true);
       return new Response(small.body, { status: small.status, headers: copy, encodeBody: 'manual' });
