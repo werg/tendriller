@@ -31,16 +31,25 @@ export interface Whose {
 export type Offer = Pick<AllowanceTerms, "perPayment" | "perDay" | "total"> & {
     /** For how long: 1 to 90. */
     days: number;
+    /** For a click on the very button that asks for this: ask anew although they said no, stopped it, or its total is used up. */
+    again?: boolean;
 };
 export interface Offered {
-    /** `approval`: open `approveUrl` in a window. `signed` or `declined`: the person has answered. */
-    status: "approval" | "signed" | "declined";
+    /**
+     * - `approval`: open `approveUrl` in a window.
+     * - `signed`: they allowed it, and as far as this device knows the page may spend.
+     * - `declined`: they said no.
+     * - `stopped`: they allowed it and ended it since.
+     * - `used_up`: they allowed it and its total is spent.
+     */
+    status: "approval" | "signed" | "declined" | "stopped" | "used_up";
     approveUrl?: string;
 }
 export interface PageMoney extends Money {
     /**
-     * Asks the person to let this page spend by itself, in Namlu's window. The same terms are asked
-     * once, until the time is over: whoever said no isn't asked again at every visit.
+     * Asks the person to let this page spend by itself, in Namlu's window. The same terms are answered
+     * once, until their time is over: whoever said no isn't asked again at every visit, unless the page
+     * says `again`. A question that nobody answered for a day is asked anew.
      */
     offer(terms: Offer): Promise<Offered>;
 }

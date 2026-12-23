@@ -52,13 +52,18 @@ const paid = await ku.pay({ to: '@ben', amount: 40, id: orderId });             
 const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, id: bookingId });
 ```
 
-- **Status.** `accepted` is done; `declined` is the person's no; `approval` means they closed
-  Namlu's window and may still decide. Look again with `ku.payment(id)` or `ku.findHold(id)`.
+- **Status.** `accepted` is done; `declined` is the person's no; `expired` means nobody answered for
+  a day; `approval` means they closed Namlu's window and may still decide. Look again with `ku.payment(id)` or `ku.findHold(id)`.
+- **Holds** set money aside for someone. Until `until` they decide, in their page:
+  `const [held] = await ku.holds()`, then from a click `held.capture(80)` keeps 80 and returns the rest,
+  and `held.release()` returns all of it. After that time it goes back.
 - **`id`** is yours. The same `id` never pays twice, so repeat a call that failed with the same one.
 - **Allowance.** Without one, Namlu's window opens for every payment. To let the page spend by
   itself within limits, ask when it connects:
   `namlu.connect({ allow: { perDay: 20, days: 30 } })`. The answer has `allowance.status`: `signed`,
-  `declined`, `approval` or `failed`. The page is connected in every case. `ku.offer(terms)` asks later.
+  `declined`, `approval` or `failed`; or `stopped` or `used_up`, when they allowed it before. The page
+  is connected in every case. The same terms are answered once, so nobody is asked at every visit. For
+  a button that asks for just this: `ku.offer({ perDay: 20, days: 30, again: true })`.
 - **Amounts** are whole numbers. `to` is an account, or someone in the Space: `@ben`, the name they
   have there, or the id its rows carry.
 - `disconnect()` deletes the page's keys on this device.

@@ -21,7 +21,7 @@ export function fakeNamlu() {
     codes: new Map(), access: new Map(), refreshTokens: new Map(), streams: new Set(), payments: new Map(),
     log: [], extras: [], grants: [], rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] }, tables: ['trips.bookings'],
     connection: 'connection-1', money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
-    allowance: 0, worker: [], ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
+    allowance: 0, worker: [], holds: new Map(), ended: false, password: 'pw:\\secret-password', introductions: new Map(), agentKeys: new Map(), usedJti: new Set(), signIns: [], delay: 0, rules: [], authorizeRequests: [],
     /** What a person does on Namlu's screen: 'allow', 'deny', 'close' or 'wait'. */
     decide: 'allow',
     /** The handle an admitted agent may publish under; undefined: it may not. */
@@ -91,10 +91,20 @@ export function fakeNamlu() {
           const put = (id, state) => { if (!server.payments.has(id)) server.payments.set(id, state); return server.payments.get(id); };
           const waiting = id => ({ status: 'approval', approveUrl: `${SERVICE}/approve/m_${id}` });
           if (name === 'money.offer') {
+            if (given.again && server.payments.get('offer')?.status !== 'approval') server.payments.delete('offer');
             const { status, approveUrl } = put('offer', waiting('offer'));
             return { status: status === 'accepted' ? 'signed' : status, ...(status === 'approval' ? { approveUrl } : {}) };
           }
           if (name === 'money.pay') return put(given.id, { id: given.id, from: null, to: given.to, amount: given.amount, ...(given.amount <= server.allowance ? { status: 'accepted' } : waiting(given.id)) });
+          if (name === 'money.holds') return [...server.holds.values()];
+          if (name === 'money.capture' || name === 'money.release') {
+            const amount = name === 'money.capture' ? args[2] : 0, question = `keep-${amount}`;
+            return { ...server.holds.get(given), ...put(question, waiting(question)), question };
+          }
+          if (name === 'money.findHold') {
+            const hold = server.holds.get(given), asked = server.payments.get(args[2]);
+            return hold && { ...hold, ...(asked ? { ...asked, open: asked.status !== 'accepted', question: args[2] } : {}) };
+          }
           if (name === 'money.payment') return server.payments.get(given) ?? null;
           if (name === 'money.resolve') return 'a'.repeat(64);
           throw new Error(`no ${name} here`);

@@ -58,15 +58,15 @@ export interface NamluSpace {
 }
 
 /**
- * Money of the person in one Space. Amounts are whole numbers. `pay`, `hold` and `offer` are called from
- * a click: Namlu's window opens when the page may not do it by itself. They answer once the person has
+ * Money of the person in one Space. Amounts are whole numbers. `pay`, `hold` and `offer`, and `capture`,
+ * `release` and `revoke` on what the others answer, are called from a click: Namlu's window opens when the page may not do it by itself. They answer once the person has
  * decided; `approval` means that they closed the window, and may still decide.
  */
 export interface NamluMoney extends Money {
   /** `to`: an account, or someone in the Space (`@ben`, their name there, or the id its rows carry). */
   pay(request: { to: string; amount: number; id?: string }): Promise<Payment>;
   hold(request: { to: string; amount: number; until: number | Date; id?: string }): Promise<Hold>;
-  /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are asked once. */
+  /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are answered once; `again: true` asks anew, for a click on that very button. */
   offer(terms: Offer): Promise<Offered>;
 }
 /** An allowance to ask for on connecting. `space`: the first connected one when left out. */
@@ -85,9 +85,9 @@ export interface NamluRules {
 export type NamluReturned =
   | { type: 'connect'; status: 'connected'; spaces: NamluSpaceRef[] }
   /** `id`: look it up with `namlu.money(space).payment(id)` or `.findHold(id)`. */
-  | { type: 'payment' | 'hold' | 'allowance'; status: string | null; space: string; id?: string }
+  | { type: 'payment' | 'hold' | 'capture' | 'allowance'; status: string | null; space: string; id?: string }
   | { type: 'rules'; status: string | null }
-  | { type: 'connect' | 'payment' | 'hold' | 'allowance' | 'rules'; status: 'failed'; error: NamluError };
+  | { type: 'connect' | 'payment' | 'hold' | 'capture' | 'allowance' | 'rules'; status: 'failed'; error: NamluError };
 
 export interface Namlu {
   readonly ready: Promise<NamluReturned | null>;

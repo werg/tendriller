@@ -29,7 +29,7 @@ const ku = pageMoney({
 });
 ```
 
-- `ku.offer({ perDay: 20, days: 30 })` asks the person to let the page spend by itself. It answers with the address of Namlu's window. The same terms are asked once, so a no stays a no until the time is over.
+- `ku.offer({ perDay: 20, days: 30 })` asks the person to let the page spend by itself. It answers with the address of Namlu's window. The same terms are answered once: `signed`, `declined`, `stopped` (they ended it since) or `used_up` (its total is spent), until the time is over. For a click on the button that asks for exactly this, add `again: true`, and they are asked anew. A question nobody answered for a day is asked anew by itself.
 - Until the person signs for the first time they have no account: `info().account` is `null`, the balance is 0, and every payment goes to Namlu's window. The first signature makes the account.
 - Each Space has a key and an account of its own, so nobody can tell that they are one person's.
 - `forgetMoney(call, connection)` after disconnecting deletes the keys. What they could still spend, nobody can any more.
@@ -43,4 +43,4 @@ An agent, a service or a terminal opens the ledger with `openLedger`, and calls 
 
 ## Building it for pages outside this repository
 
-`node build.mjs [folder]` writes a package: `page.js` (about 4 kB), `worker.js` (about 530 kB, with the ledger's program in it; it uses the page's own `@chronolog/peer-session`), and `alone/`, the same Worker part with everything it needs beside it, to load by its address. `npm pack` the folder, or serve it. It is not published.
+`node build.mjs [folder]` writes a package: `page.js` (about 4 kB), `worker.js` (about 530 kB, with the ledger's program in it; it uses the page's own `@chronolog/peer-session`, of the same minor version), and `alone/`, the same Worker part with everything it needs beside it, to load by its address. `npm pack` the folder, or serve it. It is not published.

@@ -294,7 +294,7 @@ test('connecting offers an allowance in the same window, and connects whatever t
     assert.equal(connected.spaces.length, 2);
     assert.equal(tab.popups.length, 1);
     assert.equal(tab.popups[0].closed, true);
-    assert.deepEqual(server.worker.find(call => call.name === 'money.offer').args[1], terms);
+    assert.deepEqual(server.worker.find(call => call.name === 'money.offer').args[1], { ...terms, again: undefined });
     // Asked once
     assert.deepEqual((await namlu.connect({ allow: terms })).allowance, { status });
     await until(() => tab.popups[1].closed, 'the window to close');
@@ -307,6 +307,38 @@ test('connecting offers an allowance in the same window, and connects whatever t
   assert.equal(without.allowance.error.code, 'no_money');
   assert.equal(namlu.connected, true);
   assert.equal(tab.popups[0].closed, true);
+});
+
+test('a click asks again after a no, and one answer is enough', async t => {
+  const { server, namlu, tab } = setup(t);
+  await namlu.connect();
+  const ku = namlu.money('Trips'), terms = { perDay: 20, days: 30 }, windows = () => tab.popups.length;
+  server.decide = 'deny';
+  assert.equal((await ku.offer(terms)).status, 'declined');
+  assert.equal((await ku.offer(terms)).status, 'declined');
+  assert.equal(windows(), 2, 'asked once');
+  assert.equal((await ku.offer({ ...terms, again: true })).status, 'declined');
+  assert.equal(windows(), 3, 'looking for the answer does not ask again');
+  server.decide = 'allow';
+  assert.equal((await ku.offer({ ...terms, again: true })).status, 'signed');
+  assert.equal(windows(), 4);
+  assert.equal((await namlu.connect({ allow: { ...terms, again: true } })).allowance.status, 'signed');
+});
+
+test('whoever a hold is for keeps it in the window, and a no leaves it there', async t => {
+  const { server, namlu, tab } = setup(t);
+  await namlu.connect();
+  server.holds.set('h1', { id: 'h1', from: 'b'.repeat(64), to: 'a'.repeat(64), amount: 100, until: Date.now() + 60_000, open: true, status: 'final' });
+  const [held] = await namlu.money('Trips').holds();
+  server.decide = 'deny';
+  const no = await held.capture(80);
+  assert.deepEqual([no.status, no.open], ['declined', true]);
+  assert.equal((await namlu.money('Trips').findHold('h1')).status, 'final');
+  server.decide = 'allow';
+  const back = await held.release();
+  assert.deepEqual([back.status, back.open], ['accepted', false]);
+  assert.equal(tab.popups.length, 3);
+  assert.ok(tab.popups.every(popup => popup.closed));
 });
 
 test('a phone goes to Namlu again for the allowance and for a payment', async t => {
