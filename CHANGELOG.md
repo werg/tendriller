@@ -13,6 +13,20 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   of your account, takes it out of Home and off each of your pages, and gives private pages new keys.
   Home lists the pages where that has not worked yet, with the reason and *Try again*, and goes on by
   itself after it was closed. After you come back with a recovery code, it asks for a lost device first.
+  A Home recovery code can do everything an owner's device can on Home, managing devices included, so
+  that it works when your only device is gone. The same goes for the copy Tendriller keeps if you chose
+  *Automatic*.
+
+- **A page's name stays yours for a year after you give it up.** This covers names and verified custom
+  domains you clear or change, and those of a page or account you delete. You can take them back at any
+  time; others find them not available. A page that passes to another owner of its team keeps its names.
+
+- **Fix: every administrator of a team can name its pages.** For one who isn't the page's owner the
+  request answered 404 although the name was saved, or left a name another administrator had chosen.
+
+- **A page's address has one service worker, the host's.** A page's own files can no longer be
+  registered as one ([Browser API](docs/BROWSER_API.md#immutable-code-and-offline-use)). Offline use
+  and ordinary workers are unchanged.
 
 - **Fix: what we say about who can read a private page.** The front page, Home and the pages
   themselves said that keys never leave your devices, or that Tendriller cannot read a private page.
