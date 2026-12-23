@@ -326,6 +326,7 @@ test('an open private page switches to a private release published after it, tho
   await page.waitForFunction(() => window.tendril.publication.updateAvailable);
   assert.deepEqual(await page.evaluate(() => ({ reloads: window.reloads, opens: window.opens, phase: window.update.phase })),
     { reloads: 0, opens: ['1', '2'], phase: 'deferred' });
+  assert.equal(await page.locator('#note').inputValue(), 'unsent');
   // Back to the release it runs: nothing to switch to
   await page.evaluate(() => window.publish(1));
   await page.waitForFunction(() => !window.tendril.publication.updateAvailable);
@@ -334,6 +335,55 @@ test('an open private page switches to a private release published after it, tho
   await page.locator('#note').press('ControlOrMeta+a');
   await page.locator('#note').press('Delete');
   await page.waitForFunction(() => window.reloads === 1);
+});
+
+test('a private page that missed two releases opens the newest, never the one between', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = {
+    ...await loaderScripts(),
+    '/updates.mjs': await bundle("export { watchPublicationUpdates } from './runtime/src/updates.ts';", 'updates.mjs'),
+  };
+  // Real reloads: the tab's session storage stands for the log on this device, and lists what each load ran
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <main id="app"></main><script type="module">
+    import { bootPrivateApp } from './loader.mjs';
+    import { watchPublicationUpdates } from './updates.mjs';
+    window.tendril = { publication: watchPublicationUpdates({ base: '/', version: 2, publication: {} }, { pinned: false, prepare: async () => true }) };
+    const release = n => ({ entry: 'app.mjs', files: [], treeRoot: 'tree:sha256-' + String(n).repeat(64) });
+    let newest = Number(sessionStorage.getItem('newest') ?? 1), changed;
+    window.reachable = true; window.refused = 0;
+    window.publish = n => { newest = n; sessionStorage.setItem('newest', n); changed({ kind: 'materialized', changedTopics: ['tendriller.releases'] }); };
+    const code = 'export function mount(root) { root.textContent = "Mounted"; }';
+    const session = { onChange(listener) { changed = listener; return () => {}; }, extensions: { async call(method, [args] = []) {
+      if (method === 'privatePub.list') return { publicationsByGroup: { default: { defaultBranch: 'main', branches: { main: { current: release(newest) } } } } };
+      if (method !== 'privatePub.open') return null;
+      if (!window.reachable) { window.refused++; throw Object.assign(new Error('offline'), { code: 'private_content_missing' }); }
+      return { ...args.release, files: [{ path: 'app.mjs', bytes: new TextEncoder().encode(code), type: 'text/javascript' }], params: {}, css: [], lazy: [] };
+    } } };
+    const app = await bootPrivateApp({ session });
+    window.ran = [...JSON.parse(sessionStorage.getItem('ran') ?? '[]'), app.treeRoot.slice(-1)];
+    sessionStorage.setItem('ran', JSON.stringify(window.ran));
+    </script>`;
+  await page.route('https://private-missed.test/**', route => {
+    const script = scripts[new URL(route.request().url()).pathname];
+    return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
+  });
+  await page.goto('https://private-missed.test/');
+  await page.waitForFunction(() => window.ran?.length === 1);
+  // Offline: neither release's files can be fetched, and the page stays on its own
+  await page.evaluate(() => { window.reachable = false; window.publish(2); });
+  await page.waitForFunction(() => window.refused === 1);
+  await page.evaluate(() => window.publish(3));
+  await page.waitForFunction(() => window.refused === 2);
+  assert.deepEqual(await page.evaluate(() => window.ran), ['1']);
+  await page.evaluate(() => { window.reachable = true; window.dispatchEvent(new Event('online')); });
+  await page.waitForFunction(() => window.ran?.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.ran), ['1', '3']);
+  // Awake again: both reach the log one after the other, while the first is still being fetched
+  await page.evaluate(() => { window.publish(4); window.publish(5); });
+  await page.waitForFunction(() => window.ran?.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.ran), ['1', '3', '5']);
 });
 
 test('an encrypted page publishes its private release before the public shell that opens it', async () => {
