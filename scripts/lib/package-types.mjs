@@ -9,7 +9,9 @@ const declarations = directory => readdirSync(directory, { recursive: true, enco
 /** @param {string} root @param {string} project @param {string} out */
 function emitTypes(root, project, out) {
   rmSync(out, { recursive: true, force: true });
-  const run = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', project], { cwd: root, encoding: 'utf8' });
+  // One thread: with several, the order of an inferred type's members depends on which came first, and
+  // no two builds are alike (the build audit compares them byte for byte)
+  const run = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', project, '--singleThreaded'], { cwd: root, encoding: 'utf8' });
   if (run.status !== 0) throw new Error('PACKAGE_TYPES_FAILED\n' + run.stdout + run.stderr);
 }
 
