@@ -11,6 +11,8 @@ import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
+import { withProcessWrites } from '@tendriller/core/process-writes';
+import { stepUpdate, submitPrivate } from './process-submit.mjs';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.mjs';
 import { reopenWindowArgs, windowClosePlan } from './window-close.mjs';
@@ -61,7 +63,7 @@ import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
 import { focusesInput, mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
-import { friendlyError, pendingSync, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { friendlyError, pendingSync, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
 import { loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
 import { lazyModule } from './lazy-loader.mjs';
@@ -210,7 +212,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
  * @property {(branch?: DesktopBranch | Promise<DesktopBranch> | null, options?: { prefetchOnly?: boolean }) => void} scheduleShellWarm
  * @property {(priority?: 'idle' | 'high') => void} scheduleWarmTemplatePrefetch
  * @property {(appName: string, options: { kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }, report?: unknown) => Promise<unknown>} startProcApp
- * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
+ * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { prepared?: boolean, authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
  * @property {() => unknown} syncWindows
  * @property {(win: Pick<DesktopWindow, 'pid' | 'kind' | 'isLocal' | 'procTopic'> & Partial<DesktopWindow>, step?: import('@chronolog/wasm-os/shapes').ProcStep | null) => Promise<unknown>} forkProcWindow
  * @property {() => unknown[]} runningIndex the room's index of shared processes
@@ -500,24 +502,16 @@ const boot = async () => {
 
   /**
    * @param {Parameters<DesktopContext['submitLocalProcBatch']>[0]} updates
-   * @param {{ authorTimeMs?: number, signal?: AbortSignal }} [options]
+   * @param {Parameters<typeof submitPrivate>[2]} [options]
    */
-  async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
+  async function submitLocalProcBatch(updates, options) {
     yieldSceneWarm();
     const branch = await ensureLocalSandboxBranch();
-    const runBatch = async (/** @type {typeof updates} */ batch) => {
-      const res = await branch.submit({ updates: /** @type {Parameters<DesktopBranch['submit']>[0]['updates']} terminal job updates are the same records */ (batch), authorTimeMs, ...(signal ? { signal } : {}) });
-      if (!res.accepted) {
-        const reason = procFailureReason(res.outcomes);
-        throw Object.assign(new Error(reason), { outcome: 'rejected' });
-      }
-      for (const topic of new Set(batch.map(u => u.topic).filter(isProcessTreeTopic))) {
-        const tree = /** @type {{ procs?: unknown } | undefined} */ (res.states?.[topic])?.procs ?? /** @type {{ procs?: unknown }} */ (await branch.query(topic, { query: 'list', arguments: {} })).procs;
-        localTrees.set(topic, /** @type {ProcMap} a process topic lists its processes */ (tree));
-      }
-      return res;
-    };
-    const res = await runBatch(updates);
+    const res = await submitPrivate(branch, /** @type {Parameters<typeof submitPrivate>[1]} terminal job updates are the same records */ (updates), options);
+    for (const topic of new Set(updates.map(u => u.topic).filter(isProcessTreeTopic))) {
+      const tree = /** @type {{ procs?: unknown } | undefined} */ (res.states?.[topic])?.procs ?? /** @type {{ procs?: unknown }} */ (await branch.query(topic, { query: 'list', arguments: {} })).procs;
+      localTrees.set(topic, /** @type {ProcMap} a process topic lists its processes */ (tree));
+    }
     syncWindows();
     renderStatus();
     return res;
@@ -547,9 +541,8 @@ const boot = async () => {
     kill: (pid, topic) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic),
   };
 
-  const wake = (/** @type {Record<string, unknown>} */ args, /** @type {string} */ topic) => [{topic,command:'step',input:{command:'step',arguments:args}}];
   async function dispatchWake(/** @type {Record<string, unknown>} */ args,/** @type {boolean} */ isLocal,/** @type {string} */ topic){
-    const updates=wake(args,topic), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
+    const updates=[stepUpdate(topic,args)], options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
     if(isLocal)await submitLocalProcBatch(updates,options);
     else {
       await os.job.submitBatch(updates,options);
@@ -568,6 +561,14 @@ const boot = async () => {
   // The shared processes whose windows this tab shows (syncWindows keeps it).
   /** @type {Map<string, Set<string>>} by proc-tree topic */
   let shownPids = new Map();
+  // Views that step their shared process themselves (process-views.mjs). When one ends, also without
+  // a page update (Back to shell), the scheduler goes on with its process.
+  /** @type {Set<ProcWindow>} */
+  const steppedByWindow = new Set();
+  function onStepping(/** @type {ProcWindow} */ win, /** @type {boolean} */ stepping) {
+    if (stepping) steppedByWindow.add(win); else steppedByWindow.delete(win);
+    queueMicrotask(scheduleProcesses);
+  }
   function scheduleProcesses(){
     const visible=document.visibilityState==='visible';
     localClock.update(visible ? Object.fromEntries(localProcesses().map(p => [p.procTopic + '/' + p.pid, p])) : {});
@@ -576,7 +577,7 @@ const boot = async () => {
     /** @type {Record<string, ListedProc>} */
     const mine = Object.create(null);
     for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
+      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
       for (const proc of Object.values(active)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
     }
     sharedClock.update(visible && canWrite()?mine:{});
@@ -664,7 +665,8 @@ const boot = async () => {
   async function submitShared(updates, { expected = null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: resolveDesktopDomain(session), attest: true, updates }, { expected });
+      const { submission } = await withProcessWrites({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates }, session);
+      const op = await session.submit({ ...submission, attest: true }, { expected });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();
@@ -3102,7 +3104,7 @@ const boot = async () => {
       procOf, jobFor, refreshFor, scrubberFor,
       previewProvisional: /** @type {ProcessViewOptions['previewProvisional']} the Worker's answer */ (previewProvisional),
       resolveConflict: /** @type {ProcessViewOptions['resolveConflict']} */ (resolveConflict),
-      simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity,
+      simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity, onStepping,
     }));
     const kernelTopics = new Map();
     const kernelTopic = (/** @type {'private' | 'shared'} */ mode, /** @type {string} */ pid) => mode === 'private' ? localTopicFor(pid) :
@@ -3115,7 +3117,7 @@ const boot = async () => {
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
       simulate: /** @type {NotebookOptions['simulate']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }))),
-      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }))),
+      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, { ...options, prepared: true }) : os.job.submitBatch(updates, { ...options, prepared: true })), { detail: 'Saving output…' }))),
       permissions: async () => roomProcessPermissions(await /** @type {NonNullable<typeof admissionCache>} made with the session */ (admissionCache).guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'

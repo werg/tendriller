@@ -47,7 +47,7 @@ const KEY_RE = /^[0-9a-f]{64,3904}$/u;
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
 /** @typedef {{ windows?: Record<string, DesktopWindow> } | null | undefined} Wm */
 /** @typedef {ReturnType<typeof guestList>[number]} Guest */
-/** The live page. @typedef {{ session: Pick<import('./page.mjs').DesktopSession, 'submit'> & { extensions: { call(name: string, args: unknown[]): Promise<unknown> } }, people: () => { device: string, label?: string | null }[], wm: () => Wm, procs: () => Record<string, Proc> | null | undefined, onChanged?: () => unknown }} ModerationContext */
+/** The live page. @typedef {{ session: Pick<import('./page.mjs').DesktopSession, 'submit' | 'simulate'> & { extensions: { call(name: string, args: unknown[]): Promise<unknown> } }, people: () => { device: string, label?: string | null }[], wm: () => Wm, procs: () => Record<string, Proc> | null | undefined, onChanged?: () => unknown }} ModerationContext */
 
 const fingerprint = (/** @type {Key} */ key) => String(key).slice(0, 8).replace(/(.{4})/u, '$1 ');
 
@@ -316,10 +316,12 @@ function act(/** @type {string} */ label, /** @type {() => Promise<string | void
   };
 }
 
+import { withProcessWrites } from '@tendriller/core/process-writes';
 import { resolveDesktopDomain } from './domain-id.mjs';
 
 async function submit(/** @type {ModerationContext['session']} */ session, /** @type {ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['wm']} */ updates, /** @type {string} */ operationId) {
-  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, attest: true, updates });
+  const { submission } = await withProcessWrites({ domain: resolveDesktopDomain(session), operationId, updates }, session);
+  const op = await session.submit({ ...submission, attest: true });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }

@@ -7,7 +7,8 @@ import { carrying } from '../../../scripts/test/helpers/present.mjs';
 function fixture() {
   const calls = [], pending = [];
   const branch = {
-    pending, async submit(submission) {
+    pending, simulate: async submission => ({ outcomes: submission.updates.map(() => ({ outcome: 'accepted' })), states: {} }),
+    async submit(submission) {
       calls.push(['stage', submission]);
       const factId = String(pending.length);
       pending.push({ factId, submission });
