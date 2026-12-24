@@ -12,7 +12,6 @@
 // removed or signs out and removes its data; from then on (`tendril.local.closed`)
 // `liveViewStorage` neither reads nor writes, so nothing recreates the database. See
 // docs/LOCAL_FIRST.md.
-import { createIndexedDbSnapshotStorage } from '@chronolog/peer-session/browser';
 import { localDataClosed } from './page-storage.mjs';
 
 const PREFIX = 'tendril-live:';
@@ -45,11 +44,16 @@ const snapshotStores = /** @type {Map<string, SnapshotStorage>} */ (new Map());
 export function liveViewStorage(profileId, { runtime = /** @type {{ tendril?: StorageRuntime }} */ (/** @type {unknown} */ (globalThis)).tendril } = {}) {
   let store = snapshotStores.get(profileId);
   if (!store) {
-    let inner = /** @type {ReturnType<typeof createIndexedDbSnapshotStorage> | undefined} */ (undefined);
-    const database = () => (inner ??= createIndexedDbSnapshotStorage(profileId));
+    let inner = /** @type {Promise<ReturnType<typeof import('@chronolog/peer-session/browser').createIndexedDbSnapshotStorage>> | undefined} */ (undefined);
+    /** Null once local data is closed. Only a page with a log of its own keeps snapshots, and it has this module anyway: others never load it. */
+    const database = async () => {
+      if (localDataClosed(runtime)) return null;
+      const kept = await (inner ??= import('@chronolog/peer-session/browser').then(({ createIndexedDbSnapshotStorage }) => createIndexedDbSnapshotStorage(profileId)));
+      return localDataClosed(runtime) ? null : kept;
+    };
     store = Object.freeze({
-      async getItem(/** @type {string} */ key) { return localDataClosed(runtime) ? null : database().getItem(key); },
-      async setItem(/** @type {string} */ key, /** @type {string} */ value) { if (!localDataClosed(runtime)) await database().setItem(key, value); },
+      async getItem(/** @type {string} */ key) { return (await database())?.getItem(key) ?? null; },
+      async setItem(/** @type {string} */ key, /** @type {string} */ value) { await (await database())?.setItem(key, value); },
     });
     snapshotStores.set(profileId, store);
   }

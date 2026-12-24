@@ -74,7 +74,7 @@ const capabilities = [
   { id: 'reactive-view', title: 'Coherent reactive application views',
     keywords: ['refresh', 'SSE', 'state fetching', 'subscription', 'render', 'stale read'],
     owner: 'Session plus application-owned starter helper', availability: 'provided-with-example',
-    imports: ['@chronolog/peer-session', '@chronolog/peer-session/browser'], api: ['createLiveView', 'view.ready', 'session.query', 'session.changes', 'session.onChange'],
+    imports: ['@chronolog/peer-session/browser', '@chronolog/peer-session/live-view'], api: ['createLiveView', 'view.ready', 'session.query', 'session.changes', 'session.onChange'],
     guide: '/docs/APP_PATTERNS.md', example: 'page.mjs',
     boundary: 'Observe the real session and invalidate stale reads. The helper owns subscriptions, not persistence, transport or application identity.' },
   { id: 'local-first-boot', title: 'Local-first page loading, expired sign-in, removal wipe, sign-out and durable storage',
