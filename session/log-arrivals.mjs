@@ -95,12 +95,13 @@ export function seenDevices(app, { store, home = false }) {
     confirmed: confirmedOnHome,
     /**
      * The devices among `own` (the account's, without this one) the person has not seen here: `news`
-     * joined since; `first` is what there was at the very first opening.
-     * @param {readonly string[]} own
+     * joined since; `first` is what there was at the very first opening. `atOpening`: whom this
+     * device found on the page as it opened. One that joined between that and this look is news.
+     * @param {readonly string[]} own @param {ReadonlySet<string>} atOpening
      */
-    async unseen(own) {
-      const ids = own.map(idOf);
-      const seen = await kept ?? await change(before => before ?? { known: ids, first: ids });
+    async unseen(own, atOpening) {
+      const ids = own.map(idOf), there = own.filter(key => atOpening.has(key)).map(idOf);
+      const seen = await kept ?? await change(before => before ?? { known: there, first: there });
       const first = new Set(seen.first);
       // Those the person went through on this device, then those a trusted one confirmed on Home
       const trusted = new Set([idOf(app.publicKeyHex), ...seen.known.filter(k => !first.has(k))]);

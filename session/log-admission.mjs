@@ -616,7 +616,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  */
 export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
-  let /** @type {Set<string> | null} */ known = null;
+  let /** @type {Set<string> | null} */ known = null, /** @type {ReadonlySet<string>} */ atOpening = new Set();
   /** @type {AdmissionNotice[]} */
   const notices = [];
   // Whose membership of an organization ended: the host knows, the log does not. Asked once this
@@ -639,7 +639,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     const account = members.find(m => m.self)?.accountId ?? null;
     if (!seen || account === null || account.startsWith('agent:')) return [];
     const own = members.filter(m => m.subject === 'device' && m.accountId === account && !m.self);
-    const { news, first } = await seen.unseen(own.map(m => m.publicKey));
+    const { news, first } = await seen.unseen(own.map(m => m.publicKey), atOpening);
     if (!news.length && !first.length) return [];
     const arrivals = arrivalsOf(app, new Set([...news, ...first]));
     const describe = (/** @type {string} */ publicKey) => {
@@ -694,7 +694,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     const keys = new Set(value.members.map(m => m.publicKey));
     // The first list this device reads as a member is the baseline: only later joins are news
     if (value.phase !== 'admitted') return { ...value, notices: [] };
-    if (known === null) known = keys;
+    if (known === null) known = atOpening = keys;
     else {
       for (const m of value.members) {
         // An invite's keyring comes with the invite the owner just made: no news
