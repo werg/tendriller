@@ -15,6 +15,7 @@ import { upstreamLayers } from './source-layers.mjs';
 
 /** @typedef {import('./source-types.mjs').SourceSession} SourceSession */
 /** @typedef {import('./source-types.mjs').PageManifest} PageManifest */
+/** @typedef {import('./source-types.mjs').PageSources} PageSources */
 /** @typedef {import('./source-types.mjs').GitObjectType} GitObjectType */
 /** @typedef {import('./source-types.mjs').GitTreeEntry} GitTreeEntry */
 /** @typedef {import('./source-types.mjs').ParsedGitCommit} ParsedGitCommit */
@@ -229,6 +230,7 @@ export function validatePageManifest(manifest) {
     ...(value.groups && typeof value.groups === 'object' && !Array.isArray(value.groups) ? { groups: value.groups } : {}),
     ...(value.sandbox === false || (value.sandbox && typeof value.sandbox === 'object' && !Array.isArray(value.sandbox)) ? { sandbox: value.sandbox } : {}),
     ...(value.configuration && typeof value.configuration === 'object' && !Array.isArray(value.configuration) ? { configuration: Object.freeze({ ...value.configuration }) } : {}),
+    ...(value.sources !== undefined ? { sources: value.sources } : {}),
     ...(value.icon ? { icon: String(value.icon) } : {}),
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),

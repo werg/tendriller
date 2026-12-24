@@ -86,6 +86,18 @@ While a page changes its keys, your open pages just go on. Until now they said f
 
 Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
 
+<a id="2026-12-23-namlu-pages-load-faster"></a>
+
+### 2026-12-23 · [Breaking] A page names its Namlu Spaces, and each is a session
+
+Core `0.3.0-rc.17` · Slug `2026-12-23-namlu-pages-load-faster` · Changelog only
+
+openSpaces takes the place of createNamlu. The person picks the Space for each source, and createLiveView follows it like the page's own log.
+
+openSpaces({ url, sources }) answers one session for each source at once: { space, rights, why }, where space is an app's name, an id or '*'. A session has join, leave, sql, transaction, extras, rules, readView, onChange, onStatus and status, so createLiveView, syncState and zeroRecordState work for it. createNamlu, space.live and the plain status word are gone: write createLiveView(space, view => view.sql`…`). Money is at connection.money(source). Queries go out together with the change stream. Both say up to which change they are, so the page asks again only when something changed in between. It keeps where Namlu's addresses are and renews that beside its work, so a later visit doesn't wait for it. What connects and what pays are files of their own: a page that only shows a Space loads neither, and another has them before the first click. Import createLiveView from @chronolog/peer-session/live-view.
+
+Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
+
 <a id="2026-12-23-namlu-money"></a>
 
 ### 2026-12-23 · [Breaking] Namlu: a page pays with its own key

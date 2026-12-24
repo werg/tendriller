@@ -4,11 +4,20 @@ import type { Hold, Money, Offer, Offered, Payment } from '../vendor/namlu-money
 
 /** What the client uses of a page's session. */
 export interface NamluSession { readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown> } }
-export interface NamluOptions {
+/** A Space the page asks for, as in `tendril.json`. */
+export interface NamluSource {
+  /** An app's name: a Space that has it. Or one Space's id, or `*` for any. */
+  readonly space: string;
+  /** `read` when left out. Namlu sees to it. */
+  readonly rights?: 'read' | 'write';
+  /** Shown to the person who is asked: up to 200 characters on one line. */
+  readonly why: string;
+}
+export interface NamluOptions<Name extends string = string> {
   /** The Namlu service, e.g. `https://namlu.example`. */
   readonly url: string;
-  /** The app package name: offered Spaces, and the `app` of `extras` entries. */
-  readonly app?: string;
+  /** The Spaces this page works with, by its own names for them. */
+  readonly sources: Readonly<Record<Name, NamluSource>>;
   /** The page's session, or a function that answers it: money needs its Worker, which holds the keys. */
   readonly session?: NamluSession | (() => NamluSession | Promise<NamluSession>);
   /** Force (or forbid) a full-page redirect instead of a window. Phones redirect by default. */
@@ -17,23 +26,11 @@ export interface NamluOptions {
   readonly platform?: Record<string, unknown>;
 }
 
-export interface NamluSpaceRef { readonly id: string; readonly name: string }
-export type NamluStatus = 'online' | 'offline' | 'disconnected';
+/** The Space that the person chose for a source, its name, and what the page may do there. */
+export interface NamluGranted { readonly id: string; readonly name: string; readonly rights: 'read' | 'write' }
 export type NamluRows<T> = T[] & { readonly rowCount: number };
 
 export interface NamluStatement { readonly sql: string; readonly params: readonly unknown[] }
-export interface NamluStop<T> {
-  (): void;
-  readonly rows: NamluRows<T> | undefined;
-  readonly error: NamluError | undefined;
-}
-export interface NamluLive<T = Record<string, any>> {
-  /** Calls back with the rows now and whenever they change. Returns the function that stops it. */
-  subscribe(onRows: (rows: NamluRows<T>) => void, onError?: (error: NamluError) => void): NamluStop<T>;
-  readonly rows: NamluRows<T> | undefined;
-  readonly error: NamluError | undefined;
-}
-
 export interface NamluExtra<T = unknown> { readonly key: string; readonly value: T; readonly owner: string; readonly mine: boolean }
 export interface NamluExtras {
   set(collection: string, key: string, value: unknown): Promise<void>;
@@ -44,17 +41,58 @@ export interface NamluExtras {
   share(collection: string, key: string, person: string, options?: { edit?: boolean }): Promise<string>;
 }
 
+/** What a change notice says: the tables in which rows changed that the session has shown, or none named when it may be any. */
+export interface NamluChange { readonly kind: 'materialized'; readonly changedTables?: readonly string[] }
+/** The words a page's own log has, so that `syncState` and `zeroRecordState` work for a Space as well. */
+export interface NamluSpaceStatus {
+  readonly phase: 'ready' | 'closed';
+  /** Connected, and Namlu can be reached. */
+  readonly online: boolean;
+  readonly extensions: {
+    /**
+     * `awaiting-admission`: this page is not connected, or was not allowed this Space. `unknown`: offline.
+     * `current`: what was read contains every change so far, and the next one will be told.
+     */
+    readonly history: 'awaiting-admission' | 'unknown' | 'catching-up' | 'current';
+  };
+  /** Why the last visit to Namlu gave no Space here: `access_denied` is the person's no. */
+  readonly error?: { readonly code: string; readonly message: string };
+}
+/** Reading for a live view. */
+export interface NamluView {
+  /** The same as long as the rows are. Complete once everything asked has been answered. */
+  readonly revision: { readonly digest: string };
+  /** One statement, read only. Those asked in one go are read in one transaction. */
+  sql<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<NamluRows<T>>;
+  release(): void;
+}
+
+/** A Space as a session: `createLiveView(space, view => view.sql`…`)` shows rows and keeps them current. */
 export interface NamluSpace {
-  readonly id: string;
-  /** One statement in its own transaction; interpolated values are parameters. */
+  /** Those of the Space that the person chose; null until then. */
+  readonly id: string | null;
+  readonly name: string | null;
+  readonly rights: 'read' | 'write' | null;
+  /** One statement in its own transaction; interpolated values are parameters. Done once it resolves. */
   sql<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<NamluRows<T>>;
   stmt(strings: TemplateStringsArray, ...values: unknown[]): NamluStatement;
   /** All statements in one transaction; one array of rows each. */
-  transaction(statements: NamluStatement[]): Promise<NamluRows<Record<string, any>>[]>;
-  live<T = Record<string, any>>(strings: TemplateStringsArray, ...values: unknown[]): NamluLive<T>;
-  readonly status: NamluStatus;
-  onStatus(listener: (status: NamluStatus) => void): () => void;
+  transaction(statements: readonly NamluStatement[]): Promise<NamluRows<Record<string, any>>[]>;
   readonly extras: NamluExtras;
+  /** The sharing rules that wait for the person here. */
+  rules(): Promise<NamluRules>;
+  /** Whether this page is connected and was allowed this Space. */
+  isMember(): boolean;
+  /** Call from a click: Namlu's window, for all of the page's Spaces at once. `choose` shows the choice also when nothing new is asked. */
+  join(request?: { choose?: boolean }): Promise<void>;
+  /** Ends the page's connection to Namlu, for all of its Spaces. */
+  leave(): Promise<void>;
+  readView(): Promise<NamluView>;
+  onChange(listener: (change: NamluChange) => void): () => void;
+  onStatus(listener: (status: NamluSpaceStatus) => void): () => void;
+  readonly status: NamluSpaceStatus;
+  /** Ends what follows this session. The page stays connected. */
+  close(): void;
 }
 
 /**
@@ -70,8 +108,8 @@ export interface NamluMoney extends Money {
   /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are answered once; `again: true` asks anew, for a click on that very button. */
   offer(terms: Offer): Promise<Offered>;
 }
-/** An allowance to ask for on connecting. `space`: the first connected one when left out. */
-export type NamluAllow = Offer & { space?: string; unit?: string };
+/** An allowance to ask for on connecting. `source`: the first one allowed when left out. */
+export type NamluAllow = Offer & { source?: string; unit?: string };
 /** What became of it. `failed`: the page is connected and nothing was allowed. */
 export interface NamluAllowance { readonly status: Offered['status'] | 'failed'; readonly error?: Error & { code?: string } }
 
@@ -84,29 +122,25 @@ export interface NamluRules {
 
 /** What a full-page redirect was for, once it has returned. */
 export type NamluReturned =
-  | { type: 'connect'; status: 'connected'; spaces: NamluSpaceRef[] }
-  /** `id`: look it up with `namlu.money(space).payment(id)` or `.findHold(id)`. */
-  | { type: 'payment' | 'hold' | 'capture' | 'allowance'; status: string | null; space: string; id?: string }
+  | { type: 'connect'; status: 'connected' }
+  /** `id`: look it up with `connection.money(source).payment(id)` or `.findHold(id)`. */
+  | { type: 'payment' | 'hold' | 'capture' | 'allowance'; status: string | null; source: string; id?: string }
   | { type: 'rules'; status: string | null }
   | { type: 'connect' | 'payment' | 'hold' | 'capture' | 'allowance' | 'rules'; status: 'failed'; error: NamluError };
 
-export interface Namlu {
+/** What belongs to all Spaces of the page. */
+export interface NamluConnection {
+  /** What a full-page redirect was for, once at start-up; null without one. */
   readonly ready: Promise<NamluReturned | null>;
   /**
-   * Call from a click: opens Namlu's window and resolves once connected. `choose` shows the Space picker even when already
-   * connected; `allow` goes on in the same window to ask whether this page may spend by itself.
+   * Call from a click: like `join`. `allow` goes on in the same window to ask whether this page may spend by itself; whatever
+   * the person says, the page is connected.
    */
-  connect(request?: { app?: string; spaces?: string[]; choose?: boolean; allow?: NamluAllow }): Promise<{ spaces: NamluSpaceRef[]; allowance?: NamluAllowance }>;
+  connect(request?: { choose?: boolean; allow?: NamluAllow }): Promise<{ allowance?: NamluAllowance }>;
   disconnect(): Promise<void>;
   readonly connected: boolean;
-  readonly spaces: NamluSpaceRef[];
-  readonly status: NamluStatus;
-  onStatus(listener: (status: NamluStatus) => void): () => void;
-  /** By name or id. */
-  space(nameOrId: string): NamluSpace;
-  /** The person's money in a connected Space. `unit` by name, else the service's first. */
-  money(space: string, unit?: string): NamluMoney;
-  rules(space: string | NamluSpaceRef | NamluSpace): Promise<NamluRules>;
+  /** The person's money in one of the Spaces. `unit` by name, else the service's first. */
+  money(source: string, unit?: string): NamluMoney;
   close(): void;
 }
 

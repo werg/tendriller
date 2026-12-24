@@ -14,6 +14,7 @@ import {
 } from '../../first-app-fixture.mjs';
 import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // End-to-end browser verification of two-layer encrypted private publications on the page log:

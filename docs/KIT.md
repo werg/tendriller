@@ -110,11 +110,13 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/name-line`** The name line.
   `mountNameLine`, `nameLineText`
 - **`@tendriller/kit/helpers/namlu`** Shared Postgres databases ("Spaces") on Namlu, from a page.
-  `NamluError`, `createNamlu`, `statement`
+  `NamluError`, `openSpaces`, `statement`
 - **`@tendriller/kit/helpers/namlu-money`** The tab's half of money on a ledger, as Namlu builds it (../vendor/namlu-money).
   `MONEY_ACCESS`, `MoneyError`, `forgetMoney`, `holdReference`, `money`, `pageMoney`
 - **`@tendriller/kit/helpers/namlu-money-worker`** The Worker's half.
   `keyIn`, `moneyWorker`
+- **`@tendriller/kit/helpers/namlu-space`** A Space on Namlu as a session a live view can follow (`createLiveView`, like a page's own log), and the change stream behind it.
+  `NamluError`, `createSpaces`, `parseJson`, `statement`
 - **`@tendriller/kit/helpers/network-status`** How this page is connected, in plain words, from what the session actually reports.
   `canPauseNetwork`, `createSyncTally`, `networkSummary`, `pauseNetwork`
 - **`@tendriller/kit/helpers/operation`** Portable planning data (`chronolog/operation/v1`).
@@ -177,6 +179,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `acceptsInput`, `createLiveLink`, `createRollback`, `decodeRuns`, `encodeRuns`, `foldSegments`, `ledgerProfile`, `namedInputs`, `seatFacts`, `simulationLedger`, `simulationProfile`, `tapeMerge`
 - **`@tendriller/kit/helpers/source-preview`** Reusable in-browser `/src` rebuild, sandboxed `srcdoc` Live Preview, WASI `/api/*` request bridge, and branch preview/publish helpers for any self-hosted Tendriller page.
   `PREVIEW_BRIDGE_CHANNEL`, `PREVIEW_MIME_BY_EXT`, `VIRTUAL_PORTS_DIR`, `buildPreviewDocument`, `buildSelfHostedSource`, `currentSourceHeadSha`, `dispatchPreviewRequest`, `dispatchVirtualPortRequest`, `listVirtualPorts`, `normalizeVfsPath`, `postHmrPatch`, `readBuiltVfsFiles`, `registerVirtualPort`, `resolveSdkImportmapPath`
+- **`@tendriller/kit/helpers/sources`** The places a page works with besides its own log.
+  `openSources`
 - **`@tendriller/kit/helpers/step-link`** Link a bounded scalar step module to WASI without calling a host compiler.
   `linkStep`
 - **`@tendriller/kit/helpers/submission-state`** UI eligibility follows local signing/storage prerequisites, never peers, views or finality.

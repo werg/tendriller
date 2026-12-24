@@ -14,6 +14,7 @@ import {
 } from '../../first-app-fixture.mjs';
 import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // Passkey self-admission end to end: the packed host under Miniflare, the downloaded first-app

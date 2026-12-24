@@ -20,6 +20,7 @@ import { parseArgs } from 'node:util';
 import { sourceIdentity } from '../release-composition.mjs';
 import { freePort } from '../lib/free-port.mjs';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
+import { freePort } from '../lib/free-port.mjs';
 
 const { values } = parseArgs({ options: { 'artifact-root': { type: 'string' }, output: { type: 'string' }, port: { type: 'string' },
   'token-ttl': { type: 'string', default: '300' }, video: { type: 'boolean', default: false }, keep: { type: 'boolean', default: false } } });

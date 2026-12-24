@@ -29,6 +29,7 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmArtifact } from '../../../tools/cli/lib/wasm-os-runtime.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const { createOs } = await importWasmOsModule('os.mjs');
 import {

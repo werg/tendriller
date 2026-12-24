@@ -15,6 +15,7 @@ import { addAccountMigration } from '../lib/self-host-release.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { prepareDevHostRelease } from '../dev-host-release.mjs';
 import { requiredStorageSchema } from '../storage-schema.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const expectedStorageSchema = await requiredStorageSchema();

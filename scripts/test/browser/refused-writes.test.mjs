@@ -18,6 +18,7 @@ import {
 } from '../../first-app-fixture.mjs';
 import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives } from '../../lib/chronolog-archives.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));

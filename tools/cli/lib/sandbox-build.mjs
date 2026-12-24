@@ -261,6 +261,7 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     ...(manifest.starter ? { starter: manifest.starter } : {}),
     ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
     ...(effectiveWorker ? { worker: effectiveWorker } : {}),
+    ...(manifest.sources !== undefined ? { sources: manifest.sources, namlu: manifest.configuration?.namlu } : {}),
   } }));
   const sdk = await runtime();
   const params = {

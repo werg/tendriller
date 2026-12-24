@@ -7,36 +7,66 @@ own store: **Space data is online only**, and nothing is queued.
 
 ## In a page
 
+`tendril.json` says which Spaces the page works with, by names of its own:
+
+```json
+"configuration": { "namlu": "https://namlu.example" },
+"sources": { "trips": { "space": "trips", "rights": "write", "why": "Who has booked what" } }
+```
+
 ```js
-import { createNamlu } from '@tendriller/kit/helpers/namlu';
+import { createLiveView } from '@chronolog/peer-session/live-view';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { syncState } from '@tendriller/kit/helpers/persisted-view';
+import { openSources } from '@tendriller/kit/helpers/sources';
 
-const namlu = createNamlu({ url: 'https://namlu.example', app: 'trips' });
-connectButton.onclick = () => namlu.connect();   // from a click: it opens Namlu's window
+const { trips } = openSources(await loadPublicConfiguration());
+joinButton.onclick = () => trips.join();         // from a click: it opens Namlu's window
 
-await namlu.ready;                               // a connection from an earlier visit, or a redirect's outcome
-const trips = namlu.space('Trips');              // by name or id; namlu.spaces lists them
 const rows = await trips.sql`select * from trips.bookings where trip_id = ${tripId}`;
 await trips.transaction([
   trips.stmt`insert into trips.bookings (trip_id, what) values (${tripId}, ${what})`,
   trips.stmt`update trips.trips set updated_at = now() where id = ${tripId}`,
 ]);
-const stop = trips.live`select * from trips.bookings where trip_id = ${tripId}`
-  .subscribe(rows => render(rows), error => show(error.code));
-trips.onStatus(status => banner.hidden = status === 'online');   // 'online' | 'offline' | 'disconnected'
+
+const live = createLiveView(trips, view => view.sql`select * from trips.bookings where trip_id = ${tripId}`,
+  { onError: error => show(error.code) });
+live.subscribe(({ value }) => render(value));    // the rows now and whenever they change
+trips.onStatus(status => { banner.textContent = syncState(status).text; });
 ```
 
-Interpolated values are always parameters, never SQL text. The person picks which Spaces the page
-may use; what they can read or write there is decided by the Space, not by the page. Errors are
-`NamluError` with a `code`; the codes are listed in the helper's type declarations.
+**A Space is a session** like the page's own log, so `createLiveView`, `syncState` and `zeroRecordState`
+work the same for both.
 
-- **Connecting again** passes straight through. `connect({ choose: true })` shows the Space picker.
-- **Phones and blocked windows** go to Namlu and back instead; `await namlu.ready` says what happened.
+- **A live view** asks for its rows first, then to be told of changes, and asks again only when a table
+  it read has changed or something was missed in between. Nothing is drawn again while the rows stay the same,
+  and Namlu sends them only when they are others.
+- **`view.sql`** only reads. Statements asked in one go (`Promise.all`) are read in one transaction.
+- **`await trips.sql`…``** is done once it resolves: the Space has committed it, or it throws.
+- **Status:** `awaiting-admission` means the page isn't connected or wasn't allowed this Space.
+  `trips.join()` from a click asks for it. `unknown` means offline.
+- `trips.close()` ends its live views. The connection stays.
+
+**A source** has `space`: an app's name, one Space's id, or `*` for any. `rights` is `read` (also when
+left out) or `write`, and Namlu sees to it that a page with `read` changes nothing. **The person picks
+the Space** for each and reads `why`. `openSources` answers at once, before the person has allowed
+anything. Each source opens by itself, so one that is slow or not allowed holds up no other.
+
+Interpolated values are always parameters, never SQL text. What the person can read or write in a
+Space is decided there, not by the page. Errors are `NamluError` with a `code`; the codes are listed
+in the helper's type declarations.
+
+- **What they allowed:** `trips.name`, `trips.id` and `trips.rights`, null until then. A source they
+  left out waits, and the others work.
+- **A refusal** is in `trips.status.error` until they allow it.
+- **Asking again** passes straight through when nothing is new. `join({ choose: true })` shows the choice.
+- **Phones and blocked windows** go to Namlu and back instead. The status then says what happened, as after a window.
 - **Extra values** that need no table: `trips.extras.set('notes', key, value)`, `.get`, `.list`,
   `.remove` and `.share(collection, key, person)`, where `person` is their id in that Space (the alias id
   a row's `nml_owner` holds).
-- **Sharing rules** an app declares wait for the person: `const rules = await namlu.rules('Trips')`,
+- **Sharing rules** an app declares wait for the person: `const rules = await trips.rules()`,
   then `rules.open()` from a click when `rules.pending` is not empty.
-- `await namlu.disconnect()` forgets the connection.
+- `await trips.leave()` ends the connection for all of the page's Spaces.
 
 ### Money
 
@@ -44,8 +74,8 @@ A Namlu service may have a currency, kept on a ledger. The page then has a key o
 Worker, and pays with it. Pass the page's session, so that the helper reaches that Worker:
 
 ```js
-const namlu = createNamlu({ url: 'https://namlu.example', app: 'trips', session });
-const ku = namlu.money('Trips');                 // the person's money in that Space
+const { spaces, connection } = openSpaces({ url: 'https://namlu.example', sources, session });
+const ku = connection.money('trips');            // the person's money in that Space
 
 await ku.balance();
 const paid = await ku.pay({ to: '@ben', amount: 40, id: orderId });                    // from a click
@@ -64,7 +94,7 @@ const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, for: book
 - **`id`** is yours. The same `id` never pays twice, so repeat a call that failed with the same one.
 - **Allowance.** Without one, Namlu's window opens for every payment. To let the page spend by
   itself within limits, ask when it connects:
-  `namlu.connect({ allow: { perDay: 20, days: 30 } })`. The answer has `allowance.status`: `signed`,
+  `connection.connect({ allow: { perDay: 20, days: 30 } })`. The answer has `allowance.status`: `signed`,
   `declined`, `approval` or `failed`; or `stopped` or `used_up`, when they allowed it before. The page
   is connected in every case. The same terms are answered once, so nobody is asked at every visit. For
   a button that asks for just this: `ku.offer({ perDay: 20, days: 30, again: true })`.

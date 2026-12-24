@@ -2,9 +2,12 @@
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNamlu, NamluError } from '../../docs/tutorial/shared/helpers/namlu.mjs';
-import { GATEWAY, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
+import { createLiveView } from '@chronolog/peer-session';
+import { syncState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
+import { NamluError, openSpaces } from '../../docs/tutorial/shared/helpers/namlu.mjs';
+import { GATEWAY, HOME, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
 
+const SOURCES = /** @type {const} */ ({ trips: { space: 'trips', rights: 'write', why: 'Who has booked what' }, home: { space: HOME, why: 'Who is in' } });
 /**
  * A server, a browser and one tab's client; `t` closes every client it opens.
  * @param {import('node:test').TestContext} t @param {{ tab?: object, browser?: object }} [options]
@@ -14,68 +17,118 @@ function setup(t, { tab: tabOptions, browser: browserOptions } = {}) {
   const browser = fakeBrowser(server, browserOptions);
   const open = (options = {}) => {
     const tab = browser.tab({ ...tabOptions, ...options });
-    const namlu = createNamlu({ url: SERVICE, session: server.session, platform: tab.platform });
-    t.after(() => namlu.close());
-    return { tab, namlu };
+    const { spaces, connection } = openSpaces({ url: SERVICE, sources: SOURCES, session: server.session, platform: tab.platform });
+    t.after(() => connection.close());
+    return { tab, ...spaces, connection };
   };
   return { server, browser, open, ...open() };
 }
 const stored = browser => JSON.parse(browser.storage.getItem(`namlu:v1:${SERVICE}`));
 const expire = browser => browser.storage.setItem(`namlu:v1:${SERVICE}`, JSON.stringify({ ...stored(browser), expires_at: 0 }));
+/** Follows a Space as a page does: the number of rows each time something is to be drawn, and the errors. */
+function follow(t, space, derive = view => view.sql`select * from trips.bookings`) {
+  const seen = [], errors = [];
+  const live = createLiveView(space, derive, { onError: (/** @type {any} */ error) => errors.push(error.code) });
+  live.subscribe(({ value }) => seen.push(value.length));
+  t.after(() => live.close());
+  return { live, seen, errors };
+}
+/** A promise and the way to settle it. */
+const gate = () => { let open; const wait = new Promise(resolve => { open = resolve; }); return { wait: () => wait, open }; };
+const settled = () => new Promise(resolve => setTimeout(resolve, 100));
 const code = value => error => error instanceof NamluError && error.code === value;
 
-test('connect uses PKCE and state, asks for the app, and lists the Spaces', async t => {
-  const { server, browser, namlu, tab } = setup(t);
-  assert.equal(namlu.status, 'disconnected');
-  assert.equal(namlu.space('Trips').status, 'disconnected');
-  await assert.rejects(namlu.space('Trips').sql`select 1`, code('disconnected'));
-  const connecting = namlu.connect({ app: 'trips', spaces: [TRIPS] });
+test('join uses PKCE and state, and asks for all sources in one window', async t => {
+  const { server, browser, trips, home, connection, tab } = setup(t);
+  assert.equal(connection.connected, false);
+  assert.deepEqual([trips.isMember(), trips.id, trips.name, trips.rights], [false, null, null, null]);
+  assert.equal(syncState(trips.status).kind, 'joining');
+  await assert.rejects(trips.sql`select 1`, code('disconnected'));
+  const joining = trips.join();
   assert.equal(tab.popups.length, 1, 'the window opens synchronously, inside the click');
-  await connecting;
+  await joining;
   const request = server.authorizeRequests[0];
   assert.equal(request.client_id, 'https://page.test');
   assert.equal(request.redirect_uri, 'https://page.test/_tendril/namlu/callback');
   assert.equal(request.scope, 'namlu:page');
   assert.equal(request.code_challenge_method, 'S256');
-  assert.equal(request.app, 'trips');
-  assert.equal(request.space, TRIPS);
+  assert.deepEqual(JSON.parse(request.sources), SOURCES);
   assert.ok(request.state.length >= 40);
-  assert.deepEqual(namlu.spaces.map(space => space.name), ['Trips', 'Home']);
-  assert.equal(namlu.status, 'online');
-  assert.equal(stored(browser).app, 'trips');
-  assert.equal(namlu.space('trips').id, TRIPS);
+  assert.deepEqual([trips.id, trips.name, trips.rights], [TRIPS, 'Trips', 'write']);
+  assert.deepEqual([home.id, home.name, home.rights], [HOME, 'Home', 'read']);
+  assert.equal(syncState(home.status).kind, 'current');
+  assert.deepEqual(stored(browser).sources, server.granted);
   assert.equal(request.prompt, undefined);
-  await namlu.connect({ choose: true });
+  await home.join({ choose: true });
   assert.equal(server.authorizeRequests[1].prompt, 'select');
-  assert.throws(() => namlu.space('Nope').id, code('unknown_space'));
+});
+
+test('a source left out waits, the others work, and asking again asks for all', async t => {
+  const { server, trips, home, connection } = setup(t);
+  server.without = ['home'];
+  await trips.join();
+  assert.deepEqual([trips.isMember(), home.isMember(), connection.connected], [true, false, true]);
+  assert.equal(home.status.extensions.history, 'awaiting-admission');
+  await trips.sql`select 1`;
+  await assert.rejects(home.sql`select 1`, code('not_connected'));
+  const { seen, errors } = follow(t, home);
+  await until(() => errors.length === 1);
+  server.without = [];
+  await home.join();
+  await until(() => seen.length === 1);
+  assert.deepEqual(Object.keys(JSON.parse(server.authorizeRequests[1].sources)), ['trips', 'home']);
+});
+
+test('a refusal is in the status until the person allows it', async t => {
+  const { server, trips } = setup(t), said = [];
+  trips.onStatus(status => said.push(status.error?.code));
+  server.decide = 'deny';
+  await assert.rejects(trips.join(), code('access_denied'));
+  assert.deepEqual(trips.status.error, { code: 'access_denied', message: 'The connection was not allowed.' });
+  server.decide = 'allow';
+  await trips.join();
+  assert.equal(trips.status.error, undefined);
+  assert.deepEqual(said, ['access_denied', undefined]);
+});
+
+test('a Space the person has left is gone at the next token, and its rights are what Namlu says', async t => {
+  const { server, browser, trips, home } = setup(t);
+  await trips.join();
+  const { errors, seen } = follow(t, home);
+  await until(() => seen.length === 1);
+  server.granted = { trips: { id: TRIPS, name: 'Trips', rights: 'read' } };
+  expire(browser);
+  await trips.sql`select 1`;
+  await until(() => errors.includes('not_connected'));
+  assert.deepEqual([home.isMember(), trips.rights], [false, 'read']);
 });
 
 test('a denied or closed window rejects and stores nothing', async t => {
-  const { server, browser, namlu } = setup(t);
+  const { server, browser, connection } = setup(t);
   server.decide = 'deny';
-  await assert.rejects(namlu.connect(), code('access_denied'));
+  await assert.rejects(connection.connect(), code('access_denied'));
   server.decide = 'close';
-  await assert.rejects(namlu.connect(), code('window_closed'));
+  await assert.rejects(connection.connect(), code('window_closed'));
   assert.equal(stored(browser), null);
 });
 
 test('a severed window that looks closed still delivers its result', async t => {
-  const { server, browser, namlu, tab } = setup(t);
+  const { server, browser, connection, tab } = setup(t);
   server.decide = 'wait';
-  const connecting = namlu.connect();
+  const connecting = connection.connect();
   await until(() => tab.popups[0]?.url, 'the authorize address');
   tab.popups[0].closed = true;
   await new Promise(resolve => setTimeout(resolve, 1_500));
   server.decide = 'allow';
   browser.broadcast({ type: 'namlu', url: server.visit(tab.popups[0].url, browser) });
   await connecting;
-  assert.equal(namlu.connected, true);
+  assert.equal(connection.connected, true);
 });
 
 test('a result with another state, origin or path is ignored', async t => {
-  const { server, browser, namlu, tab } = setup(t);
+  const { server, browser, connection, tab } = setup(t);
   server.decide = 'wait';
-  const connecting = namlu.connect();
+  const connecting = connection.connect();
   await until(() => tab.popups[0]?.url, 'the authorize address');
   const state = new URL(tab.popups[0].url).searchParams.get('state');
   for (const url of [
@@ -88,13 +141,12 @@ test('a result with another state, origin or path is ignored', async t => {
   server.decide = 'allow';
   browser.broadcast({ type: 'namlu', url: server.visit(tab.popups[0].url, browser) });
   await connecting;
-  assert.equal(namlu.connected, true);
+  assert.equal(connection.connected, true);
 });
 
 test('queries are parameterised, transactions are one request, and errors keep their codes', async t => {
-  const { server, namlu } = setup(t);
-  await namlu.connect();
-  const trips = namlu.space('Trips');
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
   const rows = await trips.sql`select * from trips.bookings where trip_id = ${7} and note = ${undefined}`;
   assert.deepEqual([...rows], [{ id: 1 }]);
   assert.equal(rows.rowCount, 1);
@@ -108,9 +160,8 @@ test('queries are parameterised, transactions are one request, and errors keep t
 });
 
 test('an expired token is refreshed once, and a 401 refreshes and retries once', async t => {
-  const { server, browser, namlu } = setup(t);
-  await namlu.connect();
-  const trips = namlu.space(TRIPS);
+  const { server, browser, trips, connection } = setup(t);
+  await connection.connect();
   const first = stored(browser).refresh_token;
   expire(browser);
   await Promise.all([trips.sql`select 1`, trips.sql`select 2`, trips.sql`select 3`]);
@@ -124,98 +175,363 @@ test('an expired token is refreshed once, and a 401 refreshes and retries once',
 
 for (const locks of [true, false]) {
   test(`two tabs refreshing at once stay connected ${locks ? 'with Web Locks' : 'on the grace period alone'}`, async t => {
-    const { server, browser, namlu, open } = setup(t, { browser: { locks } });
-    await namlu.connect();
-    const other = open().namlu;
+    const { server, browser, trips, connection, open } = setup(t, { browser: { locks } });
+    await connection.connect();
+    const other = open();
     server.delay = 10;
     expire(browser);
-    await Promise.all([namlu.space('Trips').sql`select 1`, other.space('Trips').sql`select 2`]);
+    await Promise.all([trips.sql`select 1`, other.trips.sql`select 2`]);
     assert.equal(server.log.filter(entry => entry.body?.grant_type === 'refresh_token').length, locks ? 1 : 2);
     assert.equal(server.ended, false);
     expire(browser);
-    await other.space('Trips').sql`select 3`;
+    await other.trips.sql`select 3`;
     assert.equal(server.ended, false, 'the stored token was still the newest one');
   });
 }
 
 test('invalid_grant means disconnected; other refresh failures keep the connection', async t => {
-  const { server, browser, namlu } = setup(t);
-  await namlu.connect();
-  const trips = namlu.space('Trips');
+  const { server, browser, trips, connection } = setup(t);
+  await connection.connect();
   const seen = [];
-  trips.onStatus(status => seen.push(status));
+  trips.onStatus(status => seen.push(status.extensions.history));
   server.ended = true;
   server.expireAccess();
   await assert.rejects(trips.sql`select 1`, code('disconnected'));
-  await until(() => seen.includes('disconnected'), 'the status');
+  await until(() => seen.includes('awaiting-admission'), 'the status');
   assert.equal(stored(browser), null);
 });
 
 test('offline calls reject at once, nothing is queued, and status follows', async t => {
-  const { server, namlu, tab } = setup(t);
-  await namlu.connect();
-  const trips = namlu.space('Trips');
+  const { server, trips, connection, tab } = setup(t);
+  await connection.connect();
   const seen = [];
-  trips.onStatus(status => seen.push(status));
+  trips.onStatus(status => seen.push([status.online, syncState(status).kind]));
   tab.setOnline(false);
   const sent = server.log.length;
   await assert.rejects(trips.sql`select 1`, code('offline'));
-  await assert.rejects(namlu.connect(), code('offline'));
-  await assert.rejects(namlu.money('Trips').pay({ to: 'a'.repeat(64), amount: 1 }), code('offline'));
+  await assert.rejects(connection.connect(), code('offline'));
+  await assert.rejects(connection.money('trips').pay({ to: 'a'.repeat(64), amount: 1 }), code('offline'));
   assert.equal(server.log.length, sent);
-  assert.equal(trips.status, 'offline');
+  assert.equal(trips.status.online, false);
   tab.setOnline(true);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(server.count('/query'), 0);
-  assert.deepEqual(seen, ['offline', 'online']);
+  assert.deepEqual(seen, [[false, 'offline'], [true, 'current']]);
 });
 
-test('live queries share one stream, match tables, reconnect and pause while hidden', async t => {
-  const { server, namlu, tab } = setup(t);
-  await namlu.connect();
-  const trips = namlu.space('Trips');
-  const first = [], second = [];
-  const live = trips.live`select * from trips.bookings`;
-  const stop = live.subscribe(rows => first.push(rows.length));
-  const stopOther = namlu.space(TRIPS).live`select count(*) from trips.bookings`.subscribe(rows => second.push(rows.length));
-  await until(() => first.length === 1 && second.length === 1, 'first results');
+test('live views share one stream, ask again only for what changed, reconnect and pause while hidden', async t => {
+  const { server, trips, connection, tab } = setup(t);
+  await connection.connect();
+  server.answer = ({ sql }) => (sql.includes('trips.notes') ? [{ note: 1 }] : undefined);
+  const first = follow(t, trips), second = follow(t, trips);
+  await until(() => first.seen.length === 1 && second.seen.length === 1, 'first results');
   assert.equal(server.streams.size, 1);
-  assert.equal(live.rows.length, 1);
-  assert.equal(stop.rows, live.rows);
   assert.equal(server.log.filter(entry => entry.path.endsWith('/query')).every(entry => entry.body.readOnly === true), true);
+  await until(() => syncState(trips.status).kind === 'current');
 
   const queries = server.count('/query');
   server.notify(TRIPS, ['trips.other']);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await settled();
   assert.equal(server.count('/query'), queries, 'unrelated tables run nothing');
   server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
   server.notify(TRIPS, ['trips.bookings']);
   server.notify(TRIPS, ['trips.bookings']);
-  await until(() => first.at(-1) === 2 && second.at(-1) === 2, 'the change');
-  assert.equal(server.count('/query'), queries + 2, 'notices are debounced');
+  await until(() => first.seen.at(-1) === 2 && second.seen.at(-1) === 2, 'the change');
+  await settled();
+  assert.equal(server.count('/query'), queries + 2, 'an answer that contains the second change too is not asked for again');
+  // Asked again, and the same as before: nothing to draw
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === queries + 4);
+  await settled();
+  assert.deepEqual(first.seen, [1, 2]);
+
+  // Another view of the same session, on another table
+  server.tables = ['trips.notes'];
+  const notes = follow(t, trips, view => view.sql`select * from trips.notes`);
+  await until(() => notes.seen.length === 1);
+  await settled();
+  server.tables = ['trips.bookings'];
+  const before = server.count('/query');
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => first.seen.at(-1) === 0 && second.seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), before + 2, 'the notes are answered from what is held');
+  notes.live.close();
 
   server.rows[TRIPS] = [{ id: 1 }, { id: 2 }, { id: 3 }];
   server.dropStreams();
-  await until(() => first.at(-1) === 3, 'a re-run after reconnecting');
+  await until(() => first.seen.at(-1) === 3, 'a re-run after reconnecting');
 
   tab.setHidden(true);
   await until(() => server.streams.size === 0, 'the stream to close');
   server.rows[TRIPS] = [];
   tab.setHidden(false);
-  await until(() => first.at(-1) === 0, 'a re-run on return');
+  await until(() => first.seen.at(-1) === 0, 'a re-run on return');
+  await until(() => server.streams.size === 1);
 
-  stop();
+  first.live.close();
   assert.equal(server.streams.size, 1);
-  stopOther();
-  await until(() => server.streams.size === 0, 'the last subscriber to close the stream');
+  second.live.close();
+  await until(() => server.streams.size === 0, 'the last one to close the stream');
+  assert.deepEqual([first.errors, second.errors], [[], []]);
+});
+
+test('what a view asks in one go is one transaction; the revision covers all of it', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  let round = 0;
+  server.answer = ({ params }) => [{ n: params[0], round }];
+  const view = await trips.readView(), { revision } = view;
+  const [a, b] = await Promise.all([view.sql`select ${1}`, view.sql`select ${2}`]);
+  assert.deepEqual([a[0].n, b[0].n, a.rowCount], [1, 2, 1]);
+  assert.equal(server.count('/query'), 1);
+  assert.equal(server.log.at(-1).body.statements.length, 2);
+  const two = revision.digest;
+  await view.sql`select ${3}`;
+  assert.equal(server.count('/query'), 2);
+  assert.notEqual(revision.digest, two);
+  assert.equal(view.revision, revision);
+  // The same rows again, and others
+  const digest = async () => { const next = await trips.readView(); await Promise.all([next.sql`select ${1}`, next.sql`select ${2}`]); return next.revision.digest; };
+  assert.equal(await digest(), two);
+  round = 1;
+  assert.notEqual(await digest(), two);
+});
+
+test('once is enough when nothing changed between the rows and the stream', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const stream = gate(), said = [];
+  trips.onStatus(status => said.push(status.extensions.history));
+  server.before.changes = stream.wait;
+  const { seen } = follow(t, trips);
+  await until(() => seen.length === 1, 'rows before the stream is there');
+  assert.equal(server.streams.size, 0);
+  assert.equal(trips.status.extensions.history, 'catching-up');
+  stream.open();
+  await until(() => trips.status.extensions.history === 'current');
+  await settled();
+  assert.equal(server.count('/query'), 1);
+  assert.deepEqual(said, ['catching-up', 'current']);
+});
+
+test('the stream opens once the first questions are answered, also if one of them fails', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const order = () => server.log.map(entry => entry.path.split('/').at(-1)).filter(what => what === 'query' || what === 'changes');
+  const three = async () => { for (let i = 0; i < 3; i += 1) { const view = await trips.readView(); await view.sql`select * from trips.bookings where id = ${i}`; } };
+  t.after(trips.onChange(() => undefined));
+  await three();
+  await until(() => server.streams.size === 1);
+  assert.deepEqual(order(), ['query', 'query', 'query', 'changes']);
+  // Nothing was missed meanwhile, so nothing is asked again
+  await settled();
+  assert.equal(server.count('/query'), 3);
+  const other = setup(t);
+  await other.connection.connect();
+  other.server.failQuery = { status: 400, body: { error: 'query_failed' } };
+  t.after(other.trips.onChange(() => undefined));
+  await assert.rejects((await other.trips.readView()).sql`select nonsense`);
+  await until(() => other.server.streams.size === 1);
+});
+
+test('a change between the answer and the stream is not lost', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const stream = gate();
+  server.before.changes = stream.wait;
+  const { seen, live } = follow(t, trips), drawn = [];
+  trips.onStatus(status => { if (status.extensions.history === 'current') drawn.push(live.snapshot?.value.length); });
+  await until(() => seen.length === 1);
+  // Nobody listens yet, so nobody is told
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  stream.open();
+  await until(() => seen.at(-1) === 2, 'the row written in between');
+  await settled();
+  assert.equal(server.count('/query'), 2);
+  assert.deepEqual(drawn, [2], 'current only once it shows that row');
+});
+
+for (const listening of [true, false]) {
+  test(`a change after the answer and before the stream is asked for is not lost, ${listening ? 'with' : 'without'} a position in the answer`, async t => {
+    const { server, trips, connection } = setup(t);
+    await connection.connect();
+    server.listening = listening;
+    // Of three questions in turn the first is about the bookings; they change while the last is on its way
+    const last = gate(), { seen } = follow(t, trips, async view => {
+      const rows = await view.sql`select * from trips.bookings`;
+      await view.sql`select 2`;
+      if (server.count('/query') === 2) server.held.query = last.wait;
+      await view.sql`select 3`;
+      return rows;
+    });
+    await until(() => server.count('/query') === 3);
+    await settled();
+    assert.equal(server.count('/changes'), 0, 'nobody listens yet');
+    server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+    server.notify(TRIPS, ['trips.bookings']);
+    server.held.query = undefined;
+    last.open();
+    await until(() => seen.at(-1) === 2, 'the row written in between');
+    await until(() => trips.status.extensions.history === 'current');
+    const asked = server.count('/query');
+    await settled();
+    assert.equal(server.count('/query'), asked, 'and then it rests');
+  });
+}
+
+test('an answer without a position is asked for again once, when the stream is ready', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const stream = gate();
+  server.before.changes = stream.wait;
+  server.listening = false;
+  const { seen } = follow(t, trips);
+  await until(() => seen.length === 1);
+  await settled();
+  assert.equal(server.count('/query'), 1);
+  assert.equal(trips.status.extensions.history, 'catching-up');
+  stream.open();
+  await until(() => trips.status.extensions.history === 'current');
+  await settled();
+  // The second one came without a position too, but after the stream was ready it can't lack anything
+  assert.equal(server.count('/query'), 2);
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), 3);
+});
+
+test('rows it still has are not sent again', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const tags = () => server.log.filter(entry => entry.path.endsWith('/query')).map(entry => entry.body.statements[0].tag);
+  const { seen, live } = follow(t, trips);
+  await until(() => trips.status.extensions.history === 'current');
+  // Something changed at the table, and nothing this person sees: the answer has no rows, and nothing is drawn
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => tags().length === 2);
+  await settled();
+  assert.equal(tags()[0], undefined);
+  assert.equal(typeof tags()[1], 'string');
+  assert.deepEqual([seen, live.snapshot.value.length], [[1], 1]);
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => seen.at(-1) === 2);
+  // Then the tag is that of the new rows
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => tags().length === 4);
+  await settled();
+  assert.equal(tags()[2], tags()[1]);
+  assert.notEqual(tags()[3], tags()[1]);
+  assert.deepEqual([seen, live.snapshot.value.length], [[1, 2], 2]);
+  // Another person's session holds nothing of it
+  await connection.disconnect();
+  await connection.connect();
+  await until(() => tags().length === 5);
+  assert.equal(tags()[4], undefined);
+});
+
+test('a change while an answer is on its way is asked for again only if the answer lacks it', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const { seen } = follow(t, trips);
+  await until(() => seen.length === 1 && server.streams.size === 1);
+  await settled();
+  // Read, then changed, then delivered
+  let answer = gate();
+  server.held.query = answer.wait;
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 2);
+  await settled();
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  server.notify(TRIPS, ['trips.bookings']);
+  await settled();
+  server.held.query = undefined;
+  answer.open();
+  await until(() => seen.at(-1) === 2, 'the row the first answer lacks');
+  assert.equal(server.count('/query'), 3);
+  // Changed, then read: the notice comes while the answer is on its way, and the answer has it
+  const asked = gate();
+  answer = gate();
+  server.before.query = asked.wait;
+  server.held.query = answer.wait;
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 4);
+  server.rows[TRIPS] = [];
+  server.notify(TRIPS, ['trips.bookings']);
+  asked.open();
+  await settled();
+  answer.open();
+  await until(() => seen.at(-1) === 0);
+  await settled();
+  assert.equal(server.count('/query'), 4);
+});
+
+test('an own write is in the next read, whatever has been told of', async t => {
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const { seen, live } = follow(t, trips);
+  await until(() => seen.length === 1 && server.streams.size === 1);
+  // Just told of a change, so what is held could be handed out
+  server.notify(TRIPS, ['trips.bookings']);
+  await until(() => server.count('/query') === 2);
+  await settled();
+  await trips.sql`insert into trips.bookings values (2)`;
+  server.rows[TRIPS] = [{ id: 1 }, { id: 2 }];
+  assert.equal((await live.refresh()).value.length, 2);
+});
+
+test('two gateways count for themselves: each asks once more, and not for ever', async t => {
+  let run = 0;
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  server.position = () => `run${run += 1}.0`;
+  const { seen } = follow(t, trips);
+  await until(() => server.count('/query') === 2);
+  await settled();
+  assert.equal(server.count('/query'), 2);
+  assert.equal(seen.length, 1);
+});
+
+test('the addresses of an earlier visit serve at once and are renewed beside it', async t => {
+  const { server, connection, open } = setup(t);
+  await connection.connect();
+  const later = open(), slow = gate();
+  server.before['namlu.json'] = slow.wait;
+  assert.equal((await later.trips.sql`select 1`).length, 1);
+  assert.equal(server.count('/namlu.json'), 2);
+  slow.open();
+  await settled();
+  await later.trips.sql`select 2`;
+  assert.equal(server.count('/namlu.json'), 2);
+});
+
+test('a page whose kept address is wrong goes on at the new one; a write that got no answer is not sent twice', async t => {
+  for (const [elsewhere, answers] of [[() => new Response('<h1>Not here</h1>', { status: 404 }), true], [() => { throw new TypeError('no such host'); }, false]]) {
+    const { server, connection, open } = setup(t);
+    await connection.connect();
+    server.gateway = 'https://moved.namlu.test';
+    server.elsewhere = elsewhere;
+    const { trips } = open();
+    const writing = trips.sql`insert into trips.bookings values (1)`;
+    const { seen } = follow(t, trips);
+    if (answers) await writing;
+    else await assert.rejects(writing, code('offline'));
+    await until(() => seen.length === 1 && server.streams.size === 1, 'the rows and the stream from the new address');
+    assert.equal(server.log.filter(entry => entry.origin === server.gateway && !entry.body?.readOnly && entry.path.endsWith('/query')).length, answers ? 1 : 0);
+    await trips.sql`insert into trips.bookings values (2)`;
+  }
 });
 
 test('null tables mean any table; an expired stream token is refreshed', async t => {
-  const { server, namlu } = setup(t);
-  await namlu.connect();
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
   server.tables = null;
-  const seen = [];
-  t.after(namlu.space('Trips').live`select f()`.subscribe(rows => seen.push(rows.length)));
+  const { seen } = follow(t, trips, view => view.sql`select f()`);
   await until(() => seen.length === 1);
   server.rows[TRIPS] = [];
   server.notify(TRIPS, ['anything.at_all']);
@@ -226,30 +542,50 @@ test('null tables mean any table; an expired stream token is refreshed', async t
   await until(() => seen.at(-1) === 2, 'the stream to come back with a new token');
 });
 
-test('a live query made before connecting starts once connected, and keeps its error until then', async t => {
-  const { namlu } = setup(t);
-  const live = namlu.space('Trips').live`select 1`;
-  const rows = [], errors = [];
-  t.after(live.subscribe(value => rows.push(value), error => errors.push(error.code)));
-  assert.equal(live.error.code, 'disconnected');
-  await namlu.connect();
-  await until(() => rows.length === 1);
-  assert.equal(live.error, undefined);
+test('a view made before connecting shows its rows once connected, and says when the connection ends', async t => {
+  const { server, trips, connection } = setup(t);
+  const { seen, errors } = follow(t, trips);
+  await until(() => errors.length === 1);
   assert.deepEqual(errors, ['disconnected']);
-  await namlu.disconnect();
-  assert.equal(live.error.code, 'disconnected');
-  assert.equal(namlu.connected, false);
+  await trips.join();
+  await until(() => seen.length === 1);
+  assert.equal(trips.isMember(), true);
+  await connection.disconnect();
+  await until(() => errors.length === 2);
+  assert.deepEqual(errors, ['disconnected', 'disconnected']);
+  assert.equal(server.streams.size, 0);
+  assert.equal(connection.connected, false);
+});
+
+test('a closed session ends its views and leaves the others; the last one ends it all', async t => {
+  const { server, trips, home, tab } = setup(t);
+  await trips.join();
+  const one = follow(t, trips), other = follow(t, home);
+  await until(() => one.seen.length === 1 && other.seen.length === 1 && server.streams.size === 2);
+  trips.close();
+  assert.equal(one.live.status.phase, 'closed');
+  await until(() => server.streams.size === 1);
+  server.rows[HOME] = [{ id: 1 }];
+  server.notify(HOME, ['trips.bookings']);
+  await until(() => other.seen.at(-1) === 1);
+  home.close();
+  await until(() => server.streams.size === 0);
+  const sent = server.log.length;
+  tab.setHidden(true);
+  tab.setHidden(false);
+  await settled();
+  assert.equal(server.log.length, sent);
 });
 
 test('phones and blocked windows use a full-page redirect that completes on return', async t => {
   for (const options of [{ mobile: true }, { blocked: true }]) {
-    const { server, browser, namlu, tab, open } = setup(t, { tab: options });
-    namlu.connect({ app: 'trips' });
+    const { server, browser, connection, tab, open } = setup(t, { tab: options });
+    connection.connect();
     await until(() => tab.assigned.length, 'the redirect');
     assert.equal(tab.session.getItem('namlu:return'), 'https://page.test/s/key/#/x');
     // What the callback page does when its window cannot close.
     tab.session.setItem('namlu', JSON.stringify({ type: 'namlu', url: server.visit(tab.assigned[0], browser) }));
-    const back = open({ session: tab.session }).namlu;
+    const { connection: back } = open({ session: tab.session });
     const returned = await back.ready;
     assert.equal(returned.type, 'connect');
     assert.equal(returned.status, 'connected');
@@ -259,10 +595,25 @@ test('phones and blocked windows use a full-page redirect that completes on retu
   }
 });
 
+test('after a redirect the status says what happened: allowed, refused, or failed', async t => {
+  for (const [decide, token, expected] of /** @type {const} */ ([['allow', true, undefined], ['deny', true, 'access_denied'], ['allow', false, 'http_503']])) {
+    const { server, browser, trips, tab, open } = setup(t, { tab: { mobile: true } });
+    trips.join();
+    await until(() => tab.assigned.length, 'the redirect');
+    server.decide = decide;
+    tab.session.setItem('namlu', JSON.stringify({ type: 'namlu', url: server.visit(tab.assigned[0], browser) }));
+    if (!token) server.token = () => new Response('Busy', { status: 503 });
+    const back = open({ session: tab.session }).trips, said = [];
+    back.onStatus(status => said.push(status.error?.code ?? status.extensions.history));
+    await until(() => said.length === 1, 'the outcome');
+    assert.deepEqual([said, back.isMember()], [[expected ?? 'current'], expected === undefined]);
+  }
+});
+
 test('money: within the allowance no window; otherwise approved, declined or left waiting', async t => {
-  const { server, namlu, tab } = setup(t);
-  await namlu.connect();
-  const ku = namlu.money('Trips');
+  const { server, connection, tab } = setup(t);
+  await connection.connect();
+  const ku = connection.money('trips');
   server.allowance = 10;
   const paid = await ku.pay({ to: '@ben', amount: 5, id: 'order-1' });
   assert.deepEqual([paid.status, paid.to, paid.amount], ['accepted', 'a'.repeat(64), 5]);
@@ -279,41 +630,40 @@ test('money: within the allowance no window; otherwise approved, declined or lef
   assert.ok(left.approveUrl);
   server.expireAccess();
   assert.equal((await ku.payment('later')).status, 'approval', 'an expired token is replaced');
-  await assert.rejects(namlu.money('Trips', 'gold').balance(), { code: 'no_money' });
-  await assert.rejects(namlu.money('Nope').balance(), { code: 'unknown_space' });
+  await assert.rejects(connection.money('trips', 'gold').balance(), { code: 'no_money' });
+  await assert.rejects(connection.money('nope').balance(), { code: 'not_connected' });
 });
 
 test('connecting offers an allowance in the same window, and connects whatever the person says', async t => {
   for (const [decide, status] of /** @type {const} */ ([['allow', 'signed'], ['deny', 'declined']])) {
-    const { server, namlu, tab } = setup(t);
+    const { server, connection, tab } = setup(t);
     const visit = server.visit;
     // The connection is allowed; the answer is about the allowance
     server.visit = (href, browser) => { server.decide = href.includes('/approve/') ? decide : 'allow'; return visit(href, browser); };
     const terms = { perDay: 20, days: 30 };
-    const connected = await namlu.connect({ allow: terms });
+    const connected = await connection.connect({ allow: terms });
     assert.deepEqual(connected.allowance, { status });
-    assert.equal(connected.spaces.length, 2);
-    assert.equal(tab.popups.length, 1);
+      assert.equal(tab.popups.length, 1);
     assert.equal(tab.popups[0].closed, true);
     assert.deepEqual(server.worker.find(call => call.name === 'money.offer').args[1], { ...terms, again: undefined });
     // Asked once
-    assert.deepEqual((await namlu.connect({ allow: terms })).allowance, { status });
+    assert.deepEqual((await connection.connect({ allow: terms })).allowance, { status });
     await until(() => tab.popups[1].closed, 'the window to close');
     assert.ok(tab.popups[1].url.includes('/oauth/authorize'));
   }
-  const { server, namlu, tab } = setup(t);
+  const { server, connection, tab } = setup(t);
   server.money = [];
-  const without = await namlu.connect({ allow: { perDay: 5, days: 30 } });
+  const without = await connection.connect({ allow: { perDay: 5, days: 30 } });
   assert.equal(without.allowance.status, 'failed');
   assert.equal(without.allowance.error.code, 'no_money');
-  assert.equal(namlu.connected, true);
+  assert.equal(connection.connected, true);
   assert.equal(tab.popups[0].closed, true);
 });
 
 test('a click asks again after a no, and one answer is enough', async t => {
-  const { server, namlu, tab } = setup(t);
-  await namlu.connect();
-  const ku = namlu.money('Trips'), terms = { perDay: 20, days: 30 }, windows = () => tab.popups.length;
+  const { server, connection, tab } = setup(t);
+  await connection.connect();
+  const ku = connection.money('trips'), terms = { perDay: 20, days: 30 }, windows = () => tab.popups.length;
   server.decide = 'deny';
   assert.equal((await ku.offer(terms)).status, 'declined');
   assert.equal((await ku.offer(terms)).status, 'declined');
@@ -323,18 +673,18 @@ test('a click asks again after a no, and one answer is enough', async t => {
   server.decide = 'allow';
   assert.equal((await ku.offer({ ...terms, again: true })).status, 'signed');
   assert.equal(windows(), 4);
-  assert.equal((await namlu.connect({ allow: { ...terms, again: true } })).allowance.status, 'signed');
+  assert.equal((await connection.connect({ allow: { ...terms, again: true } })).allowance.status, 'signed');
 });
 
 test('whoever a hold is for keeps it in the window, and a no leaves it there', async t => {
-  const { server, namlu, tab } = setup(t);
-  await namlu.connect();
+  const { server, connection, tab } = setup(t);
+  await connection.connect();
   server.holds.set('h1', { id: 'h1', from: 'b'.repeat(64), to: 'a'.repeat(64), amount: 100, until: Date.now() + 60_000, open: true, status: 'final' });
-  const [held] = await namlu.money('Trips').holds();
+  const [held] = await connection.money('trips').holds();
   server.decide = 'deny';
   const no = await held.capture(80);
   assert.deepEqual([no.status, no.open], ['declined', true]);
-  assert.equal((await namlu.money('Trips').findHold('h1')).status, 'final');
+  assert.equal((await connection.money('trips').findHold('h1')).status, 'final');
   server.decide = 'allow';
   const back = await held.release();
   assert.deepEqual([back.status, back.open], ['accepted', false]);
@@ -343,11 +693,11 @@ test('whoever a hold is for keeps it in the window, and a no leaves it there', a
 });
 
 test('what was paid for something is found by what it is for, also once it was taken', async t => {
-  const { server, namlu } = setup(t);
-  await namlu.connect();
+  const { server, connection } = setup(t);
+  await connection.connect();
   const reference = createHash('sha256').update('namlu/hold-reference/v1\nbooking-1').digest('hex');
   server.holds.set('h1', { id: 'h1', from: 'b'.repeat(64), to: 'a'.repeat(64), amount: 100, until: Date.now() + 60_000, reference, open: false, captured: 80, status: 'final' });
-  const ku = namlu.money('Trips');
+  const ku = connection.money('trips');
   assert.deepEqual((await ku.holds({ for: 'booking-1' })).map(found => [found.id, found.open, found.captured]), [['h1', false, 80]]);
   assert.deepEqual(await ku.holds({ for: 'booking-1', open: true }), []);
   assert.deepEqual(await ku.holds({ for: 'booking-2' }), []);
@@ -355,51 +705,51 @@ test('what was paid for something is found by what it is for, also once it was t
 });
 
 test('a phone goes to Namlu again for the allowance and for a payment', async t => {
-  const { server, browser, namlu, tab, open } = setup(t, { tab: { mobile: true } });
-  namlu.connect({ allow: { perDay: 20, days: 30 } });
+  const { server, browser, connection, tab, open } = setup(t, { tab: { mobile: true } });
+  connection.connect({ allow: { perDay: 20, days: 30 } });
   await until(() => tab.assigned.length, 'the redirect');
   const comeBack = () => tab.session.setItem('namlu', JSON.stringify({ type: 'namlu', url: server.visit(tab.assigned.pop(), browser) }));
   comeBack();
   const back = open({ session: tab.session });
-  assert.equal((await back.namlu.ready).type, 'connect');
+  assert.equal((await back.connection.ready).type, 'connect');
   await until(() => back.tab.assigned.length, 'the second redirect');
   tab.assigned.push(back.tab.assigned.pop());
   comeBack();
   const again = open({ session: tab.session });
-  assert.deepEqual(await again.namlu.ready, { type: 'allowance', status: 'approved', space: TRIPS, id: undefined });
-  again.namlu.money('Trips').pay({ to: '@ben', amount: 50, id: 'order-2' });
+  assert.deepEqual(await again.connection.ready, { type: 'allowance', status: 'approved', source: 'trips', id: undefined });
+  again.connection.money('trips').pay({ to: '@ben', amount: 50, id: 'order-2' });
   await until(() => again.tab.assigned.length, 'the payment');
   tab.assigned.push(again.tab.assigned.pop());
   comeBack();
-  assert.deepEqual(await open({ session: tab.session }).namlu.ready, { type: 'payment', status: 'approved', space: 'Trips', id: 'order-2' });
+  assert.deepEqual(await open({ session: tab.session }).connection.ready, { type: 'payment', status: 'approved', source: 'trips', id: 'order-2' });
 });
 
 test('disconnecting deletes the keys; without a session there is no money', async t => {
-  const { server, namlu, browser } = setup(t);
-  await namlu.connect();
-  await namlu.disconnect();
+  const { server, connection, browser } = setup(t);
+  await connection.connect();
+  await connection.disconnect();
   await until(() => server.worker.some(call => call.name === 'money.forget'), 'the keys to go');
   assert.deepEqual(server.worker.at(-1).args, ['connection-1']);
-  const bare = createNamlu({ url: SERVICE, platform: browser.tab().platform });
+  const { connection: bare } = openSpaces({ url: SERVICE, sources: SOURCES, platform: browser.tab().platform });
   t.after(() => bare.close());
   await bare.connect();
-  await assert.rejects(bare.money('Trips').balance(), { code: 'no_session' });
+  await assert.rejects(bare.money('trips').balance(), { code: 'no_session' });
 });
 
 test('pending rules are listed and approved on Namlu\'s screen', async t => {
-  const { server, namlu } = setup(t);
-  await namlu.connect();
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
   server.rules = [{ rule: 'hosts', text: 'hosts see your requests', required: true }];
-  const rules = await namlu.rules(namlu.space('Trips'));
+  const rules = await trips.rules();
   assert.equal(rules.pending.length, 1);
   assert.equal(rules.approveUrl, `${SERVICE}/approve/r_${TRIPS}`);
   assert.deepEqual(await rules.open(), { status: 'approved', pending: [] });
 });
 
 test('extras are your own rows, owned under your id in the Space, and sharing is a grant', async t => {
-  const { server, namlu } = setup(t);
-  await namlu.connect({ app: 'trips' });
-  const extras = namlu.space('Trips').extras;
+  const { server, trips, connection } = setup(t);
+  await connection.connect();
+  const extras = trips.extras;
   server.extras.push({ id: 'theirs', owner: 'ben', app: 'trips', collection: 'rating', key: 'trip-1', value: { stars: 1 } });
   assert.equal(await extras.get('rating', 'trip-1'), undefined);
   await extras.set('rating', 'trip-1', { stars: 5 });
@@ -415,10 +765,10 @@ test('extras are your own rows, owned under your id in the Space, and sharing is
 });
 
 test('disconnect tells Namlu and forgets the tokens', async t => {
-  const { server, browser, namlu } = setup(t);
-  await namlu.connect();
-  await namlu.disconnect();
+  const { server, browser, connection } = setup(t);
+  await connection.connect();
+  await connection.disconnect();
   assert.equal(server.log.at(-1).method, 'DELETE');
   assert.equal(stored(browser), null);
-  assert.equal(namlu.status, 'disconnected');
+  assert.equal(connection.connected, false);
 });
