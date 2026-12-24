@@ -28,13 +28,13 @@ const hexBytes = (/** @type {string} */ hex) => Uint8Array.from(hex.match(/../gu
  * For the request that makes a log: the first keys of its groups, sealed to a keyring that is on it
  * from its first entry, of each group whose policy admits it. The page then never exists without a
  * way in for the owner's other devices, whatever becomes of the one that made it.
- * @param {Pick<OpenLogParams, 'genesis' | 'facts'>} params
+ * @param {{ readonly genesis: OpenLogParams['genesis'], readonly entries?: readonly import('@chronolog/peer-session').LogEntry[] }} params
  * @param {readonly FirstKeyring[]} keyrings
  * @param {readonly { readonly group: string, readonly key: Uint8Array }[]} keys
  */
-export function firstLockboxes({ genesis, facts }, keyrings, keys) {
+export function firstLockboxes({ genesis, entries }, keyrings, keys) {
   if (!keyrings.length) return Promise.all([]);
-  const { registers } = evaluateLogAuthority(genesis, facts ?? []);
+  const { registers } = evaluateLogAuthority(genesis, entries ?? []);
   return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => keys.filter(k => groupAdmits(genesis, registers, k.group, keyring)).map(k => sealGroupLockbox({
     logId: genesis.logId, group: k.group, epoch: 1, epochKey: k.key, recipientPublicKeyHex: keyring, recipientWrapPublicKey: hexBytes(wrapKey),
   }))));

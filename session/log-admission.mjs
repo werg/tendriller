@@ -1063,7 +1063,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       for (const m of await app.members()) {
         const of = keyringScopeOf(m);
         if (!of || (which !== null && of !== which) || (publicKey !== null && m.principalHex !== publicKey)) continue;
-        await app.removeMember(m.principalHex);
+        await app.removeDevice(m.principalHex);
         removed.push(m.principalHex);
       }
       return { removed, state: await state() };

@@ -249,7 +249,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       if (homeDelegationOf(page, app.logId) && app.session.host) await followHomeDelegation(page, app.session.host);
       const { remove, unclear, left } = sortEntries(page, summary, record, known);
       let waits = false;
-      for (const key of remove) waits ||= !(await governed(page, () => page.removeMember(key))).applied;
+      for (const key of remove) waits ||= !(await governed(page, () => page.removeDevice(key))).applied;
       const gone = [record.device, ...remove];
       invites += await takeBackInvites(page, (await madeBy(page, gone)).invites);
       return { unclear, left, waits, stays: page.members().some(m => gone.includes(m.principalHex)) };

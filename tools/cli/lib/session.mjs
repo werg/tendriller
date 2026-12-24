@@ -429,7 +429,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'remove-member') {
       const publicKey = required(args[1], 'a 3904-hex member publicKey');
       // Removing a member rotates the page key: it cannot read later writes
-      await session.removeMember(publicKey);
+      await session.removeDevice(publicKey);
       return { removed: publicKey };
     }
     // This member's display name for the others (`members()` lists it); without a name, clears it

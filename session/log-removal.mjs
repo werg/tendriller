@@ -63,7 +63,7 @@ const keepsOut = (app, accountId, self = accountOf(app, app.publicKeyHex)) =>
 export async function removeAccount(app, accountId, self = undefined) {
   const devices = app.members().filter(m => m.accountId === accountId).map(m => m.principalHex);
   if (!keepsOut(app, accountId, self)) {
-    for (const device of devices) await app.removeMember(device);
+    for (const device of devices) await app.removeDevice(device);
     return;
   }
   const subject = accountSubject(accountId);
@@ -91,10 +91,10 @@ export async function removeAccount(app, accountId, self = undefined) {
  * @param {LogApplicationSession} app @param {string} publicKey @param {string | null} [self]
  * @param {readonly string[]} [views] The lists this log publishes, whose signing the device loses first.
  */
-export async function removeDevice(app, publicKey, self = undefined, views = []) {
+export async function removeDevice(app, publicKey, self = undefined, _views = []) {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;
   if (accountId && keepsOut(app, accountId, self) && !app.members().some(m => m.accountId === accountId && m.principalHex !== publicKey)) return removeAccount(app, accountId, self);
-  try { await app.removeMember(publicKey, { views }); } catch (error) {
+  try { await app.removeDevice(publicKey); } catch (error) {
     if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_DEVICE_RETURNED') throw error;
     throw Object.assign(refused('AUTHORITY_DEVICE_RETURNED', 'That device came in with a recovery code after this one did, so this one cannot remove it. Use that device, or another person who manages access here.'), { cause: error });
   }

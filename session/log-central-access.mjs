@@ -94,7 +94,7 @@ export async function syncCentralAccess(app, offer) {
   const removed = [];
   for (const m of current) {
     if (valid && m.principalHex === keyring) continue;
-    await app.removeMember(m.principalHex);
+    await app.removeDevice(m.principalHex);
     removed.push(m.principalHex);
   }
   return { admitted, removed };

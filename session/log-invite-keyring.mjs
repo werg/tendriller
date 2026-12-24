@@ -129,7 +129,7 @@ export function retireRevokedInvite(app, inviteId) {
  */
 export async function takeKeyringBack(app, publicKey) {
   for (let tries = 3; ; tries--) {
-    try { return await app.removeMember(publicKey); }
+    try { return await app.removeDevice(publicKey); }
     catch (error) {
       if (/** @type {{ code?: unknown } | null} */ (error)?.code !== 'AUTHORITY_MALFORMED') throw error;
       await app.sync();

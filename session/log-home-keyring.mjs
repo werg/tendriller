@@ -215,7 +215,7 @@ async function retireOtherKeyrings(app, keep) {
   const removed = [];
   for (const m of homeKeyrings(app)) {
     if (m.principalHex === keep) continue;
-    await app.removeMember(m.principalHex);
+    await app.removeDevice(m.principalHex);
     removed.push(m.principalHex);
   }
   return removed;

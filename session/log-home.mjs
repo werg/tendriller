@@ -637,7 +637,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (!targets.length) continue;
           let proposed = false;
           for (const key of targets) {
-            const outcome = await actOn(pageId, ({ page }) => (accountGone ? removeDevice(page, key, own) : page.removeMember(key)));
+            const outcome = await actOn(pageId, ({ page }) => (accountGone ? removeDevice(page, key, own) : page.removeDevice(key)));
             proposed ||= Boolean(/** @type {{ readonly proposed?: unknown } | undefined} */ (outcome)?.proposed);
           }
           (proposed ? pendingAccess : removedFrom).push(pageId);

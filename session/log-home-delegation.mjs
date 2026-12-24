@@ -493,7 +493,7 @@ export async function stopFollowingHome(app) {
     for (const principalHex of regs?.settledJoins.keys() ?? []) {
       const accountId = regs?.accounts.get(principalHex);
       if (members.has(principalHex) || regs?.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
-      await app.removeMember(principalHex);
+      await app.removeDevice(principalHex);
     }
     await setGrant(app, SIGNED_IN, genesisRole);
   }

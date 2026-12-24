@@ -17,9 +17,9 @@ import {
   notaryPolicy,
   seedStandardModules,
   signerId,
-  supersededStandardModule as knownSuperseded,
+  standardProgramStanding,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { createAuthorityEntry, decodeEntry, readEntry } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.mjs';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
@@ -105,18 +105,16 @@ const KEYS_UPDATING = /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u;
 const meshes = (/** @type {OpenLogPageOptions['peers']} */ peers) => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
 
 /** The timing knobs of a settlement policy a caller may set (`openLogPage({ settlement })`). */
-const SETTLEMENT_TIMING = /** @type {const} */ (['slackMs', 'intervalMs', 'maxFutureSkewMs']);
+const SETTLEMENT_TIMING = /** @type {const} */ (['quietMs', 'intervalMs', 'maxFutureSkewMs']);
 /** @param {SettlementTiming | null | undefined} given @param {(value: unknown) => boolean} takes @returns {SettlementTiming} */
 const settlementWindows = (given, takes) => Object.fromEntries(SETTLEMENT_TIMING.filter(k => takes(given?.[k])).map(k => [k, given?.[k]]));
 
 /**
- * The windows of a page log its host anchors (docs/TIME_AND_FINALITY.md). The host signs a statement
- * at most every 5 s while the log has new facts (nothing while it is idle). A fact may reach it up
- * to 5 minutes after its author time: a backgrounded tab, a tunnel or a closed lid still counts.
- * Nothing in a page waits for finality, so the window is never latency anyone sees; a write that
- * reaches no copy of the log within it is refused as late and must be made again.
+ * The windows of a page log its host votes on (docs/TIME_AND_FINALITY.md). The host votes
+ * at most every 5 s while the log has new entries (nothing while it is idle), and within `quietMs`
+ * after the last entry arrives.
  */
-export const PAGE_HOST_SETTLEMENT = Object.freeze({ slackMs: 300_000, intervalMs: 5_000 });
+export const PAGE_HOST_SETTLEMENT = Object.freeze({ quietMs: 500, intervalMs: 5_000 });
 
 /**
  * Who anchors a log the page creates, as the host's page setting says (`finality` in `log/page`,
@@ -367,7 +365,7 @@ const configText = (/** @type {unknown} */ value) => JSON.stringify(value ?? nul
  * @param {Superseded} [superseded]
  * @returns {PageBinding[]}
  */
-export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null, superseded = knownSuperseded) {
+export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null, superseded = () => false) {
   /** @type {PageBinding[]} */
   const out = [];
   for (const [topic, have] of [...(bindings ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -409,10 +407,25 @@ export async function bindPageTopics(app, options) {
 
 /** @typedef {{ readonly cas: ContentAddressedStore, readonly imports?: Readonly<Record<string, string>>, readonly topics?: PageTopics, readonly superseded?: Superseded }} PageTopicOptions */
 /** @param {LogApplicationSession} app @param {PageTopicOptions} options @returns {Promise<PageBinding[]>} */
-async function pageTopicBindings(app, { cas, imports, topics, superseded = knownSuperseded }) {
+async function pageTopicBindings(app, { cas, imports, topics, superseded }) {
   const map = await contentImports(cas, imports);
   const registers = app.session.authority?.latest().registers;
   const current = registers?.bindings ?? new Map();
+  let checkSuperseded = superseded;
+  if (!checkSuperseded) {
+    const older = new Set();
+    const seen = new Set();
+    for (const have of current.values()) {
+      for (const [specifier, ref] of Object.entries(have.imports ?? {})) {
+        if (!specifier.startsWith('chronolog/') || typeof map[specifier] !== 'string' || map[specifier] === ref) continue;
+        const pair = `${specifier}\0${ref}`;
+        if (seen.has(pair)) continue;
+        seen.add(pair);
+        if (await standardProgramStanding({ cas, session: app.session }, specifier, ref) === 'older') older.add(pair);
+      }
+    }
+    checkSuperseded = (specifier, ref) => older.has(`${specifier}\0${ref}`);
+  }
   const sealed = (/** @type {string} */ topic) => registers?.isSealed?.('bind', topic) === true;
   // New topics follow the declared domain. Preserve existing placements on upgrades.
   const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
@@ -436,7 +449,7 @@ async function pageTopicBindings(app, { cas, imports, topics, superseded = known
   // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this
   // build's standard programs, keeping their own program and config: a rebind each, which names the
   // program it replaces, so two owner devices doing this at once leave one effective rebind
-  binds.push(...standardUpgrades(current, map, topic => sealed(topic) || topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
+  binds.push(...standardUpgrades(current, map, topic => sealed(topic) || topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), checkSuperseded));
   return binds;
 }
 
@@ -559,7 +572,7 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
     if (!AGENT_ACCOUNT.test(member.accountId) && !HOSTED_ACCOUNT.test(member.accountId)) continue;
     // One removal the log refuses (say, a device of a higher role) does not stop the others
-    await app.removeMember(member.principalHex).then(() => { removed += 1; }, () => {});
+    await app.removeDevice(member.principalHex).then(() => { removed += 1; }, () => {});
   }
   return { granted: assertions.length, removed };
 }
@@ -899,10 +912,18 @@ export async function openLogPage({
         const keyrings = [keys.length ? firstCentralAccess(page.centralAccess) : null, home].filter(k => k !== null);
         // The keyrings first: whoever hands the page over in this fact names no owner after that
         const assertions = [...keyrings.flatMap(k => k.assertions), ...initialAuthority, ...keys.map(k => ({ relation: /** @type {const} */ ('group_epoch'), ...groupEpoch(k.group, k.key) }))];
-        const facts = [...params.facts ?? [], ...(assertions.length ? [createAuthorityFact({ logId, author: identity, authorTimeMs: createdAtMs, assertions })] : [])];
-        const lockboxes = await firstLockboxes({ genesis: params.genesis, facts }, keyrings, keys);
+        const first = assertions.length ? createAuthorityEntry({ logId, author: identity, authorTimeMs: createdAtMs, assertions }) : null;
+        const authorityEntries = [
+          ...(params.entries ?? []).filter(e => e.domain === 'authority').map(e => readEntry(decodeEntry(e.entry))),
+          ...(first ? [first.said] : []),
+        ];
+        const lockboxes = await firstLockboxes({ genesis: params.genesis, entries: authorityEntries }, keyrings, keys);
+        const entries = [
+          ...(params.entries ?? []),
+          ...(first ? [{ domain: 'authority', entry: first.entry, keys: first.keys, ...(lockboxes.length ? { lockboxes } : {}) }] : []),
+        ];
         // The host keeps the seal beside the log it opens
-        const opened = await open({ ...params, facts, ...(lockboxes.length ? { lockboxes } : {}), ...(home ? { homeSeal: home.seal } : {}) });
+        const opened = await open({ ...params, entries, ...(home ? { homeSeal: home.seal } : {}) });
         await answerFirstPresence(host, lockboxes);
         if (home) firstSeal = { keyring: home.seal.keyring, inbox: home.seal.inbox };
         return opened;
