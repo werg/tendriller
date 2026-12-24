@@ -92,8 +92,10 @@ export const counterKey = name => name.replace(/^(reducer\.[a-z]+\.)[0-9a-f]{8}:
 // Checked messages of other devices (presence, connection setup): how many arrive before a page is
 // usable is a matter of timing, so they have their own ceiling and are no part of the total
 const VERIFY = 'mldsa65.verify', LIVE_VERIFY = VERIFY + ':chronolog/log-signal/v1';
-// These counts follow from when messages and entries of others arrive, so one run says little about them
-const BY_ARRIVAL = new Set([LIVE_VERIFY, 'cbor.encode', 'cbor.decode']);
+// These counts follow from when messages and entries of others arrive, so one run says little about them.
+// A device that joins while its first look at the log is still on the way takes the same entries twice, about
+// one opening in fifteen: each is named once more (`noticeTag`)
+const BY_ARRIVAL = new Set([LIVE_VERIFY, 'cbor.encode', 'cbor.decode', 'noticeTag']);
 // On the phone-sized large page these follow arrival so closely that no middle run is steady: reported, not budgeted
 const NOT_BUDGETED = /** @type {Record<string, readonly string[]>} */ ({ 'large-phone': ['cbor.encode', 'cbor.decode'] });
 // Every time mark of the log a device is handed is hashed, also one it holds. The service adds marks while a

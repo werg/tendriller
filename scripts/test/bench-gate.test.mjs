@@ -22,6 +22,13 @@ test('the phone-sized large page reports its CBOR calls without a budget; other 
   assert.deepEqual(Object.keys(rewritten.scenarios['large-phone']?.counters ?? {}), ['fold.rebuild:app']);
 });
 
+test('entries named twice in one opening break no limit, in most of them they do', () => {
+  const failed = (/** @type {number} */ median) => check({ scenarios: { 'solo-join': { summary: {}, counters: { noticeTag: { n: 5, median, max: 76 } } } } },
+    { newCounterAllowance: 50, scenarios: { 'solo-join': { times: {}, counters: { noticeTag: 59 } } } }).filter(row => row.enforced && !row.ok).map(row => row.metric);
+  assert.deepEqual(failed(28), []);
+  assert.deepEqual(failed(60), ['noticeTag']);
+});
+
 test('a lone joining device is held to the requests and pulls it may wait for; the marks it is handed have no limit', () => {
   const budgets = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
   const own = { ...budgets, pinnedCounters: {}, scenarios: { 'solo-join': { times: {}, counters: {} } } };
