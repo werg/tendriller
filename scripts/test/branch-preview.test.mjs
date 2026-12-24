@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { cloudflareClient, deletePreview, findDatabase, previewConfig, previewIdentity, previewSecrets,
-  provisionPreview, smokePreview } from "../branch-preview.mjs";
+  provisionPreview, readPreviewTemplate, smokePreview } from "../branch-preview.mjs";
+import { DURABLE_OBJECT_CLASSES as classes } from '../storage-schema.mjs';
 
 const account = "a".repeat(32), commit = "b".repeat(40), dbId = "11111111-2222-4333-8444-555555555555";
 const identity = previewIdentity("feat/branch-previews", commit);
@@ -35,9 +38,11 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.deepEqual(config.d1_databases.map(d => [d.database_name, d.database_id]), [[identity.database, dbId]]);
   assert.deepEqual(config.r2_buckets.map(b => b.bucket_name), [identity.bucket]);
   assert.equal(config.main, '../dist/engine/worker.mjs');
-  assert.throws(() => previewConfig(identity, { ...template, migrations: template.migrations.filter(step => step.tag !== 'storage-23') }, dbId, account, runtimeId),
-    /no migration that creates its bound Durable Object classes/);
-  assert.equal(Reflect.get(config, 'exports'), undefined, 'canonical tombstones cannot enter a fresh preview Worker');
+  // Only the classes the engine exports: none the hosted service deletes
+  assert.deepEqual(config.durable_objects.bindings, Object.entries(classes).map(([name, class_name]) => ({ name, class_name })));
+  assert.deepEqual(config.exports, Object.fromEntries(Object.values(classes).map(name => [name, { type: 'durable-object', storage: 'sqlite' }])));
+  for (const exports of [undefined, { ...template.exports, Page: { type: 'durable-object', state: 'deleted' } }])
+    assert.throws(() => previewConfig(identity, { ...template, exports }, dbId, account, runtimeId), /binds a Durable Object class that its exports don't keep/);
   assert.ok(template.triggers.crons.length > 0, "staging has scheduled maintenance");
   assert.deepEqual(config.triggers, { crons: [] }, "preview never consumes account-wide cron quota");
   assert.ok(config.routes.every(r => identity.routes.includes(r.pattern) && !r.custom_domain));
@@ -51,9 +56,9 @@ test("preview config cannot carry staging resources, routes, or variables into d
   assert.throws(() => previewConfig(identity, { ...template, durable_objects: { bindings: [
     { name: "TENDRIL", class_name: "Tendril", script_name: "tendriller-production" },
   ] } }, dbId, account, runtimeId));
-  assert.throws(() => previewConfig(identity, { ...template, migrations: [{ tag: "v3", transferred_classes: [
-    { from_script: "tendriller-production", from: "Tendril", to: "Tendril" },
-  ] }] }, dbId, account, runtimeId), /cannot transfer/);
+  assert.throws(() => previewConfig(identity, { ...template, exports: { ...template.exports,
+    Page: { type: 'durable-object', storage: 'sqlite', state: 'expecting-transfer', transfer_from: 'tendriller-production' },
+  } }, dbId, account, runtimeId), /come from another Worker/);
 });
 
 test("only dedicated complete preview credential pairs are installed", () => {
@@ -63,6 +68,21 @@ test("only dedicated complete preview credential pairs are installed", () => {
     { GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "preview-secret" });
 });
 
+test("the deployment template supports actual Wrangler JSONC", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const scratch = resolve(root, ".build");
+  await mkdir(scratch, { recursive: true });
+  const source = await mkdtemp(resolve(scratch, "preview-config-"));
+  try {
+    await mkdir(resolve(source, "server"));
+    await writeFile(resolve(source, "server/wrangler.staging.jsonc"), `{
+      // The deployment template may contain comments and trailing commas.
+      "durable_objects": { "bindings": [{"name":"TENDRIL","class_name":"Tendril",}], },
+      "exports": { "Tendril": { "type": "durable-object", "storage": "sqlite", }, },
+    }`);
+    assert.equal((await readPreviewTemplate(source)).exports.Tendril.storage, "sqlite");
+  } finally { await rm(source, { recursive: true, force: true }); }
+});
 test("D1 lookup follows documented pagination instead of assuming a first-page match", async () => {
   const pages = [];
   const database = await findDatabase(async path => {

@@ -363,6 +363,20 @@ async function boundedResponseBytes(response, maximum) {
 }
 
 /**
+ * The release log a Home's service names, for a Home that names none (made before the service had one).
+ * Null while the service names none or its answer can't be read: the next check asks again.
+ * @param {UpstreamSpec} spec
+ * @param {ReleaseChannelReadOptions} options
+ */
+async function serviceReleaseChannel(spec, { fetcher = globalThis.fetch, signal }) {
+  try {
+    const response = await fetcher(new URL('/api/release-channel', spec.url).href, { signal, redirect: 'error', credentials: 'omit' });
+    if (!response.ok) { await response.body?.cancel(); return null; }
+    return normalizeReleaseChannelSource((await response.json()).releaseChannel);
+  } catch { return null; }
+}
+
+/**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  * @param {UpstreamReadSession | null | undefined} session
@@ -375,6 +389,9 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
   if (resolved.kind === 'home-bundle' && !resolved.releaseChannel && !resolved.manifestHash) {
+    const releaseChannel = await serviceReleaseChannel(resolved, { fetcher, signal });
+    // Nothing is written here. The update its owner accepts carries it into the Home's configuration.
+    if (releaseChannel) return { ...await inspectUpstream(session, { upstream: { ...resolved, releaseChannel }, configuration, fetcher, signal, store }), adoptsReleaseChannel: true };
     return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
       upstream: resolved, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
@@ -1172,7 +1189,8 @@ export function createUpstreamWatcher(session, {
       return {
         revision: inspection.remote?.revision ?? (inspection.status === 'up-to-date' ? 0 : 1),
         digest: inspection.remote?.bundleHash || inspection.remote?.treeRoot || inspection.remote?.sourceCommit || inspection.blockedReason || 'current',
-        updateAvailable: inspection.status === 'fast-forward' || inspection.status === 'diverged' || inspection.status === 'blocked',
+        updateAvailable: inspection.status === 'fast-forward' || inspection.status === 'diverged'
+          || (inspection.status === 'blocked' && inspection.blockedReason !== 'artifact_pin_required'),
         payload: inspection,
       };
     },

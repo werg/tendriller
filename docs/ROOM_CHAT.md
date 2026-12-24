@@ -68,7 +68,7 @@ const undo = window.tendril.chat.configure({
 
 See the [operator guide](../server/CLOUD_AGENT.md) for owner consent, request recovery and billing limits.
 
-Apply `server/migrations/0030_cloud_agent_requests.sql` through the service's D1 migration workflow. Use a Workers AI binding called `AI` with inference available. Set `CLOUD_AGENT_PAGE_IDS` only for consenting public page owners. To sponsor free visitors, also set `CLOUD_AGENT_SPONSORED_PAGE_IDS` for an explicitly participating premium owner's page. Both settings take exact comma-separated page IDs. Leaving the allowlist empty disables this service. A private or Paranoid log is ineligible.
+Use a Workers AI binding called `AI` with inference available. Set `CLOUD_AGENT_PAGE_IDS` only for consenting public page owners. To sponsor free visitors, also set `CLOUD_AGENT_SPONSORED_PAGE_IDS` for an explicitly participating premium owner's page. Both settings take exact comma-separated page IDs. Leaving the allowlist empty disables this service. A private or Paranoid log is ineligible.
 
 The same-origin page endpoint is `_tendril/agents/cloud`. Check availability with GET. An eligible signed-in participant can POST a UUID v4 `requestId` and `text` beginning with `@cloud `. The server validates the page and participant, atomically reserves capacity, runs Qwen2.5 Coder 32B with no tools, then checks access again. Reusing an ID with a different prompt or page fails. A failed or interrupted call can still consume a reservation. The service retains the prompt digest, identifiers and response for retry, with scheduled pruning after seven days. The shared log has its own retention policy.
 

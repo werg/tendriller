@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assetRouting, observability } from './deployment-defaults.mjs';
-import { DURABLE_OBJECT_CLASSES } from './storage-schema.mjs';
+import { durableObjectConfig } from './storage-schema.mjs';
 
 /** Optional settings a deployment takes from the environment into its config (docs/NAMLU.md). */
 const SERVICE_VARS = ['BRAND_NAME', 'BRAND_PAGE_WORD', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL', 'NAMLU_ISSUER_URL', 'NAMLU_CLIENT_ID'];
@@ -78,8 +78,7 @@ export function deploymentConfig(plan, databaseId, account) {
     $schema: '../node_modules/wrangler/config-schema.json', name: plan.worker,
     main: '../dist/engine/worker.mjs', compatibility_date: '2026-11-01', compatibility_flags: ['nodejs_compat'],
     assets: { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting() },
-    durable_objects: { bindings: Object.entries(DURABLE_OBJECT_CLASSES).map(([name, class_name]) => ({ name, class_name })) },
-    migrations: [{ tag: 'storage-23', new_sqlite_classes: Object.values(DURABLE_OBJECT_CLASSES) }],
+    ...durableObjectConfig(),
     d1_databases: [{ binding: 'ACCOUNTS', database_name: plan.database, database_id: databaseId, migrations_dir: 'migrations' }],
     r2_buckets: [{ binding: 'FILES', bucket_name: plan.bucket }], triggers: { crons: ['*/15 * * * *'] },
     ratelimits: [

@@ -5,11 +5,12 @@ import { parseArgs } from 'node:util';
 import { policy, products } from '../contract/release-plan.mjs';
 import { releasePins } from './release-pins.mjs';
 
-const targets = products.flatMap((product) =>
-  (product === 'tendriller' ? ['staging', 'production'] : ['release']).map(
-    (environment) => 'repos/werg/' + product + '/environments/' + environment + '/variables',
-  ),
-);
+// Staging's logs belong to staging alone. Production's also take the releases of the other two repositories.
+const targetsFor = (base) =>
+  (new URL(base).hostname === 'tendriller.dev'
+    ? [['tendriller', 'production'], ['chronolog', 'release'], ['chronolog-os', 'release']]
+    : [['tendriller', 'staging']]
+  ).map(([product, environment]) => 'repos/werg/' + product + '/environments/' + environment + '/variables');
 const variable = 'RELEASE_CHANNELS';
 function gh(...args) {
   return execFileSync('gh', ['api', '--hostname', 'github.com', ...args], { encoding: 'utf8', timeout: 30000 });
@@ -39,6 +40,7 @@ export async function installChannels(receipt, slug, { read, create } = github, 
   if (receipt?.action !== 'setup-releases' || receipt.slug !== slug || receipt.state !== 'completed')
     throw Error('A completed owner review for this team is required.');
   const { base, pins } = releasePins(JSON.stringify(receipt.result));
+  const targets = targetsFor(base);
   const live = await load(base);
   if (!live.enabled || live.policy !== policy || products.some((p) => live.pins?.[p] !== pins[p]))
     throw Error('The active team policy or log IDs do not match the reviewed setup.');
@@ -73,8 +75,9 @@ async function main() {
   const { openWorkspace } = await import('../tools/cli/lib/workspace.mjs');
   const { teamCommand } = await import('../tools/cli/lib/home.mjs');
   const ws = await openWorkspace({ root: values.workspace });
-  if (String(ws.config?.service || ws.service).replace(/\/+$/, '') !== 'https://tendriller.dev')
-    throw Error('Use a production Tendriller workspace.');
+  const service = String(ws.config?.service || ws.service).replace(/\/+$/, '');
+  if (service !== 'https://tendriller.dev' && service !== 'https://staging.tendriller.dev')
+    throw Error('Use a workspace of tendriller.dev or staging.tendriller.dev.');
   const args = values.request ? ['request', values.request] : ['setup-releases', values.team];
   const result = await teamCommand(ws, args, { check: values.check });
   if (result.slug !== values.team || result.action !== 'setup-releases') throw Error('Wrong request for this team.');

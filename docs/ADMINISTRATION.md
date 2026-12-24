@@ -54,12 +54,8 @@ Worker or database administrator.
 
 ## Provision an operator
 
-Apply the normal D1 migrations, including `0009_premium_grants.sql` and
-`0010_operational_analytics.sql`, before running this Worker revision. They are
-additive migrations for the current D1 baseline. They do not reset storage or
-change the Durable Object schema revision. Both are included in packaged engine
-artifacts as `@tendriller/engine/premium-grants-schema` and
-`@tendriller/engine/analytics-schema`.
+Apply the D1 migrations before running this Worker revision. Premium grants and
+service analytics are part of the accounts database.
 
 Generate credentials on a trusted operator machine, in a private directory
 outside the checkout:
@@ -224,9 +220,6 @@ for the states and rules.
   makes active pages unlimited for the deployment (self-hosted mode).
 - Operators never need to delete pages to recover capacity: archive or let
   auto-delete free host storage. Device copies are never touched by the host.
-- `D1 migration 0011_page_lifecycle.sql` is additive; existing pages stay
-  `active` with `last_active_at` backfilled from their claim or creation time,
-  and each page object reports its real activity on its next authenticated use.
 
 ## Service analytics
 

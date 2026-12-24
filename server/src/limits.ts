@@ -1,6 +1,6 @@
 import { RESOURCE_LIMITS } from "../../contract/limits.mjs";
 export const MB = 1024 * 1024;
-/** Default per-account caps; configurable in service_state (0004_account_limits.sql, NULL = unlimited). */
+/** Default per-account caps; configurable in service_state (NULL = unlimited). */
 export const ACTIVE_PAGE_LIMIT = 20;
 export const RESIDENT_LIMIT = 20;
 export const ACCOUNT_STORAGE_LIMIT = 1024 * MB;

@@ -56,10 +56,10 @@ export default selfHost(worker, ${JSON.stringify(statements)});` },
   outfile: join(engine, 'self-host.mjs'), bundle: true, platform: 'neutral', format: 'esm', target: 'es2022', external: ['./worker.mjs'], logLevel: 'warning' });
   // What the Worker needs from its host, as a freshly provisioned Cloudflare Worker gets it. `tendril host` adds the names and
   // places of this machine's own storage, so no release can move them.
-  const { compatibility_date, compatibility_flags, assets, durable_objects, migrations: classes, triggers, ratelimits } =
+  const { compatibility_date, compatibility_flags, assets, durable_objects, exports: classes, triggers, ratelimits } =
     deploymentConfig({ worker: 'self-host', service: 'localhost', pages: 'localhost', suffix: '', database: 'accounts', bucket: 'files' }, '', '');
   writeFileSync(join(engine, 'self-host.json'), JSON.stringify({ format: 'tendriller-self-host/v1', main: 'self-host.mjs',
-    config: { compatibility_date, compatibility_flags, assets: { binding: assets.binding, run_worker_first: assets.run_worker_first }, durable_objects, migrations: classes, triggers, ratelimits } }, null, 2) + '\n');
+    config: { compatibility_date, compatibility_flags, assets: { binding: assets.binding, run_worker_first: assets.run_worker_first }, durable_objects, exports: classes, triggers, ratelimits } }, null, 2) + '\n');
 }
 // Independent workerd consumers must create the same host traffic bindings.
 const testRateLimits = JSON.parse(readFileSync(join(root, 'server/wrangler.public-test.jsonc'), 'utf8')).ratelimits;
@@ -78,13 +78,7 @@ const wasmAssets = JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'ut
 writeFileSync(join(engine, 'package.json'), JSON.stringify({
   name: '@tendriller/engine', version: CORE_RELEASE, type: 'module',
   description: 'Tendriller page host and filtered Chronolog participant',
-  exports: { '.': { types: './index.d.mts', import: './worker.mjs' }, './accounts-schema': './migrations/0001_accounts.sql', './agents-schema': './migrations/0002_agents.sql', './broadcasts-schema': './migrations/0003_broadcasts.sql', './limits-schema': './migrations/0004_account_limits.sql', './billing-schema': './migrations/0005_billing_and_tiers.sql', './oauth-groups-schema': './migrations/0006_oauth_connections_and_groups.sql', './custom-domains-schema': './migrations/0007_custom_domains.sql', './custom-subdomains-schema': './migrations/0008_custom_subdomains.sql',
-    './premium-grants-schema': './migrations/0009_premium_grants.sql', './analytics-schema': './migrations/0010_operational_analytics.sql',
-    './page-lifecycle-schema': './migrations/0011_page_lifecycle.sql',
-    './do-quotas-and-d1-offload-schema': './migrations/0031_do_quotas_and_d1_offload.sql',
-    './stateless-notary-log-schema': './migrations/0032_stateless_notary_log.sql',
-    './turn-metering-schema': './migrations/0033_turn_metering.sql',
-    './relay-authority-mark-schema': './migrations/0034_relay_authority_mark.sql',
+  exports: { '.': { types: './index.d.mts', import: './worker.mjs' }, './accounts-schema': './migrations/0001_accounts.sql',
     './self-host': './self-host.mjs',
     './testing': { types: './testing.d.mts', import: './testing.mjs' }, './testing-ratelimits': './testing-ratelimits.json', './provenance': './provenance.json',
     './session-provenance': './session-provenance.json' },

@@ -33,7 +33,7 @@ and page access by grant.
 
 ## Host model
 
-### D1 tables (`server/migrations/0002_agents.sql`)
+### D1 tables (`server/migrations/0001_accounts.sql`)
 
 ```sql
 agents(id TEXT PRIMARY KEY,            -- 'ag_' + 26 base32

@@ -18,9 +18,10 @@ import { pruneCloudAgentRequests } from './cloud-agent';
 import { sweepSharedRoots } from './shared-content';
 import { sweepSharedFiles } from './shared-files';
 
-// Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these classes. Their names are permanent: stored pages belong to them (storage-migrations.ts changes what is inside).
-export { Tendril as TendrilS23 } from "./tendril";
-export { AgentHub as AgentHubS23 } from "./agent-hub";
+// Every Worker binds these classes under these names (`DURABLE_OBJECT_CLASSES` in scripts/storage-schema.mjs).
+// Stored pages belong to the name: another name starts every page empty.
+export { Tendril as Page } from "./tendril";
+export { AgentHub as AgentRoom } from "./agent-hub";
 
 function daily(env: Env, ctx: ExecutionContext): void {
   const run = (what: string, work: Promise<unknown>) => ctx.waitUntil(work.catch(error => console.error(`${what} failed; tomorrow's run resumes it`, error)));

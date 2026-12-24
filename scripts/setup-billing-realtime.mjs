@@ -2,7 +2,7 @@
 /**
  * Provision Cloudflare Realtime (SFU app + TURN key), Polar.sh Merchant of Record
  * (usage meters, Pro/Team monthly & annual products, Standard Webhooks endpoint),
- * Worker secrets, and D1 migration 0005_billing_and_tiers.sql via official APIs.
+ * Worker secrets, and the D1 migrations via official APIs.
  *
  * Usage:
  *   CLOUDFLARE_API_TOKEN=... POLAR_ACCESS_TOKEN=... \
@@ -265,7 +265,7 @@ if (secrets.size > 0) {
   }
 }
 
-// 4. Apply D1 migration 0005_billing_and_tiers.sql
+// 4. Apply the D1 migrations
 if (!args["skip-migrate"] && cfToken) {
   console.log(`\nApplying D1 migrations to ${wranglerCfg.d1_databases[0].database_name}...`);
   execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "ACCOUNTS", "--remote", "--config", configPath], {

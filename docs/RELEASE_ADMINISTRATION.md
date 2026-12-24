@@ -37,7 +37,9 @@ node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendri
 ```
 
 The installer verifies the active policy and all three public log IDs.
-It checks all four environments before creating missing variables. If
+It checks every environment the logs concern before creating missing variables:
+staging's logs go to Tendriller's `staging`, production's to its `production` and to
+the `release` environments of Chronolog and Chronolog OS. If
 interrupted, rerun with the same ID. A changed pin requires an explicit
 owner decision. Keep this command outside CI. Release jobs only consume
 the installed settings and cannot authorize their own installation.
@@ -54,8 +56,10 @@ the installed settings and cannot authorize their own installation.
    and select **Enable automated releases**. Review the three public log IDs
    under **GitHub configuration and key management**. Retain a trusted copy.
 4. Save the identical public JSON as the GitHub Actions environment variable
-   `RELEASE_CHANNELS` in Tendriller's `staging` and `production` environments
-   and both package repositories' `release` environments. The server verifies
+   `RELEASE_CHANNELS` in Tendriller's `production` environment and both package
+   repositories' `release` environments. Staging has release logs of its own, of a
+   team on `staging.tendriller.dev`, in Tendriller's `staging` environment: a
+   service only follows logs it serves itself. The server verifies
    each job's short-lived GitHub identity, current protected main, workflow,
    required job results, operation, policy revision and exact manifest.
    The regular npm and host deployment permissions are still required.

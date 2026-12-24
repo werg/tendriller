@@ -28,10 +28,7 @@ try {
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
-  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql'], ['turn-metering', '0033_turn_metering.sql'], ['relay-authority-mark', '0034_relay_authority_mark.sql']]) {
-    assert.equal(engine.exports[`./${alias}-schema`], `./migrations/${file}`);
-    assert.deepEqual(readFileSync(join(directory, 'node_modules/@tendriller/engine/migrations', file)), readFileSync(join(root, 'server/migrations', file)));
-  }
+  assert.deepEqual(readFileSync(join(directory, 'node_modules/@tendriller/engine/migrations/0001_accounts.sql')), readFileSync(join(root, 'server/migrations/0001_accounts.sql')));
   assert.equal(core.dependencies, undefined); assert.equal(runtime.dependencies, undefined);
   assert.deepEqual(engine.dependencies, { '@cloudflare/workers-types': workersTypes.version });
   assert.deepEqual(engine.peerDependencies, { '@tendriller/core': CORE_RELEASE });
@@ -96,15 +93,6 @@ assert.equal(onboardingDescriptor('https://staging.example').documentation.mcp, 
 for (const api of [pack, withSession, startServer]) assert.equal(typeof api, 'function');
 const accounts = new DatabaseSync(':memory:');
 accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/accounts-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/agents-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/broadcasts-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/limits-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/billing-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/oauth-groups-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/custom-domains-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/custom-subdomains-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/premium-grants-schema')), 'utf8'));
-accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/analytics-schema')), 'utf8'));
 for (const table of ['subscriptions', 'billing_events', 'usage_periods', 'custom_domains', 'page_subdomains'])
   assert.equal(accounts.prepare('SELECT name FROM sqlite_master WHERE name=?').get(table)?.name, table);
 assert.equal(accounts.prepare("SELECT name FROM sqlite_master WHERE name='system_broadcasts'").get().name, 'system_broadcasts');
@@ -213,8 +201,8 @@ application.inspectRecovery();
 operation.applied();
 `);
   writeFileSync(join(directory, 'worker.mts'), `
-import worker, {TendrilS23, AgentHubS23} from '@tendriller/engine';
-void AgentHubS23;
+import worker, {Page, AgentRoom} from '@tendriller/engine';
+void AgentRoom;
 import {initializeTestService, createTestPage} from '@tendriller/engine/testing';
 void initializeTestService([{name:'empty.sql',queries:[]}]);
 async function test() {
@@ -222,7 +210,7 @@ async function test() {
   await page.api('GET', ''); await page.asset('page.mjs'); await page.restart();
 }
 void test;
-export {TendrilS23};
+export {Page};
 export default {
   fetch(request, env, context) { return worker.fetch(request, env, context); },
   scheduled(event, env, context) { return worker.scheduled(event, env, context); },

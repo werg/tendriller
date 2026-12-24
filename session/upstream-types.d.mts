@@ -76,6 +76,8 @@ interface InspectionFields {
   /** The host serves the build this page runs, ahead of the signed channel, whose entry is `signedRelease`. */
   readonly awaitingSignedRelease?: true;
   readonly signedRelease?: UpstreamReleaseHead;
+  /** This Home names no release log: `upstream.releaseChannel` is its service's, and an accepted update keeps it. */
+  readonly adoptsReleaseChannel?: true;
 }
 /** An upstream beside this page: only one that may be fast-forwarded is sure to carry its files. */
 export type UpstreamInspection = InspectionFields & (

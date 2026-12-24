@@ -1,4 +1,4 @@
-import { normalizeReleaseChannelSource } from '../../contract/release-channel.mjs';
+import { releaseChannelSource } from './descriptor';
 import { readMcpAdvisories } from './mcp-log-session';
 import type { Env } from './env';
 
@@ -12,12 +12,6 @@ type Cached = {
   active: Notice[];
 };
 
-function configured(env: Env) {
-  const logId = env.OFFICIAL_RELEASE_CHANNEL_LOG_ID?.trim();
-  const logUrl = env.OFFICIAL_RELEASE_CHANNEL_LOG_URL?.trim();
-  if (!logId && !logUrl) return null;
-  return normalizeReleaseChannelSource({ logId, logUrl, viewName: env.OFFICIAL_RELEASE_CHANNEL_VIEW?.trim() || 'channel/production' });
-}
 const keyFor = (source: Cached['source']) => `service/release-notices/${source.logId}/${source.viewName}.json`;
 
 /** Per isolate, per bucket: the cached cut, read from R2 at most once a minute (MCP `initialize` reads it). */
@@ -35,7 +29,7 @@ async function readCached(env: Env, key: string, now: number): Promise<Cached | 
 
 // Only the scheduled job contacts the pinned log. A delayed job cannot overwrite a newer cut.
 export async function refreshChannelNotices(env: Env, fetcher: typeof fetch = fetch) {
-  const pin = configured(env);
+  const pin = releaseChannelSource(env);
   if (!pin) return;
   const snapshot = await readMcpAdvisories(pin, fetcher);
   const { cut } = snapshot;
@@ -58,7 +52,7 @@ export async function refreshChannelNotices(env: Env, fetcher: typeof fetch = fe
 }
 
 export async function channelNotices(env: Env, audiences: string[], now = Date.now()) {
-  const pin = configured(env);
+  const pin = releaseChannelSource(env);
   if (!pin) return null;
   const value = await readCached(env, keyFor(pin), now);
   if (!value) return null;

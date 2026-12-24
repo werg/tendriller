@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import { assertValid, CORE_RELEASE } from '../../contract/index.mjs';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { apiJson, BASE, create, req, signInAsOwner } from './helpers';
@@ -93,6 +94,43 @@ describe('public application onboarding', () => {
     }
   });
 
+  it('serves the standalone CLI installers, which verify this release\'s binary against its SHA256SUMS before installing it', async () => {
+    const descriptor = await (await req(descriptorPath, { anonymous: true })).json() as { cli: { binary: { checksums: string; install: { commands: Record<string, string> } } } };
+    expect(descriptor.cli.binary.install.commands.linux).toBe(`curl -fsSL ${BASE}/install.sh | sh`);
+    for (const [path, verify] of [['/install.sh', /sha256sum|shasum -a 256/], ['/install.ps1', /Get-FileHash -Algorithm SHA256/]] as const) {
+      const response = await req(path, { anonymous: true });
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expectDiscoveryLinks(response);
+      const script = await response.text();
+      expect(script).toContain(descriptor.cli.binary.checksums.replace(/\/SHA256SUMS$/, ''));
+      expect(script).toMatch(verify);
+      expect(script).toContain(`tendriller-sea-`);
+      expect(script).toContain(CORE_RELEASE);
+    }
+  });
+
+  it('keeps the strict service JSON contract unchanged while advertising discovery in headers', async () => {
+    const response = await req('/api/service', { anonymous: true });
+    expect(response.status).toBe(200);
+    expectDiscoveryLinks(response);
+    expect(response.headers.get('Access-Control-Expose-Headers')).toContain('Link');
+    const value = await response.json();
+    expect(() => assertValid('serviceDescriptor', value)).not.toThrow();
+    expect(Object.keys(value as object).sort()).toEqual(['attestationKey', 'contract', 'core_release', 'limits']);
+  });
+
+  it('names its release log to Homes on their own origins, or none', async () => {
+    const ask = async (settings: Partial<Env>) => {
+      const response = await route(new Request(BASE + '/api/release-channel', { headers: { Origin: 'https://home.example' } }), { ...env, ...settings } as Env);
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      return response.json();
+    };
+    expect(await ask({})).toEqual({ releaseChannel: null });
+    expect(await ask({ OFFICIAL_RELEASE_CHANNEL_LOG_ID: 'a'.repeat(64), OFFICIAL_RELEASE_CHANNEL_LOG_URL: 'https://releases.example/_tendril/log',
+      OFFICIAL_RELEASE_CHANNEL_VIEW: 'channel/staging' })).toMatchObject({ releaseChannel: { logId: 'a'.repeat(64), logUrl: 'https://releases.example/_tendril/log', viewName: 'channel/staging' } });
+  });
 });
 
 describe('onboarding after page creation', () => {

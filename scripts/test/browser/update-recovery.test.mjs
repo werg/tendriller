@@ -27,16 +27,21 @@ test('updates explain connection and verification failures and allow safe retry 
     await page.evaluate(async code=>{
       const {mountUpstreamUpdateBanner}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
       window.panel=mountUpstreamUpdateBanner(document.body,{session:{},pageBaseUrl:'https://notes.example/',onUpgraded:()=>window.updated=true});
-      window.nextUpdate={phase:'update-available',verified:{digest:'one',payload:{remote:{version:'2'},blockedReason:'artifact_pin_required'}}};
+      window.nextUpdate={phase:'current',verified:{digest:'one',payload:{remote:{version:'2'},blockedReason:'artifact_pin_required'}}};
     },bundle.outputFiles[0].text);
     await page.getByText('We could not check for updates.',{exact:false}).waitFor();
     await page.getByRole('button',{name:'Check again',exact:true}).click();
-    await page.getByText('This update is waiting for verified publisher information.',{exact:false}).waitFor();
+    await page.getByText('Update by hand (developers)',{exact:true}).waitFor();
+    assert.equal(await page.getByText('Update available',{exact:false}).count(),0,'a Home that follows no release log is offered nothing');
     assert.equal(await page.getByRole('textbox',{name:'Release manifest SHA-256'}).isVisible(),false);
-    await page.getByText('Manual verification (developers)',{exact:true}).click();
+    await page.getByText('Update by hand (developers)',{exact:true}).click();
     assert.equal(await page.getByRole('textbox',{name:'Release manifest SHA-256'}).isVisible(),true);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.evaluate(()=>window.emitUpdate({phase:'update-available',verified:{digest:'two',payload:{remote:{version:'3'},fastForwardEligible:true,verified:true}}}));
+    assert.equal(await page.getByText('release log',{exact:false}).count(),0);
+    await page.evaluate(()=>window.emitUpdate({phase:'update-available',verified:{digest:'three',payload:{remote:{version:'3'},fastForwardEligible:true,verified:true,
+      adoptsReleaseChannel:true,upstream:{url:'https://service.example/_tendril/home-bundle/manifest.json',releaseChannel:{logId:'a'.repeat(64)}}}}}));
+    await page.getByText(`your Home starts to follow the release log ${'a'.repeat(12)}…, which service.example names`,{exact:false}).waitFor();
     assert.equal(await page.getByText('null',{exact:true}).count(),0,'absent release notes never become literal null text');
     await page.getByRole('button',{name:'Update page',exact:true}).click();
     await page.getByText('We could not confirm the update.',{exact:false}).waitFor();
