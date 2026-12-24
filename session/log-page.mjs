@@ -692,7 +692,7 @@ export function lendSandbox(sandbox) {
  * @returns {Promise<OpenedLogPage>}
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
@@ -998,7 +998,7 @@ export async function openLogPage({
   try {
     // open() schedules boot immediately. Install the keys we just persisted
     // before yielding to a storage read, so boot never asks for our own keys.
-    for (const { group, key } of createdKeys) app.session.setGroupKey(group, 1, key);
+    for (const { group, key } of createdKeys) app.session.setGroupKey(group, key);
     if (restoring) {
       // Only a device that governs the page may: an agent that gave it to its owner waits for one of theirs
       if (app.status.canRestoreHost && app.isAdministrator()) {

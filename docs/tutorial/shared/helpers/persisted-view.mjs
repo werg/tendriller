@@ -51,6 +51,7 @@ function openViewsDb(/** @type {string} */ profileId) {
   });
 }
 
+/** @param {string} profileId @param {{ runtime?: StorageRuntime | null }} [options] @returns {SnapshotStorage} */
 export function liveViewStorage(profileId, { runtime = /** @type {{ tendril?: StorageRuntime }} */ (/** @type {unknown} */ (globalThis)).tendril } = {}) {
   let store = snapshotStores.get(profileId);
   if (!store) {

@@ -88,7 +88,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
     case 'source': {
       const whose = a.name === 'home' ? "Home's" : `${a.name}'s`;
-      return a.source === null ? `Stop following ${whose} log` : `Follow ${whose} log`;
+      return a.rule === null ? `Stop following ${whose} log` : `Follow ${whose} log`;
     }
     default: return `Change ${a?.relation ?? 'governance'}`;
   }

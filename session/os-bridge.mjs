@@ -756,7 +756,7 @@ export function createOsBridge(page, {
           if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
             return { _retryWithAllWriteTopics: true };
           }
-          if (mode === 'ephemeral' || !accepted || !isModifying(state, outcome, before)) {
+          if (mode === 'ephemeral' || !accepted || !isModifying(state, /** @type {{ readonly result?: OsRunOutcome, readonly applies?: readonly unknown[] }} */ (outcome), before)) {
             return formatResult(accepted, accepted ? await raceAbort(readable(run?.result)) : null, reason, true);
           }
           if (!previewBranch) trial = res;
@@ -769,8 +769,16 @@ export function createOsBridge(page, {
       }
 
       let /** @type {OsWriteOutcome | undefined} */ done, /** @type {{ readonly operationId?: string, readonly result?: OsCommandResult | null } | null | undefined} */ matched, /** @type {OsOperation | undefined} */ op;
+      const trialMeta = /** @type {{ readonly operationId?: string, readonly authorTimeMs?: number } | null} */ (trial);
       try {
-        op = await raceAbort(session.submit({ ...submission, ...(trial ? { ...(trial.operationId !== undefined ? { operationId: trial.operationId } : {}), from: trial } : {}), attest, ...(signal ? { signal } : {}) }));
+        op = await raceAbort(session.submit({
+          ...submission,
+          ...(trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined
+            ? { operationId: trialMeta.operationId, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } }
+            : {}),
+          attest,
+          ...(signal ? { signal } : {}),
+        }));
         done = await raceAbort(op.materialized(signal ? { signal } : {}));
         if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
             !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {

@@ -202,7 +202,7 @@ async function run(session, key, args, entry, signal) {
   const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
   const out = { topic, preview: true, accepted, outcomes: result.outcomes };
   if (entry && accepted) {
-    const writes = /** @type {SentWrite[]} */ ((result.outcomes ?? []).flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? [])));
+    const writes = /** @type {SentWrite[]} */ ((result.outcomes ?? []).flatMap((/** @type {{ applies?: readonly { commands?: readonly SentWrite[] }[] }} */ o) => (o?.applies ?? []).flatMap(a => a?.commands ?? [])));
     const change = { factId: result.factId, topic, command: updates[0].command,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length };

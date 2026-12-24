@@ -14,6 +14,7 @@
 // (`forks.familyFacts` on the parent, `forks.importFamily` on the copy); merging back imports the
 // copy's into the parent. Each page's own rules decide every imported command. Private domains
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
+import { publicNames } from '@chronolog/peer-session';
 import { bytesToHex, domainLabel, hexToBytes } from './log-primitives.mjs';
 import { groupPolicyOf } from './log-groups.mjs';
 import { ANYONE, DECIDER_ROLE, PAGE, grantsTo, registersOf, submitAssertions } from './log-grants.mjs';
@@ -185,7 +186,7 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
     // kit content, or same-host public parent lineage CAS) — zero downloads, zero re-uploads.
     if (probing && batch.length > 0) {
       try {
-        const probes = await Promise.all(waveBatches.map(part => probing.holdsContent(app.logId, part)));
+        const probes = await Promise.all(waveBatches.map(part => probing.holdsContent(app.logId, publicNames(part))));
         for (const probe of probes) {
           for (const h of probe?.held ?? []) {
             if (typeof h === 'string') heldByTarget.add(h);
@@ -572,7 +573,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         wave.push(queue.slice(cursor, cursor + 256));
         cursor += wave[wave.length - 1].length;
       }
-      const probes = await Promise.all(wave.map(batch => host.holdsContent(app.logId, batch)));
+      const probes = await Promise.all(wave.map(batch => host.holdsContent(app.logId, publicNames(batch))));
       const local = [];
       for (let w = 0; w < wave.length; w++) {
         const held = new Set(probes[w].held);
@@ -795,7 +796,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     const results = await app.session.bindTopics(batch);
     for (let i = 0; i < batch.length; i++) {
       const res = results[i];
-      const topicName = Array.isArray(batch[i].topic) ? batch[i].topic[0] : batch[i].topic;
+      const topicName = /** @type {string} */ (Array.isArray(batch[i].topic) ? batch[i].topic[0] : batch[i].topic);
       if (res?.ok !== true) throw refused(res?.code ?? 'PAGE_FORK_SEED_REJECTED', `Binding ${topicName} was refused: ${res?.code}`);
       pending.done = [...(pending.done ?? []), topicName];
       seeded.push(topicName);
@@ -931,7 +932,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && f.length > 0)) {
           throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family entries.');
         }
-        const results = await importFamily(app, input.facts.map(wire => /** @type {import('@chronolog/peer-session').GivenEntry} */ (decodeLogWire(wire))), { admitAuthors: input.admitAuthors === true });
+        const results = await importFamily(app, input.facts.map(wire => /** @type {Parameters<LogApplicationSession['importFamilyFacts']>[0][number]} */ (decodeLogWire(wire))), { admitAuthors: input.admitAuthors === true });
         return { results: results.map(r => ({ factId: r.factId, ok: r.ok, ...(r.known ? { known: true } : {}), ...(r.code ? { code: r.code } : {}) })) };
       },
       /**

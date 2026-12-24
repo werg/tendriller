@@ -86,7 +86,7 @@ export function validRequest(input, { applicationId, workerFingerprint, maxEvide
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)
     || Object.keys(ref).sort().join(',') !== 'applicationId,bytes,epoch,id,mediaType,profile'
     || ref.profile !== 'authored-content-v1' || ref.applicationId !== applicationId
-    || !digestPattern.test(ref.id) || !Number.isSafeInteger(ref.epoch) || ref.epoch < 0
+    || !digestPattern.test(ref.id) || typeof ref.epoch !== 'string' || !ref.epoch
     || !Number.isSafeInteger(ref.bytes) || ref.bytes < 1 || ref.bytes > maxEvidenceBytes
     || !MEDIA_TYPES.includes(ref.mediaType)) throw inferenceError('invalid');
   jsonCopy(value.context, INFERENCE_LIMITS.contextBytes);

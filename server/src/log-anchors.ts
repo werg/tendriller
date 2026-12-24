@@ -18,7 +18,7 @@
 // Once nothing is owed the log costs nothing until the next write.
 
 import { cachedGenesis } from './log-authority';
-import type { DomainLogGenesis, ServiceVote, SettlementPolicy } from './notary-log';
+import type { DomainLogGenesis, SettlementPolicy } from './notary-log';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
 import type { Tendril } from './tendril';
@@ -157,7 +157,7 @@ export async function runAnchorDutyIfDue(
   t: Tendril,
   logId: string | null,
   service: {
-    vote(logId: string): Promise<readonly ServiceVote[]>;
+    vote(logId: string): Promise<readonly unknown[]>;
     nextVoteAt(logId: string): Promise<number | null>;
     genesisOf(logId: string): Promise<DomainLogGenesis>;
   },

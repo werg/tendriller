@@ -4,7 +4,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
+import { liveViewKey, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';

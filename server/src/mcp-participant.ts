@@ -975,7 +975,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (!route || !bound) throw new HttpError(404, 'command_not_found');
           try {
             const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            const files = writtenFiles(outcomes);
+            const files = writtenFiles(outcomes as unknown as Parameters<typeof writtenFiles>[0]);
             const missing = files && missingFileApproval(definition, caps, route);
             return json({ value: { preview: true, route: commandName, outcomes, ...(files ? { files } : {}),
               ...(missing ? { refused: 'files_not_approved', message: missing } : {}),

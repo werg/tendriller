@@ -450,7 +450,7 @@ export async function invokeLogTool(session, {
     const op = await session.submit({
       domain: resolvedDomain,
       operationId: sim.operationId ?? opId,
-      ...(sim.operationId ? { from: { authorTimeMs: sim.authorTimeMs, operationId: sim.operationId } } : {}),
+      ...(sim.operationId && sim.authorTimeMs !== undefined ? { from: { authorTimeMs: sim.authorTimeMs, operationId: sim.operationId } } : {}),
       updates,
       attest: effectiveAttest,
     });

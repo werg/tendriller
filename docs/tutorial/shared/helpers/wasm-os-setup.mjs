@@ -640,7 +640,7 @@ export async function ensureProcTreeTopic(app, {
   maxFuel = 5_000_000,
   extraDescriptors = [],
   prepared = null,
-  superseded = null,
+  superseded = /** @type {((specifier: string, ref: string) => boolean) | null} */ (null),
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, allowMinimalShell, maxMemoryBytes, maxFuel });

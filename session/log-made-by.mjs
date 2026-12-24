@@ -24,7 +24,7 @@ async function authorityEntries(app) {
   for (let cursor = '', more = true; more;) {
     const page = await host.pullAfter(app.logId, AUTHORITY_DOMAIN, cursor);
     for (const raw of page.entries) {
-      try { entries.push(readEntry(decodeEntry(raw.entry))); } catch { /* ignore unreadable */ }
+      if (raw.entry instanceof Uint8Array) try { entries.push(readEntry(decodeEntry(raw.entry))); } catch { /* ignore unreadable */ }
     }
     ({ more, next: cursor } = page);
   }

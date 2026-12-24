@@ -76,9 +76,9 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
   return {
     proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, (threshold ?? 0) - (open[0]?.endorsements ?? 0)), threshold: threshold ?? 0,
     own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : app.quorumApprovers().includes(`account:${accountId}`) ? 'device' : null,
-    code: app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
-    confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.publicKeyHex)),
-    ownerFirst: open.length === 0 && publicKey !== app.publicKeyHex && !mayAsk(app, app.publicKeyHex, accountId),
+    code: accountId !== null && app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
+    confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.id)),
+    ownerFirst: open.length === 0 && publicKey !== app.id && accountId !== null && !mayAsk(app, app.id, accountId),
   };
 }
 
