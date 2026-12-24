@@ -2,6 +2,7 @@
 import { env } from 'cloudflare:workers';
 import { MemoryBytesStore, decodeCasBody, encodeCasBody, encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { LogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { publicNames } from '@chronolog/peer-session';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { decodeSharedFrames, encodeSharedFrames } from '../src/shared-content-http';
 import {
@@ -63,9 +64,9 @@ describe('nodes at rest as Chronolog stores them', () => {
     for (const leaf of leaves) expect(stored.get(leaf.hash)).toEqual(leaf.bytes);
     expect(await readSharedNode(env, leaves[0]!.hash, T0)).toEqual(leaves[0]!.bytes);
     // A page's log service answers with the frames, which inflate to the nodes they are named by
-    const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: sharedContentSource(env, () => T0) });
+    const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), content: [sharedContentSource(env, () => T0)] });
     const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice', domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
-    const answer = await host.getContent(logId, [root.hash], { encodings: ['deflate-raw'], closure: true });
+    const answer = await host.getContent(logId, publicNames([root.hash]), { encodings: ['deflate-raw'], closure: true });
     expect(answer.nodes.length).toBe(41);
     for (const n of answer.nodes.slice(1)) {
       expect(n.encoded).toEqual(leaves.find(l => l.hash === n.hash)!.bytes);

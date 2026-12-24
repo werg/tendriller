@@ -131,7 +131,7 @@ it('reads CAS and markers after eviction without touching the old SQLite log tab
   const h=await create(), data=new Uint8Array([33]), hash=computeCasHash(data,[]), encoded=encodeCasNode(data,[]);
   await inDO(h.id,async t=>{
     const before=[t.db.rowsRead,t.db.rowsWritten];
-    const make=()=>createPureR2LogStore(t.env,h.id,'casStore');
+    const make=()=>createPureR2LogStore(t.env,h.id);
     await make().putMany!([{key:`cas/pub/${hash}`,value:encoded},{key:`log/test/c/${hash}`,value:Uint8Array.of(1)}]);
     expect(await make().get(`cas/pub/${hash}`)).toEqual(encoded);
     expect(await make().get('cas/priv/absent')).toBeNull();

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   LogApplicationSession,
   MemoryBytesStore,
-  QuickJsSandbox,
   connectLogService,
   createLog,
   createLogIdentity,
@@ -13,6 +12,7 @@ import {
   type LogServiceApi,
   type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
@@ -20,7 +20,7 @@ import { create, inDO, req, type Handle } from './helpers';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
 
-const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', slackMs: 300, intervalMs: 20 };
+const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', quietMs: 300, intervalMs: 20 };
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const client = (h: Handle): LogServiceApi => connectLogService(logBase(h), { fetch: (input, init) => req(input, init) });
@@ -48,7 +48,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
     ...(settlement ? { finality: settlement(page) } : {}),
   });
   const app = await open(genesis, owner, h);
-  app.session.setGroupKey(group, 1, key);
+  app.session.setGroupKey(group, key);
   await app.sync();
   return { app, genesis, group, owner, key };
 }
@@ -75,7 +75,7 @@ async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean):
 describe('central access (the host as a key courier on a private page log)', () => {
   it('seals the page keys to a new device of the account once the host made its admission final, and forgets them when removed', { timeout: 120_000 }, async () => {
     const h = await create();
-    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
       // The owner's device is offered the host's keyring and admits it as a key courier
@@ -95,7 +95,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       const keyed = await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
         await device.sync();
-        return device.session.getGroupKey(group, 1);
+        return device.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
       expect(device.status.awaitingKeys).toBe(false);
@@ -110,9 +110,9 @@ describe('central access (the host as a key courier on a private page log)', () 
       await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
         await owner.sync();
-        return owner.session.getGroupKey(group, 1);
+        return owner.session.getGroupKey(group);
       }, k => k !== null);
-      await owner.removeMember(offer.keyring);
+      await owner.removeDevice(offer.keyring);
       const off = await eventually(async () => (await getJson(h, 'central-access')).body, s => s.state === 'off');
       expect(off).toMatchObject({ state: 'off', onLog: false, keyring: null });
       expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
@@ -135,7 +135,7 @@ describe('central access (the host as a key courier on a private page log)', () 
 
   it('answers a join with the keys it seals the new device: alone with the host, it reads at once', { timeout: 120_000 }, async () => {
     const h = await create();
-    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
       await syncCentralAccess(app, (await getJson(h, 'page')).body.centralAccess);
@@ -158,8 +158,8 @@ describe('central access (the host as a key courier on a private page log)', () 
       await device.join({ accountId: h.account!, attestation });
       // The join's own answer carried the key, sealed to this device: no delivery run by hand, nothing awaited
       expect(calls.filter(method => method === 'selfAdmit')).toHaveLength(1);
-      expect(answered!.map(lb => [lb.recipientHex === identity.publicKeyHex, lb.group, lb.epoch])).toEqual([[true, group, 1]]);
-      expect(device.session.getGroupKey(group, 1)).not.toBeNull();
+      expect(answered!.map(lb => [lb.recipientHex === identity.id, lb.group, typeof lb.epoch === 'string'])).toEqual([[true, group, true]]);
+      expect(device.session.getGroupKey(group)).not.toBeNull();
       expect(device.status.awaitingKeys).toBe(false);
       // The host stored it too (a later boot of this device finds it), once
       expect(await inDO(h.id, t => deliverCentralKeys(t))).toBe(0);
@@ -171,7 +171,7 @@ describe('central access (the host as a key courier on a private page log)', () 
 
   it('opens a private page open to anyone with its link with nobody online, the host anchoring its log', { timeout: 120_000 }, async () => {
     const h = await create();
-    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
       const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
@@ -188,7 +188,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       const keyed = await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
         await visitor.sync();
-        return visitor.session.getGroupKey(group, 1);
+        return visitor.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
       expect(visitor.finality('authority').policy?.keys).toEqual([(await getJson(h, 'page')).body.anchorKeyHex]);
@@ -215,7 +215,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       const keyed = await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
         await device.sync();
-        return device.session.getGroupKey(group, 1);
+        return device.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
       const f = device.finality('authority');
@@ -307,7 +307,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       const keyed = await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
         await device.sync();
-        return device.session.getGroupKey(group, 1);
+        return device.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
       expect(device.status.awaitingKeys).toBe(false);

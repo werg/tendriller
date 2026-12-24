@@ -10,7 +10,8 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   createSigningIdentity, defineApplication, defineCommand, defineQuery, exportSigningIdentity, hexToBytes,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore as LogMemoryStore, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';

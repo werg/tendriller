@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, signerId } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openAccountSession } from '../src/accounts/browsers';
 import { provisionHomeWithSteward } from '../src/steward';
 import { BASE, create, req } from './helpers';
@@ -39,7 +40,7 @@ const openLog = (genesis: any, identity: any, visit: Visit) => LogApplicationSes
 async function logOn(account: string, first: Visit, second: Visit) {
   const info = (await first.fetcher(`${first.origin}/_tendril/log/page`).then(jsonOf)).body;
   const identity = createLogIdentity(), genesis = await createLog(client(first), { creator: identity, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
-    ...(info.home ? { signers: { list: [signerId(identity.publicKeyHex)] } } : {}), grants: [], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    ...(info.home ? { signers: { devices: [identity.id] } } : {}), grants: [], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   const made = await openLog(genesis, identity, first), other = await openLog(genesis, createLogIdentity(), second);
   const { body: attestation } = await post(second, 'log/attest', { deviceHex: other.publicKeyHex });
   await other.join({ accountId: account, attestation });
@@ -85,14 +86,14 @@ describe('removing one of a person’s devices, at the host', () => {
       expect((await kept.home.fetcher(`${kept.home.origin}/_tendril/account/overview`)).status).toBe(200);
 
       // Its keys need no sign-in: Home's is held already, the page's from the moment Home says so
-      await expect(onHome.other.removeMember(onHome.made.publicKeyHex)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
+      await expect(onHome.other.removeDevice(onHome.made.id)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
       const held = await post(kept.home, `account/t/${h.id}/log/hold-devices`, { browser: onLaptop.id, keys: [] });
       expect(held).toMatchObject({ status: 200, body: { held: [onPage.other.publicKeyHex] } });
-      await expect(onPage.other.removeMember(onPage.made.publicKeyHex)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
+      await expect(onPage.other.removeDevice(onPage.made.id)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
       // The phone acts on, and once the log has removed the key the log answers for itself
-      await onPage.made.removeMember(onPage.other.publicKeyHex);
+      await onPage.made.removeDevice(onPage.other.id);
       expect(await named()).toEqual(new Map([[onPage.made.publicKeyHex, onPhone.id]]));
-      await expect(onPage.other.removeMember(onPage.made.publicKeyHex)).rejects.not.toThrow(/PRINCIPAL_SUSPENDED/u);
+      await expect(onPage.other.removeDevice(onPage.made.id)).rejects.not.toThrow(/PRINCIPAL_SUSPENDED/u);
     } finally { for (const { made, other } of [onHome, onPage]) { await other.close(); await made.close(); } }
   });
 
@@ -110,7 +111,7 @@ describe('removing one of a person’s devices, at the host', () => {
     expect(attested.status).toBe(200);
     try {
       await visit.join({ accountId: account, attestation: attested.body });
-      expect(visit.members().find(m => m.principalHex === deviceHex)?.accountId).toBe(account);
+      expect(visit.members().find(m => m.principalHex === visit.id)?.accountId).toBe(account);
     } finally { await visit.close(); }
     for (const path of [route, `account/t/${h.id}/log/hold-devices`, `account/t/${h.id}/log/home-seal`]) expect((await post(atTheirs, path, { deviceHex, keys: [], browser: null })).status, path).toBe(404);
     // Not from the page itself, nor with Home's cookie from elsewhere

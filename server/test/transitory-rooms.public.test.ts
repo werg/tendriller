@@ -242,6 +242,7 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
   const makeSignalAuth = (identity: ReturnType<typeof createLogIdentity>) =>
     encodeLogWire(signHostRequest({
       action: 'signal_poll',
+      to: host.address,
       logId: genesis.logId,
       body: { ring: null, after: 0 },
       issuedAtMs: Date.now(),

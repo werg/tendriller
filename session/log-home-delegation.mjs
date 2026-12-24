@@ -118,7 +118,7 @@ export async function homeDelegationCutTime(host, homeLogId) {
     if (!genesis) return null;
     if (typeof host.getLatestCheckpoint === 'function') {
       const ckpt = await host.getLatestCheckpoint(homeLogId, 'authority').catch(() => null);
-      if (ckpt) return ckpt.cut.throughMs;
+      if (ckpt) return ckpt.throughMs;
     }
     return genesis.createdAtMs ?? 0;
   } catch {

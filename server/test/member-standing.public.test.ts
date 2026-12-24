@@ -3,9 +3,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, generateEpochKey, groupEpoch, signHostRequest, type LogServiceApi,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, generateEpochKey, groupEpoch, signHostRequest, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
-import { pageRoleOf } from '@chronolog/peer-session';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { epochKeyCommitment, pageRoleOf } from '@chronolog/peer-session';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createPage, inDO, req } from './helpers';
 import { BOTH, NEITHER, can, closePages, member, page, webhook } from './helpers/member-page';
@@ -33,16 +34,17 @@ async function leaveAlone(p: Page) {
 }
 
 it('a member\'s device starts again from what the page\'s service keeps for it', { timeout: 120_000 }, async () => {
-  const p = await page(undefined, 'writer', { intervalMs: 200, slackMs: 3000 });
+  const p = await page(undefined, 'writer', { intervalMs: 200, quietMs: 3000 });
   const a = await p.join(await member(72001, ACME));
   await p.app.write('notes', 'add', 'one'); await p.app.sync();
   await vi.waitFor(async () => { await p.app.sync(); expect((await p.app.publishCheckpoint('page')).length).toBeGreaterThan(0); }, { timeout: 60_000, interval: 500 });
   await expect(p.service.getLatestCheckpoint(p.genesis.logId, 'page')).rejects.toThrow(/LOG_READ_UNAUTHORIZED/u);
-  await expect(p.service.fetchLockbox(p.genesis.logId, p.group, 1, a.identity.publicKeyHex)).rejects.toThrow(/LOCKBOX_FETCH_UNAUTHORIZED/u);
+  const epoch = epochKeyCommitment(p.key);
+  await expect(p.service.fetchLockbox(p.genesis.logId, { group: p.group, epoch, recipientHex: a.identity.id })).rejects.toThrow(/LOCKBOX_FETCH_UNAUTHORIZED/u);
   // The device itself gets both as before: its keys by a signed request, the checkpoint with its boot
-  const body = { group: p.group, epoch: 1, recipientHex: a.identity.publicKeyHex };
-  const reader = signHostRequest({ logId: p.genesis.logId, signer: a.identity, issuedAtMs: Date.now(), action: 'fetch_lockbox', body });
-  expect((await p.service.fetchLockbox(p.genesis.logId, p.group, 1, a.identity.publicKeyHex, { reader }))?.recipientHex).toBe(a.identity.publicKeyHex);
+  const body = { group: p.group, epoch, recipientHex: a.identity.id };
+  const reader = signHostRequest({ logId: p.genesis.logId, to: p.service.address, signer: a.identity, issuedAtMs: Date.now(), action: 'fetch_lockbox', body });
+  expect((await p.service.fetchLockbox(p.genesis.logId, { ...body, reader }))?.recipientHex).toBe(a.identity.id);
   const again = await p.device(a.identity);
   await again.sync();
   await vi.waitFor(async () => { await again.sync(); expect(await again.query('notes', null)).toContain('one'); });
@@ -52,13 +54,13 @@ it('devices of a member join, and join again once a membership is confirmed agai
   const p = await page();
   const ann = await member(72011, ACME);
   await p.join(ann);
-  // Two ways to hand in a join: the one devices use, and as any other fact on the page's authority
+  // Two ways to hand in a join: the one devices use, and as any other entry on the page's authority
   const asFact = (answers: unknown[]): LogServiceApi => new Proxy(p.service, { get: (target, name) => {
     if (name !== 'selfAdmit') return Reflect.get(target, name);
-    return async (logId: string, { joinFact, lockboxes }: Parameters<LogServiceApi['selfAdmit']>[1]) => {
-      const out = await target.submitAuthorityFact(logId, joinFact, lockboxes ? { lockboxes } : undefined);
+    return async (logId: string, params: Parameters<LogServiceApi['selfAdmit']>[1]) => {
+      const [out] = await target.submitEntries(logId, { domain: 'authority', items: [{ entry: params.entry, keys: params.keys }] });
       answers.push(out);
-      return out.ok ? { ok: true as const, entry: out.entry, lockboxes: [] } : { ok: false as const, reason: out.code };
+      return out?.ok ? { ok: true as const, entry: out.entry, lockboxes: [] } : { ok: false as const, reason: out?.code ?? 'refused' };
     };
   } });
   const plain = await p.attest(ann), fact = await p.attest(ann), early = await p.attest(ann);
@@ -126,11 +128,13 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const genesis = await createLog(host, { creator: owner, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex], grants: [], domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }], initialGroups: [groupEpoch(group, key)] });
   const open = (identity: ReturnType<typeof createLogIdentity>) => LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   const app = await open(owner);
-  app.session.setGroupKey(group, 1, key);
+  app.session.setGroupKey(group, key);
   await app.sync();
   await syncCentralAccess(app, (await (await asOwner(`${base}/page`)).json() as { centralAccess: Parameters<typeof syncCentralAccess>[1] }).centralAccess);
-  await app.importView({ alias: 'home', sourceHost: connectLogService(`${base}/home`, { fetch: asOwner }), sourceLogId: home.app.logId, viewName: 'delegation' });
-  await app.setDelegation('home', 'admin');
+  await app.setSource('home', { logId: home.app.logId });
+  await app.grant({ subject: 'from:home/admin', role: 'admin', target: 'page' });
+  await app.grant({ subject: 'from:home/writer', role: 'writer', target: 'page' });
+  await app.grant({ subject: 'from:home/reader', role: 'reader', target: 'page' });
   const joined = async (who: Person) => {
     const device = createLogIdentity();
     const attestation = await inDO(h.id, t => logServiceHost(t).service.issueJoinAttestation(genesis.logId, { deviceHex: device.publicKeyHex, accountId: who.accountId, issuedAtMs: Date.now() }));
@@ -157,7 +161,7 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
 });
 
 it('a new device alone signs in, gets the page\'s keys with its join and reads', { timeout: 120_000 }, async () => {
-  const p = await page(undefined, 'writer', { intervalMs: 5_000, slackMs: 180_000 });
+  const p = await page(undefined, 'writer', { intervalMs: 5_000, quietMs: 180_000 });
   const ann = await member(72051, ACME), ben = await member(72052, ACME);
   await p.join(ben);
   const late = await p.attest(ben);
@@ -167,17 +171,17 @@ it('a new device alone signs in, gets the page\'s keys with its join and reads',
 
   const at = await p.attest(ann), device = await p.device(at.identity);
   await device.join(at.attestation);
-  expect(device.session.getGroupKey(p.group, 1)).not.toBeNull();
+  expect(device.session.getGroupKey(p.group)).not.toBeNull();
   await device.sync();
   expect(await device.query('notes', null)).toEqual(['written before']);
   const other = await p.device(late.identity);
   await other.join(late.attestation).catch(() => {});
   await other.sync().catch(() => {});
-  expect(other.session.getGroupKey(p.group, 1)).toBeNull();
+  expect(other.session.getGroupKey(p.group)).toBeNull();
 });
 
 it('a new device alone signs in to Home and opens a private page with what Home keeps for it', { timeout: 120_000 }, async () => {
-  const windows = { intervalMs: 5_000, slackMs: 180_000 };
+  const windows = { intervalMs: 5_000, quietMs: 180_000 };
   const home = await page({}, 'writer', windows), p = await page({}, null, windows);
   const secret = crypto.getRandomValues(new Uint8Array(32)), keyring = await homeKeyringIdentity(Uint8Array.from(secret), p.genesis.logId);
   await p.app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', keyringScope: 'home', wrapKeyHex: hex(keyring.wrapPublicKey) });

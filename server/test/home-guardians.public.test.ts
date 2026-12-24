@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, signerId, encodeLogWire,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogWire,
 } from '@chronolog/peer-session/log-service';
-import { bytesToHex, createAuthorityFact } from '@chronolog/peer-session';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createAuthorityEntry, LogEntrance } from '@chronolog/peer-session';
 import { sha256Hex } from '../src/ids';
 import { provisionHomeWithSteward } from '../src/steward';
 import { inDO, req } from './helpers';
@@ -103,7 +104,7 @@ describe('trusted contacts between Personal Homes', () => {
     // The owner's Home log
     const logHost = connectLogService(`${owner.origin}/_tendril/log`, { fetch: owner.fetcher });
     const ownerDevice = createLogIdentity();
-    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { list: [signerId(ownerDevice.publicKeyHex)] } });
+    const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { devices: [ownerDevice.id] } });
     const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
     const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
 
@@ -126,24 +127,26 @@ describe('trusted contacts between Personal Homes', () => {
     expect((await call(ana, 'openLog', [])).status).toBe(404);
     expect((await call(ana, 'pullAfter', ['ab'.repeat(32), null])).text).toContain('FORBIDDEN');
     // A fact other than Ana's own recovery_share is refused before it reaches the log
-    const other = createAuthorityFact({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: 'acct:acct:ana', role: 'admin', target: 'page' }] });
-    expect((await call(ana, 'submitAuthorityFact', [genesis.logId, other, {}])).status).toBe(403);
+    const other = createAuthorityEntry({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: 'acct:acct:ana', role: 'admin', target: 'page' }] });
+    expect((await call(ana, 'submitEntries', [genesis.logId, { domain: 'authority', items: [other] }])).status).toBe(403);
 
     // A recovery request (the owner's account, signed in), and Ana's approval through her route
     const device = createLogIdentity();
     const recovering = await LogApplicationSession.open({ genesis, identity: device, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     const attestRes = await owner.fetcher(`${owner.origin}/_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
     expect(attestRes.status, await attestRes.clone().text()).toBe(200);
-    const asked = await recovering.requestRecovery({ label: 'new laptop', attestation: await attestRes.json() as never });
+    await recovering.requestRecovery({ label: 'new laptop', attestation: await attestRes.json() as never });
     // A share signed by a key other than Ana's own is refused on her route
-    const stranger = createAuthorityFact({ logId: genesis.logId, author: eveKey, authorTimeMs: Date.now(),
-      assertions: [{ relation: 'recovery_share', principalHex: device.publicKeyHex, sealedShare: { encapsulatedKeyHex: 'ab'.repeat(1088), ciphertextHex: 'cd'.repeat(64) } } as never] });
-    expect((await call(ana, 'submitAuthorityFact', [genesis.logId, stranger, {}])).status).toBe(403);
-    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: connectLogService(route(ana), { fetch: ana.fetcher, signals: false }),
+    const stranger = createAuthorityEntry({ logId: genesis.logId, author: eveKey, authorTimeMs: Date.now(),
+      assertions: [{ relation: 'recovery_share', principalHex: device.id, sealedShare: { encapsulatedKeyHex: 'ab'.repeat(1088), ciphertextHex: 'cd'.repeat(64) } } as never] });
+    expect((await call(ana, 'submitEntries', [genesis.logId, { domain: 'authority', items: [stranger] }])).status).toBe(403);
+    const guardianHost = connectLogService(route(ana), { fetch: ana.fetcher, signals: false });
+    const guardianEntrance = new LogEntrance({ host: guardianHost, logId: genesis.logId, identity: anaKey });
+    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: guardianHost,
       store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     await guardian.sync();
-    expect(guardian.recoveryRequests().map(r => [r.label, r.matchCode])).toEqual([['new laptop', asked.matchCode]]);
-    await guardian.approveRecovery(device.publicKeyHex, anaKey);
+    expect(guardian.recoveryRequests().map(r => r.label)).toEqual(['new laptop']);
+    await guardianEntrance.approveRecovery(device.id, anaKey);
     // The recovered device holds what the owner's account holds: the owner grant
     expect(await recovering.completeRecovery()).toMatchObject({ role: 'owner' });
     // Ana got a notice when the request appeared

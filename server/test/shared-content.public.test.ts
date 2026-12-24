@@ -12,6 +12,7 @@ import {
   putSharedNodes, readSharedNode, referenceSharedRoot, releasePageSharedRoots, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
 } from '../src/shared-content';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { publicNames } from '@chronolog/peer-session';
 import { agentReq, create, req } from './helpers';
 
 const DAY = 86_400_000;
@@ -273,16 +274,13 @@ describe('the store as a page log service reads it', () => {
     const source = sharedContentSource(env);
     await admitSharedRoot(env, img.root.hash, T0);
     await putSharedNodes(env, img.root.hash, [img.root, img.a]);
-    expect(await source.holdsWhole(img.root.hash)).toBe(false);
-    expect(await source.store.get(`cas/pub/${img.a.hash}`)).toEqual(img.a.bytes);
+    expect((await source.whole([img.root.hash]))[0]).toBe(false);
+    expect((await source.read([img.a.hash], 'none'))[0]).toMatchObject({ ok: true, encoded: img.a.bytes });
     await putSharedNodes(env, img.root.hash, img.all.filter(n => n !== img.root && n !== img.a));
     expect((await advanceSharedRoot(env, img.root.hash, T0)).state).toBe('complete');
-    expect(await source.holdsWhole(img.root.hash)).toBe(true);
-    expect(await source.holdsWhole(img.a1.hash)).toBe(true);
-    expect(await source.store.get(`cas/pub/${img.a1.hash}`)).toEqual(img.a1.bytes);
-    expect(await source.store.get(`cas/priv/${img.a1.hash}`)).toBeNull();
-    expect(await source.store.get(`cas/pub/${node(random(8)).hash}`)).toBeNull();
-    await expect(source.store.put()).rejects.toThrow('SHARED_CONTENT_READ_ONLY');
+    expect(await source.whole([img.root.hash, img.a1.hash])).toEqual([true, true]);
+    expect((await source.read([img.a1.hash], 'none'))[0]).toMatchObject({ ok: true, encoded: img.a1.bytes });
+    expect((await source.read([node(random(8)).hash], 'none'))[0]).toMatchObject({ ok: false });
   });
 
   it('a page naming a held root in its OS binding keeps it hot, and releases it when it stops', async () => {
@@ -315,7 +313,7 @@ describe('the kit\'s content', () => {
     const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
     const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: h.account!, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
     // A setup asks whether the host holds a tool's module: it does, and the page now refers to the kit root
-    expect(await host.holdsContent(logId, [kit.a.hash, img.b.hash])).toEqual({ held: [kit.a.hash, img.b.hash] });
+    expect(await host.holdsContent(logId, publicNames([kit.a.hash, img.b.hash]))).toEqual({ held: [kit.a.hash, img.b.hash] });
     const refs = async (root: string) => (await env.FILES.list({ prefix: `shared/refs/v1/${root}/` })).objects.map(o => o.key.split('/').at(-1));
     expect(await refs(kit.root.hash)).toEqual([h.id]);
     expect(await refs(img.root.hash)).toEqual([]);
@@ -344,9 +342,9 @@ describe('the nixpkgs catalogue', () => {
     clearSharedContentCaches();
     const counted = countingWrites();
     const source = sharedContentSource(counted.env, () => T0, 'page-one');
-    expect(await source.holdsManyWhole([catalogue.a.hash, catalogue.b.hash])).toEqual([true, true]);
+    expect(await source.whole([catalogue.a.hash, catalogue.b.hash])).toEqual([true, true]);
     const snapshotOnly = counted.writes();
-    expect(await source.holdsManyWhole([catalogue.a.hash])).toEqual([true]);
+    expect(await source.whole([catalogue.a.hash])).toEqual([true]);
     expect(counted.writes()).toBe(snapshotOnly);
     expect((await env.FILES.list({ prefix: 'shared/refs/v1/' })).objects).toEqual([]);
     const swept = await sweepSharedRoots(env, { current: new Set(), now: T0 + 4000 * DAY });
@@ -391,9 +389,9 @@ describe('a page log reads through to the host\'s images', () => {
     const h = await create();
     const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
     const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: h.account!, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
-    const got = await host.getContent(logId, [img.root.hash, img.a1.hash]);
+    const got = await host.getContent(logId, publicNames([img.root.hash, img.a1.hash]));
     expect(new Map(got.nodes.map(n => [n.hash, n.encoded]))).toEqual(new Map([[img.root.hash, img.root.bytes], [img.a1.hash, img.a1.bytes]]));
-    expect(await host.holdsContent(logId, [img.root.hash, node(random(8)).hash])).toEqual({ held: [img.root.hash] });
+    expect(await host.holdsContent(logId, publicNames([img.root.hash, node(random(8)).hash]))).toEqual({ held: [img.root.hash] });
     expect((await env.FILES.list({ prefix: `t/${h.id}/` })).objects.filter(o => o.key.includes(img.a1.hash))).toEqual([]);
 
     // The page's setup asks the same through its agent route

@@ -7,9 +7,10 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createAuthorityEntry } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.mjs';
 import { deleteUnreferencedContent, servedVersion, storeContent, storeContents } from '../src/files';
 import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFiles } from '../src/shared-files';
@@ -22,8 +23,11 @@ async function openPageLog(h: Handle, { open = false } = {}) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  if (open) expect(await host.submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(),
-    assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }))).toMatchObject({ ok: true });
+  if (open) {
+    const { entry, keys } = createAuthorityEntry({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(),
+      assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+    expect((await host.submitEntries(genesis.logId, { domain: 'authority', items: [{ entry, keys }] }))[0]).toMatchObject({ ok: true });
+  }
   return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 }

@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it, vi } from 'vitest';
-import { connectLogService, createLog, createLogIdentity, LogApplicationSession, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/log-service';
+import { connectLogService, createLog, createLogIdentity, LogApplicationSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { CLOUD_AGENT_MODEL, parseCloudAgentResult, reserveCloudAgentRequest } from '../src/cloud-agent';
 import { applyPlanToAccount } from '../src/billing/entitlements';

@@ -428,7 +428,7 @@ export async function inspectUpstream(session, { upstream = null, configuration 
       );
       if (alreadyOnSigned) return settled('up-to-date', { remote: signed, verified: true });
       // A newer signed release this host does not serve (yet): shown as an update that waits for it
-      if (resolved.baseReleaseRev !== null && Number.isSafeInteger(rel.seq) && rel.seq > resolved.baseReleaseRev) {
+      if (resolved.baseReleaseRev !== null && typeof rel.seq === 'number' && Number.isSafeInteger(rel.seq) && rel.seq > resolved.baseReleaseRev) {
         return settled('blocked', { blockedReason: 'release_not_served', remote: signed, behind: 1 });
       }
       // The host serves the build this page already runs, ahead of the signed channel (its claim:

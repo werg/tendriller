@@ -136,7 +136,7 @@ function ownRoles(app) {
   const own = without({ sources: new Map() });
   const named = new Set([...regs.grants.values()].map(g => g.subject).concat([...regs.groupMembers.values()].map(m => m.member)).filter(s => s.startsWith('org:')));
   const accountOf = (/** @type {LogApplicationSession['id']} */ key) => regs.accounts.get(key);
-  const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(key)] : [])));
+  const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(/** @type {LogApplicationSession['id']} */ (key))] : [])));
   const personal = throughOrganization.size === 0 ? own : without({
     sources: new Map(), joinGroups: new Map(),
     grants: new Map([...regs.grants].filter(([, g]) => g.subject !== SIGNED_IN)),

@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { afterAll, describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { createAuthorityEntry } from '@chronolog/peer-session';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import type { Env } from '../src/env';
 import { createVersion, servedVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
@@ -223,10 +224,11 @@ async function publisher(h: Handle) {
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   const openRead = async () => {
-    const result = await host.submitAuthorityFact(genesis.logId, createAuthorityFact({
+    const { entry, keys } = createAuthorityEntry({
       logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
-    }));
-    expect(result).toMatchObject({ ok: true });
+    });
+    const result = await host.submitEntries(genesis.logId, { domain: 'authority', items: [{ entry, keys }] });
+    expect(result[0]).toMatchObject({ ok: true });
   };
   const hex = async (data: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
   const publish = async (text: string) => {

@@ -2,8 +2,9 @@ import { evictDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { advance, create, inDO, req, stub, type Handle } from './helpers';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import type { Tendril } from '../src/tendril';

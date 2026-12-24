@@ -3,7 +3,8 @@
 // device gets here it gets from the service or from what its person holds.
 import { afterEach, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { MemoryBytesStore, QuickJsSandbox, type LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, type LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import * as homeDomain from '../../../docs/tutorial/templates/home/domain.mjs';
 import { admissionExtensions } from '../../../session/log-admission.mjs';

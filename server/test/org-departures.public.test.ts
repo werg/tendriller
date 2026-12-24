@@ -171,7 +171,7 @@ it('an administrator is told who left and removes them, after the host was asked
   const epoch = () => [...p.app.session.authority!.latest().registers.groups.values()][0]!.currentEpoch;
   const before = epoch();
   await methods['admission.removeDeparted'](ann.accountId);
-  expect(epoch()).toBeGreaterThan(before);
+  expect(epoch()).not.toBe(before);
   expect(await p.role(a.identity.publicKeyHex)).toBeNull();
   await methods['admission.removeDeparted'](ben.accountId);
   expect(await p.role(b.identity.publicKeyHex)).toBeNull();

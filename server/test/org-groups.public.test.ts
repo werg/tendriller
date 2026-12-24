@@ -2,8 +2,9 @@ import { expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { create, inDO, req } from './helpers';
 import { sha256Hex } from '../src/ids';
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
@@ -101,7 +102,7 @@ it('an account that is a member on the log opens the page by its plain URL on a 
   expect(html).toContain('"viewerRole":"guest"');
 
   // Removing his last device ends the account's access by the plain URL.
-  await app.removeMember(device.publicKeyHex);
+  await app.removeDevice(device.id);
   await app.close();
   expect((await openPlainUrl()).status).toBe(403);
   const after = await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! }, redirect: 'manual' });

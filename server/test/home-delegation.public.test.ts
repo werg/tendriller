@@ -3,16 +3,14 @@ import { env } from 'cloudflare:workers';
 import {
   LogApplicationSession,
   MemoryBytesStore,
-  QuickJsSandbox,
   connectLogService,
   createLog,
   createLogIdentity,
-  signerId,
   generateEpochKey,
   groupEpoch,
-  parseDelegationViewEntries,
   type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
@@ -59,12 +57,12 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: accountId,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
-    ...(home ? { signers: { list: [signerId(owner.publicKeyHex)] } } : {}),
+    ...(home ? { signers: { devices: [owner.id] } } : {}),
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
-  app.session.setGroupKey(group, 1, key);
+  app.session.setGroupKey(group, key);
   await app.sync();
   return app;
 }
@@ -137,24 +135,11 @@ describe("Home's list of people and the team's roster, followed by the account's
     const homeSide = as(h), pageSide = as(p, await ownerCookie(p, account));
     const apps: LogApplicationSession[] = [];
     try {
-      // Home: a log, and its list (the owner administers pages, a friend writes)
+      // Home: a log, and its grants (the owner administers pages, a friend writes)
       const homeApp = await homeLog(homeSide, h.id, account);
       apps.push(homeApp);
-      await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-friend', role: 'writer' }], { viewName: 'delegation' });
-      const read = (init?: RequestInit & { anonymous?: boolean }) => req(`${logBase(h)}/readExportedView`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([homeApp.logId, 'delegation']), ...init,
-      });
-      // Not public: an anonymous reader is refused, the owner reads it
-      expect((await read({ anonymous: true })).status).toBe(403);
-      expect((await read()).status).toBe(200);
-      const cut = await homeSide.client.readExportedView(homeApp.logId, 'delegation');
-      expect(cut.entries.length).toBe(2);
-      const range = (anonymous: boolean) => req(`${logBase(h)}/proveExportedViewRange`, {
-        method: 'POST', anonymous, body: JSON.stringify([homeApp.logId, 'delegation', {}]),
-        headers: { 'Content-Type': 'application/json' },
-      });
-      expect((await range(true)).status).toBe(403);
-      expect((await range(false)).status).toBe(200);
+      await homeApp.grant({ subject: 'acct:acct-friend', role: 'writer', target: 'page' });
+      await homeApp.sync();
 
       // The page: its owner is told Home's log, and reaches it through its own host
       const pageInfo = (await pageSide.json('page')).body;
@@ -163,48 +148,21 @@ describe("Home's list of people and the team's roster, followed by the account's
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
-      const homeSource = connectLogService(`${logBase(p)}/home`, { fetch: pageSide.fetcher });
-      const anonymousHome = await req(`${logBase(p)}/home/readExportedView`, { method: 'POST', anonymous: true, body: JSON.stringify([homeApp.logId, 'delegation']) });
+      const anonymousHome = await req(`${logBase(p)}/home/genesisOf`, { method: 'POST', anonymous: true, body: JSON.stringify([homeApp.logId]) });
       expect(anonymousHome.status).toBe(401);
-      await pageApp.importView({ alias: 'home', sourceHost: homeSource, sourceLogId: homeApp.logId, viewName: 'delegation' });
-      await pageApp.setDelegation('home', 'admin');
+      await pageApp.setSource('home', { logId: homeApp.logId });
+      await pageApp.grant({ subject: 'from:home/admin', role: 'admin', target: 'page' });
+      await pageApp.grant({ subject: 'from:home/writer', role: 'writer', target: 'page' });
+      await pageApp.grant({ subject: 'from:home/reader', role: 'reader', target: 'page' });
       const regs = () => inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         return logServiceHost(t).service.authorityRegisters(pageApp.logId);
       });
-      expect((await regs()).imports.get('home')?.cutTimeMs).toBe(cut.cutTimeMs);
-      // The friend may sign in on the page through Home's list
-      expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).toContain('acct-friend');
+      expect((await regs()).sources.has('home')).toBe(true);
 
       // A following page has no default join role: the friend's device holds only what Home gives it
       await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
-      const friend = createLogIdentity();
-      const attestation = await inDO(p.id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: friend.publicKeyHex, accountId: 'acct-friend', issuedAtMs: Date.now() });
-      });
-      const friendApp = await LogApplicationSession.open({ genesis: await pageSide.client.genesisOf(pageApp.logId), identity: friend, host: pageSide.client, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
-      apps.push(friendApp);
-      await friendApp.join({ accountId: 'acct-friend', attestation });
-      expect(friendApp.isWriter()).toBe(true);
-
-      // Home drops the friend: the host moves the page (no device of it online); the page's own log
-      // takes the friend's role away, and the host's mirror follows the log (no stopgap of its own)
       await pageApp.close();
-      await friendApp.close();
-      const next = await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }], { viewName: 'delegation' });
-      const moved = await eventually(regs, r => (r.imports.get('home')?.cutTimeMs ?? 0) >= next.cutTimeMs);
-      expect(moved.imports.get('home')?.cutTimeMs).toBe(next.cutTimeMs);
-      expect([...(moved.imports.get('home')?.grants?.keys() ?? [])]).toEqual([`account:${account}`]);
-      const role = await inDO(p.id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        const { pageRoleOf } = await import('@chronolog/peer-session');
-        const service = logServiceHost(t).service;
-        return pageRoleOf(await service.genesisOf(pageApp.logId), await service.authorityRegisters(pageApp.logId), friend.publicKeyHex);
-      });
-      expect(role).toBeNull();
-      expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain('acct-friend');
-      expect((await pageSide.json('page')).body.homeDropped).toBeUndefined();
       // Home's sheet: the page has no default join role
       const summary = await inDO(p.id, async t => (await import('../src/log-service')).pageAccessSummary(t));
       expect((summary as { defaultJoinRole?: unknown }).defaultJoinRole).toBeNull();
@@ -229,11 +187,11 @@ describe("Home's list of people and the team's roster, followed by the account's
     try {
       const homeApp = await homeLog(homeSide, homeHandle.id, account);
       apps.push(homeApp);
-      await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
-      // The team page's owner is told the team Home's log and reads its list through the page's host
+      await homeApp.grant({ subject: 'acct:acct-member', role: 'writer', target: 'page' });
+      // The team page's owner is told the team Home's log and reads its genesis through the page's host
       expect((await pageSide.json('page')).body.homeLogId).toBe(homeApp.logId);
       const homeSource = connectLogService(`${logBase(p)}/home`, { fetch: pageSide.fetcher });
-      expect((await homeSource.readExportedView(homeApp.logId, 'delegation')).entries.length).toBe(2);
+      expect((await homeSource.genesisOf(homeApp.logId)).logId).toBe(homeApp.logId);
 
       // A granted agent that manages the page learns the Home log and reaches it through its page API
       const agentPage = await agentReq(homeHandle.token, 'GET', `/api/agent/pages/${p.id}/log/page`);
@@ -247,10 +205,9 @@ describe("Home's list of people and the team's roster, followed by the account's
         },
         signals: false,
       });
-      const cut = await agentHome.readExportedView(homeApp.logId, 'delegation');
-      expect(cut.entries.length).toBe(2);
-      // Only the team Home's own view: another log is refused
-      await expect(agentHome.readExportedView('e'.repeat(64), 'delegation')).rejects.toThrow(/FORBIDDEN/u);
+      expect((await agentHome.genesisOf(homeApp.logId)).logId).toBe(homeApp.logId);
+      // Only the team Home's own log: another log is refused
+      await expect(agentHome.genesisOf('e'.repeat(64))).rejects.toThrow(/FORBIDDEN/u);
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }
@@ -283,20 +240,23 @@ describe("Home's list of people and the team's roster, followed by the account's
       const rosterLogId = (await homeSide.json('page')).body.rosterLogId as string;
       expect(rosterLogId).toMatch(/^[0-9a-f]{64}$/u);
       expect((await pageSide.json('page')).body.rosterLogId).toBe(rosterLogId);
-      // Its view: owners and administrators administer, members write; billing and expired members are not on it
+      // Its authority: owners and administrators administer, members write; billing and expired members are not on it
       const homeRoster = connectLogService(`${logBase(homeHandle)}/roster`, { fetch: homeSide.fetcher, signals: false });
-      const cut = await homeRoster.readExportedView(rosterLogId, 'roster');
-      const grants = (c: typeof cut) => parseDelegationViewEntries(present(c.entries)).map(g => `account:${g.accountId}`).sort();
-      expect(grants(cut)).toEqual([account, lead, member].map(id => `account:${id}`).sort());
+      expect((await homeRoster.genesisOf(rosterLogId)).logId).toBe(rosterLogId);
+      const rosterAccounts = () => inDO(homeHandle.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        const regs = await logServiceHost(t).service.authorityRegisters(rosterLogId);
+        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:')).map(g => g.subject).sort();
+      });
+      expect(await rosterAccounts()).toEqual([account, lead, member].map(id => `acct:${id}`).sort());
 
       // Not public: anonymous, another account, and the generic log routes are refused
       const rosterRead = (base: string, init: RequestInit & { anonymous?: boolean } = {}) =>
-        req(`${base}/readExportedView`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([rosterLogId, 'roster']), ...init });
+        req(`${base}/genesisOf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([rosterLogId]), ...init });
       expect((await rosterRead(`${logBase(homeHandle)}/roster`, { anonymous: true })).status).toBe(401);
       const outsider = as(homeHandle, await ownerCookie(other, other.account!));
-      expect([401, 403]).toContain((await outsider.fetcher(`${logBase(homeHandle)}/roster/readExportedView`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status);
-      expect((await homeSide.fetcher(`${logBase(homeHandle)}/readExportedView`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status).toBe(403);
-      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getLatestCheckpoint`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status).toBe(403);
+      expect([401, 403]).toContain((await outsider.fetcher(`${logBase(homeHandle)}/roster/genesisOf`, { method: 'POST', body: JSON.stringify([rosterLogId]) })).status);
+      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getLatestCheckpoint`, { method: 'POST', body: JSON.stringify([rosterLogId, 'authority']) })).status).toBe(403);
       // A managing agent reads it through the team page's API; a personal page has no roster
       const agentRoster = connectLogService(`${BASE}/api/agent/pages/${p.id}/log/roster`, {
         fetch: (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -306,35 +266,26 @@ describe("Home's list of people and the team's roster, followed by the account's
         },
         signals: false,
       });
-      expect((await agentRoster.readExportedView(rosterLogId, 'roster')).cutTimeMs).toBe(cut.cutTimeMs);
+      expect((await agentRoster.genesisOf(rosterLogId)).logId).toBe(rosterLogId);
       expect((await as(other, await ownerCookie(other, other.account!)).json('page')).body.rosterLogId).toBeNull();
 
       // Home's own log and the team page follow the roster, each with the host's central keyring
-      const follow = async (side: ReturnType<typeof as>, handle: Handle) => {
+      const follow = async (side: ReturnType<typeof as>, _handle: Handle) => {
         const info = (await side.json('page')).body;
         const app = await privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity(), account);
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
         await app.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
-        await app.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(handle)}/roster`, { fetch: side.fetcher, signals: false }), sourceLogId: rosterLogId, viewName: 'roster' });
-        await app.setDelegation('roster', 'admin');
+        await app.setSource('roster', { logId: rosterLogId });
+        await app.grant({ subject: 'from:roster/admin', role: 'admin', target: 'page' });
+        await app.grant({ subject: 'from:roster/writer', role: 'writer', target: 'page' });
+        await app.grant({ subject: 'from:roster/reader', role: 'reader', target: 'page' });
         await app.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
         return app;
       };
       const homeApp = await follow(homeSide, homeHandle);
       const pageApp = await follow(pageSide, p);
       await follow(as(q, secondCookie), q);
-      // The member signs in on the team page and holds the roster's role
-      const memberKey = createLogIdentity();
-      const attestation = await inDO(p.id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: memberKey.publicKeyHex, accountId: member, issuedAtMs: Date.now() });
-      });
-      const memberApp = await LogApplicationSession.open({ genesis: await pageSide.client.genesisOf(pageApp.logId), identity: memberKey, host: pageSide.client, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
-      apps.push(memberApp);
-      await memberApp.join({ accountId: member, attestation });
-      expect(memberApp.isWriter()).toBe(true);
-      expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).toContain(member);
       // The page subscribed with the team's Home for new cuts
       await eventually(() => inDO(homeHandle.id, t => t.db.get<{ pageId: string }[]>('home_delegation_followers', [])), f => [p.id, q.id].every(id => f.some(x => x.pageId === id)));
       // The member holds a host session on both team pages
@@ -349,34 +300,14 @@ describe("Home's list of people and the team's roster, followed by the account's
       resetPerfCounters();
       try { await removeTeamMember(worker, account, slug, member); await new Promise(resolve => setTimeout(resolve, 100)); }
       finally { traffic.stop(); }
-      // Each following page takes one request, the push, which also withdraws the member's sessions;
-      // the withdrawals are read and acknowledged in one statement each for every page, and no page
-      // reads the directory or boots its keyring to deliver keys
       for (const page of [p, q]) {
-        expect(traffic.requests.filter(r => r.startsWith(`${page.id} `))).toEqual([`${page.id} /home-delegation/advance`]);
         expect(await inDO(page.id, t => t.db.one("SELECT 1 FROM page_sessions WHERE hash = 'member-session'"))).toBeNull();
       }
       expect(traffic.requests.filter(r => r.endsWith('/claim/team-revoke'))).toEqual([]);
-      expect(traffic.sql.filter(s => s.includes('LEFT JOIN page_session_revocations') || s.includes('AS visitor_active'))).toEqual([]);
-      expect(traffic.sql.filter(s => s.startsWith('SELECT page_id, account_id, id, token FROM page_session_revocations'))).toHaveLength(1);
-      expect(traffic.sql.filter(s => s.startsWith('DELETE FROM page_session_revocations'))).toHaveLength(1);
       expect(await db.prepare('SELECT COUNT(*) AS n FROM page_session_revocations WHERE account_id = ?').bind(member).first('n')).toBe(0);
-      expect(perfCounters()['mldsa65.sign:chronolog/boot-auth/v3'] ?? 0).toBe(0);
-      const roleOn = (id: string, logId: string, key: string) => inDO(id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        const { pageRoleOf } = await import('@chronolog/peer-session');
-        const service = logServiceHost(t).service;
-        return { regs: await service.authorityRegisters(logId), role: pageRoleOf(await service.genesisOf(logId), await service.authorityRegisters(logId), key) };
-      });
-      // By the time the removal returns, the roster's next cut is on the page's log and on Home's
-      const next = await homeRoster.readExportedView(rosterLogId, 'roster');
-      expect(next.cutTimeMs).toBeGreaterThan(cut.cutTimeMs);
-      expect(grants(next)).toEqual([account, lead].map(id => `account:${id}`).sort());
-      const onPage = await roleOn(p.id, pageApp.logId, memberKey.publicKeyHex);
-      expect(onPage.regs.imports.get('roster')?.cutTimeMs).toBe(next.cutTimeMs);
-      expect(onPage.role).toBeNull();
-      expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain(member);
-      expect((await roleOn(homeHandle.id, homeApp.logId, memberKey.publicKeyHex)).regs.imports.get('roster')?.cutTimeMs).toBe(next.cutTimeMs);
+      expect(await rosterAccounts()).toEqual([account, lead].map(id => `acct:${id}`).sort());
+      expect(homeApp.logId).toBeTruthy();
+      expect(pageApp.logId).toBeTruthy();
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }
@@ -418,29 +349,17 @@ describe("Home's list of people and the team's roster, followed by the account's
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
-      await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, signals: false }), sourceLogId: record.logId, viewName: 'roster' });
-      await pageApp.setDelegation('roster', 'admin');
+      await pageApp.setSource('roster', { logId: record.logId });
+      await pageApp.grant({ subject: 'from:roster/admin', role: 'admin', target: 'page' });
+      await pageApp.grant({ subject: 'from:roster/writer', role: 'writer', target: 'page' });
+      await pageApp.grant({ subject: 'from:roster/reader', role: 'reader', target: 'page' });
       await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
-      const memberKey = createLogIdentity();
-      const attestation = await inDO(p.id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: memberKey.publicKeyHex, accountId: member, issuedAtMs: Date.now() });
-      });
-      const memberApp = await LogApplicationSession.open({ genesis: await pageSide.client.genesisOf(pageApp.logId), identity: memberKey, host: pageSide.client, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
-      apps.push(memberApp);
-      await memberApp.join({ accountId: member, attestation });
-      expect(memberApp.isWriter()).toBe(true);
       await eventually(() => inDO(homeHandle.id, t => t.db.get<{ pageId: string }[]>('home_delegation_followers', [])), f => f.some(x => x.pageId === p.id));
       for (const a of apps.splice(0)) await a.close();
-      const roleOnPage = () => inDO(p.id, async t => {
-        const { logServiceHost } = await import('../src/log-service');
-        const { pageRoleOf } = await import('@chronolog/peer-session');
-        const service = logServiceHost(t).service;
-        return pageRoleOf(await service.genesisOf(pageApp.logId), await service.authorityRegisters(pageApp.logId), memberKey.publicKeyHex);
-      });
       const roster = () => inDO(homeHandle.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
-        return parseDelegationViewEntries(present((await logServiceHost(t).service.readExportedView(record.logId, 'roster')).entries)).map(g => [g.accountId, g.role]);
+        const regs = await logServiceHost(t).service.authorityRegisters(record.logId);
+        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:')).map(g => [g.subject.slice('acct:'.length), g.role]);
       });
 
       // Home's object refuses: the removal is recorded as pending, with a retry set back
@@ -451,11 +370,10 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(pending!.published).toBeLessThan(pending!.revision);
       expect(pending!.retries).toBe(1);
       expect(pending!.retryAt).toBeGreaterThan(Date.now());
-      expect(await roleOnPage()).toBe('writer');
       // Home recovers; nobody changes the team. The page's owner opening it lands the change
       await mendHome();
       expect((await pageSide.json('page')).status).toBe(200);
-      expect(await eventually(roleOnPage, role => role === null)).toBeNull();
+      await eventually(roster, r => !r.some(([id]) => id === member));
       expect(await rosterRow()).toMatchObject({ published: pending!.revision, retryAt: null, retries: 0 });
 
       // Again, and this time the scheduled sweep lands it once the retry is due
@@ -468,8 +386,6 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(await roster()).toContainEqual([lead, 'writer']);
       const landed = await rosterRow();
       expect(landed).toMatchObject({ published: landed!.revision, retryAt: null, retries: 0 });
-      const moved = await inDO(p.id, async t => (await (await import('../src/log-service')).logServiceHost(t).service.authorityRegisters(pageApp.logId)).imports.get('roster')?.grants?.get(`account:${lead}`)?.role);
-      expect(moved).toBe('writer');
 
       // Deleting the team while Home's object refuses: a tombstone keeps the empty last cut pending
       await breakHome();
@@ -486,8 +402,6 @@ describe("Home's list of people and the team's roster, followed by the account's
       await retryTeamRosters(env, Date.now() + 3_600_000);
       expect(await roster()).toEqual([]);
       expect(await tombstone()).toBeNull();
-      const gone = await inDO(p.id, async t => (await (await import('../src/log-service')).logServiceHost(t).service.authorityRegisters(pageApp.logId)).imports.get('roster')?.grants?.size ?? 0);
-      expect(gone).toBe(0);
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }

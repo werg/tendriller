@@ -5,10 +5,10 @@ import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-r
 import { setAccess } from '../../session/log-admission.mjs';
 import {
   MemoryBytesStore as LogMemoryStore,
-  QuickJsSandbox,
   createBuiltinRuntime,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { ANYONE, PAGE, defineApplication, defineQuery } from '@chronolog/peer-session';

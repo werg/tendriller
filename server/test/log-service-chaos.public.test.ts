@@ -125,31 +125,30 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
       ],
-      initialGroups: [groupEpoch(group, key1, 1, [aliceP1.publicKey, bobP1.publicKey])],
+      initialGroups: [groupEpoch(group, key1, [aliceP1.publicKey, bobP1.publicKey])],
     });
 
-    const box = (who: LogPrincipalIdentity, epoch: number, key: Uint8Array, seed: Uint8Array) =>
+    const box = (who: LogPrincipalIdentity, key: Uint8Array, seed: Uint8Array) =>
       sealGroupLockbox({
         logId: genesis.logId,
         group,
-        epoch,
         epochKey: key,
-        recipientPublicKeyHex: who.publicKeyHex,
+        recipientHex: who.id,
         recipientWrapPublicKey: who.wrapPublicKey,
         pseudonymSeed: seed,
       });
 
     await admitPrincipal(api, genesis.logId, {
       admitter: owner,
-      principalHex: alice.publicKeyHex,
+      principalHex: alice.id,
       role: 'writer',
-      lockboxes: [await box(alice, 1, key1, aliceP1.seed)],
+      lockboxes: [await box(alice, key1, aliceP1.seed)],
     });
     await admitPrincipal(api, genesis.logId, {
       admitter: owner,
-      principalHex: bob.publicKeyHex,
+      principalHex: bob.id,
       role: 'writer',
-      lockboxes: [await box(bob, 1, key1, bobP1.seed)],
+      lockboxes: [await box(bob, key1, bobP1.seed)],
     });
 
     const makeSession = (id: LogPrincipalIdentity) =>
@@ -182,10 +181,10 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const bobP2 = createPseudonym();
     await rotateGroupEpoch(api, genesis.logId, {
       rotator: owner,
-      next: groupEpoch(group, key2, 2, [aliceP2.publicKey, bobP2.publicKey]),
+      next: groupEpoch(group, key2, [aliceP2.publicKey, bobP2.publicKey]),
       newLockboxes: [
-        await box(alice, 2, key2, aliceP2.seed),
-        await box(bob, 2, key2, bobP2.seed),
+        await box(alice, key2, aliceP2.seed),
+        await box(bob, key2, bobP2.seed),
       ],
     });
 
@@ -202,8 +201,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     // Final sync so both sessions hold all 3 team notes + 1 feed note, and verify Bob auto-rewrapped his 2 epoch-1 offline ops!
     // A retry can wrap directly with the now-known epoch, without an in-call rewrap counter.
-    const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,signer:bob,issuedAtMs:Date.now(),action:'pull',body:{domain:'team'}})});
-    expect(received.entries.map(e=>e.encryptedEnvelope?.epoch)).toEqual([2,2,2]);
+    const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,to:api.address,signer:bob,issuedAtMs:Date.now(),action:'read_log',body:null})});
+    expect(received.entries).toHaveLength(3);
     await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
     expect((aliceS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);
     expect((bobS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);

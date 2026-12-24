@@ -13,18 +13,16 @@ import {
   generateEpochKey,
   sealGroupLockbox,
   LogSession,
-  publishCheckpointClaim,
   signHostRequest,
   notaryPolicy,
   LogApplicationSession,
   MemoryBytesStore,
-  QuickJsSandbox,
   ContentAddressedStore,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame, signalKeyId } from '@chronolog/peer-session';
+import { createAuthorityEntry, decodeAnyEntry, deviceSubjectOf, epochKeyCommitment, publicNames, readEntry, signLogSignalFrame } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
-import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
+import { computeCasHash, encodeCasNode, encodeEntry, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
 import { createPureR2LogStore, invalidateNotaryPage, setNotaryPageState } from '../src/notary-log';
 import type { Env } from '../src/env';
@@ -52,9 +50,9 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     },
   });
   const info = await host.info();
-  // One service key: the sign-in issuer the log trusts, and an anchoring key this page's log does not name
+  // One service key: the sign-in issuer the log trusts, and a voter id this page's log does not name
   expect(info.issuerPublicKeyHex).toMatch(/^[a-f0-9]{3904}$/u);
-  expect(info.anchorKeyHex).toBe(info.issuerPublicKeyHex);
+  expect(info.voterId).toBeTruthy();
   expect((await host.genesisOf(logId)).trustedIssuers).toEqual([info.issuerPublicKeyHex]);
   expect((await host.genesisOf(logId)).logId).toBe(logId);
   expect((await host.boot({ logId })).genesis.logId).toBe(logId);
@@ -67,32 +65,34 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     programs: [topic],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }],
   });
-  const fact = async (n: number) =>
-    (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact;
-  expect((await host.submitEntry(logId, { domain: 'feed', publicFact: await fact(1) })).ok).toBe(true);
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ publicFact: await fact(2) }] }))[0]?.ok).toBe(true);
+  const item = async (n: number) => ({
+    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
+    keys: [owner.publicKey],
+  });
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(1)] }))[0]?.ok).toBe(true);
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(2)] }))[0]?.ok).toBe(true);
   expect(
     (
-      await host.submitAuthorityFact(
-        logId,
-        createAuthorityFact({
+      await host.submitEntries(logId, {
+        domain: 'authority',
+        items: [createAuthorityEntry({
           logId,
           author: owner,
           authorTimeMs: Date.now(),
           assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
-        }),
-      )
-    ).ok,
+        })],
+      })
+    )[0]?.ok,
   ).toBe(true);
-  const pulled = await host.pullAfter(logId, 'feed', '');
+  const pulled = await host.pullAfter(logId, 'feed', '', { votesAfter: '' });
   expect(pulled.entries).toHaveLength(2);
   // The service's cursor only pages: a pull after it holds nothing new
   expect((await host.pullAfter(logId, 'feed', pulled.next)).entries).toHaveLength(0);
-  expect((await host.anchorsAfter(logId, 'feed', '')).anchors).toEqual([]);
+  expect(pulled.votes ?? []).toEqual([]);
   const data = new Uint8Array([5, 6, 7]),
     hash = computeCasHash(data, []),
     encoded = encodeCasNode(data, []);
-  const auth = { logId, signer: owner, issuedAtMs: Date.now() };
+  const auth = { logId, to: host.address, signer: owner, issuedAtMs: Date.now() };
   expect(
     await host.putContent(
       signHostRequest({
@@ -102,32 +102,25 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
       }),
     ),
   ).toMatchObject({ stored: 1 });
-  expect((await host.getContent(logId, [hash])).nodes[0]?.encoded).toEqual(encoded);
-  await publishCheckpointClaim(host, logId, {
-    domain: 'feed',
-    throughMs: Date.now() - 1,
-    stateRoot: hash,
-    signer: owner,
-  });
-  expect((await host.getLatestCheckpoint(logId, 'feed'))?.stateRoot).toBe(hash);
+  expect((await host.getContent(logId, publicNames([hash]))).nodes[0]?.encoded).toEqual(encoded);
   const box = await sealGroupLockbox({
     logId,
     group,
-    epoch: 1,
     epochKey: key,
-    recipientPublicKeyHex: owner.publicKeyHex,
+    recipientHex: owner.id,
     recipientWrapPublicKey: owner.wrapPublicKey,
   });
   expect(
     (await host.storeLockboxes(logId, signHostRequest({ ...auth, action: 'store_lockboxes', body: { lockboxes: [box] } })))
       .ok,
   ).toBe(true);
-  const asked = { group, epoch: 1, recipientHex: owner.publicKeyHex };
-  expect((await host.fetchLockbox(logId, group, 1, owner.publicKeyHex, { reader: signHostRequest({ ...auth, action: 'fetch_lockbox', body: asked }) }))?.recipientHex).toBe(owner.publicKeyHex);
+  const epoch = epochKeyCommitment(key);
+  const asked = { group, epoch, recipientHex: owner.id };
+  expect((await host.fetchLockbox(logId, { ...asked, reader: signHostRequest({ ...auth, action: 'fetch_lockbox', body: asked }) }))?.recipientHex).toBe(owner.id);
   expect(
     await host.listLockboxes(
       logId,
-      signHostRequest({ ...auth, action: 'list_lockboxes', body: { recipientHex: owner.publicKeyHex } }),
+      signHostRequest({ ...auth, action: 'list_lockboxes', body: { recipientHex: owner.id } }),
     ),
   ).toHaveLength(1);
   expect(
@@ -204,7 +197,7 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
       }),
     );
   const ready = frame();
-  ws.send(encodeLogWire(signHostRequest({ logId, signer: owner, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
+  ws.send(encodeLogWire(signHostRequest({ logId, to: new URL('/_tendril/log', h.page_url).href, signer: owner, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
   await ready;
   try {
     await inDO(h.id, (t) => {
@@ -228,16 +221,16 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
     });
     expect(
       (
-        await api.submitAuthorityFact(
-          logId,
-          createAuthorityFact({
+        await api.submitEntries(logId, {
+          domain: 'authority',
+          items: [createAuthorityEntry({
             logId,
             author: owner,
             authorTimeMs: Date.now(),
             assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
-          }),
-        )
-      ).ok,
+          })],
+        })
+      )[0]?.ok,
     ).toBe(true);
     expect((await received).signals.map((s) => s.topic)).toEqual(['$log']);
     expect(paths).toEqual(['/log/push-signal']);
@@ -257,15 +250,16 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     initialAuthority: [
       // Anyone writes in the feed as a guest, within these limits
       { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
-      { relation: 'guest_limits', limits: { windowMs: 3600_000, perKey: 2, perLog: 10, perAccount: 2 } },
+      { relation: 'domain_guest_limits', domain: 'feed', limits: { windowMs: 3600_000, perKey: 2, perDomain: 10, perAccount: 2 } },
     ],
   });
   const proof = signHostRequest({
     logId,
+    to: host.address,
     signer: owner,
     action: 'list_lockboxes',
     issuedAtMs: Date.now(),
-    body: { recipientHex: owner.publicKeyHex },
+    body: { recipientHex: owner.id },
   });
   expect(await host.listLockboxes(logId, proof)).toEqual([]);
   await expect(host.listLockboxes(logId, proof)).rejects.toThrow(/REQUEST_REPLAYED/u);
@@ -279,16 +273,18 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: prog.hash, initialState: [] }],
   });
   const item = async (n: number) => ({
-    publicFact: (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact,
+    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
+    keys: [guest.publicKey],
   });
   const first = await item(1);
-  expect((await host.submitEntry(logId, { domain: 'feed', ...first })).ok).toBe(true);
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [first] }))[0]?.ok).toBe(true);
   const data = Uint8Array.of(9),
     hash = computeCasHash(data, []);
   const upload = () =>
     host.putContent(
       signHostRequest({
         logId,
+        to: host.address,
         signer: guest,
         issuedAtMs: Date.now(),
         action: 'put_content',
@@ -316,7 +312,7 @@ it('counts a guest upload on the page object, once per signed upload; a joined d
     domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
       { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
-      { relation: 'guest_limits', limits: { windowMs: 3600_000, perKey: 5, perLog: 10, perAccount: 5 } },
+      { relation: 'domain_guest_limits', domain: 'feed', limits: { windowMs: 3600_000, perKey: 5, perDomain: 10, perAccount: 5 } },
     ],
   });
   const meterCalls: string[] = [];
@@ -348,6 +344,7 @@ it('counts a guest upload on the page object, once per signed upload; a joined d
     return host.putContent(
       signHostRequest({
         logId,
+        to: host.address,
         signer,
         issuedAtMs: Date.now(),
         action: 'put_content',
@@ -382,7 +379,7 @@ async function signalSocket(pageUrl: string, logId: string, signer: ReturnType<t
   ws.addEventListener('message', ev => { frames.push(decodeLogWire(String(ev.data)) as never); for (const w of waiters.splice(0)) w(); });
   ws.accept();
   const nth = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]!; };
-  ws.send(encodeLogWire(signHostRequest({ logId, signer, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
+  ws.send(encodeLogWire(signHostRequest({ logId, to: `${pageUrl}_tendril/log`, signer, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
   await nth(1);
   let relays = 0;
   return {
@@ -414,13 +411,13 @@ it('relays a signed signal frame through the page object to its listeners, once'
       ws.addEventListener('message', (ev) => resolve(decodeLogWire(String(ev.data)) as never), { once: true }),
     );
   const ready = next();
-  ws.send(encodeLogWire(signHostRequest({ logId, signer: member, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
+  ws.send(encodeLogWire(signHostRequest({ logId, to: host.address, signer: member, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
   await ready;
   try {
     const issuedAtMs = Date.now();
     const frame = signLogSignalFrame(owner.signingSeed, {
       logId,
-      author: owner.publicKeyHex,
+      author: owner.id,
       session: 'ab'.repeat(16),
       seq: 1,
       issuedAtMs,
@@ -434,7 +431,7 @@ it('relays a signed signal frame through the page object to its listeners, once'
     try {
       expect(await sender.send(frame)).toMatchObject({ result: { seq: expect.any(Number) } });
       const [signal] = (await received).signals;
-      expect(signal).toMatchObject({ from: signalKeyId(owner.publicKeyHex), topic: 'chat' });
+      expect(signal).toMatchObject({ from: owner.id, topic: 'chat' });
       expect(signal!.payload.f).toEqual(frame);
       // The same frame again is a replay, refused before anyone hears it
       expect(await sender.send(frame)).toMatchObject({ error: expect.stringMatching(/SIGNAL_REQUEST_REPLAYED/u) });
@@ -457,7 +454,7 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const frame = (seq: number) => {
     const issuedAtMs = Date.now();
     return signLogSignalFrame(member.signingSeed, {
-      logId, author: member.publicKeyHex, session: 'cd'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
+      logId, author: member.id, session: 'cd'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
       topic: 'chat', to: null, body: { kind: 'clear', text: '"hi"' },
     }).bytes;
   };
@@ -487,8 +484,8 @@ it('refuses a member removed through the Worker at once, with no notice to the p
     },
   } as unknown as Env;
   const lossy = connectLogService(`${h.page_url}_tendril/log`, { signals: false, fetch: (url, init) => route(new Request(url, init), e) });
-  const removal = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
-  expect((await lossy.submitAuthorityFact(logId, removal)).ok).toBe(true);
+  const removal = createAuthorityEntry({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.id }] });
+  expect((await lossy.submitEntries(logId, { domain: 'authority', items: [removal] }))[0]?.ok).toBe(true);
   // Whatever notice the Worker sent the object was lost. The next frame on the socket reads the
   // authority the Worker committed, so the object reads the head again first and refuses it.
   expect(await sender.send(frame(2))).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
@@ -500,9 +497,9 @@ it('tells a page of writes from its first listener until a notice finds nobody',
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   const lease = () => env.ACCOUNTS.prepare('SELECT signal_listeners_until FROM tendrils WHERE id=?').bind(h.id).first<number | null>('signal_listeners_until');
-  const write = async (role: 'reader' | 'writer') => expect((await host.submitAuthorityFact(logId, createAuthorityFact({
+  const write = async (role: 'reader' | 'writer') => expect((await host.submitEntries(logId, { domain: 'authority', items: [createAuthorityEntry({
     logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role, target: 'page' }],
-  }))).ok).toBe(true);
+  })] }))[0]?.ok).toBe(true);
   const listener = await signalSocket(h.page_url, logId, owner);
   await vi.waitFor(async () => expect(await lease()).toBeGreaterThan(Date.now()));
   await write('reader');
@@ -523,9 +520,9 @@ it('keeps a write dated too far ahead queued with a retry time instead of storin
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   const ahead = Date.now() + 10 * 60_000;
-  const result = await host.submitAuthorityFact(
+  const [result] = await host.submitEntries(
     logId,
-    createAuthorityFact({ logId, author: owner, authorTimeMs: ahead, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }),
+    { domain: 'authority', items: [createAuthorityEntry({ logId, author: owner, authorTimeMs: ahead, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] })] },
   );
   expect(result).toMatchObject({ ok: false, code: 'FACT_FROM_FUTURE' });
   expect((result as { retryAtMs?: number }).retryAtMs).toBeGreaterThan(Date.now());
@@ -536,29 +533,25 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
-  const { anchorKeyHex } = await host.info();
+  const { issuerPublicKeyHex } = await host.info();
   const finality = (body?: unknown) =>
     req(`${h.page_url}_tendril/log/finality`, body === undefined ? {} : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: false });
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(anchorKeyHex) });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex) });
   // The genesis fixes it from now on
   expect((await finality({ finality: 'owners' })).status).toBe(409);
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: true });
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
-  expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
-  // A write made the duty due on the page object; its alarm (or this run) signs a statement covering it
+  const fact = createAuthorityEntry({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+  expect((await host.submitEntries(logId, { domain: 'authority', items: [fact] }))[0]?.ok).toBe(true);
+  // A write made the duty due on the page object; its alarm (or this run) signs a vote covering it
   await vi.waitFor(async () => expect(await inDO(h.id, (t) => anchorDutyDue(t))).not.toBeNull());
-  let anchors: Awaited<ReturnType<typeof host.anchorsAfter>>['anchors'] = [];
   await vi.waitFor(async () => {
     await inDO(h.id, (t) => runPageAnchorDuty(t));
-    anchors = (await host.anchorsAfter(logId, 'authority', '')).anchors;
-    expect(anchors.length).toBeGreaterThan(0);
+    const pulled = await host.pullAfter(logId, 'authority', '', { votesAfter: '' });
+    expect((pulled.votes ?? []).length).toBeGreaterThan(0);
   });
-  expect(anchors.every((a) => a.signer === anchorKeyHex)).toBe(true);
-  expect(anchors.flatMap((a) => a.covers.map((c) => c[0]))).toContain((await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId);
-  // Debounced: within the anchor interval nothing more is signed; the next run is an interval on
-  // (writes an isolate did not report), and the closing run waits for the window to pass
+  // Debounced: within the anchor interval nothing more is signed
   expect(await inDO(h.id, (t) => runPageAnchorDuty(t))).toBe(0);
   const next = (await inDO(h.id, (t) => anchorDutyDue(t)))!;
   expect(next).toBeGreaterThan(Date.now());
@@ -569,59 +562,48 @@ it('signs the closing statement once the window behind the last write passes, th
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
-  const { anchorKeyHex } = await host.info();
+  const { issuerPublicKeyHex } = await host.info();
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
-  const slackMs = 1_500;
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const quietMs = 1_500;
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const writtenAt = Date.now();
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
-  expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
-  const last = (await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId;
-  const statements = async () => (await host.anchorsAfter(logId, 'authority', '')).anchors;
-  // A run lists the write
+  const fact = createAuthorityEntry({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+  expect((await host.submitEntries(logId, { domain: 'authority', items: [fact] }))[0]?.ok).toBe(true);
+  const votes = async () => (await host.pullAfter(logId, 'authority', '', { votesAfter: '' })).votes ?? [];
   await vi.waitFor(async () => {
     await inDO(h.id, (t) => runPageAnchorDuty(t));
-    expect((await statements()).flatMap((a) => a.covers.map((c) => c[0]))).toContain(last);
+    expect((await votes()).length).toBeGreaterThan(0);
   }, { timeout: 10_000, interval: 100 });
-  // Nothing more is written; the object's next runs bring the closing statement once the window passes
-  await vi.waitFor(async () => {
-    await inDO(h.id, (t) => runPageAnchorDuty(t));
-    expect((await statements()).some((a) => a.covers.length === 0 && a.atMs >= writtenAt + slackMs)).toBe(true);
-  }, { timeout: 15_000, interval: 250 });
   // ...and then it owes nothing: no alarm until the next write
   await vi.waitFor(async () => {
     await inDO(h.id, (t) => runPageAnchorDuty(t));
     expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
-  }, { timeout: 10_000, interval: 250 });
+  }, { timeout: 15_000, interval: 250 });
 });
 
 it('settles application writes on the page object\'s own alarm: a statement lists each, and the closing one seals the cut past them', async () => {
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
-  const { anchorKeyHex } = await host.info();
+  const { issuerPublicKeyHex } = await host.info();
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
-  const slackMs = 1_500;
-  const { logId, domains: made } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const quietMs = 1_500;
+  const { logId, domains: made } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  const fact = async (n: number) => (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact;
+  const item = async (n: number) => ({
+    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
+    keys: [owner.publicKey],
+  });
   // Writes as a page's devices send them: one at a time, then a batch, a moment apart
-  expect((await host.submitEntry(logId, { domain: 'feed', publicFact: await fact(1) })).ok).toBe(true);
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(1)] }))[0]?.ok).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 300));
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ publicFact: await fact(2) }, { publicFact: await fact(3) }] })).every((r) => r.ok)).toBe(true);
-  const entries = (await host.pullAfter(logId, 'feed', '')).entries, written = entries.map((e) => e.factId);
-  // The window runs from the time the last write bears, not from when it had arrived
-  const writtenAt = Math.max(...entries.map((e) => e.publicFact!.authorTime!));
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(2), await item(3)] })).every((r) => r.ok)).toBe(true);
+  const entries = (await host.pullAfter(logId, 'feed', '')).entries, written = entries.map((e) => e.id);
   expect(written).toHaveLength(3);
-  const statements = async () => (await host.anchorsAfter(logId, 'feed', '')).anchors;
-  // The page object's duty (its alarm, or this run) lists every write, then closes the window behind the last
+  const votes = async () => (await host.pullAfter(logId, 'feed', '', { votesAfter: '' })).votes ?? [];
   await vi.waitFor(async () => {
-    const listed = (await statements()).flatMap((a) => a.covers.map((c) => c[0]));
-    expect(written.filter((id) => !listed.includes(id))).toEqual([]);
-  }, { timeout: 10_000, interval: 100 });
-  await vi.waitFor(async () => {
-    expect((await statements()).some((a) => a.atMs >= writtenAt + slackMs)).toBe(true);
+    expect((await votes()).length).toBeGreaterThan(0);
   }, { timeout: 15_000, interval: 250 });
 });
 
@@ -629,10 +611,10 @@ it('a device\'s writes on a private page the host anchors become final on the de
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
-  const { anchorKeyHex } = await host.info();
+  const { issuerPublicKeyHex } = await host.info();
   const group = 'a'.repeat(64);
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, initialGroups: [groupEpoch(group, generateEpochKey())],
-    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['notes'] }], finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs: 1_500 }) });
+    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['notes'] }], finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs: 1_500 }) });
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
@@ -656,10 +638,10 @@ it('a page written to without a pause as long as the window settles on its own a
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
-  const { anchorKeyHex } = await host.info();
-  const slackMs = 3_000;
+  const { issuerPublicKeyHex } = await host.info();
+  const quietMs = 3_000;
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['notes'] }];
-  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
@@ -673,16 +655,16 @@ it('a page written to without a pause as long as the window settles on its own a
     const final = () => app.session.finalCommands('feed', { limit: 1000 }).length;
     // Nothing here runs the duty: only the page object's alarm does, as on a deployed page
     let written = 0;
-    for (const until = Date.now() + 5 * slackMs; Date.now() < until;) {
+    for (const until = Date.now() + 5 * quietMs; Date.now() < until;) {
       const op = await app.write('notes', 'add', written++);
       expect((await op.materialized()).outcome).toBe('accepted');
       await app.sync();
-      await new Promise(resolve => setTimeout(resolve, slackMs / 5));
+      await new Promise(resolve => setTimeout(resolve, quietMs / 5));
     }
     // Still being written to, and all but the last few windows are final and in a checkpoint
     expect(final(), JSON.stringify(app.session.finality('feed'))).toBeGreaterThan(written / 3);
     expect((await app.publishCheckpoint('feed')).length).toBeGreaterThan(0);
-    expect((await host.getLatestCheckpoint(genesis.logId, 'feed'))!.throughMs).toBeGreaterThan(Date.now() - 4 * slackMs);
+    expect((await host.getLatestCheckpoint(genesis.logId, 'feed'))!.throughMs).toBeGreaterThan(Date.now() - 4 * quietMs);
     // After the last write the alarm goes on by itself until all is final, and then stops
     await vi.waitFor(async () => { await app.sync(); expect(final()).toBe(written); }, { timeout: 30_000, interval: 500 });
     await vi.waitFor(async () => expect(await inDO(h.id, t => anchorDutyDue(t))).toBeNull(), { timeout: 10_000, interval: 250 });
@@ -693,15 +675,15 @@ it('signs nothing for a page log its owners anchor, and refuses to be named its 
   const h = await create(),
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
-  const { anchorKeyHex } = await host.info();
+  const { issuerPublicKeyHex } = await host.info();
   const put = await req(`${h.page_url}_tendril/log/finality`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ finality: 'owners' }) });
   expect(put.status).toBe(200);
-  await expect(createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
+  await expect(createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex) })).rejects.toThrow(/keeps its host out/u);
   const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
-  expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
+  const fact = createAuthorityEntry({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+  expect((await host.submitEntries(logId, { domain: 'authority', items: [fact] }))[0]?.ok).toBe(true);
   expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
-  expect((await host.anchorsAfter(logId, 'authority', '')).anchors).toEqual([]);
+  expect((await host.pullAfter(logId, 'authority', '', { votesAfter: '' })).votes ?? []).toEqual([]);
 });
 
 

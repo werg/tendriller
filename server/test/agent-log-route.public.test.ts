@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { env, exports } from 'cloudflare:workers';
-import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, LogSession, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/log-service';
+import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { encodeEntry, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
@@ -45,8 +46,8 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
   const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains, programs: [topic],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  const { fact } = await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
-  expect((await host.submitEntry(logId, { domain: 'feed', publicFact: fact })).ok).toBe(true);
+  const authored = await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ entry: encodeEntry(authored.entry), keys: [owner.publicKey] }] }))[0]?.ok).toBe(true);
   // What was written there is on the page's own log, and the other way round
   const elsewhere = connectLogService(`${h.page_url}_tendril/log`, { fetch: ((url: string, init: RequestInit) => {
     const { cache: _cache, credentials: _credentials, ...rest } = init as RequestInit & { credentials?: string }; return raw(url, rest);
@@ -59,17 +60,17 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
 it('tells a granted agent what a private page stores, as its keyed page address does, and nobody without the grant', async () => {
   const h = await create(), asked = encodeLogWire(['c'.repeat(64)]) as BodyInit;
   const ask = (url: string, headers: HeadersInit = {}) => raw(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: asked });
-  const keyed = await ask(`${h.page_url}_tendril/log/hasCasNode`);
+  const keyed = await ask(`${h.page_url}_tendril/log/holdsContent`);
   expect(keyed.status).toBe(200);
   const answer = await keyed.text();
   for (const origin of [APEX, SERVICE]) {
-    const granted = await ask(origin + logPath(h, 'hasCasNode'), { Authorization: `Bearer ${h.token}` });
+    const granted = await ask(origin + logPath(h, 'holdsContent'), { Authorization: `Bearer ${h.token}` });
     expect(granted.status, origin).toBe(200);
     expect(await granted.text()).toBe(answer);
-    expect((await ask(origin + logPath(h, 'hasCasNode'))).status).toBe(401);
+    expect((await ask(origin + logPath(h, 'holdsContent'))).status).toBe(401);
   }
   // The page's address without its key still refuses the question
-  expect((await ask(`${new URL(h.page_url).origin}/_tendril/log/hasCasNode`)).status).toBe(403);
+  expect((await ask(`${new URL(h.page_url).origin}/_tendril/log/holdsContent`)).status).toBe(403);
 });
 
 it('answers only a live credential with a grant on that page', async () => {

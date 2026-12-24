@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { createAuthorityEntry } from '@chronolog/peer-session';
 import { create, inDO, req } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
@@ -28,7 +28,10 @@ async function app(open = true) {
   });
   const host = connectLogService(`${h.page_url.replace(/\/*$/u, '')}/_tendril/log`, { fetch: (input, init) => req(input, init) }), owner = createLogIdentity();
   const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
-  if (open) await host.submitAuthorityFact(logId, createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }));
+  if (open) {
+    const { entry, keys } = createAuthorityEntry({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+    await host.submitEntries(logId, { domain: 'authority', items: [{ entry, keys }] });
+  }
   return { ...h, logId };
 }
 const person = async (id: string) => {

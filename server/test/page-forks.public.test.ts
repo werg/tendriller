@@ -4,6 +4,7 @@ import { create, inDO, ownerHeaders, req } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { publicNames } from '@chronolog/peer-session';
 import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, announceFork, announcedForks, handlePageForks } from '../src/page-forks';
 import { sharedFileKey } from '../src/shared-files';
 
@@ -255,9 +256,9 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
 
   // Child reports parent's public CAS root as held whole and serves its closure with ZERO uploads to child!
   const missingHash = '00'.repeat(32);
-  const heldRes = await childSvc.holdsContent(childGenesis.logId, [rootHash, missingHash]);
+  const heldRes = await childSvc.holdsContent(childGenesis.logId, publicNames([rootHash, missingHash]));
   expect(heldRes.held).toEqual([rootHash]);
-  const got = await childSvc.getContent(childGenesis.logId, [rootHash], { closure: true });
+  const got = await childSvc.getContent(childGenesis.logId, publicNames([rootHash]), { closure: true });
   expect(got.absent).toEqual([]);
   expect(got.nodes.map(n => n.hash).sort()).toEqual([leafHash, rootHash].sort());
 

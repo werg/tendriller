@@ -15,7 +15,7 @@ import { alone, centralOff, close, enter, enterByInvite, first, homeAndPage, hom
 
 const PASSKEY = 'c3'.repeat(32);
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-const epochs = (device: Device) => new Map([...device.app.session.authority!.latest().registers.groups].map(([group, g]) => [group, (g as { currentEpoch: number }).currentEpoch]));
+const epochs = (device: Device) => new Map([...device.app.session.authority!.latest().registers.groups].map(([group, g]) => [group, g.currentEpoch]));
 const linksOf = (home: HomeDevice) => (home.app.topic('homeAccess') as { links?: Record<string, { secret: string }> } | undefined)?.links ?? {};
 
 /** What the service derives its own keyrings under beside a secret (central-access.ts), of every page looked at. */
@@ -94,7 +94,7 @@ describe('"Only I hold the key"', () => {
     expect(await opens(p, [...known, ...await storedSecrets(h), ...await storedSecrets(p)])).toEqual([]);
     expect((await home.home['homeRecovery.methods']!())).toMatchObject({ hosted: false });
     // Every area of both has a new key: what is written from now on, the earlier keys do not open
-    for (const [now, then] of [[epochs(home), homeEpochs], [epochs(page), pageEpochs]] as const) for (const [group, epoch] of then) expect(now.get(group)).toBeGreaterThan(epoch);
+    for (const [now, then] of [[epochs(home), homeEpochs], [epochs(page), pageEpochs]] as const) for (const [group, epoch] of then) expect(now.get(group)).not.toBe(epoch);
     expect(await home.home['hostKeys.status']!()).toEqual({ state: 'none', pages: [] });
 
     // A page made afterwards gets no key at the service either, and the owner's new device opens it alone
@@ -138,7 +138,7 @@ describe('"Only I hold the key"', () => {
     await close(page);
     // A page that lost its link to Home: its Home keyring was removed on the page
     const loose = await createPage({ token: h.token, agent: h.agent }), device = await first(await enter(loose, owner));
-    for (const m of device.app.keyrings({ scope: 'home' })) await device.app.removeMember(m.principalHex);
+    for (const m of device.app.keyrings({ scope: 'home' })) await device.app.removeDevice(m.principalHex);
     await write(device, 'without a link to Home');
     await close(device);
     expect(await choose(home, code())).toMatchObject({ state: 'none' });

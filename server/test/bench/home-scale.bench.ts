@@ -10,17 +10,16 @@ import { inject, it } from 'vitest';
 import {
   LogSession,
   deviceSubjectOf,
-  activateForeignImport,
   createLog,
   createLogIdentity,
   generateEpochKey,
   groupEpoch,
-  parseDelegationViewEntries,
   perfCounters,
   resetPerfCounters,
   sealGroupLockbox,
   type LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
+import { principalOfSubject } from '@chronolog/peer-session';
 import { create, createPage, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import type { Tendril } from '../../src/tendril';
@@ -209,21 +208,9 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   for (let i = 0; i < roster.length; i += 50) {
     await env.ACCOUNTS.batch(roster.slice(i, i + 50).map(([id, role]) => env.ACCOUNTS.prepare('INSERT INTO team_members (team_id, account_id, role, joined_at) VALUES (?, ?, ?, ?)').bind(teamId, id, role, now)));
   }
-  // The roster log and its first cut (every member)
+  // The roster log and its first authority grants (every member)
   const first = await measure(() => inDO(home.id, async t => (await import('../../src/team-roster')).ensureTeamRosterLog(t)));
   const rosterLogId = first.value!;
-  const source = await inDO(home.id, async t => {
-    const service = (await import('../../src/log-service')).logServiceHost(t).service;
-    const entries = [];
-    let page = await service.readExportedView(rosterLogId, 'roster');
-    const cut = page;
-    for (;;) {
-      entries.push(...page.entries.filter(e => e.value !== null));
-      if (page.next === null) break;
-      page = await service.readExportedView(rosterLogId, 'roster', { cutTimeMs: cut.cutTimeMs, after: page.next });
-    }
-    return { genesis: await service.genesisOf(rosterLogId), cut: cut.cut, cutTimeMs: cut.cutTimeMs, grants: parseDelegationViewEntries(entries as never) };
-  });
   // Pages of the team, each following the roster with the host's central keyring
   const follower = createLogIdentity();
   const pageIds: string[] = [];
@@ -239,22 +226,18 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
     await inDO(p.id, async t => {
       const { centralAccessOffer } = await import('../../src/central-access');
-      const { service, session, logId } = await ownPrivateLog(t, follower, owner);
+      const { session } = await ownPrivateLog(t, follower, owner);
       const offer = (await centralAccessOffer(t))!;
+      const { sourceValue } = await import('@chronolog/state-tree/shown');
+      const { name: _, ...rule } = sourceValue('roster', { of: [rosterLogId, 'authority'], at: [['seats'], ['audience'], ['registers']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null });
       await submit(session, [
         { relation: 'admit', principalHex: offer.keyring, keyringScope: 'central' },
         { relation: 'grant', subject: deviceSubjectOf(offer.keyring), role: 'courier', target: 'page' },
         { relation: 'member_wrap_key', principalHex: offer.keyring, wrapKeyHex: offer.wrapKey },
-      ]);
-      await activateForeignImport(service, logId, {
-        activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', held: null, sourceGenesis: source.genesis,
-        cut: source.cut, grants: { set: source.grants, removed: [] },
-      });
-      // Follow the roster up to admin (a higher source role gives admin), and take away the page's
-      // `@signed-in` grant, as session/log-home-delegation.mjs does when a page follows a list
-      const capped = { reader: 'reader', writer: 'writer', admin: 'admin', owner: 'admin' };
-      await submit(session, [
-        { relation: 'delegate', alias: 'roster', delegation: { map: capped, max: 'admin' } },
+        { relation: 'source', name: 'roster', rule },
+        { relation: 'grant', subject: 'from:roster/admin', role: 'admin', target: 'page' },
+        { relation: 'grant', subject: 'from:roster/writer', role: 'writer', target: 'page' },
+        { relation: 'grant', subject: 'from:roster/reader', role: 'reader', target: 'page' },
         { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
       ]);
       instrument(t.env);
@@ -282,13 +265,12 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   // The announce answers once the roster's cut is out and Home's own log moved; the pages move by
   // push (in this test isolate every object shares one thread: in production they run side by side)
   const movedNow = async () => {
-    const cut = await inDO(home.id, async t => (await (await import('../../src/log-service')).logServiceHost(t).service.readExportedView(rosterLogId, 'roster', { limit: 1 })).cutTimeMs);
     const heights = await Promise.all(pageIds.map(id => inDO(id, async t => {
       const service = (await import('../../src/log-service')).logServiceHost(t).service;
       const regs = await service.authorityRegisters(t.db.get<string>(LOG_KEY, ''));
-      return { cutTimeMs: regs.imports.get('roster')?.cutTimeMs ?? null, listed: regs.imports.get('roster')?.grants?.has(`account:${leaving}`) ?? null };
+      return regs.sources.has('roster');
     })));
-    return heights.filter(h => h.cutTimeMs === cut && h.listed === false).length;
+    return heights.filter(Boolean).length;
   };
   const { behindFollowers, retryBehindFollowers } = await import('../../src/home-delegation');
   const behind = () => inDO(home.id, t => behindFollowers(t));
@@ -356,11 +338,11 @@ async function deliveryScenario(members: number) {
   await inDO(h.id, async t => {
     const { keyringPublicKeys } = await import('../../src/log-service');
     const { session, logId, group, key } = await ownPrivateLog(t, owner, h.account!);
-    session.setGroupKey(group, 1, key);
+    session.setGroupKey(group, key);
     // The central keyring, with its lockbox, and the members (no lockboxes: the keyring seals them)
     const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
     const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
-    const box = await sealGroupLockbox({ logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: keys.publicKeyHex, recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
+    const box = await sealGroupLockbox({ logId, group, epochKey: key, recipientHex: principalOfSubject(deviceSubjectOf(keys.publicKeyHex)), recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
     await submit(session, [
       { relation: 'admit', principalHex: keys.publicKeyHex, keyringScope: 'central' },
         { relation: 'grant', subject: deviceSubjectOf(keys.publicKeyHex), role: 'courier', target: 'page' },

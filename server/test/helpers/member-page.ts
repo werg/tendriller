@@ -2,9 +2,10 @@
 import { expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import {
-  ContentAddressedStore, LogApplicationSession, LogSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  ContentAddressedStore, LogApplicationSession, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
   generateEpochKey, groupEpoch, notaryPolicy, type LogPrincipalIdentity, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { pageRoleOf } from '@chronolog/peer-session';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { create, inDO, req, type Handle } from '../helpers';
@@ -45,7 +46,7 @@ const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
 const NOTES = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
 
 /** A private page with a `notes` topic: the host lets in whom the page invites, and `rules` say what a group gives. */
-export async function page(rules: Record<string, string> = { 'github-org:acme': 'writer' }, signedIn: string | null = 'writer', windows?: { intervalMs: number; slackMs: number }) {
+export async function page(rules: Record<string, string> = { 'github-org:acme': 'writer' }, signedIn: string | null = 'writer', windows?: { intervalMs: number; quietMs: number }) {
   const h = await create();
   await applyPlanToAccount(env, h.account!, 'team');
   const host = connectLogService(logBase(h), { fetch: (i, init) => req(String(i), init) });
@@ -68,7 +69,7 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
     return app;
   };
   const app = await session(owner, host);
-  app.session.setGroupKey(group, 1, key);
+  app.session.setGroupKey(group, key);
   await app.sync();
   for (const [rule, role] of Object.entries(rules)) await app.grant({ subject: `org:${rule}`, role, target: 'page' });
 

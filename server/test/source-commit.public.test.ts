@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LogSession, admitPrincipal, connectLogService, createLog, createLogIdentity, createPseudonym, generateEpochKey, groupEpoch, sealGroupLockbox } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { createAuthorityEntry } from '@chronolog/peer-session';
 import { bytesToBase64, gitObjectSha } from '../../contract/source.mjs';
 import { create, req, type Handle } from './helpers';
 
@@ -18,11 +18,11 @@ async function page(visibility: 'public' | 'private', commits: { sha: string; ra
   const pseudonym = createPseudonym();
   const genesis = await createLog(client(h), {
     creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['source'] }],
-    ...(visibility === 'private' ? { initialGroups: [groupEpoch(group, key, 1, [pseudonym.publicKey])] } : {}),
+    ...(visibility === 'private' ? { initialGroups: [groupEpoch(group, key, [pseudonym.publicKey])] } : {}),
   });
   if (visibility === 'private') {
-    const lockbox = await sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: owner.publicKeyHex, recipientWrapPublicKey: owner.wrapPublicKey, pseudonymSeed: pseudonym.seed });
-    await admitPrincipal(client(h), genesis.logId, { admitter: owner, principalHex: owner.publicKeyHex, role: 'owner', lockboxes: [lockbox] });
+    const lockbox = await sealGroupLockbox({ logId: genesis.logId, group, epochKey: key, recipientHex: owner.id, recipientWrapPublicKey: owner.wrapPublicKey, pseudonymSeed: pseudonym.seed });
+    await admitPrincipal(client(h), genesis.logId, { admitter: owner, principalHex: owner.id, role: 'owner', lockboxes: [lockbox] });
   }
   const session = new LogSession({ logId: genesis.logId, identity: owner, host: client(h), domains: genesis.domains, programs: [source],
     initialBindings: [{ domain: 'app', topic: 'source', programHash: source.hash, initialState: {} }] });
@@ -30,7 +30,10 @@ async function page(visibility: 'public' | 'private', commits: { sha: string; ra
   let at = Date.now();
   for (const one of commits) await session.authorCommand({ domain: 'app', topic: 'source', command: 'update', input: { action: 'push', commits: [one] }, authorTimeMs: ++at });
   expect((await session.syncWithHost()).pushedCount).toBe(commits.length);
-  const open = async () => expect(await client(h).submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }))).toMatchObject({ ok: true });
+  const open = async () => {
+    const { entry, keys } = createAuthorityEntry({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
+    expect((await client(h).submitEntries(genesis.logId, { domain: 'authority', items: [{ entry, keys }] }))[0]).toMatchObject({ ok: true });
+  };
   const ask = (sha: string, init: Parameters<typeof req>[1] = {}) => req(`${base(h)}/source-commit?sha=${sha}`, { anonymous: true, ...init });
   return { logId: genesis.logId, open, ask };
 }

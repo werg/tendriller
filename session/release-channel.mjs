@@ -146,7 +146,7 @@ export async function readVerifiedReleaseChannel(source, { keys, fetcher = globa
     const cutTimeMs = finality.finalThroughMs ?? Date.now();
     const staleChannel = typeof pin.expectedCadenceMs === 'number' && pin.expectedCadenceMs > 0
       && finality.finalThroughMs !== null && Date.now() - finality.finalThroughMs > pin.expectedCadenceMs;
-    const viewRoot = app.session.topicSource('releases')?.stateRoot ?? '';
+    const viewRoot = finality.finalThroughMs !== null ? String(finality.finalThroughMs) : '';
     /** @type {ReleaseChannelCut} */
     const cut = {
       logId: pin.logId,

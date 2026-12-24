@@ -5,9 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { bytesToHex } from '@chronolog/peer-session';
-import { computeBlobDagHash } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
 import { preparePublication } from '../../session/publication.mjs';
 import { servedVersion } from '../src/files';

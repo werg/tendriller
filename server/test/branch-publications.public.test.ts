@@ -6,9 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact } from '@chronolog/peer-session';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createAuthorityEntry } from '@chronolog/peer-session';
 import { servedVersion } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { create, inDO, req, type Handle } from './helpers';
@@ -36,8 +37,9 @@ async function pageWithLog() {
       files: { 'index.html': { hash, size: bytes.byteLength, type: 'text/html' } } });
   };
   /** Settle `assertions` on the log as the owner. */
-  const settle = async (assertions: Parameters<typeof createAuthorityFact>[0]['assertions']) => {
-    expect(await host.submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions }))).toMatchObject({ ok: true });
+  const settle = async (assertions: Parameters<typeof createAuthorityEntry>[0]['assertions']) => {
+    const { entry, keys } = createAuthorityEntry({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions });
+    expect((await host.submitEntries(genesis.logId, { domain: 'authority', items: [{ entry, keys }] }))[0]).toMatchObject({ ok: true });
     await app.sync();
   };
   return { h, app, publish, settle };
@@ -197,7 +199,7 @@ describe('published branches from the page log', () => {
       expect((await req(`${h.page_url}~core/`)).status).toBe(200);
 
       // Removed from the log, the group member's device no longer carries its attested groups
-      await app.removeMember(mia.device.publicKeyHex);
+      await app.removeDevice(mia.device.publicKeyHex);
       expect((await mia.get('~core/')).status).toBe(403);
     } finally { await app.close(); }
   });
