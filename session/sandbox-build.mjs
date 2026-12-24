@@ -11,6 +11,7 @@
  * compute executors.
  */
 
+import { publicNames } from '@chronolog/peer-session';
 import { preparePublication, publishPageRelease } from './publication.mjs';
 import { connectReleaseChannel, normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
 import {
@@ -346,7 +347,7 @@ async function prepareTrackedSdkPackage(cas, { releaseChannel, releaseKey, fetch
     if (queue.size + seen.size > 32768) throw sdkFailure('SDK_SIZE_LIMIT', 'The SDK package contains too many CAS nodes.');
     const hashes = [...queue].slice(0, 64);
     const wanted = new Set(hashes);
-    const { nodes } = await host.getContent(source.logId, hashes);
+    const { nodes } = await host.getContent(source.logId, publicNames(hashes));
     const accepted = [];
     for (const node of nodes) {
       if (node.partition !== 'public' || !wanted.delete(node.hash)) continue;

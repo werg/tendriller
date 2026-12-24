@@ -5,6 +5,7 @@
 // session's `grant` / `revokeGrant`.
 
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
+import { principalOfSubject } from '@chronolog/peer-session';
 import { ANYONE, PAGE, SIGNED_IN, accountSubject } from './log-primitives.mjs';
 
 export { ANYONE, PAGE, SIGNED_IN, accountSubject };
@@ -333,7 +334,7 @@ export async function nameInvitedAccounts(app, { signInGives = signedInRoleOf(re
   for (const { role, redeemers } of regs.invites.values()) {
     if (!given.includes(role) || (signInGives !== null && rank(signInGives) <= rank(role))) continue;
     for (const device of redeemers) {
-      const accountId = members.get(device), before = accountId ? roles.get(accountId) : undefined;
+      const accountId = members.get(principalOfSubject(deviceSubjectOf(device))), before = accountId ? roles.get(accountId) : undefined;
       if (!accountId || accountRoleOf(regs, accountId) !== null || !grantsTo(regs, deviceSubjectOf(device)).includes(role)) continue;
       if (before === undefined || rank(role) < rank(before)) roles.set(accountId, role);
     }

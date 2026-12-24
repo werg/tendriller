@@ -2,34 +2,33 @@
 // set up, and the roles it gave to other accounts. Removing a device, or taking a recovery code back,
 // leaves these standing (the log's registers do not say who made them), so they are read from the
 // log's own entries, each signed by its author.
-import { AUTHORITY_DOMAIN, cameInThrough, deviceSubjectOf, inviteIdOf, partToAssertion } from '@chronolog/peer-session';
+import { AUTHORITY_DOMAIN, assertionOf, cameInThrough, decodeEntry, deviceSubjectOf, inviteIdOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
 import { PAGE, accountSubject, liveGrants, registersOf, submitAssertions } from './log-grants.mjs';
 import { inviteOfKeyring, retireRevokedInvite } from './log-invite-keyring.mjs';
 import { governed } from './log-governance.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} App */
-/** @typedef {import('@chronolog/peer-session').SignedFact} SignedFact */
+/** @typedef {import('@chronolog/peer-session').LogEntry} LogEntry */
 /** @typedef {{ readonly inviteId: string, readonly role: string, readonly expiresAtMs: number }} MadeInvite */
 /** @typedef {{ readonly accountId: string, readonly role: string, readonly atMs: number }} MadeGrant */
 /** @typedef {{ readonly publicKey: string, readonly scope: string }} MadeKeyring */
 /** @typedef {{ readonly invites: MadeInvite[], readonly grants: MadeGrant[], readonly keyrings: MadeKeyring[] }} MadeBy */
 
-const hexOf = (/** @type {Uint8Array} */ bytes) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-
-/** The page's authority entries, those behind the checkpoint this device started from included. @param {App} app @returns {Promise<Iterable<SignedFact>>} */
-async function authorityFacts(app) {
+/** The page's authority entries, those behind the checkpoint this device started from included. @param {App} app @returns {Promise<Iterable<LogEntry>>} */
+async function authorityEntries(app) {
   const view = app.session.authority, host = app.session.host;
   if (!view) return [];
-  if (view.base === null || view.history !== null) return [...(view.history?.values() ?? []), ...view.facts().values()];
-  if (!host) return view.facts().values();
-  /** @type {SignedFact[]} */
-  const facts = [];
+  if (view.base === null || !host) return view.entries().values();
+  /** @type {LogEntry[]} */
+  const entries = [];
   for (let cursor = '', more = true; more;) {
     const page = await host.pullAfter(app.logId, AUTHORITY_DOMAIN, cursor);
-    for (const entry of page.entries) if (entry.publicFact) facts.push(entry.publicFact);
+    for (const raw of page.entries) {
+      try { entries.push(readEntry(decodeEntry(raw.entry))); } catch { /* ignore unreadable */ }
+    }
     ({ more, next: cursor } = page);
   }
-  return facts;
+  return entries;
 }
 
 /**
@@ -41,25 +40,26 @@ export async function madeBy(app, keys) {
   /** @type {MadeBy} */
   const made = { invites: [], grants: [], keyrings: [] };
   if (!regs || keys.length === 0) return made;
+  const keyIds = keys.map(k => principalOfSubject(deviceSubjectOf(k)));
   const live = new Map([...regs.invites].filter(([, i]) => !i.revoked && i.expiresAtMs > now && i.uses < i.maxUses));
-  const own = new Set(keys.map(key => regs.accounts.get(key) ?? regs.keyringOwners.get(key)?.accountId));
+  const own = new Set(keyIds.map(key => regs.accounts.get(key) ?? regs.keyringOwners.get(key)?.accountId));
   const grants = new Map(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:') && !own.has(g.subject.slice('acct:'.length))).map(g => [`${g.subject} ${g.role}`, g]));
-  for (const m of app.keyrings()) if (keys.includes(m.keyringOwner?.principalHex ?? '') && inviteOfKeyring(m.keyringScope) === null) made.keyrings.push({ publicKey: m.principalHex, scope: m.keyringScope ?? '' });
+  for (const m of app.keyrings()) if (keyIds.includes(m.keyringOwner?.principalHex ?? /** @type {any} */ ('')) && inviteOfKeyring(m.keyringScope) === null) made.keyrings.push({ publicKey: m.principalHex, scope: m.keyringScope ?? '' });
   if (live.size === 0 && grants.size === 0) return made;
   /** The last entry that gave each role: a later one by somebody else stands on its own. @type {Map<string, { by: string, atMs: number }>} */
   const given = new Map();
-  for (const fact of [...await authorityFacts(app)].sort((a, b) => (a.authorTime ?? 0) - (b.authorTime ?? 0))) {
-    const by = hexOf(fact.author);
-    for (const part of fact.parts) {
-      const a = partToAssertion(part);
-      if (a?.relation === 'grant') given.set(`${a.subject} ${a.role}`, { by, atMs: fact.authorTime ?? 0 });
-      const invite = a?.relation === 'invite' && keys.includes(by) ? live.get(inviteIdOf(a.publicKeyHex)) : undefined;
+  for (const entry of [...await authorityEntries(app)].sort((a, b) => (a.head.at ?? 0) - (b.head.at ?? 0))) {
+    const by = entry.by;
+    for (const statement of entry.says) {
+      const a = assertionOf(statement);
+      if (a?.relation === 'grant') given.set(`${a.subject} ${a.role}`, { by, atMs: entry.head.at ?? 0 });
+      const invite = a?.relation === 'invite' && keyIds.includes(by) ? live.get(inviteIdOf(a.publicKeyHex)) : undefined;
       if (a?.relation === 'invite' && invite) made.invites.push({ inviteId: inviteIdOf(a.publicKeyHex), role: invite.role, expiresAtMs: invite.expiresAtMs });
     }
   }
   for (const [key, grant] of grants) {
     const from = given.get(key);
-    if (from && keys.includes(from.by)) made.grants.push({ accountId: grant.subject.slice('acct:'.length), role: grant.role, atMs: from.atMs });
+    if (from && keyIds.includes(/** @type {any} */ (from.by))) made.grants.push({ accountId: grant.subject.slice('acct:'.length), role: grant.role, atMs: from.atMs });
   }
   return made;
 }
@@ -99,9 +99,9 @@ export async function throughKeyring(app, keyring) {
  * @param {App} app @param {readonly string[]} codes
  */
 export function cameThroughCodes(app, codes) {
-  const returned = registersOf(app)?.returned ?? new Map(), account = registersOf(app)?.accounts.get(app.publicKeyHex);
-  const through = new Set(codes.flatMap(code => [...cameInThrough(returned, code)]));
-  return app.members().filter(m => through.has(m.principalHex) && m.keyringScope === undefined && m.principalHex !== app.publicKeyHex && m.accountId !== undefined && m.accountId === account)
+  const returned = registersOf(app)?.returned ?? new Map(), account = registersOf(app)?.accounts.get(app.id);
+  const through = new Set(codes.flatMap(code => [...cameInThrough(returned, principalOfSubject(deviceSubjectOf(code)))]));
+  return app.members().filter(m => through.has(m.principalHex) && m.keyringScope === undefined && m.principalHex !== app.id && m.accountId !== undefined && m.accountId === account)
     .map(m => ({ publicKey: m.principalHex, label: m.displayName ?? '', atMs: returned.get(m.principalHex)?.atMs ?? null }));
 }
 
@@ -112,7 +112,7 @@ export function cameThroughCodes(app, codes) {
  */
 export function takeBackCode(app, code, without) {
   if (without.length === 0) return governed(app, () => app.revokeKeyring(code));
-  const keeps = [...cameInThrough(registersOf(app)?.returned ?? new Map(), code)].filter(key => !without.includes(key)).map(key => deviceSubjectOf(key).slice('pid:'.length)).sort();
+  const keeps = [...cameInThrough(registersOf(app)?.returned ?? new Map(), principalOfSubject(deviceSubjectOf(code)))].filter(key => !without.includes(key)).map(key => deviceSubjectOf(key).slice('pid:'.length)).sort();
   return governed(app, () => submitAssertions(app, [{ relation: /** @type {const} */ ('revoke_keyring'), principalHex: code, keeps }]));
 }
 

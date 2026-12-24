@@ -795,9 +795,10 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     const results = await app.session.bindTopics(batch);
     for (let i = 0; i < batch.length; i++) {
       const res = results[i];
-      if (res?.ok !== true) throw refused(res?.code ?? 'PAGE_FORK_SEED_REJECTED', `Binding ${batch[i].topic} was refused: ${res?.code}`);
-      pending.done = [...(pending.done ?? []), batch[i].topic];
-      seeded.push(batch[i].topic);
+      const topicName = Array.isArray(batch[i].topic) ? batch[i].topic[0] : batch[i].topic;
+      if (res?.ok !== true) throw refused(res?.code ?? 'PAGE_FORK_SEED_REJECTED', `Binding ${topicName} was refused: ${res?.code}`);
+      pending.done = [...(pending.done ?? []), topicName];
+      seeded.push(topicName);
     }
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
@@ -874,9 +875,11 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
       if (!grantsTo(registersOf(app), ANYONE, PAGE).includes(DECIDER_ROLE)) {
         extra.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
       }
+      const guestDomain = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? app.genesis.domains[0]?.domain ?? 'app';
       extra.push({
-        relation: 'guest_limits',
-        limits: { windowMs: 60_000, perKey: 120, perAccount: 180, perLog: 1200, maxFactBytes: 64 * 1024, perNewKey: 60, newKeyMs: 0 },
+        relation: 'domain_guest_limits',
+        domain: guestDomain,
+        limits: { windowMs: 60_000, perKey: 120, perAccount: 180, perDomain: 1200, maxEntryBytes: 64 * 1024, perNewKey: 60, newKeyMs: 0 },
       });
       await submitAssertions(app, extra);
     }
@@ -914,11 +917,10 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
       },
       /** This page's final family commands after `after` (a previous call's `next`), as signed. */
       'forks.familyFacts': async (/** @type {{ readonly after?: FamilyPlace | null, readonly limit?: number }} */ input = {}) => {
-        const { encodeSignedFact } = await import('@chronolog/peer-session');
         const limit = Math.max(1, Math.min(FAMILY_PAGE, input?.limit !== undefined && Number.isInteger(input.limit) ? input.limit : FAMILY_PAGE));
         // Reaches before this device's checkpoint too (fetched from the page's log service)
         const { facts, next } = await app.fetchFamilyFacts(familyCursor(input?.after), limit);
-        return { familyRootLogId: app.familyRootLogId, facts: facts.map(f => ({ factId: f.factId, fact: bytesToHex(encodeSignedFact(f.fact)) })), next };
+        return { familyRootLogId: app.familyRootLogId, facts: facts.map(f => ({ factId: f.factId, fact: encodeLogWire(f.entry) })), next };
       },
       /**
        * Admit another family page's commands with their signatures (follow, merge). This page's rules
@@ -926,11 +928,10 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
        * page refuses is first admitted as a writer, from the facts its administrator chose to import.
        */
       'forks.importFamily': async (/** @type {{ readonly facts?: readonly string[], readonly admitAuthors?: boolean }} */ input = {}) => {
-        if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && /^[0-9a-f]+$/u.test(f))) {
-          throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family facts.');
+        if (!Array.isArray(input?.facts) || input.facts.length > FAMILY_PAGE || !input.facts.every(f => typeof f === 'string' && f.length > 0)) {
+          throw refused('PAGE_FORK_IMPORT_INVALID', 'Send up to 256 encoded family entries.');
         }
-        const { decodeSignedFact } = await import('@chronolog/peer-session');
-        const results = await importFamily(app, input.facts.map(hex => decodeSignedFact(hexToBytes(hex))), { admitAuthors: input.admitAuthors === true });
+        const results = await importFamily(app, input.facts.map(wire => /** @type {import('@chronolog/peer-session').GivenEntry} */ (decodeLogWire(wire))), { admitAuthors: input.admitAuthors === true });
         return { results: results.map(r => ({ factId: r.factId, ok: r.ok, ...(r.known ? { known: true } : {}), ...(r.code ? { code: r.code } : {}) })) };
       },
       /**
@@ -1041,7 +1042,7 @@ export function parentFollower(app, { handoff, store, fetch: doFetch = globalThi
     for (;;) {
       const { facts, next } = await parent.familyFacts(place, FAMILY_PAGE);
       if (facts.length) {
-        const signed = facts.map(f => f.fact);
+        const signed = facts.map(f => f.entry);
         for (const res of await importFamily(app, signed, { admitAuthors: handoff.keepParentWriters === true && app.can('admit') })) {
           if (res.ok) { if (!res.known) imported++; } else { refusedCount++; codes[String(res.code)] = (codes[String(res.code)] ?? 0) + 1; }
         }

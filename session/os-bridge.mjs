@@ -830,8 +830,8 @@ export function createOsBridge(page, {
         ...(signal ? { signal } : {}),
         domain,
         operationId: id,
-        ...(from !== undefined ? { from } : {}),
-        ...(expects !== undefined && expects.length > 0 ? { expects } : assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
+        ...(from !== undefined ? { from: /** @type {import('@chronolog/peer-session').LogSubmission['from']} */ (from) } : {}),
+        ...(expects !== undefined && expects.length > 0 ? { expects } : assumes !== undefined && assumes.length > 0 ? { expects: assumes } : {}),
         updates: /** @type {LogSubmission['updates']} */ (updates),
       };
       // Tried again under its id, a write that was sent answers as it did
@@ -880,18 +880,18 @@ export function createOsBridge(page, {
     },
     /**
      * @param {string} pid
-     * @param {ProcMessage & Pick<ProcSubmitOptions, 'attest' | 'operationId' | 'authorTimeMs'>} [options]
+     * @param {ProcMessage & Pick<ProcSubmitOptions, 'attest' | 'operationId'>} [options]
      */
-    deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit([{
+    deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null } = {}) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'deliver',
       input: {
         command: 'deliver',
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
-    }], { attest, operationId, authorTimeMs }),
-    /** @param {string} pid @param {readonly ProcMessage[]} items @param {Pick<ProcSubmitOptions, 'attest' | 'operationId' | 'authorTimeMs'>} [options] */
-    deliverBatch: (pid, items, { attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit(
+    }], { attest, operationId }),
+    /** @param {string} pid @param {readonly ProcMessage[]} items @param {Pick<ProcSubmitOptions, 'attest' | 'operationId'>} [options] */
+    deliverBatch: (pid, items, { attest = true, operationId = null } = {}) => procSubmit(
       items.map(({ kind = 'message', data, step = true }) => ({
         topic: procTopicFor(pid),
         command: 'deliver',
@@ -900,7 +900,7 @@ export function createOsBridge(page, {
           arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
         },
       })),
-      { attest, operationId, authorTimeMs },
+      { attest, operationId },
     ),
     submitBatch: (/** @type {readonly ProcUpdate[]} */ updates, /** @type {ProcSubmitOptions} */ opts = {}) => procSubmit(updates, opts),
     step: (/** @type {string} */ pid, /** @type {Pick<ProcSubmitOptions, 'attest'>} */ { attest = true } = {}) => procSubmit([{

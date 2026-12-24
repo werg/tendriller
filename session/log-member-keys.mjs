@@ -13,6 +13,7 @@
 //   admission state marks it `settingUp` (`keyringsSettingUp`), so views keep "Setting up…" (or offer
 //   to try again) instead of "on".
 import { deviceSubjectOf, evaluateLogAuthority, groupAdmits, sealGroupLockbox } from '@chronolog/peer-session/log-service';
+import { principalOfSubject } from '@chronolog/peer-session';
 import { PAGE, accountRoleOf, registersOf } from './log-grants.mjs';
 import { confirmWithCode } from './log-approval.mjs';
 
@@ -36,7 +37,7 @@ export function firstLockboxes({ genesis, entries }, keyrings, keys) {
   if (!keyrings.length) return Promise.all([]);
   const { registers } = evaluateLogAuthority(genesis, entries ?? []);
   return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => keys.filter(k => groupAdmits(genesis, registers, k.group, keyring)).map(k => sealGroupLockbox({
-    logId: genesis.logId, group: k.group, epoch: 1, epochKey: k.key, recipientPublicKeyHex: keyring, recipientWrapPublicKey: hexBytes(wrapKey),
+    logId: genesis.logId, group: k.group, epochKey: k.key, recipientHex: keyring, recipientWrapPublicKey: hexBytes(wrapKey),
   }))));
 }
 
@@ -107,10 +108,10 @@ export async function settingUpKeyring(app, principalHex, work) {
  * @param {import('./log-primitives.mjs').LogPrincipalIdentity} keyring
  */
 export async function approveWithKeyring(app, keyring) {
-  if (!app.members().find(m => m.principalHex === keyring.publicKeyHex)?.capabilities.includes('admit')) {
+  if (!app.members().find(m => m.principalHex === keyring.id)?.capabilities.includes('admit')) {
     throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
   }
-  const device = app.publicKeyHex, request = (app.joinRequests?.() ?? []).find(r => r.principalHex === device);
+  const device = app.id, request = (app.joinRequests?.() ?? []).find(r => r.principalHex === device);
   if (request && accountRoleOf(registersOf(app), request.accountId)) {
     return confirmWithCode(app, keyring);
   }
@@ -131,16 +132,17 @@ export async function approveWithKeyring(app, keyring) {
  * @returns {Promise<void>}
  */
 export async function confirmMemberKeys(app, principalHex) {
+  const id = principalOfSubject(deviceSubjectOf(principalHex));
   const registers = () => app.session.authority?.latest().registers;
-  if (!registers()?.wrapKeys.get(principalHex)) await app.sync();
+  if (!registers()?.wrapKeys.get(id)) await app.sync();
   const regs = registers();
-  const wrapKeyHex = regs?.wrapKeys.get(principalHex);
+  const wrapKeyHex = regs?.wrapKeys.get(id);
   if (!regs || !wrapKeyHex) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
   const wanted = [];
   for (const [group, g] of regs.groups) {
-    if (!app.holdsGroup(group, principalHex)) continue;
-    for (let epoch = 1; epoch <= g.currentEpoch; epoch++) {
-      if (app.session.getGroupKey(group, epoch) !== null) wanted.push({ group, epoch, recipientHex: principalHex });
+    if (!app.holdsGroup(group, id)) continue;
+    for (const epoch of g.epochs.keys()) {
+      if (app.session.getGroupKey(group, epoch) !== null) wanted.push({ group, epoch, recipientHex: id });
     }
   }
   if (wanted.length === 0) return;
@@ -156,8 +158,8 @@ export async function confirmMemberKeys(app, principalHex) {
       const key = app.session.getGroupKey(group, epoch);
       if (!key) continue;
       boxes.push(await sealGroupLockbox({
-        logId: app.logId, group, epoch, epochKey: key.key,
-        recipientPublicKeyHex: principalHex, recipientWrapPublicKey: wrapPublicKey,
+        logId: app.logId, group, epochKey: key.key,
+        recipientHex: id, recipientWrapPublicKey: wrapPublicKey,
       }));
     }
     if (boxes.length > 0) {

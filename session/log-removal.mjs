@@ -9,7 +9,7 @@
 //
 // From Chronolog 0.4 on the ban alone does all of this, for every administrator: then the group goes
 // from here, with contract/removed-group.mjs and server/src/removed-accounts.ts.
-import { authorityStateOf, capable, undominated } from '@chronolog/peer-session';
+import { authorityStateOf, capable, principalOfSubject, undominated } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { PAGE, accountRoleOf, accountSubject, liveGrants, registersOf, submitAssertions } from './log-grants.mjs';
 import { PERSON_ACCOUNT, homeListsAccount } from './log-home-delegation.mjs';
@@ -21,7 +21,7 @@ import { REMOVED_GROUP } from '../contract/removed-group.mjs';
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 /** The account a key acts for, a removed key's too. */
 const accountOf = (/** @type {LogApplicationSession} */ app, /** @type {string} */ publicKey) =>
-  registersOf(app)?.accounts.get(publicKey) ?? null;
+  registersOf(app)?.accounts.get(principalOfSubject(deviceSubjectOf(publicKey))) ?? null;
 const banOf = (/** @type {string} */ accountId) => `account:${accountId}`;
 const memberships = (/** @type {LogApplicationSession} */ app) => [...(registersOf(app)?.groupMembers.values() ?? [])];
 const isRemoved = (/** @type {LogApplicationSession} */ app, /** @type {string} */ accountId) =>
@@ -89,7 +89,7 @@ export async function removeAccount(app, accountId, self = undefined) {
 /**
  * Remove one device. The last one of somebody else's account removes the person (`removeAccount`).
  * @param {LogApplicationSession} app @param {string} publicKey @param {string | null} [self]
- * @param {readonly string[]} [views] The lists this log publishes, whose signing the device loses first.
+ * @param {readonly string[]} [_views] Kept for caller compatibility; Chronolog 0.4.0 has no exported view signers.
  */
 export async function removeDevice(app, publicKey, self = undefined, _views = []) {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;

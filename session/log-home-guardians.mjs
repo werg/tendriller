@@ -19,6 +19,7 @@ import { connectLogService } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.mjs';
 
 
+/** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
 /** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
@@ -258,7 +259,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route, sandbo
        * with the person: reseal this account's share to the requesting device. Refused before the
        * Home's delay has passed (`AUTHORITY_RECOVERY_DELAY`).
        */
-      'homeGuardian.approve': async (/** @type {string} */ homeId, /** @type {string} */ device, /** @type {string | { readonly code: string } | { readonly attempts: import('@chronolog/peer-session/entrance').NumberAttempts }} */ by) => {
+      'homeGuardian.approve': async (/** @type {string} */ homeId, /** @type {string} */ device, /** @type {string | Parameters<import('@chronolog/peer-session/entrance').LogEntrance['approveRecovery']>[1]} */ by) => {
         requireRoute();
         const { entrance } = await guardedEntrance(await findGuarded(homeId));
         const proof = typeof by === 'string' ? { code: by } : by;

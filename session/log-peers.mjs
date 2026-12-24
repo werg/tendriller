@@ -128,7 +128,7 @@ function createManualPeerManager(app, { ice, endpoint }) {
     if (!endpoint) throw Object.assign(Error('WebRTC endpoint unavailable in this tab.'), { code: 'LOG_RTC_UNAVAILABLE' });
     return endpoint;
   };
-  const attach = (/** @type {LogPeerLinkConnection} */ conn) => { detaches.add(app.peers.attach(conn)); };
+  const attach = (/** @type {LogPeerLinkConnection} */ conn) => { void app.peers.attach(conn).then(detach => { detaches.add(detach); }); };
   const iceOption = async () => {
     const configuration = await ice?.ice?.().catch(() => undefined);
     return configuration ? { configuration } : {};

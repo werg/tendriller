@@ -161,7 +161,7 @@ export function recoveryExtensions(app, { signIn = null } = {}) {
        */
       'recovery.request': async ({ label, attestation } = {}) => requestRecovery(app, { label, attestation: attestation ?? (signIn && app.guardians?.accountId !== undefined ? await signIn() : undefined) }),
       'recovery.numbers': () => app.recoveryNumbers(),
-      'recovery.approve': async (/** @type {string} */ device, /** @type {string | { readonly code: string } | { readonly attempts: import('@chronolog/peer-session/entrance').NumberAttempts }} */ by) => {
+      'recovery.approve': async (/** @type {string} */ device, /** @type {string | Parameters<import('@chronolog/peer-session/entrance').LogEntrance['approveRecovery']>[1]} */ by) => {
         if (!DEVICE_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its id or public key.');
         const entrance = await app.session.entrance();
         const proof = typeof by === 'string' ? { code: by } : by;

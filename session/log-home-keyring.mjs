@@ -10,7 +10,7 @@
 // (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
-import { admitKeyringAs } from '@chronolog/peer-session';
+import { admitKeyringAs, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { bytesToHex } from './log-primitives.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../contract/keyring.mjs';
@@ -191,7 +191,7 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
 }
 
 /** Whether the log removed this member (a keyring that was linked, then removed). */
-const removedFromLog = (/** @type {LogApplicationSession} */ app, /** @type {string} */ principalHex) => app.session.authority?.latest().registers.revoked?.has(principalHex) === true;
+const removedFromLog = (/** @type {LogApplicationSession} */ app, /** @type {string} */ principalHex) => app.session.authority?.latest().registers.revoked?.has(principalOfSubject(deviceSubjectOf(principalHex))) === true;
 
 /**
  * Whether to keep waiting for a keyring the seal names to appear on the log.

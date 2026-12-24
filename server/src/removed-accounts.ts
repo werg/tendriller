@@ -38,7 +38,10 @@ function inspectEntry(raw: unknown): { readonly by: string; readonly stated: rea
     const parsed = readEntry(decodeEntry(raw));
     const stated = parsed.says
       .filter(s => s.relation === 'join' || s.relation === 'credential')
-      .map(s => s.tuple[0])
+      .map(s => {
+        const v = s.value as { accountId?: unknown } | readonly unknown[] | null | undefined;
+        return Array.isArray(v) ? v[0] : (v as { accountId?: unknown } | null | undefined)?.accountId;
+      })
       .filter((a): a is string => typeof a === 'string');
     return { by: parsed.by, stated };
   } catch {

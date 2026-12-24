@@ -73,7 +73,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'revoke_grant': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Take ${role(a.role)}${where(a.target)} from ${subject(a.subject)}`;
     case 'target_policy': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Change what ${a.target} inherits`;
     case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
-    case 'guest_limits': return 'Change how much guests may write';
+    case 'domain_guest_limits': return 'Change how much guests may write';
     case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
     case 'group_member': if (a.group === REMOVED_GROUP) return a.remove ? `Let ${subject(a.member)} back in` : `Keep ${subject(a.member)} out until an administrator lets them back in`;
       return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
@@ -86,9 +86,9 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'quorum': return a.quorum ? `Require ${Array.isArray(a.quorum.need) ? `${a.quorum.need[0]}/${a.quorum.need[1]}` : a.quorum.need} approvals for access changes` : 'Let each owner device change access alone';
     // (group_member on grp:approvers: who approves under a quorum chosen by account, above)
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
-    case 'delegate': {
-      const whose = a.alias === 'home' ? "Home's" : `${a.alias}'s`;
-      return a.delegation === null ? `Stop following ${whose} list of people` : `Let ${whose} list give roles up to ${role(a.delegation.max)}`;
+    case 'source': {
+      const whose = a.name === 'home' ? "Home's" : `${a.name}'s`;
+      return a.source === null ? `Stop following ${whose} log` : `Follow ${whose} log`;
     }
     default: return `Change ${a?.relation ?? 'governance'}`;
   }
@@ -187,8 +187,8 @@ export function governanceExtensions(app) {
     canManage: app.can('admin'),
     proposals: app.proposals().map(p => ({
       proposalId: p.proposalId, endorsements: p.endorsements, threshold: typeof app.quorum?.need === 'number' ? app.quorum.need : 1,
-      proposer: p.proposer, mine: p.proposerKey === app.publicKeyHex,
-      endorsed: Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.includes(app.publicKeyHex)),
+      proposer: p.proposer, mine: p.proposerKey === app.id,
+      endorsed: Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.includes(app.id)),
       proposedAtMs: p.proposedAtMs, expiresAtMs: p.expiresAtMs,
       summary: describeAssertions(p.assertions), assertions: p.assertions,
     })),

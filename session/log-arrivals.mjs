@@ -3,7 +3,7 @@
 // device's own store, so nobody else, the host included, can mark a device as seen. On Home a device
 // the person confirmed on another of their devices counts too: that confirmation is a write on
 // Home's log, and it counts only if a device this one already trusts signed it.
-import { bytesToHex, hexToBytes, partToAssertion } from '@chronolog/peer-session';
+import { assertionOf, bytesToHex, hexToBytes } from '@chronolog/peer-session';
 import { sha256Sync } from '@chronolog/peer-session/canonical';
 import { inviteOfKeyring } from './log-invite-keyring.mjs';
 import { registersOf } from './log-grants.mjs';
@@ -39,14 +39,14 @@ export function arrivalsOf(app, wanted) {
   const contacts = app.guardians?.keyringHex ?? null;
   /** @type {{ readonly device: string, readonly signer: string, readonly relation: string, readonly atMs: number | null }[]} */
   const joins = [];
-  for (const fact of new Map([...(authority.history ?? []), ...authority.counted()]).values()) {
-    const signer = bytesToHex(fact.author);
-    for (const part of fact.parts) {
-      const a = partToAssertion(part);
+  for (const entry of authority.entries().values()) {
+    const signer = entry.by;
+    for (const statement of entry.says) {
+      const a = assertionOf(statement);
       if (a?.relation === 'admit' && a.keyringScope !== undefined) scopes.set(a.principalHex, a.keyringScope);
       const device = a?.relation === 'join' || a?.relation === 'redeem' ? signer
         : a?.relation === 'admit' || a?.relation === 'approve_join' || a?.relation === 'recover' ? a.principalHex : null;
-      if (a && device !== null && wanted.has(device)) joins.push({ device, signer, relation: a.relation, atMs: fact.authorTime });
+      if (a && device !== null && wanted.has(device)) joins.push({ device, signer, relation: a.relation, atMs: entry.head.at });
     }
   }
   const wayOf = (/** @type {typeof joins[number]} */ { signer, relation }) => {

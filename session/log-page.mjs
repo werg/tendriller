@@ -16,10 +16,9 @@ import {
   groupEpoch,
   notaryPolicy,
   seedStandardModules,
-  signerId,
   standardProgramStanding,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityEntry, decodeEntry, readEntry } from '@chronolog/peer-session';
+import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.mjs';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
@@ -78,8 +77,8 @@ export async function deviceLogIdentity(store) {
   const stored = await store.get(IDENTITY_KEY);
   if (stored) {
     // A device that kept an account with its keys (an earlier build) keeps only the keys
-    const { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = /** @type {LogPrincipalIdentity} */ (decodeLogWire(new TextDecoder().decode(stored)));
-    return { publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
+    const { id, publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = /** @type {LogPrincipalIdentity} */ (decodeLogWire(new TextDecoder().decode(stored)));
+    return { id: id ?? principalOfSubject(deviceSubjectOf(publicKeyHex)), publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
   }
   const identity = createLogIdentity();
   await store.put(IDENTITY_KEY, textEncoder.encode(encodeLogWire(identity)));
@@ -965,12 +964,9 @@ export async function openLogPage({
       ...(accountId ? { creatorAccountId: accountId } : {}),
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
-      ...(track !== undefined ? { track } : {}),
       domains,
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
-      // Whose signature on Home's list counts for the pages that follow it: one is enough
-      ...(page.home === true ? { signers: { list: [signerId(identity.publicKeyHex)] } } : {}),
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));

@@ -104,7 +104,7 @@ export function guestDisplayName(info) {
  * @param {NamedSession} app
  */
 export function ownDisplayName(app) {
-  return app.members?.().find(m => m.principalHex === app.publicKeyHex)?.displayName ?? null;
+  return app.members?.().find(m => m.principalHex === app.id)?.displayName ?? null;
 }
 
 /**

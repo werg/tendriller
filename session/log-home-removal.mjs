@@ -120,7 +120,7 @@ async function inStep(act, catchUp) {
 export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, forgetCode, cameBack }) {
   /** @type {Map<string, { running: Promise<void> | null, home: RemovalView['home'], pages: Map<string, RemovalPage>, summaries: Map<string, PageAccessSummary>, everyBrowser: boolean, others: readonly ListedPage[], skipped: Set<string>, homeBrowsers: ReadonlySet<string> }>} */
   const work = new Map();
-  const own = () => registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
+  const own = () => registersOf(app)?.accounts.get(app.id) ?? null;
   const save = async (/** @type {string} */ command, /** @type {object} */ input) => {
     const { outcome, rejectionCode } = await (await app.write('homeAccess', command, { command, arguments: input })).materialized();
     if (outcome !== 'accepted') throw refused('HOME_REMOVAL_REFUSED', `Home did not take this step (${rejectionCode ?? outcome}). Try again.`);
@@ -138,10 +138,6 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
    */
   async function dropCodes(/** @type {readonly string[]} */ notMine) {
     if (!app.can('admin')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
-    // The pages take Home's list from a device that stays: only the code could still make this one such a device
-    await app.updateViewSigners(HOME_DELEGATION_VIEW).catch(error => {
-      throw codeOf(error) === 'VIEW_SIGNER_REQUIRED' ? refused('HOME_REMOVAL_CODE_NEEDED', 'This device is new in your Home, and only your recovery code makes it one your pages listen to. Use the code here first, then remove the device.') : error;
-    });
     let waits = false;
     for (const code of codes()) { const outcome = await takeBackCode(app, code, notMine); waits ||= outcome.applied === false && !outcome.proposed.applied; }
     if (!waits) await forgetCode();
@@ -198,7 +194,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       const { page, close } = await openAs(pageId, logId, visitor(record, logId, n));
       try {
         await page.sync().catch(() => {});
-        if (registersOf(page)?.revoked.has(page.publicKeyHex)) continue; // used up
+        if (registersOf(page)?.revoked.has(page.id)) continue; // used up
         if (!page.isMember()) {
           if (registersOf(page)?.quorum) throw refused('HOME_PAGE_QUORUM', 'Several people confirm changes here.');
           if (page.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page approves every device.');
@@ -219,7 +215,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   /** Whose entry each of the person's devices on a page is: to remove, to ask about, or another of theirs. */
   function sortEntries(/** @type {App} */ page, /** @type {PageAccessSummary} */ summary, /** @type {RemovalRecord} */ record, /** @type {ReadonlySet<string>} */ known) {
     const noted = new Map((summary.members ?? []).map(m => /** @type {[string, NotedMember]} */ ([m.publicKey, m]))), account = own();
-    const theirs = page.members().filter(m => m.accountId === account && m.keyringScope === undefined && m.principalHex !== page.publicKeyHex);
+    const theirs = page.members().filter(m => m.accountId === account && m.keyringScope === undefined && m.principalHex !== page.id);
     // One browser has one key a page: of two entries said to be the same one, neither is taken for known
     const browsers = theirs.flatMap(m => noted.get(m.principalHex)?.browser ?? []), doubled = new Set(browsers.filter((b, i) => browsers.indexOf(b) !== i));
     /** @type {string[]} */

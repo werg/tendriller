@@ -4,7 +4,7 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
-import { bytesToHex, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.mjs';
 import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
@@ -1169,7 +1169,7 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
       return published.map(entry => ({
         domain: entry.domain,
         throughMs: entry.throughMs,
-        stateRoot: entry.bundle?.stateRoot ?? null,
+        stateRoot: null,
       }));
     },
     'log.checkpointStatus'() {
