@@ -91,6 +91,8 @@ export function seenDevices(app, { store, home = false }) {
   /** Home's log, by the device that signed each confirmation. */
   const confirmedOnHome = () => (home ? /** @type {{ confirmed?: Readonly<Record<string, readonly string[]>> } | undefined} */ (app.topic('homeAccess'))?.confirmed ?? {} : {});
   return {
+    /** What the person's devices confirmed on Home: with it, `unseen` may answer differently. */
+    confirmed: confirmedOnHome,
     /**
      * The devices among `own` (the account's, without this one) the person has not seen here: `news`
      * joined since; `first` is what there was at the very first opening.
@@ -104,8 +106,8 @@ export function seenDevices(app, { store, home = false }) {
       const trusted = new Set([idOf(app.publicKeyHex), ...seen.known.filter(k => !first.has(k))]);
       const confirmed = new Map(Object.entries(confirmedOnHome()).map(([author, devices]) => [idOf(author), devices]));
       for (const signer of trusted) for (const device of confirmed.get(signer) ?? []) trusted.add(device); // a Set visits what is added on the way
-      const open = own.filter((_, i) => !trusted.has(ids[i]));
-      return { news: open.filter(k => !first.has(idOf(k))), first: open.filter(k => first.has(idOf(k))) };
+      const open = own.map((key, i) => ({ key, id: ids[i] })).filter(d => !trusted.has(d.id));
+      return { news: open.filter(d => !first.has(d.id)).map(d => d.key), first: open.filter(d => first.has(d.id)).map(d => d.key) };
     },
     /** The person knows these devices: keep that here, and on Home for their other devices. @param {readonly string[]} devices */
     async confirm(devices) {
