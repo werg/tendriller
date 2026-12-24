@@ -327,8 +327,8 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
       try { parsed = readEntry(decodeEntry(item.entry)); } catch {
         return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
       }
-      if (parsed.by !== keyId || parsed.says.length === 0 || parsed.says.some(s => s.relation !== 'recovery_share')) {
-        return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
+      if (parsed.by !== keyId || parsed.says.length === 0 || parsed.says.some(s => s.relation !== 'recovery_share' && s.relation !== 'recovery_number')) {
+        return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share or recovery_number' });
       }
     }
     await requireWritesOpen(t.env);

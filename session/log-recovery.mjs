@@ -33,6 +33,7 @@ import { confirmMemberKeys } from './log-member-keys.mjs';
  */
 
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
+const DEVICE_KEY = /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u;
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 const refused = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 
@@ -56,7 +57,7 @@ function guardianSpec(raw) {
  */
 export function recoveryStatus(app) {
   const g = app.guardians;
-  const requests = app.recoveryRequests().map(r => ({ ...r, self: r.principalHex === app.publicKeyHex }));
+  const requests = app.recoveryRequests().map(r => ({ ...r, self: r.principalHex === app.id }));
   return {
     guardians: g ? {
       threshold: g.threshold, delayMs: g.delayMs, setAtMs: g.setAtMs, keyringHex: g.keyringHex,
@@ -65,9 +66,8 @@ export function recoveryStatus(app) {
     } : null,
     requests,
     self: {
-      publicKey: app.publicKeyHex,
+      publicKey: app.id,
       member: app.isMember(),
-      matchCode: app.recoveryMatchCode(),
       request: requests.find(r => r.self) ?? null,
     },
   };
@@ -160,20 +160,26 @@ export function recoveryExtensions(app, { signIn = null } = {}) {
        * @param {{ label?: string, attestation?: JoinAttestation }} [options]
        */
       'recovery.request': async ({ label, attestation } = {}) => requestRecovery(app, { label, attestation: attestation ?? (signIn && app.guardians?.accountId !== undefined ? await signIn() : undefined) }),
-      'recovery.approve': async (/** @type {string} */ device) => {
-        if (!SIGNING_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its public key.');
-        await app.approveRecovery(device, app.identity);
+      'recovery.numbers': () => app.recoveryNumbers(),
+      'recovery.approve': async (/** @type {string} */ device, /** @type {string | { readonly code: string } | { readonly attempts: import('@chronolog/peer-session/entrance').NumberAttempts }} */ by) => {
+        if (!DEVICE_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its id or public key.');
+        const entrance = await app.session.entrance();
+        const proof = typeof by === 'string' ? { code: by } : by;
+        if (!proof || (!('code' in proof) && !('attempts' in proof))) {
+          throw refused('RECOVERY_APPROVAL_PROOF_REQUIRED', 'Approve recovery with the device code or a compared recovery number.');
+        }
+        await entrance.approveRecovery(device, proof);
         return recoveryStatus(app);
       },
       'recovery.cancel': async (/** @type {string | null | undefined} */ device) => {
-        await app.cancelRecovery(device ?? app.publicKeyHex);
+        await app.cancelRecovery(device ?? app.id);
         return recoveryStatus(app);
       },
       'recovery.complete': () => app.completeRecovery(),
     },
     access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({
       'recovery.status': 'read', 'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.request': 'write',
-      'recovery.approve': 'write', 'recovery.cancel': 'write', 'recovery.complete': 'write',
+      'recovery.numbers': 'read', 'recovery.approve': 'write', 'recovery.cancel': 'write', 'recovery.complete': 'write',
     }),
   };
 }

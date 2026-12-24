@@ -15,7 +15,7 @@
 // it guards (`_tendril/account/guarding/<home>/log/<method>`: read the log's authority and submit a
 // `recovery_share` signed by its guardian key, only while that Home's log lists the key).
 import { bytesToHex, deriveLogPrincipal, hexToBytes } from '@chronolog/peer-session';
-import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
+import { connectLogService } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.mjs';
 
 
@@ -112,7 +112,7 @@ export function homeGuardianRoutes(base, fetcher = globalThis.fetch) {
  * @param {LogApplicationSession} app
  * @param {{ links: () => import('./log-home.mjs').HomeLinks, accessHolder: () => void, route: HomeGuardianRoutes | null, sandbox?: () => NonNullable<import('@chronolog/peer-session/log-service').OpenLogApplicationOptions['sandbox']> }} options
  */
-export function homeGuardianExtensions(app, { links, accessHolder, route, sandbox }) {
+export function homeGuardianExtensions(app, { links, accessHolder, route, sandbox: _sandbox }) {
   const requireRoute = () => {
     if (!route) throw refused('HOME_GUARDIANS_UNAVAILABLE', 'Trusted contacts are not available here.');
     return route;
@@ -139,23 +139,24 @@ export function homeGuardianExtensions(app, { links, accessHolder, route, sandbo
     return identity;
   }
 
-  // --- The Homes this account guards: each one's log, opened as this account's guardian key ---
-  /** @type {Map<string, Promise<{ session: LogApplicationSession, identity: LogPrincipalIdentity, close: () => Promise<void> }>>} */
+  // --- The Homes this account guards: each one's LogEntrance, opened as this account's guardian key ---
+  /** @type {Map<string, Promise<{ entrance: import('@chronolog/peer-session/entrance').LogEntrance, identity: LogPrincipalIdentity, close: () => Promise<void> }>>} */
   const guarded = new Map();
   app.signal?.addEventListener('abort', () => { for (const open of guarded.values()) void open.then(g => g.close()).catch(() => {}); guarded.clear(); }, { once: true });
-  function guardedSession(/** @type {Pick<GuardedHome, 'homeId' | 'logId'>} */ { homeId, logId }) {
+  function guardedEntrance(/** @type {Pick<GuardedHome, 'homeId' | 'logId'>} */ { homeId, logId }) {
     const guardedRoute = requireRoute();
     if (!logId) throw refused('HOME_GUARDIAN_UNAVAILABLE', 'That Home cannot be reached right now. Try again later.');
     let open = guarded.get(homeId);
     if (!open) {
       open = (async () => {
-        const identity = await ownGuardian();
+        const [{ LogEntrance }, identity] = await Promise.all([
+          import('@chronolog/peer-session/entrance'),
+          ownGuardian(),
+        ]);
         const host = connectLogService(guardedRoute.logUrl(homeId), { fetch: guardedRoute.fetch, signals: false });
         try {
-          // On this device's clock (the Home session's): the approval's author time is what the
-          // recovery delay is measured against
-          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs(), ...(sandbox ? { sandbox: sandbox() } : {}) });
-          return { session, identity, close: async () => { await session.close().catch(() => {}); wipe(identity); } };
+          const entrance = new LogEntrance({ host, logId, identity, now: () => app.session.nowMs() });
+          return { entrance, identity, close: async () => { wipe(identity); } };
         } catch (error) { wipe(identity); throw error; }
       })();
       open.catch(() => guarded.delete(homeId));
@@ -164,26 +165,21 @@ export function homeGuardianExtensions(app, { links, accessHolder, route, sandbo
     return open;
   }
   /**
-   * One guarded Home as this contact sees it on its log (verified by its own session, not the
-   * host's word). The host names the Homes with a pending recovery request (`pending`); only those
-   * are opened, so a contact of many Homes lists them in one request. A Home without one shows
-   * whether its log names this contact as the host read it: nothing there to approve.
+   * One guarded Home as this contact sees it via `LogEntrance.standing()`.
    * @param {GuardedHome} home
    */
   async function guardedView(home) {
     if (!home.logId) return { ...home, listed: false, requests: [] };
     if (home.pending === 0) return { ...home, listed: home.listed === true, requests: [] };
-    const { session, identity } = await guardedSession(home);
-    await session.sync().catch(() => {});
-    const regs = session.session.authority?.latest().registers;
-    const g = session.guardians;
-    const listed = Boolean(g?.guardians.some(x => x.principalHex === identity.publicKeyHex));
-    const requests = listed ? session.recoveryRequests().map(r => ({
-      device: r.principalHex, label: r.label ?? null, matchCode: r.matchCode, requestedAtMs: r.requestedAtMs, readyAtMs: r.readyAtMs,
-      shares: r.shares, threshold: r.threshold,
-      answered: Object.hasOwn(regs?.recoveryRequests?.get(r.principalHex)?.shares ?? {}, identity.publicKeyHex),
+    const { entrance } = await guardedEntrance(home);
+    const { guards } = await entrance.standing();
+    const listed = guards !== null;
+    const requests = guards ? guards.requests.map(r => ({
+      device: r.principalHex, label: r.label ?? null, requestedAtMs: r.requestedAtMs, readyAtMs: r.readyAtMs,
+      shares: r.shares, threshold: r.threshold, answered: r.answered,
     })) : [];
-    return { ...home, listed, ...(g ? { threshold: g.threshold, delayMs: g.delayMs } : {}), requests };
+    const threshold = guards?.requests[0]?.threshold;
+    return { ...home, listed, ...(threshold !== undefined ? { threshold } : {}), requests };
   }
   const findGuarded = async (/** @type {string} */ homeId) => {
     const { guarding } = await requireRoute().json('guardians');
@@ -262,10 +258,14 @@ export function homeGuardianExtensions(app, { links, accessHolder, route, sandbo
        * with the person: reseal this account's share to the requesting device. Refused before the
        * Home's delay has passed (`AUTHORITY_RECOVERY_DELAY`).
        */
-      'homeGuardian.approve': async (/** @type {string} */ homeId, /** @type {string} */ device) => {
+      'homeGuardian.approve': async (/** @type {string} */ homeId, /** @type {string} */ device, /** @type {string | { readonly code: string } | { readonly attempts: import('@chronolog/peer-session/entrance').NumberAttempts }} */ by) => {
         requireRoute();
-        const { session, identity } = await guardedSession(await findGuarded(homeId));
-        await session.approveRecovery(device, identity);
+        const { entrance } = await guardedEntrance(await findGuarded(homeId));
+        const proof = typeof by === 'string' ? { code: by } : by;
+        if (!proof || (!('code' in proof) && !('attempts' in proof))) {
+          throw refused('RECOVERY_APPROVAL_PROOF_REQUIRED', 'Approve recovery with the device code or a compared recovery number.');
+        }
+        await entrance.approveRecovery(device, proof);
         return guardedView(await findGuarded(homeId));
       },
     },
