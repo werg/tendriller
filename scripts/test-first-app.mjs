@@ -502,6 +502,9 @@ try {
   await expect(arrival.getByRole('button', { name: 'That was me', includeHidden: true })).toHaveCount(1);
   await expect(arrival.getByRole('button', { name: 'Remove', includeHidden: true })).toHaveCount(1);
   await expect(second.page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
+  // Answered, as somebody who has the page open does: unanswered, the next opening brings it forward over the page
+  await arrival.getByRole('button', { name: 'That was me', includeHidden: true }).dispatchEvent('click');
+  await expect(arrival).toHaveCount(0, { timeout: 30_000 });
   // Both replicas list both devices from the signed membership; the phone marks itself.
   for (const target of [page, second.page]) for (const key of [firstKey, secondKey]) await expect(target.locator('#devices .admission-members')).toContainText(`key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });
   await expect(second.page.locator('#devices .admission-members')).toContainText('this device');
