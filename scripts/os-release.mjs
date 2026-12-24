@@ -7,8 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseReleaseChannelEntry } from '@chronolog/peer-session';
-import { readVerifiedReleaseChannel } from '../session/release-channel.mjs';
+import { parseReleaseChannelEntry, readVerifiedReleaseChannel } from '../session/release-channel.mjs';
 
 export function buildOSCatalog(directory, source) {
   const files = readdirSync(directory).filter(file => file.endsWith('.tgz')).sort();

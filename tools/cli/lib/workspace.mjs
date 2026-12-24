@@ -1844,7 +1844,7 @@ async function fetchVerifiedKit(workspace, { fetcher = globalThis.fetch, signal 
   if (snapshot.lastError || snapshot.staleChannel || snapshot.cut?.auth?.kind !== 'quorum')
     throw failure('upgrade_kit_unverified', 'A current quorum-signed kit release is required.');
   const value = snapshot.entries.get(key);
-  const { parseReleaseChannelEntry } = await import('@chronolog/peer-session');
+  const { parseReleaseChannelEntry } = await import('@tendriller/core/upstream');
   const entry = value && parseReleaseChannelEntry(value);
   if (entry?.revoked) throw failure('upgrade_kit_revoked', 'The selected kit release has been revoked.');
   const archiveUrl = entry?.urls?.find((/** @type {string} */ url) => {

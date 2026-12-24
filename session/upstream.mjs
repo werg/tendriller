@@ -15,7 +15,7 @@ import { logReleaseHistory, preparePublication, publicationFileHash, releaseFile
 import { createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.mjs';
 import { normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
 
-export { normalizeReleaseChannelSource, readVerifiedReleaseChannel, readVerifiedReleaseEntry } from './release-channel.mjs';
+export { normalizeReleaseChannelSource, parseReleaseChannelEntry, readVerifiedReleaseChannel, readVerifiedReleaseEntry } from './release-channel.mjs';
 
 /** @typedef {import('../contract/release-channel.mjs').ReleaseChannelSource} ReleaseChannelSource */
 /** @typedef {import('./upstream-types.mjs').ApplicationSession} ApplicationSession */
@@ -44,7 +44,7 @@ export { normalizeReleaseChannelSource, readVerifiedReleaseChannel, readVerified
 /** @typedef {import('./upstream-types.mjs').UpstreamWatcher} UpstreamWatcher */
 /** @typedef {import('./upstream-types.mjs').HomeBundleManifest} HomeBundleManifest */
 /** @typedef {import('./release-channel.mjs').ReleaseChannelReadOptions} ReleaseChannelReadOptions */
-/** @typedef {import('@chronolog/peer-session').ReleaseChannelEntry} ReleaseChannelEntry */
+/** @typedef {import('./release-channel.mjs').ReleaseChannelEntry} ReleaseChannelEntry */
 /** @typedef {import('./publication.mjs').PublicationEntry} PublicationEntry */
 /** @typedef {import('./publication.mjs').PublicationFile} PublicationFile */
 /** @typedef {import('../contract/private-publication.mjs').PrivateReleasesState} PrivateReleasesState */

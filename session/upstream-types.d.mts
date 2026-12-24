@@ -1,12 +1,11 @@
 // The types of session/upstream.mjs, which exports each of them under the same name.
 import type { LogApplicationSession, RemoteLogApplication } from '@chronolog/peer-session/log-service';
-import type { ReleaseChannelEntry } from '@chronolog/peer-session';
+import type { ReleaseChannelEntry, ReleaseChannelReadOptions } from './release-channel.mjs';
 import type { SourceSession } from '../contract/source-types.mjs';
 import type { ReleaseChannelSource } from '../contract/release-channel.mjs';
 import type { PrivateRelease } from '../contract/private-publication.mjs';
 import type { PublicationFile, ReleaseFileRecord, preparePublication } from './publication.mjs';
 import type { PageSession } from './page-session.mjs';
-import type { ReleaseChannelReadOptions } from './release-channel.mjs';
 
 /** The page's session: its log application session, the owner port's client of it, or the page session over either. */
 export type ApplicationSession = LogApplicationSession | RemoteLogApplication | PageSession;

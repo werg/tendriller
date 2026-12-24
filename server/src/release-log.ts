@@ -4,31 +4,35 @@ import {
   createLog,
   createSqlLogStorage,
   deriveLogPrincipal,
+  LogApplicationSession,
+  MemoryBytesStore,
   openLogServiceHost,
+  seedStandardModules,
   signHostRequest,
   createLogServiceHandler,
+  type LogServiceMethod,
   type TransferredCasNode,
   type LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
-import { signExportedViewCutQuorum, signQuorumRotationCert } from '@chronolog/peer-session';
+import { publicNames } from '@chronolog/peer-session';
 import { products, initial, type State, type Candidate } from '../../contract/release-plan.mjs';
 import type { Tendril } from './tendril';
 
 const DAY = 86400000;
-export const readMethods = [
+export const readMethods: readonly LogServiceMethod[] = [
+  'info',
   'genesisOf',
-  'readExportedView',
-  'proveExportedViewRange',
-  'proveExportedViewLookup',
+  'boot',
+  'pullAfter',
+  'entriesNamed',
+  'getLatestCheckpoint',
   'getContent',
   'holdsContent',
-] as const;
+];
 const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const key = (n: string) => 'releases:' + n;
 const bodyView = (value: Uint8Array) => Uint8Array.from(value).buffer;
 type Pins = Record<string, string>;
-type Cert = ReturnType<typeof signQuorumRotationCert>;
 type Row = { key: string; [key: string]: unknown };
 type View = { entries: Row[]; time: number };
 export class TeamLogs {
@@ -62,39 +66,47 @@ export class TeamLogs {
   async provision() {
     for (const product of products) {
       if (this.pins[product]) continue;
+      const creator = this.identity(product);
       const genesis = await createLog(this.host, {
-        creator: this.identity(product),
+        creator,
         finality: {
-          signers: { keys: [this.identity(product + '/0').publicKeyHex] },
+          signers: { keys: [creator.id] },
           quorum: 1,
           intervalMs: 0,
-          slackMs: 5000,
+          quietMs: 5000,
         },
         domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
       });
+      const app = await LogApplicationSession.open({
+        genesis,
+        identity: creator,
+        host: this.host,
+        store: new MemoryBytesStore(),
+        syncIntervalMs: 0,
+        now: () => this.t.now(),
+      });
+      try {
+        const std = await seedStandardModules(app.cas);
+        const bound = await app.session.bindTopic({
+          domain: 'release',
+          topic: 'releases',
+          module: std['chronolog/release-channel']!,
+          exportName: 'releaseChannel',
+          imports: std,
+        });
+        if (bound.ok === false) throw Error(`RELEASE_BIND_FAILED:${bound.code}`);
+        await app.sync();
+      } finally {
+        await app.close();
+      }
       this.t.db.set(key('pins'), { ...this.pins, [product]: genesis.logId });
     }
   }
-  chain(product: string): Cert[] {
-    return this.t.db
-      .get<Cert[]>(key('chain/' + product), [])
-      .map((cert) => ({
-        ...cert,
-        signatures: cert.signatures.map((s) => ({ ...s, signature: Uint8Array.from(Object.values(s.signature)) })),
-      }));
-  }
   rotate() {
+    // Signer rotation in Chronolog 0.4.0 is tracked via authority entries; keep method for caller compatibility.
     for (const product of products) {
-      const chain = this.chain(product);
-      const n = chain.length;
-      const cert = signQuorumRotationCert([this.identity(product + '/' + n)], {
-        logId: this.pins[product]!,
-        authoritySeq: n + 1,
-        nextThreshold: 1,
-        effectiveAtMs: this.t.now(),
-        nextSigners: [this.identity(product + '/' + (n + 1)).publicKeyHex],
-      });
-      this.t.db.set(key('chain/' + product), [...chain, cert]);
+      const n = this.t.db.get<number>(key('epoch/' + product), 0);
+      this.t.db.set(key('epoch/' + product), n + 1);
     }
   }
   async home(nodes: [string, string][], root: string) {
@@ -105,6 +117,7 @@ export class TeamLogs {
     const flush = async (last: boolean) => {
       await this.host.putContent(
         signHostRequest({
+          to: this.host.address,
           logId,
           signer,
           action: 'put_content',
@@ -129,41 +142,33 @@ export class TeamLogs {
       }
       throw error;
     }
-    if (!(await this.host.holdsContent(logId, [root])).held.includes(root)) throw Error('Incomplete Home tree');
+    if (!(await this.host.holdsContent(logId, publicNames([root]))).held.includes(root)) throw Error('Incomplete Home tree');
   }
   async sign(product: string, stream: string, entries: Row[]) {
     const logId = this.pins[product]!;
     const signer = this.identity(product);
-    const domain = 'release',
-      viewName = 'channel/' + stream;
+    const viewName = 'channel/' + stream;
     const path = key(product + '/' + stream);
     const last = this.t.db.get<View | null>(path, null);
     const cutTimeMs = Math.max(this.t.now(), (last?.time ?? 0) + 1);
-    const body = {
-      domain,
-      viewName,
-      keyMode: 'order-keyed' as const,
-      entries: entries.map(({ key, ...row }) => [key, encode(row)] as const),
-    };
-    const { viewRoot } = await this.host.draftExportedView(
-      logId,
-      signHostRequest({ logId, signer, action: 'publish_export', issuedAtMs: cutTimeMs, body })
-    );
-    const rotationChain = this.chain(product);
-    const authoritySeq = rotationChain.length;
-    const cut = signExportedViewCutQuorum([this.identity(product + '/' + authoritySeq)], {
-      domain,
-      viewName,
-      logId,
-      cutTimeMs,
-      viewRoot,
-      authoritySeq,
-      rotationChain,
+    const genesis = await this.host.genesisOf(logId);
+    const app = await LogApplicationSession.open({
+      genesis,
+      identity: signer,
+      host: this.host,
+      store: new MemoryBytesStore(),
+      syncIntervalMs: 0,
+      now: () => cutTimeMs,
     });
-    await this.host.publishExportedView(
-      logId,
-      signHostRequest({ logId, signer, action: 'publish_export', issuedAtMs: cutTimeMs, body: { ...body, cut } })
-    );
+    try {
+      await app.sync();
+      const op = await app.write('releases', 'stage', { action: 'stage', stream: viewName, entries });
+      await op.materialized();
+      await app.sync();
+      await this.host.service.vote(logId);
+    } finally {
+      await app.close();
+    }
     this.t.db.set(path, { entries, time: cutTimeMs });
   }
   async publish(product: string, stream: string, value: Candidate, at: number, seq: number) {

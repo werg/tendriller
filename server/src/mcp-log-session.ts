@@ -313,17 +313,10 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 
 /** Public, read-only release log connection for the scheduled MCP notice refresh. */
 export async function readMcpAdvisories(pin: { logId: string; logUrl: string; domain: string; viewName: string; expectedCadenceMs: number }, fetcher: typeof fetch) {
-  const { ChannelFollowerPool } = await import('@chronolog/peer-session');
-  const { connectLogService } = await import('@chronolog/peer-session/log-service');
+  const { readVerifiedReleaseChannel } = await import('../../session/release-channel.mjs');
   const signal = AbortSignal.timeout(20_000);
-  const host = connectLogService(pin.logUrl, {
-    signals: false,
-    fetch: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }),
-  });
-  const pool = new ChannelFollowerPool();
-  try {
-    const handle = pool.follow({ host, mode: 'poll', sourceLogId: pin.logId, sourceDomain: pin.domain, viewName: pin.viewName,
-      authPolicy: 'quorum', keys: ['advisory/*'], expectedCadenceMs: pin.expectedCadenceMs });
-    try { return await handle.checkNow(); } finally { handle.release(); }
-  } finally { await pool.close(); }
+  return readVerifiedReleaseChannel(
+    { logId: pin.logId, logUrl: pin.logUrl, domain: pin.domain, viewName: pin.viewName, authPolicy: 'quorum', expectedCadenceMs: pin.expectedCadenceMs },
+    { keys: ['advisory/*'], fetcher: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }), signal },
+  );
 }

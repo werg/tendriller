@@ -1,7 +1,6 @@
 import { releaseEntries } from '../contract/release-manifest.mjs';
 export { releaseEntries };
-import { parseReleaseChannelEntry } from '@chronolog/peer-session';
-import { readVerifiedReleaseChannel } from '../session/release-channel.mjs';
+import { parseReleaseChannelEntry, readVerifiedReleaseChannel } from '../session/release-channel.mjs';
 
 export async function verifyDeployment(bytes, stream, pin, /** @type {{ fetcher?: typeof fetch, signal?: AbortSignal }} */ { fetcher, signal } = {}) {
   if (!['staging', 'production'].includes(stream)) throw Error('Choose staging or production');

@@ -8,7 +8,7 @@ import { unpackTarGz } from '@tendriller/core/archive';
 import { CLI_PLATFORMS } from '@tendriller/core/onboarding';
 import { readWorkspaceReleaseChannel } from './release-channels.mjs';
 
-/** @typedef {NonNullable<ReturnType<typeof import('@chronolog/peer-session').parseReleaseChannelEntry>> & { executable?: unknown }} ChannelEntry the parser keeps the fields it does not know */
+/** @typedef {import('@tendriller/core/upstream').ReleaseChannelEntry & { executable?: unknown }} ChannelEntry the parser keeps the fields it does not know */
 /** @typedef {import('./release-channels.mjs').CutStore} CutStore */
 
 const sha256 = (/** @type {Uint8Array} */ bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -87,7 +87,7 @@ export async function binaryReleaseFor(service, platform, { channel, releaseSour
     throw failure('upgrade_binary_quorum_required', 'A binary upgrade requires a quorum-authenticated release channel.');
   }
   const value = snapshot.entries.get(key);
-  const { parseReleaseChannelEntry } = await import('@chronolog/peer-session');
+  const { parseReleaseChannelEntry } = await import('@tendriller/core/upstream');
   const entry = value ? parseReleaseChannelEntry(value) : null;
   if (value && !entry) throw failure('upgrade_binary_invalid', `Malformed release entry for ${key}.`);
   return resolveChannelEntry(entry, { service, platform, channel: normalizedChannel });
