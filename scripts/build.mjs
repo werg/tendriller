@@ -451,9 +451,9 @@ export async function buildVerifierPage(publicDir) {
   });
   assertNoCompiler([target], root);
   copyFileSync(join(root, "verifier/index.html"), join(target, "index.html"));
-  // A stable name too: page Workers fetch it from their own host (`/_tendril/sequence-verifier.wasm`)
+  // A stable name too: page Workers fetch it from their own host (`/_tendril/receipt-verifier.wasm`)
   // when a proof first needs it, and check its pinned hash before use
-  copyFileSync(join(root, "node_modules/@chronolog/peer-session/wasm/sequence-verifier.wasm"), join(target, "sequence-verifier.wasm"));
+  copyFileSync(join(root, "node_modules/@chronolog/peer-session/wasm/receipt-verifier-metered.wasm"), join(target, "receipt-verifier.wasm"));
 }
 
 export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
@@ -693,7 +693,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     minify: sdkCommon.minify,
   });
   assertNoCompiler([sdkOut], root);
-  writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
+  writeFileSync(join(sdkOut, "chronolog-receipt-verifier.mjs"), 'export default "/_tendril/receipt-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
   // The files the host sends compressed (server/src/runtime-assets.ts, COMPRESSED_RUNTIME_FILE)

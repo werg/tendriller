@@ -288,7 +288,7 @@ function sessionChunks(outputs, entry, lazyTargets) {
 /** WASM of a heavy builtin the Worker loads only when a program needs it (never compiled at start). */
 const LAZY_BUILTIN_WASM = /** @type {Readonly<Record<string, RegExp>>} */ (Object.freeze({ 'chronolog:sqlite': /(?:^|\/)sqlite-cas-[^/]*\.wasm$/u }));
 /** WASM loaded strictly on explicit user action (e.g. proof verification), never preloaded at boot. */
-const ON_DEMAND_WASM = /(?:^|\/)sequence-verifier-[^/]*\.wasm$/u;
+const ON_DEMAND_WASM = /(?:^|\/)(?:sequence-verifier|receipt-verifier(?:-metered)?)-[^/]*\.wasm$/u;
 
 /**
  * The Worker's static module graph from `entry`: its modules, the WASM it compiles at start

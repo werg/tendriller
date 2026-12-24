@@ -182,7 +182,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
 
 /** Static synthetic modules generated alongside the bundled SDK chunks. @type {Readonly<Record<string, string>>} */
 export const SHARED_SDK_STATIC_IMPORTS = Object.freeze({
-  '@chronolog/peer-session/sequence-verifier.wasm': 'chronolog-sequence-verifier.mjs',
+  '@chronolog/peer-session/receipt-verifier-metered.wasm': 'chronolog-receipt-verifier.mjs',
 });
 
 /** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
