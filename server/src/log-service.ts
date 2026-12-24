@@ -1,4 +1,4 @@
-import { principalOfSubject } from '@chronolog/peer-session';
+import { createAuthorityEntry, principalOfSubject } from '@chronolog/peer-session';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
@@ -9,7 +9,6 @@ import { findSourceCommit } from '../../contract/source-commits.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
-  createAuthorityEntry,
   createLog,
   createLogIdentity,
   createLogServiceHandler,
@@ -753,9 +752,9 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   if (settlement !== null) return settlement;
   const agent = accountId.startsWith(AGENT_ACCOUNT_PREFIX);
   if (home && (agent || accountId.startsWith('mcp:'))) return "a Home is opened by one of its owner's devices, never by an agent";
-  const list = (genesis.signers as Partial<DomainLogGenesis['signers']> | undefined)?.list;
-  if (!Array.isArray(list) || JSON.stringify(list) !== JSON.stringify(home ? [signerId(String(genesis.creatorPublicKeyHex))] : [])) {
-    return home ? "a Home's list starts with the key of the device that opens it" : 'only a Home names the keys of a list';
+  const devices = (genesis.signers as Partial<DomainLogGenesis['signers']> | undefined)?.devices;
+  if (home && (!Array.isArray(devices) || !devices.includes(genesis.creator as never))) {
+    return "a Home's signers start with the device that opens it";
   }
   if (agent) {
     const besides = new Set([
@@ -1045,7 +1044,7 @@ export async function publishDelegationAsKeyring(
   const existing = new Map<string, { role: string; expiresAtMs?: number }>();
   for (const g of regs.grants.values()) {
     if (g.target === PAGE && g.subject.startsWith('acct:')) {
-      existing.set(g.subject, { role: g.role, ...(g.expiresAtMs !== undefined ? { expiresAtMs: g.expiresAtMs } : {}) });
+      existing.set(g.subject, { role: g.role, ...(g.untilMs !== undefined ? { expiresAtMs: g.untilMs } : {}) });
     }
   }
   const assertions: AuthorityAssertion[] = [];
@@ -1058,7 +1057,7 @@ export async function publishDelegationAsKeyring(
   for (const [subject, next] of wanted) {
     const cur = existing.get(subject);
     if (!cur || cur.role !== next.role || cur.expiresAtMs !== next.expiresAtMs) {
-      assertions.push({ relation: 'grant', subject, role: next.role, target: PAGE, ...(next.expiresAtMs !== undefined ? { expiresAtMs: next.expiresAtMs } : {}) });
+      assertions.push({ relation: 'grant', subject, role: next.role, target: PAGE, ...(next.expiresAtMs !== undefined ? { untilMs: next.expiresAtMs } : {}) });
     }
   }
   if (assertions.length === 0) return { cutTimeMs: regs.timeMs, published: false, since };
@@ -1066,7 +1065,7 @@ export async function publishDelegationAsKeyring(
   try {
     const now = Math.max(tendril.now(), regs.timeMs + 1);
     const { entry, keys } = createAuthorityEntry({ logId: log.logId, author: identity, authorTimeMs: now, assertions });
-    await host.service.submitEntries(log.logId, 'authority', [{ entry, keys }]);
+    await host.service.submitEntries(log.logId, { domain: 'authority', items: [{ entry, keys }] });
     await host.service.vote(log.logId).catch(() => {});
     return { cutTimeMs: now, published: true, since };
   } finally { wipeIdentity(identity); }

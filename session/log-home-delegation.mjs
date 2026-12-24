@@ -140,7 +140,7 @@ export async function readHomeDelegation(host, homeLogId) {
 
 /**
  * The devices that sign Home's authority roots are the owners'.
- * @param {LogApplicationSession} app @param {import('@chronolog/peer-session').PrincipalId} [device]
+ * @param {LogApplicationSession} app @param {LogApplicationSession['id']} [device]
  */
 export const signsHomeList = (app, device = app.id) => app.can('bind', device) && app.members().some(m => m.principalHex === device && m.role === 'owner');
 

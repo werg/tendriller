@@ -23,7 +23,7 @@ import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, ret
 import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
-import { HOME_DELEGATION_VIEW, PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
 /** @typedef {import('./log-primitives.mjs').LogPrincipalIdentity} LogPrincipalIdentity */
@@ -127,7 +127,7 @@ export { rosterDelegationSource };
  * @param {LogApplicationSession} app
  * An account a rule for its organization let in (a device of it was attested for a group the log
  * names) holds of its own only what names it otherwise: `@signed-in` counts for whom Home invited.
- * @returns {(principalHex: import('@chronolog/peer-session').PrincipalId) => { readonly role: string | null, readonly organization: boolean }}
+ * @returns {(principalHex: LogApplicationSession['id']) => { readonly role: string | null, readonly organization: boolean }}
  */
 function ownRoles(app) {
   const regs = registersOf(app);
@@ -135,7 +135,7 @@ function ownRoles(app) {
   const without = (/** @type {Partial<Record<string | symbol, unknown>>} */ replaced) => new Proxy(regs, { get: (target, prop) => (prop in replaced ? replaced[prop] : Reflect.get(target, prop, target)) });
   const own = without({ sources: new Map() });
   const named = new Set([...regs.grants.values()].map(g => g.subject).concat([...regs.groupMembers.values()].map(m => m.member)).filter(s => s.startsWith('org:')));
-  const accountOf = (/** @type {import('@chronolog/peer-session').PrincipalId} */ key) => regs.accounts.get(key);
+  const accountOf = (/** @type {LogApplicationSession['id']} */ key) => regs.accounts.get(key);
   const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(key)] : [])));
   const personal = throughOrganization.size === 0 ? own : without({
     sources: new Map(), joinGroups: new Map(),

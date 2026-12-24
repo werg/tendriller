@@ -21,7 +21,7 @@ function partsOf(entry) {
   if (entry.entry instanceof Uint8Array) {
     try {
       const outer = decodeAnyEntry(entry.entry);
-      if (outer.kind === 'open') {
+      if ('parts' in outer) {
         const body = readEntry(outer);
         return body.commands.map(c => ({ topic: c.topic, input: /** @type {{ action?: unknown, commits?: unknown } | null} */ (c.input) }));
       }

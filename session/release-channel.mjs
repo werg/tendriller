@@ -28,6 +28,7 @@ export { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
  *   readonly domain: string,
  *   readonly viewName: string,
  *   readonly cutTimeMs: number,
+ *   readonly viewRoot: string,
  *   readonly auth: { readonly kind: 'quorum' | 'notary' | 'any' },
  * }} ReleaseChannelCut
  */
@@ -35,6 +36,7 @@ export { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
  * @typedef {{
  *   readonly cut: ReleaseChannelCut | null,
  *   readonly entries: ReadonlyMap<string, Uint8Array>,
+ *   readonly ranges: ReadonlyMap<string, ReadonlyMap<string, Uint8Array>>,
  *   readonly staleChannel: boolean,
  *   readonly lastError: string | null,
  * }} ChannelCutSnapshot
@@ -125,23 +127,36 @@ export async function readVerifiedReleaseChannel(source, { keys, fetcher = globa
     const res = /** @type {{ readonly entries?: readonly (readonly [string, unknown])[] } | null} */ (
       await app.query('releases', { kind: 'stream', stream: pin.viewName }).catch(() => null)
     );
+    /** @type {Map<string, Uint8Array>} */
     const entries = new Map();
+    /** @type {Map<string, Map<string, Uint8Array>>} */
+    const ranges = new Map();
+    for (const pattern of keys) {
+      if (pattern.endsWith('*')) ranges.set(pattern.slice(0, -1), new Map());
+    }
     for (const [k, v] of res?.entries ?? []) {
-      if (typeof k === 'string' && matchesKey(k, keys)) entries.set(k, textEncoder.encode(JSON.stringify(v)));
+      if (typeof k !== 'string' || !matchesKey(k, keys)) continue;
+      const encoded = textEncoder.encode(JSON.stringify(v));
+      entries.set(k, encoded);
+      for (const [prefix, bucket] of ranges) {
+        if (k.startsWith(prefix)) bucket.set(k, encoded);
+      }
     }
     const finality = app.session.finality(pin.domain);
     const cutTimeMs = finality.finalThroughMs ?? Date.now();
     const staleChannel = typeof pin.expectedCadenceMs === 'number' && pin.expectedCadenceMs > 0
       && finality.finalThroughMs !== null && Date.now() - finality.finalThroughMs > pin.expectedCadenceMs;
+    const viewRoot = app.session.topicSource('releases')?.stateRoot ?? '';
     /** @type {ReleaseChannelCut} */
     const cut = {
       logId: pin.logId,
       domain: pin.domain,
       viewName: pin.viewName,
       cutTimeMs,
-      auth: { kind: pin.authPolicy === 'notary' ? 'notary' : 'quorum' },
+      viewRoot,
+      auth: { kind: String(pin.authPolicy) === 'notary' ? 'notary' : 'quorum' },
     };
-    return { cut, entries, staleChannel, lastError: null };
+    return { cut, entries, ranges, staleChannel, lastError: null };
   } finally {
     await app.close().catch(() => {});
     if (ownedStore) await ownedStore.close();

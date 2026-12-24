@@ -185,7 +185,7 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   };
   return {
     genesisOf: logId => call('genesisOf', [logId]),
-    boot: (logId, request) => call('boot', request === undefined ? [logId] : [logId, request]),
+    boot: request => call('boot', [request]),
     pullAfter: (logId, domain, cursor, options) => call('pullAfter', options === undefined ? [logId, domain, cursor] : [logId, domain, cursor, options]),
     getLatestCheckpoint: (logId, domain, reader) => call('getLatestCheckpoint', reader === undefined ? [logId, domain] : [logId, domain, reader]),
     certificatesAfter: (logId, domain, after, options) => call('certificatesAfter', options === undefined ? [logId, domain, after] : [logId, domain, after, options]),
@@ -197,7 +197,7 @@ function localSource(t: Tendril): DelegationSource {
   const service = logServiceHost(t).service;
   return {
     genesisOf: logId => service.genesisOf(logId),
-    boot: (logId, request) => service.boot(logId, request),
+    boot: request => service.boot(request),
     pullAfter: (logId, domain, cursor, options) => service.pullAfter(logId, domain, cursor, options),
     getLatestCheckpoint: (logId, domain, reader) => service.getLatestCheckpoint(logId, domain, reader),
     certificatesAfter: (logId, domain, after, options) => service.certificatesAfter(logId, domain, after, options),
@@ -346,7 +346,7 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, _viewName: strin
   let cutTimeMs: number | null = null;
   try {
     const ckpt = await service.getLatestCheckpoint(sourceLogId, 'authority').catch(() => null);
-    cutTimeMs = ckpt?.cut.throughMs ?? (await service.authorityRegisters(sourceLogId)).timeMs;
+    cutTimeMs = ckpt?.throughMs ?? (await service.authorityRegisters(sourceLogId)).timeMs;
   } catch { /* no authority state yet */ }
   // Every follower is behind until its push lands: recorded first, so an object that stops mid-push retries the rest
   const now = t.now();
