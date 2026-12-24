@@ -11,6 +11,7 @@ import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 // hosted MCP connection (`mcp:<grant>`), a granted agent (`agent:<id>`) or a keyring never holds the
 // owner's account id, so their writes never count.
 
+import { decodeAnyEntry, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
 import { cachedGenesis, accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
@@ -58,10 +59,17 @@ function decodeEntry(value: ArrayBuffer | Uint8Array): StoredEntry | null {
   }
 }
 
-/** The author key of a stored entry, from its envelope. Null for a withdrawn entry or a hidden author. */
+/** The author key id of a stored entry, from its envelope. Null for a withdrawn entry or a hidden author. */
 function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
-  const entry = decodeEntry(value);
-  return bytesHex(entry?.publicFact?.author) ?? bytesHex(entry?.encryptedEnvelope?.author);
+  const stored = decodeEntry(value);
+  if (!(stored?.entry instanceof Uint8Array)) return null;
+  try {
+    const outer = decodeAnyEntry(stored.entry);
+    if (outer.head.at === null) return null;
+    return bytesHex(outer.head.by);
+  } catch {
+    return null;
+  }
 }
 
 /** At most `limit` stored entries of a domain after `cursor`, in storage order (`entry` null: unreadable). */
@@ -154,9 +162,10 @@ export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => 
   if (regs === null || regs.admissionMode === 'approval') return null;
   const allowGuests = openAnonymousWrites(regs);
   return (key) => {
-    if (regs.revoked.has(key)) return false;
-    if (keyringScopeOf(regs, key) !== undefined) return false;
-    const account = accountOfDevice(regs, key);
+    const id = principalOfSubject(deviceSubjectOf(key));
+    if (regs.revoked.has(id)) return false;
+    if (keyringScopeOf(regs, id) !== undefined) return false;
+    const account = accountOfDevice(regs, id);
     if (typeof account === 'string' && account.length > 0) return !account.includes(':');
     return allowGuests;
   };
@@ -171,5 +180,5 @@ export async function ownerKeyTest(t: Tendril): Promise<((key: string) => boolea
   const owner = t.db.get<string | null>('owner_account', null);
   const regs = await pageLogRegisters(t);
   if (!owner || regs === null || regs.admissionMode === 'approval') return null;
-  return (key) => !regs.revoked.has(key) && accountOfDevice(regs, key) === owner;
+  return (key) => { const id = principalOfSubject(deviceSubjectOf(key)); return !regs.revoked.has(id) && accountOfDevice(regs, id) === owner; };
 }

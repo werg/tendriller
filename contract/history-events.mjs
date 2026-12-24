@@ -26,7 +26,7 @@
  *     readonly topic: string,
  *     readonly command?: string,
  *     readonly input?: unknown,
- *     readonly outcome?: 'accepted' | 'rejected' | 'fuel_exhausted',
+ *     readonly outcome?: 'accepted' | 'rejected' | 'fuel_exhausted' | 'yielded',
  *     readonly reason?: string,
  *   }[],
  *   readonly final?: boolean,

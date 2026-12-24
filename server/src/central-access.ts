@@ -22,6 +22,7 @@
 // also holds for a page that became theirs later (claimed, or back from a team). A page's own switch
 // still turns it on for that page, for as long as the page is that person's.
 
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { branded } from './brand';
 import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
@@ -235,10 +236,10 @@ export function forgetCentralKey(t: Tendril): void {
  * After an authority change: forget the secret once its keyring left the log (removed by the
  * owner, or by paranoid mode), and otherwise seal keys to devices that joined without them.
  */
-export function noteCentralAuthority(t: Tendril, after: { readonly revoked: ReadonlySet<string> }, before?: object): void {
+export function noteCentralAuthority(t: Tendril, after: Pick<AuthorityRegisters, 'revoked'>, before?: object): void {
   const current = record(t);
   if (!current?.secret || !current.keyring) return;
-  if (after.revoked.has(current.keyring)) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); return; }
+  if (after.revoked.has(principalOfSubject(deviceSubjectOf(current.keyring)))) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); return; }
   // A change that only took people away (a roster member's removal reaching every team page) leaves
   // no one needing a key: no delivery, and no keyring boot to check that on each page
   if (before && onlyWithdrewImportedGrants(before, after)) return;

@@ -1,3 +1,4 @@
+import { decodeAnyEntry } from '@chronolog/peer-session';
 import { sharedContentSource } from './shared-content';
 import {
   contentOfLog,
@@ -17,7 +18,7 @@ import { HttpError } from './http';
 import { transact, createPureR2LogStore, createReadOnlyR2LogStore, type R2TransactStats } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
 // The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
-export type { DomainLogGenesis, ServiceVote, SettlementPolicy } from '@chronolog/peer-session/log-service';
+export type { DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
@@ -98,7 +99,7 @@ function rememberNonce(digest: string, now: number, until: number, domain: strin
 }
 
 type Service = LogServiceHost['service'];
-type FactInput = Parameters<Service['submitEntry']>[1];
+type SubmitResult = Awaited<ReturnType<Service['submitEntries']>>[number];
 type Upload = Parameters<Service['putContent']>[0];
 
 // Chronolog counts guest facts from the log itself (log-guest-quota.ts: every replica and the
@@ -152,11 +153,11 @@ async function finishSubmits(
   store: BytesStore,
   logId: string,
   domain: string,
-  results: readonly (Awaited<ReturnType<Service['submitEntry']>> & { readonly id?: string; readonly entry?: { readonly domain: string; readonly factId: string } })[],
+  results: readonly (SubmitResult & { readonly id?: string; readonly entry?: { readonly domain?: string; readonly id?: string; readonly factId?: string } })[],
 ) {
   await service.genesisOf(logId);
   for (const r of results) {
-    const id = r.ok ? (r.id ?? r.entry?.factId) : undefined;
+    const id = r.ok ? (r.id ?? r.entry?.id ?? r.entry?.factId) : undefined;
     if (id && !(await store.get(`log/${logId}/d/${encodeURIComponent(r.entry?.domain ?? domain)}/f/${id}`)))
       throw Error('NOTARY_RECEIPT_NOT_STORED');
   }
@@ -259,24 +260,24 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         value = await invoke(); // validate request, including credentials, before accounting
         if (req.body.roots.length || req.body.nodes.length)
           if (await meter(req.signer, req.body.credential, req.signature)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
-      } else if (id && (method === 'submitEntry' || method === 'submitEntries')) {
-        const input = args[1] as FactInput & Parameters<Service['submitEntries']>[1];
-        if (method === 'submitEntries' && input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
+      } else if (id && method === 'submitEntries') {
+        const input = args[1] as Parameters<Service['submitEntries']>[1];
+        if (input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
         value = await invoke();
-        if (meter && method === 'submitEntries' && input.content !== undefined) {
+        if (meter && input.content !== undefined) {
           if (input.content.body.roots.length || input.content.body.nodes.length) {
             if (await meter(input.content.signer, input.content.body.credential, input.content.signature)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
           }
         }
-        await finishSubmits(service, store, id, input.domain, (method === 'submitEntries' ? value : [value]) as never);
+        await finishSubmits(service, store, id, input.domain, value as never);
       } else {
         value = await invoke();
       }
       if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
       if (state && opts.pageRpc) {
         if (method === 'deleteLog') await writeState(store, { logId: null, deleted: id });
-        if (method === 'restoreLog') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
-        if ((method === 'submitAuthorityEntry' || method === 'selfAdmit') && (value as { ok?: boolean }).ok)
+        if (method === 'giveCopy' && (value as { done?: boolean } | null)?.done === true) await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
+        if ((method === 'selfAdmit' && (value as { ok?: boolean }).ok) || (method === 'submitEntries' && (args[1] as { domain?: string })?.domain === 'authority'))
           await writeState(store, { ...state, authority: crypto.randomUUID() });
       }
       return { value, notify };
@@ -460,10 +461,10 @@ const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'ch
 // Opening a log goes through the page's object (signals travel over its sockets, not log calls)
 const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
-const restores = new Set(['giveCopy', 'restoreLog']);
+const restores = new Set(['giveCopy']);
 const SHARED_CONTENT_METHODS = new Set<LogServiceMethod>(['getContent', 'holdsContent']);
 const CONTENT_AWARE_METHODS = new Set<LogServiceMethod>([
-  'getContent', 'holdsContent', 'putContent', 'submitEntries', 'submitEntry', 'submitAuthorityEntry', 'publishCheckpoint', 'hasCasNode',
+  'getContent', 'holdsContent', 'putContent', 'submitEntries', 'submitTogether', 'publishCheckpoint',
 ]);
 
 /** Null means a page-owner/control route (or the ephemeral room), not a public log RPC. */
@@ -563,45 +564,32 @@ export async function handleStatelessLogRoute(
               return null;
             }
           }
-          if (
-            (!page.key && !granted && m === 'hasCasNode' && !index.open_readers) ||
-            (['readExportedView', 'proveExportedViewLookup', 'proveExportedViewRange'].includes(m) && args[1] === 'delegation')
-          ) {
-            if (!req.headers.has('cookie')) {
-              denied = json({ error: 'FORBIDDEN' }, 403);
-              return null;
-            }
-            headers.set('cookie', req.headers.get('cookie')!);
-            if (
-              (
-                await room(env, tid, 'check-session', {
-                  method: 'POST',
-                  headers,
-                  body: JSON.stringify({ view: m !== 'hasCasNode', logId: effectiveLogId }),
-                })
-              ).status !== 200
-            ) {
-              denied = json({ error: 'FORBIDDEN' }, 403);
-              return null;
-            }
-          }
           // Chronolog asks for the accounts of requests and entries; authority entries it judges by the log alone
-          if (m === 'submitAuthorityEntry' && accounts?.anyEnded) {
-            const factAuthor = (args[1] as { author?: unknown } | undefined)?.author;
-            const account = factAuthor instanceof Uint8Array ? accountOfDevice(await host.service.authorityRegisters(id as string), bytesToHex(factAuthor)) : undefined;
-            if (account !== undefined && accounts.refused(m, account))
-              return { ok: false, code: 'PRINCIPAL_SUSPENDED', reason: 'PRINCIPAL_SUSPENDED: the membership this account administers the page by has ended' };
+          if (m === 'submitEntries' && (args[1] as { domain?: string } | undefined)?.domain === 'authority' && accounts?.anyEnded) {
+            const regs = await host.service.authorityRegisters(id as string);
+            const items = (args[1] as { items?: readonly { entry?: unknown }[] }).items ?? [];
+            const blocked = items.some(item => {
+              if (!(item?.entry instanceof Uint8Array)) return false;
+              try {
+                const account = accountOfDevice(regs, bytesToHex(decodeAnyEntry(item.entry).head.by));
+                return account !== undefined && accounts.refused('submitAuthorityEntry', account);
+              } catch { return false; }
+            });
+            if (blocked)
+              return items.map(() => ({ ok: false, code: 'PRINCIPAL_SUSPENDED', reason: 'PRINCIPAL_SUSPENDED: the membership this account administers the page by has ended' }));
           }
           const out = await host.call(m, args);
           // A device drops a write the log refuses for good. One refused for an ended membership goes out
           // again once the membership is back, so here the request fails and the device keeps its writes
-          if (waits && (m === 'submitEntry' || m === 'submitEntries')) {
+          if (waits && m === 'submitEntries') {
             const results = (Array.isArray(out) ? out : [out]) as { ok: boolean; code?: string; reason?: string }[];
             if (results.length && results.every((r) => !r.ok && r.code === 'PRINCIPAL_SUSPENDED')) throw Error(`PRINCIPAL_SUSPENDED: ${results[0]!.reason ?? 'the membership this account had on the page has ended'}`);
           }
-          const author = m === 'selfAdmit' ? (args[1] as { join?: { entry?: unknown }; joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
-          if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
-          if (m === 'deleteLog' || m === 'restoreLog') {
+          const selfEntry = m === 'selfAdmit' ? (args[1] as { entry?: unknown } | undefined)?.entry : undefined;
+          if (selfEntry instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) {
+            try { joiner = bytesToHex(decodeAnyEntry(selfEntry).head.by); } catch { /* ignore */ }
+          }
+          if (m === 'deleteLog' || (m === 'giveCopy' && (out as { done?: boolean } | null)?.done === true)) {
             await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
               .bind(m === 'deleteLog' ? null : id, tid)
               .run();
@@ -639,8 +627,7 @@ export async function handleStatelessLogRoute(
       const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
       const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
       if (
-        changed(before.imports, after.imports) ||
-        changed(before.delegations, after.delegations) ||
+        changed(before.sources, after.sources) ||
         changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
         changed(before.routes, after.routes) ||
         changed(before.releases, after.releases) ||
@@ -688,7 +675,7 @@ export async function handleStatelessLogRoute(
     const tTotal = performance.now() - tStart;
     const timedHeaders = new Headers(answer.headers);
     const r2Parts = r2
-      ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", cget;dur=${(r2 as R2TransactStats).cgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).cgetN}", cput;dur=${(r2 as R2TransactStats).cputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).cputN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
+      ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", bget;dur=${(r2 as R2TransactStats).bgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).bgetN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
       : '';
     timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });

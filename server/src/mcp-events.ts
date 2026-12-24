@@ -5,7 +5,7 @@
 // reads the page with its own token. Everything after a write runs in the page's alarm, one run at a
 // time, so a scan and a delivery never overlap.
 
-import { decryptFactFromGroup, type SignedFact, type StoredLogEntry } from '@chronolog/peer-session';
+import { decodeAnyEntry, hexToBytes, readContents, readEntry, type LogEntry, type StoredLogEntry } from '@chronolog/peer-session';
 import { activeGrant } from './accounts/oauth-data';
 import { pageAgents } from './agent-grants';
 import { selectedApplication } from './application';
@@ -239,9 +239,8 @@ export function commandIsFor(command: string, input: unknown, listener: Listener
   return input.channel !== 'agents' && listener.primary;
 }
 
-function factIsFor(fact: SignedFact, listener: Listener): boolean {
-  return fact.parts.some(part => {
-    if (part.kind !== 'command') return false;
+function entryIsFor(entry: LogEntry, listener: Listener): boolean {
+  return entry.commands.some(part => {
     // An application command is invoked as `{ command, arguments }` on its topic
     const invoked = isPlainObject(part.input) && typeof part.input.command === 'string' && Object.hasOwn(part.input, 'arguments') ? part.input : null;
     return invoked ? commandIsFor(String(invoked.command), invoked.arguments, listener) : commandIsFor(part.command, part.input, listener);
@@ -249,6 +248,23 @@ function factIsFor(fact: SignedFact, listener: Listener): boolean {
 }
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+const HKDF_INFO = new TextEncoder().encode('chronolog/hkdf-aes-256-gcm/v2');
+
+async function openEpochPayload(keyBytes: Uint8Array, sealing: { readonly nonce: Uint8Array; readonly ciphertext: Uint8Array }, aad: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const baseKey = await crypto.subtle.importKey('raw', Uint8Array.from(keyBytes), 'HKDF', false, ['deriveBits']);
+    const okm = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: Uint8Array.from(sealing.nonce), info: HKDF_INFO }, baseKey, 44 * 8));
+    const aesKey = await crypto.subtle.importKey('raw', okm.subarray(0, 32), { name: 'AES-GCM' }, false, ['decrypt']);
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: okm.subarray(32, 44), additionalData: Uint8Array.from(aad) }, aesKey, Uint8Array.from(sealing.ciphertext)));
+    if (plain.length === 0) return null;
+    if (plain[0] === 0x00) return plain.subarray(1);
+    if (plain[0] === 0x01 && plain.length >= 5) {
+      const len = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(1, false);
+      return 5 + len <= plain.length ? plain.subarray(5, 5 + len) : null;
+    }
+    return null;
+  } catch { return null; }
+}
 
 /** Read what the log gained and give each assistant a write is for its event. */
 async function scanWrites(t: Tendril): Promise<void> {
@@ -265,21 +281,26 @@ async function scanWrites(t: Tendril): Promise<void> {
   const cursors = domains.map((_, i) => (kept?.logId === logId ? kept.cursors[i] : undefined) ?? '');
   // The keyring's session is opened only once a sealed entry by a person needs it
   let keys: Promise<Awaited<ReturnType<typeof keyringGroupKeys>> | null> | undefined;
-  /** The fact in an entry; `sealed` when the host has no key for it; null when it is nobody's message. */
-  const open = async (entry: StoredEntry): Promise<SignedFact | 'sealed' | null> => {
-    if (entry.publicFact) return entry.publicFact;
-    const envelope = entry.encryptedEnvelope;
-    if (!envelope) return null;
-    const named = envelope.author;
-    if (named && !isHuman(hex(named))) return null;
+  /** The entry in a stored record; `sealed` when the host has no key for it; null when it is nobody's message. */
+  const open = async (stored: StoredEntry): Promise<LogEntry | 'sealed' | null> => {
+    if (!(stored.entry instanceof Uint8Array)) return null;
+    let outer;
+    try { outer = decodeAnyEntry(stored.entry); } catch { return null; }
+    if (!('sealing' in outer)) return readEntry(outer);
+    const named = outer.head.at !== null ? hex(outer.head.by) : null;
+    if (named && !isHuman(named)) return null;
     keys ??= (async () => {
       const keyring = centralKeyring(t, (await pageLogRegisters(t))!);
       return keyring === null ? null : keyringGroupKeys(t, logId, keyring);
     })();
-    const key = await (await keys)?.(envelope.label, envelope.epoch);
+    const key = await (await keys)?.(stored.label, hex(outer.sealing.epoch));
     // No key and no author to see: it may be the assistant's own, so it wakes nobody
     if (!key) return named ? 'sealed' : null;
-    return decryptFactFromGroup(envelope, key).catch(() => null);
+    const contents = await openEpochPayload(key, outer.sealing, hexToBytes(stored.id));
+    if (!contents) return null;
+    const inside = readContents(outer, contents);
+    if (!inside) return null;
+    return readEntry({ head: outer.head, seed: inside.seed, parts: inside.parts });
   };
   let left = SCAN_MAX, more = false;
   for (const [i, domain] of domains.entries()) {
@@ -289,11 +310,11 @@ async function scanWrites(t: Tendril): Promise<void> {
     for await (const { cursor, entry } of entriesAfter(t, logId, domain, cursors[i]!, limit)) {
       cursors[i] = cursor;
       read++;
-      const fact = entry && await open(entry);
-      if (!fact || fact !== 'sealed' && !isHuman(hex(fact.author))) continue;
+      const opened = entry && await open(entry);
+      if (!opened || opened !== 'sealed' && !isHuman(opened.by)) continue;
       for (const [row, listener] of waiting) {
-        if (fact !== 'sealed' && !factIsFor(fact, listener)) continue;
-        queueEvent(t, row, fact === 'sealed' ? 'write' : 'message', entry.authorTime);
+        if (opened !== 'sealed' && !entryIsFor(opened, listener)) continue;
+        queueEvent(t, row, opened === 'sealed' ? 'write' : 'message', entry.at);
         waiting.delete(row);
       }
       if (!waiting.size) break;

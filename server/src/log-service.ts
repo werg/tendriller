@@ -1,3 +1,4 @@
+import { principalOfSubject } from '@chronolog/peer-session';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
@@ -92,7 +93,7 @@ const LOG_KEY = 'log_service_log';
 const DELETED_LOG_KEY = (logId: string) => `log_deleted:${logId}`;
 const LAST_DELETED_LOG_KEY = 'log_deleted_last';
 /** Calls that give the page back a log its host lost, from a device holding its history (Chronolog `restoreLog`). */
-const RESTORE_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
+const RESTORE_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>(['giveCopy']);
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 
 /**
@@ -146,7 +147,7 @@ async function checkRestoreCall(tendril: Tendril, req: Request, method: LogServi
   let args: unknown;
   try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
   if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
-  const logId = method === 'beginRestore' ? (args[0] as { genesis?: { logId?: unknown } } | null)?.genesis?.logId : args[0];
+  const logId = args[0];
   if (typeof logId !== 'string' || !LOG_ID_RE.test(logId)) return wire(400, { error: 'LOG_WIRE_MALFORMED: a restore names its log' });
   const refused = refuseRestore(tendril, logId);
   if (refused !== null) return wire(409, { error: `RESTORE_REFUSED: ${refused}` });
@@ -404,7 +405,7 @@ type SignalReader = Pick<LogServiceHost['service'], 'signalForMany'>;
 
 /** Recheck all intended listeners against one authority snapshot per push. */
 export async function signalViews(service: SignalReader, logId: string, principals: string[], item: RelayedSignal) {
-  const views = await service.signalForMany(logId, principals, item).catch(() => null);
+  const views = await service.signalForMany(logId, principals.map(p => principalOfSubject(deviceSubjectOf(p))), item).catch(() => null);
   // Never pair a notice with a different listener if the reply is incomplete.
   return views?.length === principals.length ? views : principals.map(() => null);
 }
@@ -583,7 +584,8 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     // The router named the ended memberships when it opened the socket; an object that slept since asks again
     if (!endedAccounts.has(tendril)) noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
     const { service } = (await signalHost(tendril, request.logId)).host;
-    const { signerHex, signerId } = await service.authorizeSignalWatch(request);
+    const { signerHex } = await service.authorizeSignalWatch(request);
+    const signerId = signerHex;
     if (tendril.db.get<readonly string[]>(HELD_LISTENERS_KEY, []).includes(signerHex)) throw Error('PRINCIPAL_SUSPENDED');
     // Soft simultaneous participant cap: returning signers within the rejoin grace window
     // and additional tabs of an already-connected signer are always admitted.
@@ -816,7 +818,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       tendril.db.set(HOME_SEAL_KEY, homeSeal);
       const { genesis } = args[0] as { readonly genesis: DomainLogGenesis };
       recordLogFinality(tendril, genesis, serviceKeys(tendril).anchorKeyHex);
-      if (principal) noteDeviceBrowser(tendril, principal, genesis.creatorPublicKeyHex);
+      if (principal) noteDeviceBrowser(tendril, principal, genesis.creator);
       await setNotaryPageState(tendril.env,tendril.tid,{logId:pageLogId(tendril)});
       await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
       invalidateNotaryPage(tendril.tid);
@@ -885,7 +887,7 @@ export function forgetKeyringSession(tendril: Tendril): void {
  * The group keys a keyring whose secret the host keeps (central access) holds, for mcp-events.ts:
  * one group epoch's key, or null when the keyring was not sealed it.
  */
-export async function keyringGroupKeys(tendril: Tendril, logId: string, of: HostKeyring): Promise<(group: string, epoch: number) => Promise<Uint8Array | null>> {
+export async function keyringGroupKeys(tendril: Tendril, logId: string, of: HostKeyring): Promise<(group: string, epoch: string) => Promise<Uint8Array | null>> {
   const session = await keyringSession(tendril, logId, of);
   await session.bootFromHost();
   let adopted = false;
@@ -920,17 +922,20 @@ export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promis
   // Keys go out as soon as an admission is seen and valid, provisionally: a new member never waits
   // for finality. Should the log later refuse the admission (late), the member is not one at the
   // final cut and the next key rotation leaves it out (docs/TIME_AND_FINALITY.md).
-  const keyringHex = session.identity.publicKeyHex;
+  const keyringId = session.identity.id;
   // Every member (devices a delegation, Home's list, lets in among them) but keyrings, which their
   // admitter seals
-  const members = pageMembers(genesis, regs).filter(m => m.publicKey !== keyringHex && m.keyringScope === null && regs.wrapKeys.has(m.publicKey));
+  const members = pageMembers(genesis, regs)
+    .map(m => ({ ...m, id: principalOfSubject(deviceSubjectOf(m.publicKey)) }))
+    .filter(m => m.id !== keyringId && m.keyringScope === null && regs.wrapKeys.has(m.id));
   if (!members.length) return [];
-  const wanted: { group: string; epoch: number; recipientHex: string }[] = [];
+  const wanted: { group: string; epoch: string; recipientHex: ReturnType<typeof principalOfSubject> }[] = [];
   for (const [group, g] of regs.groups) {
-    const admitted = members.filter(m => groupAdmits(genesis, regs, group, m.publicKey) && view.can(m.publicKey, 'read', logId, view.latestTimeMs));
-    for (let epoch = 1; epoch <= g.currentEpoch && wanted.length < DELIVERY_CHECKS_MAX; epoch++) {
+    const admitted = members.filter(m => groupAdmits(genesis, regs, group, m.id) && view.can(m.id, 'read', logId, view.latestTimeMs));
+    for (const epoch of g.epochs.keys()) {
+      if (wanted.length >= DELIVERY_CHECKS_MAX) break;
       const hidden = epoch === g.currentEpoch && (g.pseudonyms.get(epoch)?.size ?? 0) > 0;
-      for (const { publicKey: pk, role } of admitted) {
+      for (const { id: pk, role } of admitted) {
         if (wanted.length >= DELIVERY_CHECKS_MAX) break;
         if (hidden && role !== 'reader') continue;
         wanted.push({ group, epoch, recipientHex: pk });
@@ -947,7 +952,7 @@ export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promis
     const key = session.getGroupKey(group, epoch);
     if (key === null || key.epoch !== epoch) continue;
     lockboxes.push(await sealGroupLockbox({
-      logId, group, epoch, epochKey: key.key, recipientPublicKeyHex: recipientHex,
+      logId, group, epochKey: key.key, recipientHex,
       recipientWrapPublicKey: Uint8Array.from(regs.wrapKeys.get(recipientHex)!.match(/../gu)!, b => parseInt(b, 16)),
     }));
   }
@@ -962,9 +967,10 @@ export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promis
 export async function holdsPageKeys(tendril: Tendril, logId: string, of: HostKeyring, publicKey: string): Promise<boolean> {
   const { service } = logServiceHost(tendril);
   const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), cachedGenesis(service, logId)]);
-  if (!regs.wrapKeys.has(publicKey)) return false;
-  const wanted = [...regs.groups].filter(([group]) => groupAdmits(genesis, regs, group, publicKey))
-    .flatMap(([group, g]) => Array.from({ length: g.currentEpoch }, (_, i) => ({ group, epoch: i + 1, recipientHex: publicKey })));
+  const id = principalOfSubject(deviceSubjectOf(publicKey));
+  if (!regs.wrapKeys.has(id)) return false;
+  const wanted = [...regs.groups].filter(([group]) => groupAdmits(genesis, regs, group, id))
+    .flatMap(([group, g]) => [...g.epochs.keys()].map(epoch => ({ group, epoch, recipientHex: id })));
   const session = await keyringSession(tendril, logId, of);
   await session.bootFromHost();
   for (let i = 0; i < wanted.length; i += DELIVERY_CHECKS_MAX) {
@@ -1185,7 +1191,7 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
       ...(accountId ? { accountId } : {}),
       ...(groups.length > 0 ? { attestation: { payload: { publicKey: key, groups } } } : {}),
     };
-    return { publicKey: key, administrator: isAdministrator(key), ...(Object.keys(attested).length > 0 ? { attested } : {}) };
+    return { id: key, publicKey: key, administrator: isAdministrator(key), ...(Object.keys(attested).length > 0 ? { attested } : {}) };
   };
   const members = () => [...roles.keys()];
   return {
@@ -1194,7 +1200,7 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
     admission: {
       isAdministrator,
       member: key => (roles.has(key) ? record(key) : undefined),
-      visit: visit => { for (const key of members()) if (visit(record(key), key)) return; },
+      visit: visit => { for (const key of members()) if (visit(record(key))) return; },
     },
     accountKeys: accountId => members().filter(key => accountOfDevice(regs, key) === accountId),
   };
@@ -1298,7 +1304,8 @@ async function inviteToJoinWith(tendril: Tendril, principal: { readonly role: st
   const { service } = logServiceHost(tendril), [genesis, regs] = await Promise.all([cachedGenesis(service, logId), service.authorityRegisters(logId)]), invite = regs.invites.get(inviteId);
   const usable = invite !== undefined && !invite.revoked && invite.uses < invite.maxUses && invite.expiresAtMs > tendril.now();
   if (!usable && principal!.accountId !== null && memberAccountIds(genesis, regs).has(principal!.accountId)) return null;
-  const accepted = invite !== undefined && deviceHex !== null && invite.redeemers.includes(deviceHex) && !regs.revoked.has(deviceHex);
+  const deviceId = deviceHex !== null ? principalOfSubject(deviceSubjectOf(deviceHex)) : null;
+  const accepted = invite !== undefined && deviceId !== null && invite.redeemers.includes(deviceId) && !regs.revoked.has(deviceId);
   return { inviteId, signsIn: (usable || accepted) && inviteSignsIn(genesis, regs, invite.role) };
 }
 

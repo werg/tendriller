@@ -534,7 +534,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
           membership: {
             memberCount: members.length,
-            role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
+            role: members.find(m => m.principalHex === app.id)?.role ?? null,
             // The role a signed-in account the log names no other way gets: the `@signed-in` grant
             // on the page (none on a page that follows Home)
             selfAdmitRole: app.grants().find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null,
@@ -974,8 +974,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const route = definition?.commands[commandName];
           if (!route || !bound) throw new HttpError(404, 'command_not_found');
           try {
-            const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            const files = writtenFiles(states?.[route.topic]);
+            const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
+            const files = writtenFiles(outcomes);
             const missing = files && missingFileApproval(definition, caps, route);
             return json({ value: { preview: true, route: commandName, outcomes, ...(files ? { files } : {}),
               ...(missing ? { refused: 'files_not_approved', message: missing } : {}),
