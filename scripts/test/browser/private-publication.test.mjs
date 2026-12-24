@@ -12,6 +12,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
@@ -31,7 +32,7 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
-const PORT = Number(process.env.PRIVATE_PUB_TEST_PORT ?? 8782);
+const PORT = await freePort();
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 

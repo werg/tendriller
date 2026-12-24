@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
-import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { bytesToHex, generateMlKemKeyPair } from '@chronolog/peer-session';
 import { hostStatus } from '../../tools/cli/lib/host.mjs';
@@ -12,8 +11,6 @@ export async function until(what, check, ms = 60_000) {
   for (const deadline = Date.now() + ms; Date.now() < deadline; await new Promise(done => setTimeout(done, 100))) { const value = await check(); if (value) return value; }
   throw Error(`Timed out waiting for ${what}`);
 }
-/** @returns {Promise<number>} */
-export const freePort = () => new Promise(done => { const server = createServer().listen(0, '127.0.0.1', () => { const { port } = /** @type {any} */ (server.address()); server.close(() => done(port)); }); });
 
 /** Requests straight to workerd, with the client address the proxy would set. */
 export function caller(port) {

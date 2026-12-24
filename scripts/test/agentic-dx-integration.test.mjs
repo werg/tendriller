@@ -23,11 +23,12 @@ import { pageClient } from './page-log-fixture.mjs';
 import {
   createLocalDispatcher, FIXTURE_OWNER, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../first-app-fixture.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);
-const PORT = Number(process.env.AGENTIC_DX_PORT ?? 8793);
+const PORT = await freePort();
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 

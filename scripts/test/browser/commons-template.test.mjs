@@ -28,6 +28,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, within } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
@@ -35,7 +36,7 @@ import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
-const PORT = Number(process.env.COMMONS_E2E_PORT ?? 8794);
+const PORT = await freePort();
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 

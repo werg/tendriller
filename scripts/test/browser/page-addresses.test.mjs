@@ -16,10 +16,11 @@ import { connectLogService, createLog, createLogIdentity, LogApplicationSession,
 import { setGlobalDispatcher } from 'undici';
 import { publicAccessAssertions } from '../../../session/log-forks.mjs';
 import { createLocalDispatcher, fixtureBrowserOptions, localCertificatePin, startPackedHost } from '../../first-app-fixture.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const PORT = Number(process.env.PAGE_ADDRESSES_PORT ?? 8807);
+const PORT = await freePort();
 const NAME = 'garden-club', ADDRESS = `https://${NAME}.pages.localhost:${PORT}/`;
 setGlobalDispatcher(createLocalDispatcher());
 

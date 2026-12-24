@@ -46,10 +46,11 @@ import {
   localCertificatePin,
   startPackedHost,
 } from '../../first-app-fixture.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
-const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8784);
+const PORT = await freePort();
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 setGlobalDispatcher(createLocalDispatcher());

@@ -19,7 +19,7 @@ Each integration scenario creates a new packed HTTPS service, page log, agent an
 | pi | Answer Pi from a scripted OpenAI-compatible endpoint the test serves and check the Pi terminal layout, file write and second transcript. No paid inference. |
 | startup | Hold configuration during a private puzzle edit, then release it. Check handoff, duplicate-launch prevention and private use during a permanent room failure. |
 
-The runner writes TAP logs, failure screenshots and the result to `--out`. Set `DESKTOP_E2E_PORT` to an unused port for a second runner. To compare a compatible upstream peer archive with the default pinned session, repeat the same cases with an absolute `DESKTOP_TEST_SESSION` path and keep both reports.
+The runner writes TAP logs, failure screenshots and the result to `--out`. Each run takes a free port, so several can run side by side. To compare a compatible upstream peer archive with the default pinned session, repeat the same cases with an absolute `DESKTOP_TEST_SESSION` path and keep both reports.
 
 ## The browser e2e matrix in CI
 

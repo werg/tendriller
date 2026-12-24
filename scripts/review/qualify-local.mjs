@@ -14,11 +14,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
-import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sourceIdentity } from '../release-composition.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: { 'artifact-root': { type: 'string' }, output: { type: 'string' }, port: { type: 'string' },
@@ -30,8 +30,6 @@ assert(Number.isInteger(ttl) && ttl >= 60 && ttl <= 600, 'The access token lifet
 const source = sourceIdentity(artifactRoot);
 assert.equal(source.dirty, false, 'Commit the change first: the qualifier needs a clean source checkpoint (' + artifactRoot + ')');
 
-const freePort = () => new Promise((done, fail) => { const server = createServer(); server.once('error', fail);
-  server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => done(port)); }); });
 const port = values.port ? Number(values.port) : await freePort();
 const origin = `https://service.localhost:${port}`;
 // A configured agent workspace of the developer's must not be picked up by the fixture's own tools
