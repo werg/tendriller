@@ -695,7 +695,7 @@ async function connect() {
     const readNotes = createNotesReader();
     // The cast: these reads hand out the session's read views and announce a change with no arguments
     const source = /** @type {import('@chronolog/peer-session').ReactiveSession<import('@chronolog/peer-session').LogReadView, import('@chronolog/peer-session').ReactiveStatus>} */ (/** @type {unknown} */ (reads));
-    const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError });
     live = liveView;
     liveView.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,

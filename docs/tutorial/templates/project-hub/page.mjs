@@ -2287,8 +2287,6 @@ async function connect() {
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
     mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });
     live = createLiveView(session, /** @type {Parameters<typeof createLiveView>[1]} a read view answers `query` */ (/** @type {unknown} */ (deriveHubView)), {
-      persistKey: viewKey,
-      storage: liveViewStorage(profileId),
       onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
     });
     live.subscribe(renderSnapshot);

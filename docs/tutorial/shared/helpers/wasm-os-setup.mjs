@@ -23,7 +23,7 @@ import {
   WASI_PROC_V3_DESCRIPTOR_FORMAT,
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
-import { supersededStandardModule } from '@chronolog/peer-session/log-service';
+import { standardProgramStanding } from '@chronolog/peer-session/log-service';
 import { sharedOsImage } from './shared-os-image.mjs';
 import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds, withImageJob } from './kit-content.mjs';
 
@@ -640,7 +640,7 @@ export async function ensureProcTreeTopic(app, {
   maxFuel = 5_000_000,
   extraDescriptors = [],
   prepared = null,
-  superseded = supersededStandardModule,
+  superseded = null,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, allowMinimalShell, maxMemoryBytes, maxFuel });
@@ -657,7 +657,9 @@ export async function ensureProcTreeTopic(app, {
     // gets this build's, and keeps its state. One this build does not know is a newer build's: a device
     // with an older page open leaves both programs, and only adds the descriptors it needs.
     const tree = existing.imports?.[PROC_TREE];
-    const newer = tree !== undefined && tree !== std[PROC_TREE] && !superseded(PROC_TREE, tree);
+    const isOlder = tree !== undefined && tree !== std[PROC_TREE]
+      && (typeof superseded === 'function' ? superseded(PROC_TREE, tree) : await standardProgramStanding({ cas: app.cas, session: app.session }, PROC_TREE, tree) === 'older');
+    const newer = tree !== undefined && tree !== std[PROC_TREE] && !isOlder;
     if (missingDescs.length > 0 || (!newer && (existing.module !== module || tree !== std[PROC_TREE]))) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
@@ -748,7 +750,8 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
   // A page-supplied drive can join the OS fact when no seed operation
   // reads it before binding. Preserve its configured policy and imports.
-  const pending = () => binds.filter(b => !bindings()?.has(b.params.topic));
+  const topicKey = (/** @type {string | readonly string[]} */ t) => Array.isArray(t) ? t[0] : t;
+  const pending = () => binds.filter(b => !bindings()?.has(topicKey(b.params.topic)));
   const bindRemaining = async () => {
     const missing = pending();
     if (!missing.length) return;

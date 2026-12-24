@@ -41,19 +41,45 @@ const snapshotStores = /** @type {Map<string, SnapshotStorage>} */ (new Map());
  * @param {{ runtime?: StorageRuntime | null }} [options]
  * @returns {SnapshotStorage}
  */
+/** Open this profile's IndexedDB snapshot database (`chronolog-views:<profileId>`). */
+function openViewsDb(/** @type {string} */ profileId) {
+  return new Promise((/** @type {(db: IDBDatabase) => void} */ resolve, reject) => {
+    const req = indexedDB.open(`chronolog-views:${profileId}`, 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('snapshots')) req.result.createObjectStore('snapshots'); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('SNAPSHOT_DB_OPEN_FAILED'));
+  });
+}
+
 export function liveViewStorage(profileId, { runtime = /** @type {{ tendril?: StorageRuntime }} */ (/** @type {unknown} */ (globalThis)).tendril } = {}) {
   let store = snapshotStores.get(profileId);
   if (!store) {
-    let inner = /** @type {Promise<ReturnType<typeof import('@chronolog/peer-session/browser').createIndexedDbSnapshotStorage>> | undefined} */ (undefined);
-    /** Null once local data is closed. Only a page with a log of its own keeps snapshots, and it has this module anyway: others never load it. */
+    let inner = /** @type {Promise<IDBDatabase> | undefined} */ (undefined);
     const database = async () => {
-      if (localDataClosed(runtime)) return null;
-      const kept = await (inner ??= import('@chronolog/peer-session/browser').then(({ createIndexedDbSnapshotStorage }) => createIndexedDbSnapshotStorage(profileId)));
+      if (localDataClosed(runtime) || typeof indexedDB === 'undefined') return null;
+      const kept = await (inner ??= openViewsDb(profileId));
       return localDataClosed(runtime) ? null : kept;
     };
     store = Object.freeze({
-      async getItem(/** @type {string} */ key) { return (await database())?.getItem(key) ?? null; },
-      async setItem(/** @type {string} */ key, /** @type {string} */ value) { await (await database())?.setItem(key, value); },
+      async getItem(/** @type {string} */ key) {
+        const db = await database();
+        if (!db) return null;
+        return new Promise((resolve, reject) => {
+          const req = db.transaction('snapshots', 'readonly').objectStore('snapshots').get(key);
+          req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+          req.onerror = () => reject(req.error);
+        });
+      },
+      async setItem(/** @type {string} */ key, /** @type {string} */ value) {
+        const db = await database();
+        if (!db) return;
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('snapshots', 'readwrite');
+          tx.objectStore('snapshots').put(value, key);
+          tx.oncomplete = () => resolve(undefined);
+          tx.onerror = () => reject(tx.error);
+        });
+      },
     });
     snapshotStores.set(profileId, store);
   }

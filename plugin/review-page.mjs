@@ -54,8 +54,8 @@ async function connect() {
     const { session } = attachment;
     session.onStatus(status => { canAuthor = status.canAuthor; const node = $('#connection-status'); node.dataset.ready = status.canAuthor ? 'author' : ''; node.textContent = `${status.canAuthor ? 'Local signing and storage ready' : 'This browser is not admitted yet (see Devices and access)'} · ${status.connectedPeers} connected peers. Peer availability never gates saving.`; render(); });
     // The Worker serves this page's definition, so `describe()` always names it, and a page session always has `changes`
-    window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (
-      createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (session))));
+    window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (/** @type {unknown} */ (
+      createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (/** @type {unknown} */ (session))))));
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     // Page options → An agent offers explicit owner opt-in for each linked OAuth client; nothing connects automatically.
     hostedMcp = enableHostedMcp({ runtime: window.tendril, session, label: 'Review checklist', signal: undefined });

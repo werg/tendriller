@@ -547,9 +547,9 @@ const boot = async () => {
   });
   silence.onChange(() => { queueMicrotask(scheduleProcesses); });
   async function dispatchWake(/** @type {Record<string, unknown>} */ args,/** @type {boolean} */ isLocal,/** @type {string} */ topic){
-    const updates=[stepUpdate(topic,args)], options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
+    const updates=[stepUpdate(topic,args)], options={operationId:'wake.'+crypto.randomUUID()};
     const key=silenceKey({isLocal,procTopic:topic},String(args.pid));
-    if(isLocal)await submitLocalProcBatch(updates,options);
+    if(isLocal)await submitLocalProcBatch(updates);
     else await os.job.submitBatch(updates,options);
     silence.stepped(key);
     if(!isLocal)await live.refresh();
@@ -1959,8 +1959,8 @@ const boot = async () => {
           const [{ createSharedBrowser }] = await Promise.all([loadSharedBrowser(), workspaceOpen]);
           return createSharedBrowser(body, {
             session, links: directLinks, canWrite,
-            label: people.find(p => p.device === session.publicKeyHex)?.label ?? '',
-            nameOf: device => people.find(p => p.device === device)?.label ?? keyName(device, { me: session.publicKeyHex }),
+            label: people.find(p => p.device === session.id)?.label ?? '',
+            nameOf: device => people.find(p => p.device === device)?.label ?? keyName(device, { me: session.id }),
           });
         }, 'Loading Shared Browser…', activity);
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, /** @type {Parameters<typeof mountPuzzlePicker>[1]} its opener passes these */ (/** @type {unknown} */ (win)));

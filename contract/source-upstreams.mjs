@@ -9,6 +9,7 @@
 //   on a private page encrypted like all its content. Builds read only these copies.
 // - Moving a pin asks the upstream's log itself, opened from its newest checkpoint and verified against
 //   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
+import { publicNames } from '@chronolog/peer-session';
 import { composeLayers, changedRules, normalizeUpstreamAddress, parseManifest, planLayerUpdate, layersUnder, upstreamLayers, INHERITABLE_FIELDS, UPSTREAM_LIMITS } from './source-layers.mjs';
 import { readDirectoryText, PAGE_MANIFEST_FILE, PAGE_MANIFEST_FORMAT, SOURCE_BINDING, SOURCE_TOPIC, base64ToBytes, bytesToBase64, createSourceRepo, encodeGitTree, gitObjectSha,
   parseGitCommit, sourcePathPolicy, readSourceTreeText } from './source.mjs';
@@ -283,7 +284,7 @@ export async function fetchPinnedSource({ from, log, pin, tree }, { raw: givenRa
       if (budget.nodes + queue.size > UPSTREAM_LIMITS.nodes) throw failure('upstream_limit', 'The upstream\'s source has too many content nodes.');
       const hashes = [...queue].slice(0, 64), wanted = new Set(hashes);
       let nodes;
-      try { ({ nodes } = await host.getContent(log, hashes)); }
+      try { ({ nodes } = await host.getContent(log, publicNames(hashes))); }
       catch (thrown) {
         const error = /** @type {Caught} */ (thrown);
         throw failure(/UNAUTHORIZED|FORBIDDEN|PRIVATE/iu.test(String(error?.message)) ? 'upstream_private' : 'upstream_unreachable', `${from} did not serve its source: ${error?.message ?? thrown}`, { cause: thrown });

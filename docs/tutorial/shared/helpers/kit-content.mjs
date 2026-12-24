@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { publicNames } from '@chronolog/peer-session';
 import {
   ContentAddressedStore,
   MemoryBytesStore,
@@ -155,7 +156,7 @@ export async function putAllUnlessHostHolds(app, puts) {
   const held = /** @type {Set<string | null>} */ (new Set());
   for (let i = 0; i < unique.length; i += HOLDS_CONTENT_HASHES) {
     // A host that cannot say holds nothing: the page stores the parts as before
-    const answer = await host.holdsContent(logId, /** @type {string[]} */ (unique.slice(i, i + HOLDS_CONTENT_HASHES))).then(a => a?.held ?? [], () => []);
+    const answer = await host.holdsContent(logId, publicNames(/** @type {string[]} */ (unique.slice(i, i + HOLDS_CONTENT_HASHES)))).then(a => a?.held ?? [], () => []);
     for (const hash of answer) held.add(hash);
   }
   // Write sequentially into `app.cas` so parallel multi-chunk DAGs do not contend on CAS retention revision.

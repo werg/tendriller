@@ -33,7 +33,9 @@ import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mj
  * @property {readonly SandboxUpdate[]} [updates]
  * @property {string} [operationId]
  * @property {number} [authorTimeMs]
- * @property {LogSubmission['assumes']} [assumes]
+ * @property {LogSubmission['expects']} [expects]
+ * @property {LogSubmission['from']} [from]
+ * @property {LogSubmission['expects']} [assumes]
  * @property {{ topic: string, pid: string }} [selectProcess] Ask for this process alone.
  * @property {AbortSignal} [signal]
  */
@@ -566,7 +568,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         const branch = await get(domain);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
-          ...(expects !== undefined ? { expects } : assumes !== undefined ? { assumes } : {}),
+          ...(expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {}),
           ...(from !== undefined ? { from } : {}),
           ...(signal ? { signal } : {}),
         });
@@ -602,7 +604,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
             states: { [topic]: { procs: /** @type {ProcMap} */ ({ [pid]: proc }) } },
           });
         };
-        const cond = expects !== undefined ? { expects } : assumes !== undefined ? { assumes } : {};
+        const cond = expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {};
         if (mode === 'private') {
           const branch = await get(domain);
           const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), ...cond, ...(signal ? { signal } : {}) }));

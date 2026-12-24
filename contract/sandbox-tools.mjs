@@ -62,7 +62,7 @@ const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBr
   /** @type {OsRunOutcome | undefined} */ (outcomes?.[0]?.result)?.result ?? null;
 /**
  * What one run sent to other topics with its fold answer (`applies`), or returned unsaved when `applyDrive: false`.
- * @param {{ readonly result?: unknown, readonly applies?: readonly import('./sandbox-tools-types.mjs').SentTopicCommands[] } | null | undefined} outcome
+ * @param {{ readonly result?: unknown, readonly applies?: readonly { readonly topic: string, readonly commands: readonly { readonly command: string, readonly arguments?: unknown }[] }[] } | null | undefined} outcome
  */
 const sentBy = outcome => {
   const applies = Array.isArray(outcome?.applies) ? outcome.applies : [];
@@ -450,7 +450,7 @@ export async function invokeLogTool(session, {
     const op = await session.submit({
       domain: resolvedDomain,
       operationId: sim.operationId ?? opId,
-      from: sim,
+      ...(sim.operationId ? { from: { authorTimeMs: sim.authorTimeMs, operationId: sim.operationId } } : {}),
       updates,
       attest: effectiveAttest,
     });

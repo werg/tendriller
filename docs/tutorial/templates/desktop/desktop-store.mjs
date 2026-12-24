@@ -89,10 +89,11 @@ const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
 
 function safeTopicKey(/** @type {DesktopView} */ view, /** @type {string} */ topic) {
-  if (typeof view?.topicLastOpId !== 'function') return null;
+  if (typeof view?.topicSource !== 'function') return null;
   try {
-    const lastOp = view.topicLastOpId(topic);
-    const stateRoot = typeof view.topicStateRoot === 'function' ? view.topicStateRoot(topic) : view.stateRoot;
+    const source = view.topicSource(topic);
+    const lastOp = source?.lastOpId ?? null;
+    const stateRoot = source?.stateRoot ?? view.stateRoot;
     return `${view.bindingsRoot ?? ''}|${view.authorityRoot ?? ''}|${lastOp ?? 'null'}|${stateRoot ?? 'null'}`;
   } catch (error) {
     if (/** @type {Error | undefined} */ (error)?.message !== 'UNKNOWN_TOPIC:' + topic) throw error;
@@ -314,7 +315,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
             bindingsRoot: view?.bindingsRoot ?? '',
             authorityRoot: view?.authorityRoot ?? null,
             topics: view?.topics ?? [],
-            topicLastOpId: typeof view?.topicLastOpId === 'function' ? (/** @type {string} */ t) => view.topicLastOpId(t) : () => null,
+            topicSource: typeof view?.topicSource === 'function' ? (/** @type {string} */ t) => view.topicSource(t) : () => null,
             query: (/** @type {string} */ t, /** @type {unknown} */ i) => view.query(t, i),
             ...(typeof view?.queryMany === 'function' ? { queryMany: (/** @type {readonly import('@chronolog/peer-session').LogReadViewQuery[]} */ reqs) => /** @type {NonNullable<DesktopView['queryMany']>} */ (view.queryMany)(reqs) } : {}),
           };

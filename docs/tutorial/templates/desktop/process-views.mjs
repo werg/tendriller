@@ -69,7 +69,7 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
  * @param {(win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber} options.scrubberFor
  * @param {ControllerOptions['previewProvisional']} options.previewProvisional
  * @param {ControllerOptions['resolveConflict']} options.resolveConflict
- * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ outcomes?: readonly { applies?: readonly { topic: string, commands: readonly unknown[] }[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
+ * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ outcomes?: readonly { outcome?: string, reason?: string | null, applies?: readonly { topic: string, commands: readonly unknown[] }[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
  * @param {{ viewId: string, storage: Pick<Storage, 'getItem' | 'setItem'> }} options.processStorage the page's, open before any shared window
  * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  * @param {(win: ProcWindow, stepping: boolean) => unknown} [options.onStepping] a window begins, or ceases, to step its shared process

@@ -28,7 +28,7 @@ export { mountAgentAsks };
 /**
  * What `governance.state` answers (session/log-governance.mjs).
  * @typedef {object} GovernanceState
- * @property {{ readonly threshold: number } | null} quorum
+ * @property {{ readonly need?: number | readonly [number, number], readonly threshold?: number } | null} quorum
  * @property {unknown} settings The quorum as `governance.setQuorum` takes it.
  * @property {boolean} coversAdministrators
  * @property {readonly string[]} approvers

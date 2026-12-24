@@ -68,7 +68,7 @@ export function requestFingerprint(value) {
       : `{${Object.keys(item).sort().map(key => `${JSON.stringify(key)}:${canonical(/** @type {Record<string, unknown>} */ (item)[key])}`).join(',')}}`;
   return canonical(value);
 }
-/** @typedef {{ profile: 'authored-content-v1', applicationId: string, id: string, epoch: number, bytes: number, mediaType: string }} EvidenceReference */
+/** @typedef {{ profile: 'authored-content-v1', applicationId: string, id: string, epoch: string, bytes: number, mediaType: string }} EvidenceReference */
 /** @typedef {{ workerFingerprint: string, requestId: string, candidateId: string, sha256: string, reference: EvidenceReference, context: unknown, prompt: string }} InferenceRequest */
 /**
  * @param {unknown} input

@@ -119,7 +119,7 @@ export async function virtualReceipt(effect, response, claimToken) {
  * @param {string} options.scope the log and the tree the process is in
  * @param {string | null | undefined} options.author this device's signing key
  * @param {VirtualHttpJournal} [options.journal]
- * @param {(command: 'claimVirtualHttp' | 'completeVirtualHttp', args: Record<string, unknown>, options: { operationId: string, authorTimeMs: number | undefined }) => Promise<unknown>} options.submit
+ * @param {(command: 'claimVirtualHttp' | 'completeVirtualHttp', args: Record<string, unknown>, options: { operationId: string, authorTimeMs?: number }) => Promise<unknown>} options.submit
  * @param {(request: ProcHttpRequest) => Promise<ModelResponse | null | undefined>} options.invoke
  * @param {(effect: VirtualHttpEffect) => unknown} options.live
  * @param {((message: string) => unknown) | null} [options.notice]

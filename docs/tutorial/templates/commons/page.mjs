@@ -578,7 +578,6 @@ async function boot() {
   const live = createLiveView(session, derive, {
     pauseWhenHidden: true,
     onError: error => { $('status').textContent = `Not current: ${/** @type {Error} */ (error).message}`; },
-    persistKey: liveViewKey('commons'), storage: liveViewStorage(browserProfileId(configuration.applicationId)),
   });
   // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
   let myPrincipal = /** @type {string | null} */ (null);

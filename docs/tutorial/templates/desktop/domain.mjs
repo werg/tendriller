@@ -1065,7 +1065,7 @@ export const definition = defineApplication({
       input: {
         type: 'object',
         properties: {
-          commands: { type: 'array', items: { type: 'object' }, description: 'Commands sent by the sender topic.' },
+          commands: { type: 'array', items: { type: 'object', properties: {}, additionalProperties: true }, description: 'Commands sent by the sender topic.' },
         },
         required: ['commands'],
         additionalProperties: false,

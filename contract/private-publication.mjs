@@ -277,9 +277,9 @@ function domainFor(app, group = 'default') {
  * @returns {{ readonly selfPublicKey?: string, readonly selfAccountId?: string, readonly selfInviteId?: string, readonly selfInviteIds?: readonly string[] }}
  */
 export function selfAdmissionContext(app) {
-  const selfPublicKey = typeof app?.publicKeyHex === 'string' && app.publicKeyHex
-    ? app.publicKeyHex
-    : (typeof app?.identity?.publicKey === 'string' && app.identity.publicKey ? app.identity.publicKey : null);
+  const selfPublicKey = typeof app?.id === 'string' && app.id
+    ? app.id
+    : null;
   const registers = app?.session?.authority?.latest?.()?.registers ?? null;
   // The account the log binds this device's key to, if any
   const selfAccountId = (selfPublicKey ? registers?.accounts?.get?.(selfPublicKey) : null) ?? null;
@@ -712,7 +712,7 @@ async function privateReleaseReader(app, release) {
  * program gave it (an unpublish starts the count again) and its author time as `publishedAtMs`.
  * @param {LogApplicationSession} app @param {{ readonly group?: string, readonly branch?: string }} [options]
  */
-export function privateReleaseHistory(app, { group = 'default', branch = 'main' } = {}) {
+export async function privateReleaseHistory(app, { group = 'default', branch = 'main' } = {}) {
   const target = domainFor(app, group);
   if (!readsDomain(app, target)) return [];
   const topic = releasesTopic(target.domain);
@@ -722,7 +722,7 @@ export function privateReleaseHistory(app, { group = 'default', branch = 'main' 
   /** @type {string | undefined} */
   let cursor;
   for (;;) {
-    const page = app.history({ topics: [topic], limit: 256, ...(cursor === undefined ? {} : { cursor }) });
+    const page = await app.history({ topics: [topic], limit: 256, ...(cursor === undefined ? {} : { cursor }) });
     for (const command of page.commands) {
       for (const part of command.parts) {
         const input = /** @type {ReleaseCommand | undefined} */ (part.input); // The releases program accepted it

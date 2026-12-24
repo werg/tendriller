@@ -459,7 +459,7 @@ export function createSessionReader() {
     queries: () => dashboardQueries,
     assemble: (_, values) => dashboard(values.get('sessionView'), values.get('agentFeed')),
   }));
-  return (/** @type {SessionQueryView & Partial<Pick<import('@chronolog/peer-session/browser').TopicReaderView, 'stateRoot' | 'bindingsRoot' | 'authorityRoot' | 'topics' | 'topicLastOpId' | 'queryMany'>>} */ view) => view.stateRoot && typeof view.topicLastOpId === 'function'
+  return (/** @type {SessionQueryView & Partial<Pick<import('@chronolog/peer-session/browser').TopicReaderView, 'stateRoot' | 'bindingsRoot' | 'authorityRoot' | 'topics' | 'topicSource' | 'queryMany'>>} */ view) => view.stateRoot && typeof view.topicSource === 'function'
     ? reader.derive(/** @type {Parameters<typeof reader.derive>[0]} */ (/** @type {unknown} */ (view))) : deriveSessionView(view);
 }
 

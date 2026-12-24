@@ -91,7 +91,7 @@ export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTe
  * @property {DriveReads} [expectedReads]
  * @property {boolean} effectFree
  * @property {boolean} ordered
- * @property {number} authorTimeMs
+ * @property {number} [authorTimeMs]
  * @property {readonly string[]} dependsOn
  */
 /** @typedef {ReturnType<typeof import('./proc-operation.mjs').createProcOutbox>} ProcOutbox */

@@ -7,9 +7,9 @@
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import {
   IndexedDbBytesStore,
-  QuickJsSandbox,
   createBuiltinRuntime,
   fetchWasmModule,
   machineProvider,
@@ -183,7 +183,7 @@ const OS_SETTLEMENT_WINDOW_MS = 120_000;
 const OS_OWNER_SETTLEMENT = Object.freeze({
   signers: Object.freeze({ roles: Object.freeze(/** @type {const} */ (['owner', 'admin'])) }),
   quorum: /** @type {const} */ ('majority'),
-  slackMs: OS_SETTLEMENT_WINDOW_MS,
+  quietMs: OS_SETTLEMENT_WINDOW_MS,
   intervalMs: 10_000,
 });
 /**
@@ -194,7 +194,7 @@ const OS_OWNER_SETTLEMENT = Object.freeze({
 function defaultOsSettlement(info, overrides = {}) {
   const key = info?.anchorKeyHex;
   if (typeof key !== 'string' || !key) return Object.keys(overrides).length ? { ...OS_OWNER_SETTLEMENT, ...overrides } : OS_OWNER_SETTLEMENT;
-  return notaryPolicy(key, { slackMs: OS_SETTLEMENT_WINDOW_MS, intervalMs: 10_000, ...overrides });
+  return notaryPolicy(key, { quietMs: OS_SETTLEMENT_WINDOW_MS, intervalMs: 10_000, ...overrides });
 }
 
 /** @typedef {import('@tendriller/core/log-forks').ForkConfiguration} ForkConfiguration */
@@ -429,7 +429,7 @@ export function servePageWorker({
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: /** @type {RequestCache} */ (pageRequestCache(base, url, init?.method)) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
             // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
-            const resolvedProcessProofs = effProcessProofs === true ? {} : effProcessProofs;
+            const resolvedProcessProofs = effProcessProofs === true ? {} : (effProcessProofs && 'trustedJetImages' in effProcessProofs ? { trustedJetImages: effProcessProofs.trustedJetImages } : undefined);
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,
               fetch: logFetch,

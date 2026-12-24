@@ -313,7 +313,7 @@ export async function checkReducerModule({ specifier, source, exportName = 'defa
   try {
     // `describe` is optional: a module that loads and lacks it reports only the missing method
     res = await own.invoke({ imports, builtins: DEFAULT_PROGRAM_BUILTINS, moduleSpecifier: specifier, exportName, method: 'describe',
-      logId: '00'.repeat(32), state: null, payload: null, topics: {}, executionState: null, publicOnly: true, cas, casPartition: 'public',
+      logId: '00'.repeat(32), state: null, payload: null, topics: {}, publicOnly: true, cas, casPartition: 'public',
       readOnly: true, maxMemoryBytes: REDUCER_MEMORY_BYTES, maxFuel: 10_000_000 });
   } catch (cause) {
     const error = /** @type {{ readonly code?: string, readonly message?: string } | null | undefined} */ (cause);

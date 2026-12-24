@@ -107,7 +107,7 @@ export const openPage = async (/** @type {PageContext} */ context) => {
               return;
             }
             if (attempt < 4) {
-              const slack = owner.app.session?.finality?.(desktopDomain)?.policy?.slackMs ?? 60_000;
+              const slack = owner.app.session?.finality?.(desktopDomain)?.policy?.quietMs ?? 60_000;
               const waitMs = Math.min(Math.max(15_000, slack + 3_000), 130_000);
               const timer = setTimeout(() => { void ensureOsCheckpoint(attempt + 1); }, waitMs);
               timer.unref?.();
