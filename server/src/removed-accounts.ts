@@ -6,6 +6,7 @@
  * The log says it with the group `grp:removed` (session/log-removal.mjs, the only writer). This module
  * is the only reader on the host. From Chronolog 0.4 on a ban does this, and both go.
  */
+import { decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
 import { REMOVED_GROUP } from '../../contract/removed-group.mjs';
 import { accountOfDevice, accountPageRole, holdsPageGrant, type AuthorityRegisters } from './log-authority';
 
@@ -26,15 +27,24 @@ export function removedAccountsOf(regs: AuthorityRegisters): Set<string> {
   return out;
 }
 
-type Fact = { readonly author?: unknown; readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: readonly unknown[] }[] };
-/** The accounts whose sign-in a fact carries: a join's, a guest's credential's. */
-const statedBy = (fact: Fact | null | undefined): string[] => (fact?.parts ?? [])
-  .filter(p => p.kind === 'assertion' && (p.relation === 'join' || p.relation === 'credential')).map(p => p.tuple?.[0]).filter((a): a is string => typeof a === 'string');
-
 const REFUSED = { ok: false as const, code: 'PRINCIPAL_SUSPENDED' as const, reason: 'PRINCIPAL_SUSPENDED: an administrator removed this account from the page' };
 const NO_SIGN_IN = { ...REFUSED, reason: 'PRINCIPAL_SUSPENDED: what let this account in has ended' };
 type Upload = { readonly signer?: unknown; readonly body?: { readonly credential?: { readonly accountId?: unknown } | null } };
-type Item = { readonly publicFact?: Fact };
+type EntryItem = { readonly entry?: unknown };
+
+function inspectEntry(raw: unknown): { readonly by: string; readonly stated: readonly string[] } | null {
+  if (!(raw instanceof Uint8Array)) return null;
+  try {
+    const parsed = readEntry(decodeEntry(raw));
+    const stated = parsed.says
+      .filter(s => s.relation === 'join' || s.relation === 'credential')
+      .map(s => s.tuple[0])
+      .filter((a): a is string => typeof a === 'string');
+    return { by: parsed.by, stated };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * One call against the log: which accounts the service refuses for it (`accounts`, asked by its
@@ -45,30 +55,40 @@ type Item = { readonly publicFact?: Fact };
 export function removalOf(regs: AuthorityRegisters, method: string, args: readonly unknown[], reader: Uint8Array | null, noSignIn: (account: string) => boolean = () => false) {
   const accounts = removedAccountsOf(regs);
   // A removed device reads as the log lets it, which is how it learns that it was removed
-  const refused = (account: string) => accounts.has(account) && !(reader !== null && regs.revoked.has(hexOf(reader)));
-  const authored = (fact: Fact | null | undefined) => (fact?.author instanceof Uint8Array ? accountOfDevice(regs, hexOf(fact.author)) : undefined);
-  /** What `fact` is refused with, or null. */
-  const names = (fact: Fact | null | undefined) => {
-    const stated = statedBy(fact);
-    return [authored(fact), ...stated].some(a => a !== undefined && accounts.has(a)) ? REFUSED : stated.some(noSignIn) ? NO_SIGN_IN : null;
+  const readerId = reader !== null ? principalOfSubject(deviceSubjectOf(hexOf(reader))) : null;
+  const refused = (account: string) => accounts.has(account) && !(readerId !== null && regs.revoked.has(readerId));
+  /** What an encoded entry is refused with, or null. */
+  const names = (raw: unknown) => {
+    const info = inspectEntry(raw);
+    if (!info) return null;
+    const authorAccount = accountOfDevice(regs, info.by);
+    return [authorAccount, ...info.stated].some(a => a !== undefined && accounts.has(a)) ? REFUSED : info.stated.some(noSignIn) ? NO_SIGN_IN : null;
   };
   const signsIn = (upload: Upload | undefined) => {
     const account = upload?.body?.credential?.accountId;
     return typeof account !== 'string' ? null : accounts.has(account) ? REFUSED : noSignIn(account) ? NO_SIGN_IN : null;
   };
   async function admit(call: (args: readonly unknown[]) => Promise<unknown>): Promise<unknown> {
-    const input = args[1] as { joinFact?: Fact; publicFact?: Fact; items?: readonly Item[]; content?: Upload } | undefined;
-    const refusal = method === 'selfAdmit' ? names(input?.joinFact) : method === 'submitAuthorityFact' ? names(input as Fact)
-      : method === 'submitEntry' ? names(input?.publicFact) : method === 'putContent' ? signsIn(args[0] as Upload) : null;
+    const input = args[1] as { entry?: unknown; items?: readonly EntryItem[]; entries?: readonly EntryItem[]; content?: Upload } | undefined;
+    const refusal = method === 'selfAdmit' ? names(input?.entry) : method === 'putContent' ? signsIn(args[0] as Upload) : null;
     if (refusal && method === 'putContent') throw Error(refusal.reason);
-    if (refusal) return method === 'selfAdmit' ? { ok: false, reason: refusal.reason } : refusal;
+    if (refusal) return method === 'selfAdmit' ? { ok: false, code: refusal.code, reason: refusal.reason } : refusal;
     if (method === 'submitEntries' && Array.isArray(input?.items)) {
       const upload = signsIn(input.content);
       if (upload) return input.items.map(() => upload);
-      const kept = input.items.filter(item => !names(item.publicFact));
+      const kept = input.items.filter(item => !names(item.entry));
       if (kept.length < input.items.length) {
         const results = kept.length ? [...await call([args[0], { ...input, items: kept }, ...args.slice(2)]) as readonly unknown[]] : [];
-        return input.items.map(item => names(item.publicFact) ?? results.shift());
+        return input.items.map(item => names(item.entry) ?? results.shift());
+      }
+    }
+    if (method === 'submitTogether' && Array.isArray(input?.entries)) {
+      const upload = signsIn(input.content);
+      if (upload) return { ok: false, index: 0, code: upload.code, reason: upload.reason };
+      const badIdx = input.entries.findIndex(item => names(item.entry) !== null);
+      if (badIdx >= 0) {
+        const bad = names(input.entries[badIdx]!.entry)!;
+        return { ok: false, index: badIdx, code: bad.code, reason: bad.reason };
       }
     }
     return call(args);

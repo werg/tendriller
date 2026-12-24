@@ -177,9 +177,9 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'ide
   publicParents?: readonly PublicParentRef[];
 };
 /** Calls signed by whoever writes: the host judges their account, as it does a signed read's. */
-const SIGNED_WRITES = new Set(['submitEntry', 'submitEntries', 'submitAuthorityEntry', 'selfAdmit', 'putContent', 'publishCheckpoint', 'storeLockboxes']);
+const SIGNED_WRITES = new Set(['submitEntries', 'submitTogether', 'selfAdmit', 'putContent', 'publishCheckpoint', 'storeLockboxes']);
 /** Calls that add entries to a log, after which a host that votes for the log owes a vote. */
-const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityEntry', 'selfAdmit', 'giveCopy', 'restoreLog']);
+const WRITES = new Set(['openLog', 'submitEntries', 'submitTogether', 'selfAdmit', 'giveCopy', 'restoreLog']);
 /** `callFromHome`: a call through the owner's Home (`handleOwnerLogProxy`), the one way a held Home keyring still acts. */
 export type PageLogHost = LogServiceHost & { callFromHome(method: LogServiceMethod, args: readonly unknown[]): Promise<unknown> };
 export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): PageLogHost {

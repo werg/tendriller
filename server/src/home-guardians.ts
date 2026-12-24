@@ -15,6 +15,7 @@
  * A new recovery request on a Personal Home's log leaves an account notice for each accepted
  * contact (`noteGuardianRequests`), so their Home shows it.
  */
+import { decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
 import type { Env } from './env';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { newTendrilId, sha256Hex } from './ids';
@@ -38,11 +39,11 @@ const GUARDIAN_PROXY_MAX_BODY_BYTES = 64 * 1024;
 
 /**
  * Log service methods a contact may call on a Home it guards: what a non-member's session needs to
- * read the log's authority and its public programs, and `submitAuthorityFact` for its `recovery_share` alone. Private
- * domains stay closed to it (a non-member's pull is refused by Chronolog).
+ * read the log's authority and its public programs, and `submitEntries` (authority domain) for its
+ * `recovery_share` alone. Private domains stay closed to it (a non-member's pull is refused by Chronolog).
  */
 export const GUARDIAN_LOG_METHODS: readonly LogServiceMethod[] = [
-  'info', 'genesisOf', 'boot', 'pullAfter', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact',
+  'info', 'genesisOf', 'boot', 'pullAfter', 'entriesNamed', 'getContent', 'submitEntries',
 ];
 
 const randomToken = () => {
@@ -292,7 +293,8 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   if (req.method === 'GET' && method !== 'getContent' && method !== 'pullAfter') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   if (logId === null) return logWire.response(404, { error: 'LOG_NOT_FOUND: this Home has no log yet' });
   const regs = await pageLogRegisters(t);
-  if (!key || !regs?.guardians?.guardians.some(g => g.principalHex === key)) {
+  const keyId = key ? principalOfSubject(deviceSubjectOf(key)) : null;
+  if (!keyId || !regs?.guardians?.guardians.some(g => g.principalHex === keyId)) {
     throw new HttpError(403, 'guardian_not_listed', "This Home's log does not name you as a trusted contact.");
   }
   let args: unknown;
@@ -311,11 +313,23 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   if (!Array.isArray(args)) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body must be an argument list' });
   const target = method === 'boot' ? (args[0] as { logId?: unknown } | null)?.logId : args[0];
   if (method !== 'info' && target !== logId) return logWire.response(403, { error: "FORBIDDEN: a trusted contact reaches only this Home's log" });
-  if (method === 'submitAuthorityFact') {
-    const fact = args[1] as { author?: unknown; parts?: readonly { kind?: unknown; relation?: unknown }[] } | null;
-    const parts = fact?.parts ?? [];
-    if (hexOf(fact?.author) !== key || parts.length === 0 || parts.some(p => p.kind !== 'assertion' || p.relation !== 'recovery_share')) {
-      return logWire.response(403, { error: "FORBIDDEN: a trusted contact submits only its own recovery_share" });
+  if (method === 'submitEntries') {
+    const params = args[1] as { domain?: unknown; items?: readonly { entry?: unknown }[] } | null;
+    const items = params?.items;
+    if (params?.domain !== 'authority' || !Array.isArray(items) || items.length === 0) {
+      return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
+    }
+    for (const item of items) {
+      if (!(item?.entry instanceof Uint8Array)) {
+        return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
+      }
+      let parsed;
+      try { parsed = readEntry(decodeEntry(item.entry)); } catch {
+        return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
+      }
+      if (parsed.by !== keyId || parsed.says.length === 0 || parsed.says.some(s => s.relation !== 'recovery_share')) {
+        return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
+      }
     }
     await requireWritesOpen(t.env);
   }

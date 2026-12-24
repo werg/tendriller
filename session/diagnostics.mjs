@@ -132,8 +132,8 @@ const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.
   // A write waiting for new access keys is pending (`keysUpdating`), not a failed sync
   ...(typeof value?.syncError === 'string' && value.syncError ? (/^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(value.syncError) ? {keysUpdating:true} : goneInAnswer(value.syncError) ? {hostGone:true} : {syncFailed:true}) : {}),
   ...(readingStopped(value?.interruptedFolds) ? {readingStopped:/** @type {string} */ (readingStopped(value?.interruptedFolds))} : {}),
-  // Chronolog's `authorityCheckpointWarnings` hold its reasons; only their presence is reported
-  ...(Array.isArray(value?.authorityCheckpointWarnings) && value.authorityCheckpointWarnings.length > 0 ? {checkpointReplaced:true} : {}) });
+  // Chronolog's `wrongRoots` hold states that signers signed wrongly; only their presence is reported
+  ...(Array.isArray(value?.wrongRoots) && value.wrongRoots.length > 0 ? {checkpointReplaced:true} : {}) });
 /** @param {Fields} value @returns {DiagnosticEndpoint | null} */
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
   identity:pick(value.identity,['principalId','agentBindingId','deviceProfileId']),

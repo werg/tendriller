@@ -79,12 +79,12 @@ export const ENDED_MEMBERS = `SELECT m.account_id AS account_id, MAX(MAX(m.with_
 /** What the host still serves an account one of whose memberships ended. */
 export interface Standing { readonly held: Level; readonly holds: Level }
 
-const WRITES: ReadonlySet<string> = new Set(['submitEntry', 'submitEntries', 'putContent', 'publishCheckpoint', 'publishExportedView', 'storeLockboxes']);
+const WRITES: ReadonlySet<string> = new Set(['submitEntries', 'submitTogether', 'putContent', 'publishCheckpoint', 'storeLockboxes']);
 /** Whether `method` asks for something the account only had through a membership that ended. */
 export function endedFor(standing: Standing | undefined, method: string): boolean {
   if (standing === undefined || standing.holds >= standing.held) return false;
-  // Facts on the authority: an administrator through the group could name itself
-  return method === 'submitAuthorityFact' || standing.holds < (WRITES.has(method) ? LEVEL.write : LEVEL.read);
+  // Entries on the authority: an administrator through the group could name itself
+  return method === 'submitAuthorityEntry' || standing.holds < (WRITES.has(method) ? LEVEL.write : LEVEL.read);
 }
 
 export interface EndedMembership {
