@@ -195,7 +195,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
   const { app } = opened;
   context.report({ admission: 'phase', phase: app.isMember() ? 'admitted' : 'waiting-admission', created: opened.created, joined: opened.joined });
   // The host lost the page log (its host copy deleted): the agent gave it back from its own copy, or waits
-  if (opened.restored) context.report({ restore: 'complete', entries: opened.restored.entries });
+  if (opened.restored) context.report({ restore: 'complete' });
   else if (opened.awaitingRestore) context.report({ restore: 'waiting', ...(opened.restoreError ?? {}) });
   // A member whose account has no role yet may be the page's new owner (a claim): ask the host
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {

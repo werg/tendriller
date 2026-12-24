@@ -428,7 +428,7 @@ export function mountGovernance(session, { root, organization = false, document:
     } catch (error) { status.textContent = accessFeedback(error); return; }
     if (closed) return;
     status.textContent = state.quorum
-      ? `${state.quorum.threshold} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.approver ? ' You are an approver.' : ''}`
+      ? `${Array.isArray(state.quorum.need) ? `${state.quorum.need[0]}/${state.quorum.need[1]}` : (state.quorum.need ?? state.quorum.threshold)} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.approver ? ' You are an approver.' : ''}`
       : organization
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';

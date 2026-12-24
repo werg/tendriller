@@ -83,7 +83,7 @@ export function describeAssertion(a, { name = key => short(key) } = {}) {
     case 'branch_policy': return `Change who reads branch ${a.branch}`;
     case 'withdraw': return 'Take back a command this page stopped at';
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
-    case 'quorum': return a.quorum ? `Require ${a.quorum.threshold} approvals for access changes` : 'Let each owner device change access alone';
+    case 'quorum': return a.quorum ? `Require ${Array.isArray(a.quorum.need) ? `${a.quorum.need[0]}/${a.quorum.need[1]}` : a.quorum.need} approvals for access changes` : 'Let each owner device change access alone';
     // (group_member on grp:approvers: who approves under a quorum chosen by account, above)
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
     case 'delegate': {
@@ -119,10 +119,10 @@ export function quorumConfig({ threshold, roles = ['owner'], accounts = [] } = {
   if (!Number.isSafeInteger(n) || n < 1) throw refused('QUORUM_THRESHOLD_INVALID', 'Choose how many approvals an access change needs (at least 1).');
   const named = [...new Set(accounts)].sort();
   if (named.length > 0 && roles.length > 0) throw refused('QUORUM_APPROVERS_ONE_KIND', 'Choose approvers by role or by account, not both.');
-  if (named.length > 0) return { quorum: { gated: GATED, threshold: n, approvers: APPROVERS_GROUP }, members: named };
+  if (named.length > 0) return { quorum: { gated: GATED, need: n, approvers: APPROVERS_GROUP }, members: named };
   const byRole = roles.includes('admin') ? HOLDERS_OF_ROLE.admin : roles.includes('owner') ? HOLDERS_OF_ROLE.owner : null;
   if (byRole === null) throw refused('QUORUM_APPROVERS_REQUIRED', 'Choose who approves access changes.');
-  return { quorum: { gated: GATED, threshold: n, approvers: byRole }, members: null };
+  return { quorum: { gated: GATED, need: n, approvers: byRole }, members: null };
 }
 
 /** Why a quorum more people would have to confirm than there are was refused, in words; any other error as it is. @param {unknown} error @param {number} needed */
@@ -153,7 +153,7 @@ export async function setPageQuorum(app, input) {
     }
   }
   assertions.push({ relation: 'quorum', quorum: /** @type {GatedQuorum | null} */ (quorum) });
-  const needed = quorum?.threshold ?? 0;
+  const needed = typeof quorum?.need === 'number' ? quorum.need : 0;
   if (app.quorum) return app.propose(assertions).catch(error => { throw tooFewApprovers(error, needed); });
   const res = await app.session.submitAuthority(assertions);
   if (res.ok !== true) throw tooFewApprovers(refused(res.code ?? 'QUORUM_REFUSED', `The quorum was refused: ${res.code}`), needed);
@@ -169,11 +169,12 @@ export function governanceExtensions(app) {
   const settings = () => {
     const quorum = app.quorum;
     if (!quorum) return null;
+    const threshold = typeof quorum.need === 'number' ? quorum.need : 1;
     if (quorum.approvers === APPROVERS_GROUP) {
       const members = [...(registersOf(app)?.groupMembers.values() ?? [])].filter(m => m.group === APPROVERS_GROUP && m.member.startsWith('acct:'));
-      return { threshold: quorum.threshold, roles: [], accounts: members.map(m => m.member.slice('acct:'.length)).sort() };
+      return { threshold, roles: [], accounts: members.map(m => m.member.slice('acct:'.length)).sort() };
     }
-    return { threshold: quorum.threshold, roles: [quorum.approvers === HOLDERS_OF_ROLE.admin ? 'admin' : 'owner'], accounts: [] };
+    return { threshold, roles: [quorum.approvers === HOLDERS_OF_ROLE.admin ? 'admin' : 'owner'], accounts: [] };
   };
   const state = () => ({
     quorum: app.quorum ?? null,
@@ -185,8 +186,9 @@ export function governanceExtensions(app) {
     approver: approves(app),
     canManage: app.can('admin'),
     proposals: app.proposals().map(p => ({
-      proposalId: p.proposalId, endorsements: p.endorsements, threshold: app.quorum?.threshold ?? 1,
-      proposer: p.proposer, mine: p.proposerKey === app.publicKeyHex, endorsed: p.endorsers.includes(app.publicKeyHex),
+      proposalId: p.proposalId, endorsements: p.endorsements, threshold: typeof app.quorum?.need === 'number' ? app.quorum.need : 1,
+      proposer: p.proposer, mine: p.proposerKey === app.publicKeyHex,
+      endorsed: Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.includes(app.publicKeyHex)),
       proposedAtMs: p.proposedAtMs, expiresAtMs: p.expiresAtMs,
       summary: describeAssertions(p.assertions), assertions: p.assertions,
     })),

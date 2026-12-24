@@ -825,7 +825,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
             if (app.admissionMode === 'approval' && self?.attested) {
               throw refused('HOME_RECOVERY_DEVICE', 'Make the recovery code on a device this Home approved: this one is in by its sign-in only, so a code made here could not let your next device in.');
             }
-            const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(app.admissionMode === 'approval' || self?.role === 'owner' ? { role: 'owner' } : {}) });
+            const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(hosted ? {} : { hostHeld: false }), ...(app.admissionMode === 'approval' || self?.role === 'owner' ? { role: 'owner' } : {}) });
             const first = await governed(app, enroll);
             if (first.applied === false) {
               // Where several approve, the code counts once they confirmed it; an earlier one stays until then

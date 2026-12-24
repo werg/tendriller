@@ -28,7 +28,7 @@ function personOf(app, key) {
 /** Whether `key` stands behind a request: it, or another key of its person, confirmed it. @param {LogApplicationSession} app @param {LogProposal} request @param {string} key */
 function confirmedBy(app, request, key) {
   const person = personOf(app, key);
-  return request.endorsers.some(other => other === key || (person !== null && personOf(app, other) === person));
+  return Object.values(request.voices ?? {}).some(v => v.says === 'yes' && v.by.some(other => other === key || (person !== null && personOf(app, other) === person)));
 }
 
 /**
@@ -74,8 +74,8 @@ export function approvalNeeded(app, publicKey = app.publicKeyHex) {
   if (needed === null || request === undefined) return null;
   const open = openRequests(app, request), { accountId, threshold } = needed;
   return {
-    proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, threshold - (open[0]?.endorsements ?? 0)), threshold,
-    own: open.some(p => p.endorsers.some(key => personOf(app, key) === accountId)) ? 'confirmed' : app.quorumApprovers().includes(`account:${accountId}`) ? 'device' : null,
+    proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, (threshold ?? 0) - (open[0]?.endorsements ?? 0)), threshold: threshold ?? 0,
+    own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : app.quorumApprovers().includes(`account:${accountId}`) ? 'device' : null,
     code: app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
     confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.publicKeyHex)),
     ownerFirst: open.length === 0 && publicKey !== app.publicKeyHex && !mayAsk(app, app.publicKeyHex, accountId),
@@ -93,7 +93,7 @@ function withKeyring(app, keyring) {
     const answer = await app.session.submitAuthorityAs(keyring, [assertion]);
     if (answer.ok === false) throw Object.assign(Error(`${answer.code}: ${'reason' in answer ? String(answer.reason) : ''}`), { code: answer.code });
   };
-  return { key: keyring.publicKeyHex, endorse: proposalId => submit({ relation: 'endorse', proposalId }), withdraw: proposalId => submit({ relation: 'withdraw_proposal', proposalId }),
+  return { key: keyring.publicKeyHex, endorse: proposalId => submit({ relation: 'voice', proposalId, says: 'yes' }), withdraw: proposalId => submit({ relation: 'withdraw_proposal', proposalId }),
     propose: assertion => submit({ relation: 'propose', nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), expiresAtMs: app.session.nowMs() + REQUEST_LASTS_MS, assertions: [assertion] }) };
 }
 const REQUEST_LASTS_MS = 7 * 86_400_000;

@@ -986,7 +986,8 @@ export async function openLogPage({
       // Only a device that governs the page may: an agent that gave it to its owner waits for one of theirs
       if (app.status.canRestoreHost && app.isAdministrator()) {
         try {
-          restored = await app.restoreHost();
+          await app.addHost();
+          restored = true;
           page = { ...page, logId: genesis.logId };
           delete page.restoreLogId;
         } catch (error) {

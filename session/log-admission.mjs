@@ -722,7 +722,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     const keyring = await keyringIdentity(app, secret);
     try {
       return await settingUpKeyring(app, keyring.publicKeyHex, async () => {
-        const enroll = () => app.enrollKeyring(keyring, { scope: 'recovery', role: 'owner' }), made = await governed(app, enroll);
+        const enroll = () => app.enrollKeyring(keyring, { scope: 'recovery', role: 'owner', hostHeld: false }), made = await governed(app, enroll);
         if (made.applied === false && !made.proposed.applied) return { keyring: keyring.publicKeyHex, proposed: made.proposed };
         // A proposal that was enough by itself admitted the keyring; its keys follow
         if (made.applied === false) await enroll();
@@ -1008,7 +1008,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         if (!existing && !(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
         // Home's keyring is one of the page's owners: Home manages the page's access through it
         const { created, repaired } = await settingUpKeyring(app, keyring.publicKeyHex,
-          () => app.enrollKeyring(keyring, { scope: which, ...(which === 'home' ? { role: 'owner' } : {}) }));
+          () => app.enrollKeyring(keyring, { scope: which, hostHeld: false, ...(which === 'home' ? { role: 'owner' } : {}) }));
         return { keyring: keyring.publicKeyHex, scope: which, created, repaired };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },

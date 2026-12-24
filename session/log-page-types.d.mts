@@ -192,7 +192,7 @@ export interface OpenedLogPage {
   readonly awaitingRestore?: true;
   readonly restoreError?: { readonly code: string; readonly message: string };
   /** What this device gave the host that had lost the log. */
-  readonly restored?: Awaited<ReturnType<LogApplicationSession['restoreHost']>>;
+  readonly restored?: boolean;
   /** With `deferInitialBindings`: the bindings left for the caller to submit. */
   readonly initialBindings?: readonly PageBinding[];
   bindTopics(options?: { readonly superseded?: Superseded }): Promise<void>;
