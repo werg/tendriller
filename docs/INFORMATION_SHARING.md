@@ -200,6 +200,10 @@ owner-only declared groups.
   agent that created it, or the owner's browser) makes the page's keyring secret, seals it to the
   inbox key for the host to keep (`_tendril/log/home-seal`, public ciphertext), and admits the
   keyring it derives (`session/log-home-keyring.mjs`). Home need not be open, and nobody clicks.
+- **Who signs Home's list**: the log of a Home names its owner's keys (`signers.list` in its genesis),
+  starting with the device that makes it; one of them is enough for a page that follows the list. A
+  team's roster log names the host's keyring there. An agent makes no Home (`HOME_BY_AGENT`), and the
+  host opens no log whose list names anybody else.
 - **Linking a page by hand**: when Home has no inbox key yet, an administrator's tab of a private
   page offers **Connect to Home** and opens Home in a pop-up. The host confirms the page is the account's, at that origin,
   with that log. Home makes a secret for the page log, keeps it with the page's origin in its

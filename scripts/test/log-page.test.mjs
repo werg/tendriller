@@ -5,7 +5,8 @@
 // log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules, signerId } from '@chronolog/peer-session/log-service';
+import { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { deviceSubjectOf, domainLabel, openGroupLockbox } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
 import { bindPageTopics, standardUpgrades, pageLogDomains, watchAccountRoles } from '../../session/log-page.mjs';
@@ -707,6 +708,29 @@ test('another device\'s write settles on a pushed device with nothing else writt
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
 // replaying it from the genesis.
 
+test("a Home's log names the key of the device that makes it on its list, another page's log names none, and no agent makes a Home", async t => {
+  const made = async (/** @type {boolean} */ home) => {
+    const host = pageHost();
+    host.agents.add('agent:maker');
+    const routes = host.agentRoutes('maker'), fetch = host.fetchAs('acct:owner'), identity = createLogIdentity();
+    /** @type {readonly string[] | undefined} */
+    let list;
+    const options = { base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0, builtins: createBuiltinRuntime(), identity };
+    const pageInfo = async () => fake({ ...await (await fetch(`${BASE}_tendril/log/page`)).json(), creatorProfile: true, nowMs: Date.now(), ...(home ? { home: true } : {}) });
+    if (home) await assert.rejects(openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs(null), ...routes, pageInfo: async () => fake({ ...await routes.pageInfo(), home: true }) }), { code: 'HOME_BY_AGENT' });
+    const { app, background } = await openLogPage({ ...options, fetch, pageInfo, openLog: async param => {
+      list = param.genesis.signers.list;
+      const { decodeLogWire, encodeLogWire } = await import('@chronolog/peer-session/log-service');
+      return decodeLogWire(JSON.stringify((await (await fetch(`${BASE}_tendril/log/openLog`, { method: 'POST', body: encodeLogWire([param]) })).json()).result));
+    } });
+    t.after(() => app.close());
+    await background;
+    return { list, own: signerId(identity.publicKeyHex) };
+  };
+  const home = await made(true), page = await made(false);
+  assert.deepEqual(home.list, [home.own]);
+  assert.deepEqual(page.list, []);
+});
 test('only the creator can defer page bindings into the OS batch and a retry finishes an interrupted setup', async t => {
   const host = pageHost(), store = new MemoryBytesStore(), identity = createLogIdentity();
   host.agents.add('agent:maker');

@@ -17,6 +17,8 @@ export interface PageLogInfo {
   readonly nowMs?: number;
   /** The service accepts the creator's own wrap key and display name in the first signed fact. */
   readonly creatorProfile?: boolean;
+  /** The page is a Home, whose log is still to be made. */
+  readonly home?: boolean;
   readonly logId: string | null;
   /** The log's genesis on the wire, so opening asks for it no second time. */
   readonly genesisWire?: string;

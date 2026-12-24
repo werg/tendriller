@@ -150,7 +150,7 @@ on the page origin or, where its network refuses that, under the same agent base
 | Route | Where | Caller | Purpose |
 | --- | --- | --- | --- |
 | `POST log/<method>` | page, agent | Any device; granted agent | Chronolog `LogService` wire methods (sync, writes, content). Opening or adopting the log is for the page owner only |
-| `GET log/page` | page, agent | Anyone; an agent | `{logId, issuerPublicKeyHex, anchorKeyHex, finality, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; an agent also gets `mayCreate` and `agentLogUrls` |
+| `GET log/page` | page, agent | Anyone; an agent | `{logId, issuerPublicKeyHex, anchorKeyHex, finality, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; before the page has a log, `home: true` where it is a Home; an agent also gets `mayCreate` and `agentLogUrls` |
 | `POST log/attest` | page, agent | Signed-in account; granted agent | `{deviceHex}` → the host's join attestation for that device as the account (`agent:<id>` for an agent). 404 before the log exists |
 | `log/signals` | page | Page devices | WebSocket: signed live signals, and the service's notice after each commit |
 | `POST log/openLog` | agent | Agent with `host:manage` | Open the page's log before anyone claims it |

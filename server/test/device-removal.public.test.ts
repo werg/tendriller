@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity, signerId } from '@chronolog/peer-session/log-service';
 import { openAccountSession } from '../src/accounts/browsers';
 import { provisionHomeWithSteward } from '../src/steward';
 import { BASE, create, req } from './helpers';
@@ -39,7 +39,7 @@ const openLog = (genesis: any, identity: any, visit: Visit) => LogApplicationSes
 async function logOn(account: string, first: Visit, second: Visit) {
   const info = (await first.fetcher(`${first.origin}/_tendril/log/page`).then(jsonOf)).body;
   const identity = createLogIdentity(), genesis = await createLog(client(first), { creator: identity, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
-    grants: [], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    ...(info.home ? { signers: { list: [signerId(identity.publicKeyHex)] } } : {}), grants: [], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   const made = await openLog(genesis, identity, first), other = await openLog(genesis, createLogIdentity(), second);
   const { body: attestation } = await post(second, 'log/attest', { deviceHex: other.publicKeyHex });
   await other.join({ accountId: account, attestation });
