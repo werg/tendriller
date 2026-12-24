@@ -8,6 +8,7 @@
 import { closeHeldSockets, pageLogRegisters } from './log-service';
 import type { Principal } from './access';
 import { holdNotaryDevices } from './notary-log';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import type { Tendril } from './tendril';
 
 /** The browser a page sign-in was made on. */
@@ -41,7 +42,7 @@ export async function holdOwnerDevices(t: Tendril, accountId: string, browser: s
   const own = [...regs.accounts].filter(([key, account]) => account === accountId && !regs.revoked.has(key)).map(([key]) => key);
   const held = own.filter(key => keys.includes(key) || (browser !== null && noted.get(key)?.browser === browser));
   if (held.length || homeKeyring) {
-    await holdNotaryDevices(t.env, t.tid, held, homeKeyring, key => !regs.revoked.has(key));
+    await holdNotaryDevices(t.env, t.tid, held, homeKeyring, key => !regs.revoked.has(principalOfSubject(deviceSubjectOf(key))));
     closeHeldSockets(t, homeKeyring ? [...held, homeKeyring] : held);
   }
   return held;

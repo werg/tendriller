@@ -4,7 +4,7 @@
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
-import { bytesToHex } from '@chronolog/peer-session';
+import { bytesToHex, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.mjs';
 import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
@@ -285,7 +285,7 @@ export async function withdrawSince(app, { by, sinceMs = -1 } = {}) {
       for (const c of provisionalCommands(domain, { after: start })) if (!seen.has(c.factId)) { seen.add(c.factId); out.push(c); }
     }
     // Both lists start at sinceMs
-    return out.filter(c => c.withdrawn !== true);
+    return out.filter(c => c.hidden !== true);
   };
   const accepted = (/** @type {Command} */ c) => c.parts.length > 0 && c.parts.every(p => p.outcome === ACCEPTED);
   const before = since();
@@ -359,13 +359,13 @@ async function keyringIdentity(app, secret) {
  * `agents: false` for an agent) is never sealed to it, and one with no epoch yet has no key to wait
  * for: neither keeps the device waiting.
  * @param {LogApplicationSession} app
- * @returns {{ readonly group: string, readonly epoch: number }[]}
+ * @returns {{ readonly group: string, readonly epoch: string }[]}
  */
 function lackedKeys(app) {
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups || groups.size === 0) return [];
   return [...app.status.missingKeys, ...[...groups]
-    .filter(([group, g]) => g.currentEpoch > 0 && app.holdsGroup(group) && app.session.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch)
+    .filter(([group, g]) => Boolean(g.currentEpoch) && app.holdsGroup(group) && app.session.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch)
     .map(([group, g]) => ({ group, epoch: g.currentEpoch }))];
 }
 const needsKeys = (/** @type {LogApplicationSession} */ app) => lackedKeys(app).length > 0;
@@ -407,7 +407,7 @@ const fingerprintOf = (/** @type {string} */ key) => (key.slice(0, 16).match(/.{
 function recoveryCodeOf(app) {
   const codes = new Set(ownRecoveryCodes(app).map(m => m.principalHex));
   if (codes.size === 0) return 'none';
-  for (const fact of app.session.authority?.counted().values() ?? []) if (codes.has(bytesToHex(fact.author))) return 'used';
+  for (const entry of app.session.authority?.entries().values() ?? []) if (codes.has(entry.by)) return 'used';
   return 'set';
 }
 
@@ -417,7 +417,7 @@ function recoveryCodeOf(app) {
  * @param {{ readonly now?: number }} [options]
  */
 export async function admissionState(app, { now = Date.now() } = {}) {
-  const self = app.publicKeyHex;
+  const self = app.id;
   const member = app.isMember();
   const [members, invites] = await Promise.all([
     member ? app.members() : [],
@@ -557,7 +557,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     recovery: app.guardians ? {
       threshold: app.guardians.threshold, contacts: app.guardians.guardians.length, delayMs: app.guardians.delayMs,
       requests: app.recoveryRequests().map(r => ({ publicKey: r.principalHex, label: r.label ?? null, requestedAtMs: r.requestedAtMs,
-        readyAtMs: r.readyAtMs, shares: r.shares, threshold: r.threshold, matchCode: r.matchCode, self: r.principalHex === self })),
+        readyAtMs: r.readyAtMs, shares: r.shares, threshold: r.threshold, self: r.principalHex === self })),
     } : null,
     /** The page is linked to the owner's Personal Home: Home can open it on a device of the account. */
     homeSharing: keyrings.some(k => k.scope === 'home'),
@@ -582,7 +582,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** Each key group's current epoch and the epochs this device holds a key for. */
     keyEpochs: [...(app.session.authority?.latest().registers.groups ?? new Map())].map(([group, g]) => ({
       group: group.slice(0, 12), current: g.currentEpoch,
-      held: Array.from({ length: g.currentEpoch }, (_, i) => i + 1).filter(e => app.session.getGroupKey(group, e) !== null),
+      held: [...g.epochs.keys()].filter(e => app.session.getGroupKey(group, e) !== null),
     })),
     // Paranoid mode has no passkey keyrings: every key holder was approved by an administrator
     keyringEnroll: privateLog && administrator && !paranoid,
@@ -721,12 +721,12 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     if (!app.can('admin')) throw refused('RECOVERY_CODE_OWNER', 'An owner of the page makes its recovery code: whoever has the code is an owner too.');
     const keyring = await keyringIdentity(app, secret);
     try {
-      return await settingUpKeyring(app, keyring.publicKeyHex, async () => {
+      return await settingUpKeyring(app, keyring.id, async () => {
         const enroll = () => app.enrollKeyring(keyring, { scope: 'recovery', role: 'owner', hostHeld: false }), made = await governed(app, enroll);
-        if (made.applied === false && !made.proposed.applied) return { keyring: keyring.publicKeyHex, proposed: made.proposed };
+        if (made.applied === false && !made.proposed.applied) return { keyring: keyring.id, proposed: made.proposed };
         // A proposal that was enough by itself admitted the keyring; its keys follow
         if (made.applied === false) await enroll();
-        return { keyring: keyring.publicKeyHex };
+        return { keyring: keyring.id };
       });
     } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
   }
@@ -740,7 +740,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
     'admission.confirmDevices': async (/** @type {readonly string[]} */ devices) => {
       const members = new Set((await app.members()).map(m => m.principalHex));
-      const theirs = devices.filter(key => members.has(key));
+      const theirs = devices.filter(key => members.has(principalOfSubject(deviceSubjectOf(key))));
       await seen?.confirm(theirs);
       // One that came while the page was open has a notice of that too
       for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirs.includes(n.publicKey)) notices.splice(i, 1); }
@@ -792,7 +792,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       // An invitation let this device in, and the log does not know yet whose it is
       const unnamed = () => {
         const regs = registersOf(app);
-        return app.isMember() && regs !== null && !regs.accounts.has(app.publicKeyHex) && [...regs.invites.values()].some(i => i.redeemers.includes(app.publicKeyHex));
+        return app.isMember() && regs !== null && !regs.accounts.has(app.id) && [...regs.invites.values()].some(i => i.redeemers.includes(app.id));
       };
       if (!app.isMember() || unnamed()) {
         const signedIn = await inviteSignIn(), joining = !app.isMember();
@@ -1003,13 +1003,13 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const which = keyringScope(scope);
       const keyring = await keyringIdentity(app, secret);
       try {
-        const existing = (await app.members()).find(m => m.principalHex === keyring.publicKeyHex);
+        const existing = (await app.members()).find(m => m.principalHex === keyring.id);
         if (existing && existing.keyringScope !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
         if (!existing && !(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
         // Home's keyring is one of the page's owners: Home manages the page's access through it
-        const { created, repaired } = await settingUpKeyring(app, keyring.publicKeyHex,
+        const { created, repaired } = await settingUpKeyring(app, keyring.id,
           () => app.enrollKeyring(keyring, { scope: which, hostHeld: false, ...(which === 'home' ? { role: 'owner' } : {}) }));
-        return { keyring: keyring.publicKeyHex, scope: which, created, repaired };
+        return { keyring: keyring.id, scope: which, created, repaired };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
     /**
@@ -1019,7 +1019,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     'admission.keyring.unlock': async (/** @type {string | Uint8Array} */ secret) => {
       const keyring = await keyringIdentity(app, secret);
       try {
-        const scope = keyringScopeOf((await app.members()).find(m => m.principalHex === keyring.publicKeyHex));
+        const scope = keyringScopeOf((await app.members()).find(m => m.principalHex === keyring.id));
         if (!scope) throw refused('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
         if (scope === 'recovery') throw refused('KEYRING_RECOVERY_FLOW_REQUIRED', 'Use Home recovery to restore this browser.');
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
@@ -1167,9 +1167,9 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
       const target = typeof domain === 'string' && domain.trim() ? domain.trim() : undefined;
       const published = await app.publishCheckpoint(target);
       return published.map(entry => ({
-        domain: entry.claim.domain,
+        domain: entry.domain,
         throughMs: entry.throughMs,
-        stateRoot: entry.stateRoot,
+        stateRoot: entry.bundle?.stateRoot ?? null,
       }));
     },
     'log.checkpointStatus'() {

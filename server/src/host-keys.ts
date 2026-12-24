@@ -17,6 +17,7 @@ import { keepsCentralAccess, leaveCentralAccess } from './central-access';
 import { publishedInboxKey } from './home-tendrils';
 import { HOME_RECOVERY_SLOT, type RecoveryBackup } from './home-recovery-storage';
 import { HOME_SEAL_KEY, holdsPageKeys, logServiceHost, pageLogId, type HomeSeal, type HostKeyring } from './log-service';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
@@ -62,7 +63,8 @@ export async function homeOpensPage(t: Tendril, kept: HostKeyring): Promise<bool
   const logId = pageLogId(t), seal = t.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
   if (logId === null || seal === null) return false;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  if (regs.revoked.has(seal.keyring) || regs.keyringScopes.get(seal.keyring) !== 'home' || !await holdsPageKeys(t, logId, kept, seal.keyring).catch(() => false)) return false;
+  const keyringId = principalOfSubject(deviceSubjectOf(seal.keyring));
+  if (regs.revoked.has(keyringId) || regs.keyringScopes.get(keyringId) !== 'home' || !await holdsPageKeys(t, logId, kept, seal.keyring).catch(() => false)) return false;
   const keys = await t.env.ACCOUNTS.prepare(
     "SELECT h.inbox_key, h.earlier_inbox_key FROM tendrils p JOIN home_tendrils h ON h.scope_kind = 'account' AND h.scope_id = p.owner_account WHERE p.id = ?",
   ).bind(t.tid).first<{ inbox_key: string | null; earlier_inbox_key: string | null }>();

@@ -1,7 +1,7 @@
 // Pages that approve each device and ask several approvers for access changes (a quorum,
 // session/log-governance.mjs): there a new device of an approver is let in by a proposal. What a
 // waiting device and the approvers are told about it, and whose recovery codes the page knows.
-import { authorityStateOf, bytesToHex, undominated } from '@chronolog/peer-session';
+import { authorityStateOf, bytesToHex, principalOfSubject, undominated } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { accountRoleOf, registersOf } from './log-grants.mjs';
 import { approvalRole } from './log-home-delegation.mjs';
@@ -21,8 +21,8 @@ export const RECOVERY_SCOPE = 'recovery';
 
 /** The person behind a key: its account (a waiting device's: the one it signed in as), or for a keyring the account of who enrolled it. @param {LogApplicationSession} app @param {string} key */
 function personOf(app, key) {
-  const regs = registersOf(app);
-  return regs?.accounts.get(key) ?? regs?.keyringOwners.get(key)?.accountId ?? regs?.joinRequests.get(key)?.accountId ?? null;
+  const regs = registersOf(app), id = principalOfSubject(deviceSubjectOf(key));
+  return regs?.accounts.get(id) ?? regs?.keyringOwners.get(id)?.accountId ?? regs?.joinRequests.get(id)?.accountId ?? null;
 }
 
 /** Whether `key` stands behind a request: it, or another key of its person, confirmed it. @param {LogApplicationSession} app @param {LogProposal} request @param {string} key */
@@ -161,22 +161,22 @@ export async function confirmWithCode(app, keyring) {
  * @param {LogApplicationSession} app @param {string} keyring @param {string | null | undefined} accountId
  */
 export function codeLetsIn(app, keyring, accountId) {
-  const regs = registersOf(app), made = regs?.keyringOwners.get(keyring);
+  const regs = registersOf(app), made = regs?.keyringOwners.get(principalOfSubject(deviceSubjectOf(keyring)));
   const person = made?.accountId ?? (made && regs?.accounts.get(made.principalHex));
   return person ? person === accountId : accountRoleOf(regs, accountId) !== null;
 }
 
 /** Whether a recovery code can let this waiting device in. Nobody else is told that there is one. @param {LogApplicationSession} app */
 export function codeForWaiting(app) {
-  const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
+  const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.id);
   return request !== undefined && app.keyrings({ scope: RECOVERY_SCOPE }).some(k => codeLetsIn(app, k.principalHex, request.accountId));
 }
 
 /** Whether this device approves access changes under the page's quorum. @param {LogApplicationSession} app */
 export function approves(app) {
   if (!app.quorum) return false;
-  const account = registersOf(app)?.accounts.get(app.publicKeyHex), approvers = app.quorumApprovers();
-  return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.publicKeyHex}`);
+  const account = registersOf(app)?.accounts.get(app.id), approvers = app.quorumApprovers();
+  return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.id}`);
 }
 
 /**

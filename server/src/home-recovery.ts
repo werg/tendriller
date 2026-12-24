@@ -2,6 +2,7 @@
 // home-account-api. Home's recovery code is a keyring on Home's page log (a member
 // `keyring:recovery`); every account or passkey copy of it is kept under its enrollment (the
 // keyring key's hash), so a new code leaves earlier copies unusable.
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { recoveryEnrollmentId } from '../../contract/keyring.mjs';
 import { forgetCentralChoice } from './central-access';
@@ -43,8 +44,8 @@ async function homeLog(t: Tendril, account: string): Promise<HomeLog | null> {
     logId,
     paranoid: regs.admissionMode === 'approval',
     recovery: key ? { key, enrollment: await recoveryEnrollmentId(key) } : null,
-    deviceAccount: publicKey => regs.revoked.has(publicKey) ? null : regs.accounts.get(publicKey) ?? null,
-    wrapKey: publicKey => regs.wrapKeys?.get(publicKey) ?? null,
+    deviceAccount: publicKey => { const id = principalOfSubject(deviceSubjectOf(publicKey)); return regs.revoked.has(id) ? null : regs.accounts.get(id) ?? null; },
+    wrapKey: publicKey => regs.wrapKeys?.get(principalOfSubject(deviceSubjectOf(publicKey))) ?? null,
   };
 }
 

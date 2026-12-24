@@ -13,6 +13,7 @@ import {
   membersOf,
   pageRoleOf,
   deviceSubjectOf,
+  principalOfSubject,
   type AuthorityGenesis,
 } from '@chronolog/peer-session';
 import type { DomainLogGenesis } from '@chronolog/peer-session/log-service';
@@ -118,19 +119,20 @@ export function inviteSignsIn(genesis: Pick<DomainLogGenesis, 'grants'>, regs: G
 
 /** Whether device `principalHex` holds `role` on the page by a grant to its own key. */
 export function holdsPageGrant(regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked'>, principalHex: string, role: string): boolean {
-  if (regs.revoked.has(principalHex)) return false;
-  const g = regs.grants.get(grantKey(deviceSubjectOf(principalHex), role, PAGE));
+  const id = principalOfSubject(deviceSubjectOf(principalHex));
+  if (regs.revoked.has(id)) return false;
+  const g = regs.grants.get(grantKey(deviceSubjectOf(id), role, PAGE));
   return g !== undefined && current(g.untilMs, regs.timeMs);
 }
 
 /** The account a device signed in as on the page (an attested join, or an admission bound to it). */
 export function accountOfDevice(regs: Pick<AuthorityRegisters, 'accounts'>, principalHex: string): string | undefined {
-  return regs.accounts.get(principalHex);
+  return regs.accounts.get(principalOfSubject(deviceSubjectOf(principalHex)));
 }
 
 /** A keyring's scope (`recovery`, `central`, `invite:<id>`), or undefined for an ordinary device. */
 export function keyringScopeOf(regs: Pick<AuthorityRegisters, 'keyringScopes'>, principalHex: string): string | undefined {
-  return regs.keyringScopes.get(principalHex);
+  return regs.keyringScopes.get(principalOfSubject(deviceSubjectOf(principalHex)));
 }
 
 export interface PageMember {
@@ -267,7 +269,7 @@ export function orgMembersOf(genesis: AuthorityGenesis, regs: AuthorityRegisters
   for (const [hex, groups] of regs.joinGroups) {
     const account = accountOfDevice(regs, hex);
     // Agents and hosted connections (`agent:`, `mcp:`) belong to no organization
-    if (account === undefined || account.includes(':') || regs.revoked.has(hex)) continue;
+    if (account === undefined || account.includes(':') || regs.revoked.has(principalOfSubject(deviceSubjectOf(hex)))) continue;
     for (const group of groups) if (named.has(group)) groupsOf.set(account, (groupsOf.get(account) ?? new Set()).add(group));
   }
   if (groupsOf.size === 0) return out;

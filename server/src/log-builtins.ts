@@ -96,7 +96,7 @@ export async function pageBuiltins(t: Tendril): Promise<readonly ProvidedBuiltin
   if (logId === null) return [];
   const service = logServiceHost(t).service;
   const registers = await service.authorityRegisters(logId);
-  const bindings = [...(registers.bindings as ReadonlyMap<string, BindingLike>).values()].sort((a, b) => a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
+  const bindings = [...registers.bindings.entries()].map(([topic, b]) => ({ ...b, topic } as BindingLike)).sort((a, b) => a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
   const key = bindings.map(b => `${b.topic}=${b.programHash}`).join(',');
   const kept = t.db.get<{ key: string; builtins: ProvidedBuiltin[] } | null>(KEY, null);
   if (kept?.key === key) return kept.builtins;

@@ -72,7 +72,7 @@ export function createReadOnlyR2LogStore(env: Env, tid: string): BytesStore {
 }
 
 export async function notaryLogBytes(env: Env, tid: string) {
-  return (await objectLog(env, tid).snapshot()).bytes;
+  return (await objectLog(env, tid).snapshot()).size();
 }
 
 /** Old snapshots get a read grace. A failed CAS cannot retire objects still reachable from the head. */
