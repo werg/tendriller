@@ -14,11 +14,12 @@ import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import { chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startPackedHost, writeLocalNetworkPreload } from '../../first-app-fixture.mjs';
 import { chronologArchives } from '../../lib/chronolog-archives.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url), execute = promisify(execFile);
-const PORT = Number(process.env.USE_APP_PORT ?? 8803);
+const PORT = await freePort();
 delete process.env.TENDRIL_WORKSPACE;
 setGlobalDispatcher(createLocalDispatcher());
 

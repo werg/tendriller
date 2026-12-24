@@ -15,7 +15,8 @@ import { createAgentHub } from '../contract/hub.mjs';
 import { initHost } from '../tools/cli/lib/host.mjs';
 import { chooseSeparateAccess } from './first-app-fixture.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
-import { caller, createPage, freePort, launchHost, step, until } from './lib/self-host-process.mjs';
+import { freePort } from './lib/free-port.mjs';
+import { caller, createPage, launchHost, step, until } from './lib/self-host-process.mjs';
 import { makeSelfHostRelease } from './lib/self-host-release.mjs';
 
 const { values } = parseArgs({ options: { caddy: { type: 'string', default: 'caddy' } } });

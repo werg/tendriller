@@ -4,7 +4,6 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -15,6 +14,7 @@ import { addAccountMigration } from '../lib/self-host-release.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { prepareDevHostRelease } from '../dev-host-release.mjs';
 import { requiredStorageSchema } from '../storage-schema.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { tempDir } from './helpers/temp-dir.mjs';
 
 const expectedStorageSchema = await requiredStorageSchema();
@@ -30,12 +30,6 @@ const source = 'a'.repeat(40), tree = 'b'.repeat(40), runtime = 'c'.repeat(64), 
 async function temporary(t) {
   const directory = tempDir(t, 'dev-host-test-');
   return directory;
-}
-async function freePort() {
-  const probe = createServer();
-  await new Promise((done, reject) => { probe.once('error', reject); probe.listen(0, '127.0.0.1', done); });
-  const port = probe.address().port; await new Promise(done => probe.close(done));
-  return port;
 }
 
 // A complete small release graph lets these tests change authenticated archive

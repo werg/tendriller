@@ -263,7 +263,8 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
       }, { log, copy, fill: () => fillFixtureImages({ service: SERVICE, directory, log, timeoutMs, env }) });
     },
     dispose() { return fixture.host.dispose(); } };
-  await fixture.host.ready;
+  // A host that can't start (its port is taken) would keep the process from ending, and with it the whole run
+  await fixture.host.ready.catch(async error => { await fixture.host.dispose().catch(() => {}); throw error; });
   const accounts = fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host');
   // The Desktop's large app bundles (Chess, Freedoom, Excalidraw, puzzles) are served from the FILES
   // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once

@@ -17,12 +17,13 @@ import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
-const PORT = Number(process.env.AGENT_CONNECT_PORT ?? 8797);
+const PORT = await freePort();
 // The workspace is the temporary application's, never a TENDRIL_WORKSPACE the developer's shell (or a
 // session hook) exports: every CLI and agent program below inherits this process's environment.
 delete process.env.TENDRIL_WORKSPACE;

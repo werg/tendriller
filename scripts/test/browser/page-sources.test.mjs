@@ -20,11 +20,12 @@ import { prepareWorld } from '../../bench/workspace.mjs';
 import { createLocalDispatcher, fixtureBrowserOptions, fixtureCertificate, FIXTURE_OWNER, localCertificatePin } from '../../first-app-fixture.mjs';
 import { fakeNamlu, HOME, TRIPS } from '../helpers/fake-namlu.mjs';
 import { namluServer } from '../helpers/namlu-server.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
-import { launchDesktopBrowser } from './desktop-browsers.mjs';
+import { launchBrowser } from '../helpers/launch-browser.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const PORT = Number(process.env.PAGE_SOURCES_PORT ?? 8803), RUNS = Number(process.env.PAGE_SOURCES_RUNS ?? 1);
+const PORT = await freePort(), RUNS = Number(process.env.PAGE_SOURCES_RUNS ?? 1);
 /** @type {{ origin: string, gateway: string, username: string, home: string, name: string } | null} */
 const REAL = process.env.PAGE_SOURCES_NAMLU ? JSON.parse(process.env.PAGE_SOURCES_NAMLU) : null;
 const SOURCES = {
@@ -158,7 +159,7 @@ const report = (name, runs) => console.log(`${name}: ${['log', 'trips', 'home', 
 
 for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
   test(`a page with its log and two Spaces, in ${name}`, { timeout: 600_000, skip: !existsSync(type.executablePath()) && `${name} is not installed` }, async t => {
-    const launched = await launchDesktopBrowser({ name, port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
+    const launched = await launchBrowser({ name, port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
     const errors = [];
     const device = async (/** @type {any} */ options = {}) => {
       const context = await newDevice(launched.browser, { ...launched.contextOptions, ...options });

@@ -8,7 +8,8 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { hostStatus, initHost, setHost, upgradeHost } from '../tools/cli/lib/host.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
-import { caller, createPage, freePort, launchHost, step, until } from './lib/self-host-process.mjs';
+import { freePort } from './lib/free-port.mjs';
+import { caller, createPage, launchHost, step, until } from './lib/self-host-process.mjs';
 import { addAccountMigration, makeSelfHostRelease } from './lib/self-host-release.mjs';
 
 const work = ownedTempDir('tendriller-self-host-'), directory = join(work, 'host');

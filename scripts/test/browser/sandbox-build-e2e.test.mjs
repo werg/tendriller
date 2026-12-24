@@ -29,6 +29,7 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmArtifact } from '../../../tools/cli/lib/wasm-os-runtime.mjs';
+import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const { createOs } = await importWasmOsModule('os.mjs');
 import {
@@ -49,7 +50,7 @@ import {
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
-const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8784);
+const PORT = await freePort();
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 setGlobalDispatcher(createLocalDispatcher());
