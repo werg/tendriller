@@ -190,7 +190,7 @@ export function governanceExtensions(app) {
       proposer: p.proposer, mine: p.proposerKey === app.id,
       endorsed: Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.includes(app.id)),
       proposedAtMs: p.proposedAtMs, expiresAtMs: p.expiresAtMs,
-      summary: describeAssertions(p.assertions), assertions: p.assertions,
+      summary: describeAssertions(p.assertions), assertions: /** @type {readonly import('@chronolog/peer-session').AuthorityAssertion[]} */ (p.assertions),
     })),
   });
   return {
