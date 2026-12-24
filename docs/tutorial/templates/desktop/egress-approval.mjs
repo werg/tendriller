@@ -242,8 +242,11 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
     }
     for (const [key, { topic, effectiveOwner }] of wanted) {
       if (gateways.has(key)) continue;
+      const domain = resolveDesktopDomain(app);
       const gateway = createEgressGateway(app, {
-        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain: resolveDesktopDomain(app), journal,
+        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal,
+        // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
+        contentOptions: { domain },
         watchFiles: !family, submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
       });
       gateways.set(key, gateway);

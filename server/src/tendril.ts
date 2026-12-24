@@ -48,8 +48,8 @@ import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomSt
 import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
-import { centralDue, deliverCentralIfDue, endSignInKey, leaveCentralAccess, settleSignInLink } from './central-access';
-import { hostMayKeepKeys, pageHostKey } from './host-keys';
+import { centralDue, deliverCentralIfDue, endSignInKey, settleSignInLink } from './central-access';
+import { pageHostKey } from './host-keys';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
 import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
@@ -1568,8 +1568,6 @@ export class Tendril extends DurableObject<Env> {
         this.db.set('lifetime', pageLogId(this) !== null || this.db.get<string>('lifetime', 'ad_hoc') === 'resident' ? 'resident' : 'ad_hoc');
         this.db.del(LIFETIME_EXPIRES);
       });
-      // A key made before the page had an owner stays only as this owner wants it
-      if (!await hostMayKeepKeys(this)) await leaveCentralAccess(this);
       this.recordAccess();
       const label = (identities as { login?: unknown }[]).find((i) => typeof i?.login === "string")?.login;
       if (typeof label === "string") this.db.set("owner_label", label.slice(0, 80));

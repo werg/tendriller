@@ -811,7 +811,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     },
   },
   'team.transfer': {
-    description: 'Transfer ownership of a page to a team',
+    description: 'Transfer ownership of a page to a team. The host then keeps a key to a private page, whatever the previous owner chose for their own pages, unless central access was turned off for this very page. Tell the owner before you do it.',
     fields: ['slug', 'pageId', 'path', 'kind'],
     parse(raw) {
       checkAllowedKeys(raw, this.fields);

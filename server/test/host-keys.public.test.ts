@@ -8,8 +8,10 @@ import { env } from 'cloudflare:workers';
 import { HOME_INBOX_ENTRY } from '../../session/log-home.mjs';
 import { keyringPublicKeys, pageAccessSummary, pageLogId } from '../src/log-service';
 import { centralAccessOffer } from '../src/central-access';
+import { createTeam, deleteTeam, transferPageToTeam } from '../src/teams';
+import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.mjs';
 import { api, create, createPage, inDO, type Handle } from './helpers';
-import { alone, close, enter, enterByInvite, first, homeAndPage, homeOf, open, openHome, ownerOf, person, redeem, running, texts, throughHome, until, write, type Device, type HomeDevice } from './helpers/alone';
+import { alone, centralOff, close, enter, enterByInvite, first, homeAndPage, homeOf, open, openHome, ownerOf, person, redeem, running, texts, throughHome, until, write, type Device, type HomeDevice } from './helpers/alone';
 
 const PASSKEY = 'c3'.repeat(32);
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
@@ -45,6 +47,19 @@ async function opens(h: Handle, secrets: Iterable<string>): Promise<string[]> {
 async function choose(home: HomeDevice, seed: string, copies: { passkey?: string } = {}) {
   await home.home['homeRecovery.enable']!(seed, copies);
   return home.home['hostKeys.leave']!({ wait: true });
+}
+/** The key the service holds to a page, if any. */
+const heldFor = (h: Handle) => inDO(h.id, t => t.db.get<{ secret?: string } | null>('central_access', null)?.secret ?? null);
+/** The owner turns the service's key on for this very page, as its switch does. */
+const turnOn = (device: Device) => setCentralAccess(device.app, centralAccessRoute(new URL('_tendril/log/central-access', device.at.base).href, device.fetch), true);
+/** The owner's device opens the page again; the page has, or has no, key at the service once it is through. */
+async function visit(p: Handle, owner: Parameters<typeof enter>[1], store: Device['store'], keyAtService: boolean) {
+  const device = await open(await enter(p, owner), { store });
+  await device.background;
+  await until(device, keyAtService ? 'the service has a key' : 'the service has none', async () =>
+    device.app.keyrings({ scope: 'central' }).length === (keyAtService ? 1 : 0) && (await heldFor(p) !== null) === keyAtService);
+  await close(device);
+  expect(await opens(p, await storedSecrets(p))).toHaveLength(keyAtService ? 1 : 0);
 }
 /** The owner's new device, with nobody else there: Home by its code or passkey, then the page by Home. */
 async function newDevice(h: Handle, p: Handle, owner: Parameters<typeof enter>[1], unlock: (home: HomeDevice) => Promise<unknown>, expected: { sees: string[]; writes?: string }) {
@@ -155,6 +170,50 @@ describe('"Only I hold the key"', () => {
     expect(device.app.keyrings({ scope: 'home' })).toHaveLength(1);
     await close(device);
     expect(await opens(p, await storedSecrets(p))).toEqual([]);
+  });
+
+  it('a team\'s page has a key at the service; back with its owner it follows their choice again', { timeout: 240_000 }, async () => {
+    const { h, p, owner, home, page } = await homeAndPage();
+    const seed = code();
+    expect(await choose(home, seed)).toMatchObject({ state: 'none', later: [] });
+    await close(home); await close(page);
+    await visit(p, owner, page.store, false);
+    const team = await createTeam(env as never, owner.account, { slug: `keys-${crypto.randomUUID().slice(0, 8)}` });
+    await transferPageToTeam(env as never, owner.account, p.id, team.slug);
+    await visit(p, owner, page.store, true);
+    await deleteTeam(env as never, owner.account, team.slug);
+    await visit(p, owner, page.store, false);
+    // And nobody is locked out by it
+    await newDevice(h, p, owner, device => device.home['homeRecovery.open']!(seed), { sees: ['from the first device'], writes: 'from a new device' });
+  });
+
+  it('a key the owner turns on for one page after choosing stays, also through a team; one from before goes with the choice', { timeout: 240_000 }, async () => {
+    const { h, p, owner, home, page } = await homeAndPage();
+    const other = await createPage({ token: h.token, agent: h.agent }), before = await first(await enter(other, owner));
+    await turnOn(before);
+    await close(before);
+    expect(await choose(home, code())).toMatchObject({ state: 'none', later: [] });
+    await visit(other, owner, before.store, false);
+    await turnOn(page);
+    // Home counts it among the pages the service keeps a key to
+    expect(await home.home['hostKeys.status']!()).toEqual({ state: 'none', pages: [p.id] });
+    await close(home); await close(page);
+    await visit(p, owner, page.store, true);
+    const team = await createTeam(env as never, owner.account, { slug: `keys-${crypto.randomUUID().slice(0, 8)}` });
+    await transferPageToTeam(env as never, owner.account, p.id, team.slug);
+    await visit(p, owner, page.store, true);
+    await deleteTeam(env as never, owner.account, team.slug);
+    await visit(p, owner, page.store, true);
+  });
+
+  it('a page whose own switch is off gets no key by moving into a team', { timeout: 180_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await close(home);
+    await centralOff(page);
+    await close(page);
+    const team = await createTeam(env as never, owner.account, { slug: `keys-${crypto.randomUUID().slice(0, 8)}` });
+    await transferPageToTeam(env as never, owner.account, p.id, team.slug);
+    await visit(p, owner, page.store, false);
   });
 
   it('devices that were off meanwhile come back alone: the owner\'s second one, and another member\'s', { timeout: 240_000 }, async () => {

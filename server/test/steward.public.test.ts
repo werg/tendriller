@@ -31,6 +31,8 @@ describe('Personal Home', () => {
     const chooserHtml = await chooserPage.text();
     expect(chooserHtml).toContain('Automatic');
     expect(chooserHtml).toContain('Only I hold the key');
+    expect(chooserHtml).toContain('keeps no key to your Home or your private pages');
+    expect(chooserHtml).toContain('It could open the parts of a contact whose own Home it keeps a key to.');
     expect(chooserHtml).toContain('More options &amp; how this works');
     const target = '/auth/page?tendril=abcdefghijkl&key=secret';
     const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},

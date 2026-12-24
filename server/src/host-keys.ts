@@ -8,7 +8,8 @@
 // Home does the work (session/log-home.mjs `hostKeys.leave`), since only a device can replace keys on
 // a log. This side forgets what it holds, page by page. A page Home cannot open yet keeps its key
 // until it can (central-access.ts `untilLinked`): a new device of the owner must always get in
-// alone. A team's pages are the team's, not one account's: they keep their own switch.
+// alone. A team's pages are the team's, not one account's: they keep their own switch. A page that
+// comes back to a person, as when its team is deleted, follows that person's choice again.
 
 import { HttpError, json, readJson } from './http';
 import { homeInboxId } from '../../contract/keyring.mjs';
@@ -26,12 +27,15 @@ export async function accountHostKeys(env: Env, accountId: string): Promise<Host
   return await env.ACCOUNTS.prepare('SELECT host_keys FROM accounts WHERE id = ?').bind(accountId).first<HostKeys>('host_keys') ?? 'kept';
 }
 
-/** Whether the host may make itself a key to this page: not when its owner's account said no. */
-export async function hostMayKeepKeys(t: Tendril): Promise<boolean> {
-  const choice = await t.env.ACCOUNTS.prepare(
-    'SELECT a.host_keys FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ? AND p.owner_team_id IS NULL',
-  ).bind(t.tid).first<HostKeys>('host_keys');
-  return choice === null || choice === 'kept';
+/**
+ * Whether the host may keep itself a key to this page: not when its owner's account said no.
+ * `person`: the account the page is one person's of; null on a team's page and one nobody claimed.
+ */
+export async function ownersChoice(t: Tendril): Promise<{ readonly person: string | null; readonly may: boolean }> {
+  const row = await t.env.ACCOUNTS.prepare(
+    'SELECT a.id, a.host_keys FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ? AND p.owner_team_id IS NULL',
+  ).bind(t.tid).first<{ id: string; host_keys: HostKeys }>();
+  return { person: row?.id ?? null, may: row === null || row.host_keys === 'kept' };
 }
 
 /**

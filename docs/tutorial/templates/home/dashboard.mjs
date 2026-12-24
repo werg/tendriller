@@ -811,6 +811,7 @@ const pageSheet = mountSheet({
             el('summary', 'Move to team'),
             el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
               el('p.ds-muted', { style: 'margin:0;font-size:.84rem' }, 'Transfer governance from your personal email to a team so all team admins can manage this page and mount it under /@team/path.'),
+              el('p.ds-muted', { dataset: { teamKey: '' }, style: 'margin:0;font-size:.84rem' }, branded('If the page is private, Tendriller keeps a key to it from then on, so that members’ new devices open it, and could read it. That holds also if you chose “Only I hold the key”: your choice is for your own pages. If you turned central access off for this very page, it stays off. You can turn it off after the move too.')),
               el('div.home-inline-form', teamSel, routePathIn),
               el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, transferBtn),
             ),
