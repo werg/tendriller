@@ -295,7 +295,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   // Some pages lose the push (every `100 / failPercent`th): Home's object must keep moving them
   const failing = failPercent > 0 ? pageIds.filter((_, i) => i % Math.round(100 / failPercent) === 0) : [];
   for (const id of failing) failPushes.add(id);
-  let answeredMs = 0, moved = 0;
+  let answeredMs = 0, moved = 0, unanswered = 0, noted = 0;
   await holdTimers(home.id, true);
   const announce = await measure(async () => {
     const t0 = performance.now();
@@ -305,6 +305,8 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     for (const until = performance.now() + 300_000; performance.now() < until; await new Promise(r => setTimeout(r, 250))) {
       moved = await movedNow();
       const held = await behind();
+      unanswered = held.length;
+      noted = failing.filter(id => held.some(b => b.pageId === id)).length;
       if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
     }
   });
@@ -320,7 +322,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     await inDO(home.id, async t => { t.skew += 3_600_000; await retryBehindFollowers(t); });
   }
   moved = await movedNow();
-  const durable = { failed: failing.length, movedByPush: pushedMoved, rounds, behind: (await behind()).length };
+  const durable = { failed: failing.length, noted, unanswered, movedByPush: pushedMoved, rounds, behind: (await behind()).length };
   const withdrawals = { afterAnnounce: withdrawalsAfterAnnounce, afterDurable: await pendingWithdrawals() };
 
   // The scheduled sweep with nothing due: what every cron run pays
