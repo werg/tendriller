@@ -79,9 +79,12 @@ export const putAppProgram = async (/** @type {Cas} */ cas, /** @type {Parameter
  * @param {string} name
  */
 export function readContinuation(dir, name) {
-  const wasmPath = join(dir, `${name}.continuation.wasm`), jsonPath = join(dir, `${name}.continuation.json`);
+  const wasmPath = join(dir, `${name}.continuation.wasm`), jsonPath = join(dir, `${name}.continuation.json`), preparedPath = join(dir, `${name}.continuation.prepared.wasm`);
   if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
-  return { ...JSON.parse(readFileSync(jsonPath, 'utf8')), bytes: new Uint8Array(readFileSync(wasmPath)) };
+  const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
+  const bytes = new Uint8Array(readFileSync(wasmPath));
+  const prepared = existsSync(preparedPath) ? new Uint8Array(readFileSync(preparedPath)) : bytes;
+  return { ...manifest, bytes, prepared, preparedHash: manifest.preparedHash ?? manifest.moduleHash };
 }
 
 /**
