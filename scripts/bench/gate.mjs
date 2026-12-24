@@ -38,7 +38,7 @@
 // eagerly or a bundle that grows shows up as cost. Both are always enforced and kept on rewrite.
 // Pinned counts (`pinnedCounts.<scenario>.<metric>`) are likewise decisions, on a load metric's
 // worst run: solo-join's page-log requests until a lone new device can author
-// (`logRequestsUntilWritable`). A scenario budget written by hand before its first baseline has no
+// (`logRequestsUntilWritable`), and the pulls it waited for (`pullsUntilOpened`). A scenario budget written by hand before its first baseline has no
 // `counters`: it is gated on its pinned counts and times until a baseline adds them.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -95,6 +95,10 @@ const VERIFY = 'mldsa65.verify', LIVE_VERIFY = VERIFY + ':chronolog/log-signal/v
 const BY_ARRIVAL = new Set([LIVE_VERIFY, 'cbor.encode', 'cbor.decode']);
 // On the phone-sized large page these follow arrival so closely that no middle run is steady: reported, not budgeted
 const NOT_BUDGETED = /** @type {Record<string, readonly string[]>} */ ({ 'large-phone': ['cbor.encode', 'cbor.decode'] });
+// Every time mark of the log a device is handed is hashed, also one it holds. The service adds marks while a
+// page is written to, so the count is the page's age; the marks a device checks (`…verify:chronolog/anchor/v1`) keep their limit
+const BY_AGE = new Set(['anchor.statement.hashed']);
+const onlyReported = (/** @type {string} */ scenario, /** @type {string} */ metric) => BY_AGE.has(metric) || Boolean(NOT_BUDGETED[scenario]?.includes(metric));
 
 const sum = (known, value) => Object.fromEntries(Object.entries(value).map(([field, number]) =>
   [field, field === 'n' ? Math.max(known.n ?? 0, number) : (known[field] ?? 0) + number]));
@@ -134,7 +138,7 @@ export function budgetsFrom(result, /** @type {{ scenarios?: string[] }} */ { sc
       times: Object.fromEntries(timeMetricsOf(name).filter(key => Number.isFinite(scenario.summary[key]?.median))
         .map(key => [key, large ? largeTimeBudget(scenario.summary[key].median) : Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
       ...(Object.keys(memory).length ? { memory } : {}),
-      counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key) && !NOT_BUDGETED[name]?.includes(key))
+      counters: Object.fromEntries(Object.entries(byCounterKey(scenario.counters)).filter(([key]) => isCount(key) && !onlyReported(name, key))
         .map(([key, value]) => [key, Math.ceil(value.max * COUNTER_FACTOR + COUNTER_SLACK)])),
     };
   }
@@ -194,7 +198,7 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     const pinned = budgets.pinnedCounters?.[name] ?? {};
     for (const [metric, value] of Object.entries(seen)) {
       if (!isCount(metric) || metric in pinned) continue;
-      if (NOT_BUDGETED[name]?.includes(metric)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.median ?? value.max, budget: null, ok: true, enforced: false, reported: true }); continue; }
+      if (onlyReported(name, metric)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.median ?? value.max, budget: null, ok: true, enforced: false, reported: true }); continue; }
       // A write of the device's own that its signers refused for good: none, whatever a baseline saw
       if (metric.startsWith(OWN_WRITE_REFUSED)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: 0, ok: value.max === 0, enforced: true, pinned: true }); continue; }
       const limit = budget.counters[metric] ?? budgets.newCounterAllowance;

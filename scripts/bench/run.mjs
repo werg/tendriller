@@ -752,7 +752,7 @@ setInterval(() => {
   // the host's sign-in attestation and must author at once: no member, admitter or peer to wait for.
   // Measured until it can author (`canAuthor`); `logRequestsUntilWritable` counts its page-log
   // requests to the host until then (nothing else is online, so every one is its own). Gated by
-  // `pinnedCounts['solo-join']` (always) and its time (warned). Runs last: it ends the owner's and
+  // `pinnedCounts['solo-join']` (always, `pullsUntilOpened` too) and its time (warned). Runs last: it ends the owner's and
   // the agent's sessions.
   if (scenarios.includes('solo-join')) await runScenario('solo-join', async () => {
     for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
@@ -770,6 +770,10 @@ setInterval(() => {
       // measureLoad keeps the host's requests up to the milestone (`canAuthor`)
       if (Number.isFinite(load.metrics.canAuthor)) load.metrics.logRequestsUntilWritable =
         load.hostItems.filter(item => /\/_tendril\/log\//u.test(item.route) && !/\[ws\]/u.test(item.route)).length;
+      // The log's pulls the page waited for: those sent before its log was open. Later ones hold up nobody
+      const opened = load.perf?.marks?.['worker:log-opened'];
+      if (Number.isFinite(opened)) load.metrics.pullsUntilOpened =
+        load.hostItems.filter(item => /^GET .*\/_tendril\/log\/pullAfter$/u.test(`${item.method} ${item.route}`) && item.t <= load.timeOrigin + opened).length;
       loads.push(load);
       await fresh.context.close().catch(() => {});
     }
@@ -808,7 +812,7 @@ function printReport(result) {
   const rows = [];
   for (const name of ['cold', 'warm', 'private', 'private-warm', 'fresh-large', ...LARGE_LOADS, 'solo-join']) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
-    for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable'] : []), ...(name.startsWith('private') ? PRIVATE_PHASES : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
+    for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable', 'pullsUntilOpened'] : []), ...(name.startsWith('private') ? PRIVATE_PHASES : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   for (const [name, keys] of /** @type {[string, string[]][]} */ ([['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]])) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
