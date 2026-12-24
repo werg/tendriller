@@ -27,7 +27,7 @@ test('Allow once asks again; Always allow remembers the site; Don’t allow refu
   assert.equal(await approve({ origin: PYPI, method: 'GET', program: 'pip (Python)' }), 'origin', 'Always allow answers origin');
   assert.equal(await approve({ origin: PYPI, method: 'GET' }), 'origin', 'a remembered site does not ask');
   assert.equal(asked.length, 2);
-  assert.deepEqual(asked[0], { origin: PYPI, method: 'GET', program: 'pip (Python)', pid: 'pip-1', url: PYPI + '/simple/x/', canRemember: true });
+  assert.deepEqual(asked[0], { origin: PYPI, method: 'GET', program: 'pip (Python)', pid: 'pip-1', url: PYPI + '/simple/x/', urls: [PYPI + '/simple/x/'], canRemember: true });
   assert.deepEqual(memory.list(), [{ origin: PYPI, program: 'pip (Python)', at: 1000 }]);
   // Another site is asked about, and refused.
   assert.equal(await approve({ origin: 'https://example.org', method: 'GET' }), 'denied');
@@ -45,6 +45,21 @@ test('a request that sends data always asks, even to a remembered site, and cann
   assert.equal(asked[0].canRemember, false);
   assert.equal(memory.list().length, 1);
   assert.equal(approvalText(asked[0]).always, null);
+});
+
+test('one answer for many addresses: the question counts and names every one of them', async () => {
+  const urls = ['a', 'b', 'c'].map(name => `${PYPI}/simple/${name}/`);
+  const asked = [];
+  const approve = createApprover({ memory: approvalMemory(memoryStorage()), ask: async request => { asked.push(request); return 'once'; } });
+  assert.equal(await approve({ origin: PYPI, program: 'pip (Python)', url: urls[0], urls }), 'once');
+  const text = approvalText(asked[0]);
+  assert.match(text.lead, /download 3 files from/u);
+  assert.match(text.note, /these 3 requests/u);
+  assert.deepEqual([text.detail, ...text.more.urls], urls);
+  // One address: as before, with nothing to unfold
+  await approve({ origin: PYPI, url: urls[0] });
+  assert.equal(approvalText(asked[1]).more, null);
+  assert.match(approvalText(asked[1]).note, /this one request/u);
 });
 
 test('revoking a site asks again next time; a dialog that fails or closes refuses', async () => {

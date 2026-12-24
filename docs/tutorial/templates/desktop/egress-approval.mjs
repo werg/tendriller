@@ -14,7 +14,7 @@ import { resolveDesktopDomain } from './domain-id.mjs';
 // browser profile's page storage, so removing the page's data from the device forgets them.
 //
 //   approvalMemory(storage)          remembered sites: list, remembered, remember, revoke
-//   createApprover({ memory, ask })  the gateway's approve({ origin, method, program, pid, url })
+//   createApprover({ memory, ask })  the gateway's approve({ origin, method, program, pid, url, urls })
 //   egressApp(session, { simulate }) the page session as the app the gateway expects
 //   storageJournal(storage)          the gateway's dispatch journal, kept across reloads
 //   programLabel(proc)               "pip (Python)", "Python", "chronolog fetch", ...
@@ -26,7 +26,7 @@ import { resolveDesktopDomain } from './domain-id.mjs';
 /** @typedef {import('./page.mjs').DesktopSession} Session */
 /** @typedef {(submission: import('@chronolog/wasm-os/shapes').LogSubmission) => ReturnType<GatewayApp['simulate']>} Simulate */
 /** @typedef {(scope: 'shared', submission: Parameters<Simulate>[0]) => ReturnType<Simulate>} PageSimulate the page's `sandbox.simulate` */
-/** A question for the person. @typedef {{ origin: string, method: string, program: string | null, pid: string | null, url: string | null, canRemember: boolean }} ApprovalRequest */
+/** A question for the person. `urls`: every address one answer releases, all of `origin`; `url` is the first. @typedef {{ origin: string, method: string, program: string | null, pid: string | null, url: string | null, urls?: readonly string[], canRemember: boolean }} ApprovalRequest */
 /** @typedef {(request: ApprovalRequest) => Promise<string>} Ask resolves to 'once', 'always' or 'deny' */
 /** A process as far as the gateway's owner is matched. @typedef {Partial<import('@chronolog/wasm-os/shapes').ProcRecord> & { ownerKey?: string }} OwnedProc */
 /** @typedef {Record<string, Record<string, OwnedProc> | null | undefined>} Trees */
@@ -81,13 +81,13 @@ export function approvalMemory(storage, { now = () => Date.now() } = {}) {
 export function createApprover({ memory, ask }) {
   /** @type {Promise<unknown>} */
   let queue = Promise.resolve();
-  return /** @param {{ origin: string, method?: string, program?: string | null, pid?: string | null, url?: string | null }} request */ function approve({ origin, method = 'GET', program = null, pid = null, url = null }) {
+  return /** @param {{ origin: string, method?: string, program?: string | null, pid?: string | null, url?: string | null, urls?: readonly string[] }} request */ function approve({ origin, method = 'GET', program = null, pid = null, url = null, urls = url === null ? [] : [url] }) {
     const verb = String(method || 'GET').toUpperCase();
     const download = SAFE_METHODS.has(verb);
     const turn = queue.then(/** @returns {Promise<HttpApproval>} */ async () => {
       if (download && memory.remembered(origin)) return 'origin';
       let choice;
-      try { choice = await ask({ origin, method: verb, program, pid, url, canRemember: download }); }
+      try { choice = await ask({ origin, method: verb, program, pid, url, urls, canRemember: download }); }
       catch { choice = 'deny'; }
       if (choice === 'always' && download) { memory.remember(origin, program); return 'origin'; }
       if (choice === 'once' || choice === 'always') return 'once';
@@ -274,15 +274,18 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
 const hostOf = (/** @type {string} */ origin) => { try { return new URL(origin).host; } catch { return String(origin); } };
 
 /** The question, in plain words: who asks, for what, and what happens to the answer. */
-export function approvalText(/** @type {Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>} */ { origin, method, program, pid, url, canRemember }) {
+export function approvalText(/** @type {Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>} */ { origin, method, program, pid, url, urls = [], canRemember }) {
   const site = hostOf(origin);
   const who = program ?? 'A program';
-  const what = canRemember ? `download from ${site}` : `send data to ${site} (${method})`;
+  const many = urls.length > 1;
+  const what = canRemember ? `download ${many ? `${urls.length} files ` : ''}from ${site}` : `send data to ${site} (${method})`;
   return {
     title: canRemember ? `Allow ${who} to use the network?` : `Allow ${who} to send data?`,
     lead: `${who}${pid ? ` (${pid})` : ''}, which you started, wants to ${what}.`,
     detail: url ?? origin,
-    note: 'Your browser makes this one request directly to the site, without cookies or saved logins. ' +
+    // The rest of what one answer releases
+    more: many ? { label: `and ${urls.length - 1} more`, urls: urls.slice(1) } : null,
+    note: `Your browser makes ${many ? `these ${urls.length} requests` : 'this one request'} directly to the site, without cookies or saved logins. ` +
       'The answer is saved in this page, so everyone here sees the same result.',
     always: canRemember ? `Always allow ${site}` : null,
   };
@@ -299,7 +302,19 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
     const detail = doc.createElement('code');
     detail.className = 'egress-url';
     detail.textContent = text.detail;
-    const body = [p(null, text.lead), detail, p('egress-note', text.note)];
+    /** @type {HTMLElement[]} */
+    const body = [p(null, text.lead), detail];
+    if (text.more) {
+      const more = doc.createElement('details');
+      const summary = doc.createElement('summary');
+      summary.textContent = text.more.label;
+      const all = doc.createElement('code');
+      all.className = 'egress-all';
+      all.textContent = text.more.urls.join('\n');
+      more.append(summary, all);
+      body.push(more);
+    }
+    body.push(p('egress-note', text.note));
     if (onManage) {
       const manage = doc.createElement('button');
       manage.type = 'button';

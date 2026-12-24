@@ -1778,7 +1778,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .term-key[aria-pressed=true] { background: var(--os-accent); color: var(--os-on-accent); border-color: transparent; }
 .term-key[data-key=ctrl-c] { color: var(--os-danger); }
 /* Network access (egress-approval.mjs) */
-.os-dialog .egress-url { display: block; overflow-wrap: anywhere; padding: var(--os-space-2) var(--os-space-3); border-radius: var(--os-r-sm); background: var(--os-surface-2); font: var(--os-text-sm) var(--os-font-mono); }
+.os-dialog :is(.egress-url, .egress-all) { display: block; overflow-wrap: anywhere; padding: var(--os-space-2) var(--os-space-3); border-radius: var(--os-r-sm); background: var(--os-surface-2); font: var(--os-text-sm) var(--os-font-mono); }
+.os-dialog .egress-all { white-space: pre-wrap; max-height: 30vh; overflow: auto; margin-top: var(--os-space-2); }
 .os-dialog .egress-note { color: var(--os-muted); font-size: var(--os-text-sm); }
 .egress-approvals { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--os-space-2); }
 .egress-approvals li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--os-space-2); }

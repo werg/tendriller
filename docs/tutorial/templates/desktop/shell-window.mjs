@@ -299,7 +299,7 @@ export function createShellWindowMounter(ctx) {
         const stop = running = new AbortController();
         try {
           const availableJobs = snapshot.jobs ?? [];
-          /** @type {Pick<ReturnType<DesktopContext['classifyEffectCommand']>, 'mode' | 'program' | 'argv'> & { effects: readonly string[] }} */
+          /** @type {Pick<ReturnType<DesktopContext['classifyEffectCommand']>, 'mode' | 'program' | 'argv'> & { effects: readonly string[], terminal?: true }} */
           const effect = classifyEffectCommand
             ? sqliteOnce(classifyEffectCommand(cmd, availableJobs))
             : (() => {
@@ -529,9 +529,10 @@ export function createShellWindowMounter(ctx) {
             claims: buildClaims, onBuild: build => desktopTrust.onBuild(build),
           }).then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
 
-          const res = win.isLocal
-            ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch: osBranch, signal: stop.signal })
-            : await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal });
+          // A script runs at once, which is faster, until it asks the person something: then it is a job
+          const terminal = effect.terminal && effect.argv ? effect.argv : null;
+          const res = await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal, terminal });
+          if (terminal && !res.accepted && res.reason === 'os:needs_terminal') return await startJob(terminal, raw, beforePrompt, { signal: stop.signal });
           if (win.isLocal) {
             if (res.cwd) cwd = res.cwd;
             term.appendBlock({

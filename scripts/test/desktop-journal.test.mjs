@@ -28,7 +28,13 @@ test('a journal line names the fact that ran its command, and its moment link op
 });
 
 test('a record is refused unless the update before it in the same write is the run it records', () => {
-  for (const row of [null, osRow({ opId: 'c'.repeat(64) }), osRow({ command: { argv: ['ls'] } })]) {
+  for (const row of [null, osRow({ opId: 'c'.repeat(64) }), osRow({ command: { cwd: '/mnt' } }), osRow({ command: { argv: [], cwd: '/mnt' } })]) {
     assert.deepEqual(run(row), { ok: false, code: 'journal:unmatched' });
   }
+});
+
+test('a program started by its words is recorded as the line that would start it', () => {
+  const folded = run(osRow({ command: { argv: ['node', 'ask me.js', "it's", '--n=1'], cwd: '/mnt' } }));
+  assert.equal(folded.ok, true, folded.code);
+  assert.deepEqual(folded.state[0].rows[0].command, { cmd: "node 'ask me.js' 'it'\\''s' --n=1", cwd: '/mnt' });
 });
