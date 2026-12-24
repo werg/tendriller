@@ -84,6 +84,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/silent-steps': 'SILENT_STEPS createSilenceWatch silenceKey silentWords',
   '@tendriller/kit/helpers/simulation-runtime': 'acceptsInput createLiveLink createRollback decodeRuns encodeRuns foldSegments ledgerProfile namedInputs seatFacts simulationLedger simulationProfile tapeMerge',
   '@tendriller/kit/helpers/source-preview': 'PREVIEW_BRIDGE_CHANNEL PREVIEW_MIME_BY_EXT VIRTUAL_PORTS_DIR buildPreviewDocument buildSelfHostedSource currentSourceHeadSha dispatchPreviewRequest dispatchVirtualPortRequest listVirtualPorts normalizeVfsPath postHmrPatch readBuiltVfsFiles registerVirtualPort resolveSdkImportmapPath',
+  '@tendriller/kit/helpers/sources': 'openSources',
   '@tendriller/kit/helpers/step-link': 'linkStep',
   '@tendriller/kit/helpers/submission-state': 'createSubmissionState',
   '@tendriller/kit/helpers/trust': 'FACT_BASES PROGRESS_COUNTERS TRUST_STATES TRUST_TONES buildAgreement buildMatch checkProofSummary describeReads explainCosts formatBytes namesText normalizeAttestation progressText resultFact resultMoment runCheckProof runVerify trustBadge verifySummary windowWork',

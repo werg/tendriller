@@ -179,6 +179,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `acceptsInput`, `createLiveLink`, `createRollback`, `decodeRuns`, `encodeRuns`, `foldSegments`, `ledgerProfile`, `namedInputs`, `seatFacts`, `simulationLedger`, `simulationProfile`, `tapeMerge`
 - **`@tendriller/kit/helpers/source-preview`** Reusable in-browser `/src` rebuild, sandboxed `srcdoc` Live Preview, WASI `/api/*` request bridge, and branch preview/publish helpers for any self-hosted Tendriller page.
   `PREVIEW_BRIDGE_CHANNEL`, `PREVIEW_MIME_BY_EXT`, `VIRTUAL_PORTS_DIR`, `buildPreviewDocument`, `buildSelfHostedSource`, `currentSourceHeadSha`, `dispatchPreviewRequest`, `dispatchVirtualPortRequest`, `listVirtualPorts`, `normalizeVfsPath`, `postHmrPatch`, `readBuiltVfsFiles`, `registerVirtualPort`, `resolveSdkImportmapPath`
+- **`@tendriller/kit/helpers/sources`** The places a page works with besides its own log.
+  `openSources`
 - **`@tendriller/kit/helpers/step-link`** Link a bounded scalar step module to WASI without calling a host compiler.
   `linkStep`
 - **`@tendriller/kit/helpers/submission-state`** UI eligibility follows local signing/storage prerequisites, never peers, views or finality.
