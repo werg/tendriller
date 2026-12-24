@@ -1,5 +1,6 @@
 import type { GitIdentity } from '@chronolog/peer-session';
-import type { BuiltinRuntime, QuickJsSandbox } from '@chronolog/peer-session/log-service';
+import type { BuiltinRuntime } from '@chronolog/peer-session/log-service';
+import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 
 /** One file of a source tree. */
 export interface SourceFile { readonly mode: string; readonly bytes: Uint8Array }

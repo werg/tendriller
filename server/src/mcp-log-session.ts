@@ -12,12 +12,12 @@ import type { BytesStore } from '@chronolog/peer-session';
 import {
   LogApplicationSession,
   MemoryBytesStore,
-  QuickJsSandbox,
   createBuiltinRuntime,
   createLogIdentity,
   machineProvider,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
 import { sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
@@ -109,9 +109,9 @@ function presenceAwareHost(
   return new Proxy(service, {
     get(target, prop, receiver) {
       if (prop === 'relaySignalFrame') {
-        return async (logId: string, frame: unknown, to: unknown = null) => {
+        return async (logId: string, frame: unknown, to: unknown = null, keys: unknown = undefined) => {
           if (suppressSignals()) return { ring: 'suppressed', seq: 0 };
-          return target.relaySignalFrame(logId, frame as never, to as never);
+          return target.relaySignalFrame(logId, frame as never, to as never, keys as never);
         };
       }
       const value = Reflect.get(target, prop, receiver);

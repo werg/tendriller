@@ -5,7 +5,7 @@
 import { validateSchema } from './index.mjs';
 
 /** @import { GitIdentity } from '@chronolog/peer-session' */
-/** @import { QuickJsSandbox } from '@chronolog/peer-session/log-service' */
+/** @import { QuickJsSandbox } from '@chronolog/peer-session/kernel' */
 /** @import { SourceCommit, SourceRepo } from './source.mjs' */
 /** @import { AddUpstreamOptions, RemoveUpstreamOptions, UpdateUpstreamsOptions, UpstreamContext } from './source-upstreams-types.mjs' */
 /** A `createSourceRepo(session)` repository. @typedef {SourceRepo} SourceRepoLike */
@@ -303,8 +303,8 @@ export async function runSourceTool(name, repo, args, context = {}) {
  * @returns {Promise<{ readonly ok: true } | { readonly ok: false, readonly code: string, readonly error: string }>}
  */
 export async function checkReducerModule({ specifier, source, exportName = 'default', sandbox }) {
-  const { ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, seedStandardModules } =
-    await import('@chronolog/peer-session/log-service');
+  const [{ ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, createBuiltinRuntime, seedStandardModules }, { QuickJsSandbox }] =
+    await Promise.all([import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel')]);
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const imports = { ...(await seedStandardModules(cas)), [specifier]: `cas:sha256-${await cas.put(new TextEncoder().encode(source), [], 'public')}` };
   // SQLite-CAS loads only if the module imports it (the installed package's file)
