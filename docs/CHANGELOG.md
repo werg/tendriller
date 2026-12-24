@@ -26,6 +26,24 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-24-teams-and-the-key-to-your-pages"></a>
+
+### 2026-12-24 · [Security] Pages that move into a team or back follow the right choice about keys
+
+Core `0.3.0-rc.17` · Slug `2026-12-24-teams-and-the-key-to-your-pages` · Changelog only
+
+A page that comes back to you from a team follows your “Only I hold the key” again, and Home says before a move that Tendriller keeps a key to a team's private pages.
+
+If you chose “Only I hold the key”, a page that came back to you when its team was deleted still had a key with Tendriller. Now that key goes when you next open the page. If you turned the key on for that one page yourself after choosing, it stays.
+
+Tendriller keeps a key to a team's private pages, so that members' new devices open them, and could read them. Home now says so beside the button that moves a page into a team. If you turned central access off for the page, it stays off.
+
+When a file in a Desktop's drive asks for something from the web, a long answer on a private page is now encrypted like everything else there. Until now only short answers were.
+
+Some of our texts promised too much. The programs that process a page's data (its reducers) and programs installed in its Chronolog OS are not hidden from Tendriller, on private pages either. The page's data is encrypted. Don't put secrets or personal data into a reducer.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-12-23-packages-in-one-step"></a>
 
 ### 2026-12-23 · [Feature] Install packages on a page in one step

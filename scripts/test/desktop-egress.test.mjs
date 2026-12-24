@@ -3,10 +3,12 @@
 // (@chronolog/wasm-os/http) releasing this owner's request and nobody else's.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createEgressGateway } from '@chronolog/wasm-os/http';
+import { createEgressGateway, readHttpBody } from '@chronolog/wasm-os/http';
 import {
   approvalMemory, approvalText, createApprover, mountEgress,
 } from '../../docs/tutorial/templates/desktop/egress-approval.mjs';
+import { startHttpEgress } from '../../docs/tutorial/shared/helpers/http-egress.mjs';
+import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const memoryStorage = () => {
@@ -198,3 +200,63 @@ test('desktop HTTP listeners match device-key processes when signed in with an a
   egress.stop();
   assert.deepEqual(started, [{ topic: 'proc-tree/npm-1', owner: deviceKey }]);
 });
+
+// A long answer is kept beside its receipt (over 4 KB): on a private page it is sealed like everything else there
+for (const isPrivate of [true, false]) {
+  test(`a long web answer is ${isPrivate ? 'sealed on a private page' : 'open on a public one'}, and the page reads it`, { timeout: 120_000 }, async t => {
+    const { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService } = await import('@chronolog/peer-session');
+    const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+    const { createOs } = await importWasmOsModule('os.mjs');
+    // Every byte the service is given to store
+    const stored = /** @type {Buffer[]} */ ([]);
+    const store = new Proxy(new MemoryBytesStore(), { get(target, name) {
+      const value = Reflect.get(target, name, target);
+      if (typeof value !== 'function') return value;
+      return (/** @type {unknown[]} */ ...args) => {
+        const keep = (/** @type {unknown} */ arg) => {
+          if (arg instanceof Uint8Array) stored.push(Buffer.from(arg));
+          else if (Array.isArray(arg)) arg.forEach(keep);
+          else if (arg && typeof arg === 'object') Object.values(arg).forEach(keep);
+        };
+        args.forEach(keep);
+        return value.apply(target, args);
+      };
+    } });
+    const host = new LogService({ identity: createLogIdentity(), store });
+    const identity = createLogIdentity(), group = 'a7'.repeat(32), key = generateEpochKey();
+    const genesis = await createLog(host, { creator: identity, ...(isPrivate ? { initialGroups: [groupEpoch(group, key)] } : {}),
+      domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: isPrivate ? { group } : 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }] });
+    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true } });
+    t.after(() => app.close());
+    if (isPrivate) app.session.setGroupKey(group, 1, key);
+    await app.sync();
+    await createOs(app, { name: 'desktop', domain: 'app', packages: {} });
+
+    const gateways = {
+      kit: (/** @type {typeof fetch} */ fetchFn) => startHttpEgress({ session: fake(app), owner: 'acct-me', domain: 'app', prompt: async () => 'once',
+        origins: { has: () => false, allow() {} }, journal: fake({ get: async () => null, set: async () => {}, delete: async () => {}, keys: async () => [] }), fetchFn }),
+      desktop: (/** @type {typeof fetch} */ fetchFn) => {
+        const egress = mountEgress({ session: fake(app), storage: memoryStorage(), createEgressGateway, ask: async () => 'once',
+          simulate: async (_, submission) => fake(await app.simulate(fake(submission))), gatewayOptions: { fetchFn } });
+        egress.setOwner('acct-me');
+        return egress;
+      },
+    };
+    for (const [name, start] of Object.entries(gateways)) {
+      // Random, so that it is stored as it is and not compressed
+      const body = crypto.getRandomValues(new Uint8Array(8192)), part = Buffer.from(body.subarray(100, 164));
+      await app.write('vfs', 'writeFile', { command: 'writeFile', arguments: { path: `/.chronolog/requests/${name}.json`,
+        text: JSON.stringify({ format: 'chronolog-http/v2', id: name, url: 'https://example.org/long.txt', method: 'GET' }), expectedVersion: 0, onConflict: 'reject' } });
+      const gateway = start(async () => new Response(body, { headers: { 'content-type': 'application/octet-stream' } }));
+      const answer = async () => /** @type {{ text?: string } | null} */ (await app.query('vfs', { query: 'readRange', arguments: { path: `/.chronolog/responses/${name}.json`, encoding: 'utf8' } }).catch(() => null));
+      for (let i = 0; i < 200 && !(await answer())?.text; i++) await new Promise(resolve => setTimeout(resolve, 50));
+      gateway.stop();
+      const receipt = JSON.parse((await answer())?.text ?? 'null');
+      assert.equal(receipt?.status, 200, `${name}: ${JSON.stringify(receipt)}`);
+      assert.ok(receipt.bodyRef, 'too long for the receipt itself');
+      assert.deepEqual(Buffer.from(await readHttpBody(fake(app), receipt)), Buffer.from(body), 'the page reads it');
+      await app.sync();
+      assert.equal(stored.some(bytes => bytes.includes(part)), !isPrivate, `${name}: ${isPrivate ? 'the service never gets it in the clear' : 'the check finds an open one'}`);
+    }
+  });
+}

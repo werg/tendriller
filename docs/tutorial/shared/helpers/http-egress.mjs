@@ -110,8 +110,8 @@ export function startHttpEgress({
     // Like every desktop process input, the delivery folds with this browser's attestation.
     submitOptions: { attest: true },
     ...(programOf ? { programOf } : {}),
-    // A page tab holds no device keys; the receipt rides in the Worker-signed fact.
-    contentOptions: { visibility: 'public' },
+    // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
+    contentOptions: { domain },
     async approve(request) {
       if (origins.has(request.origin)) return 'origin';
       const answer = await prompt(request);

@@ -433,7 +433,8 @@ test('Home connects a device, explains its failures and serves pages, templates,
     await page.waitForSelector('dialog[open] input[aria-label="Named subdomain"]');
     await page.waitForSelector('dialog[open] [data-action="delete-page"]');
     await page.waitForSelector('dialog[open] summary:has-text("Share & invite someone")');
-    await page.waitForSelector('dialog[open] summary:has-text("Move to team")');
+    await page.click('dialog[open] summary:has-text("Move to team")');
+    assert.match(await page.locator('dialog[open] [data-team-key]').innerText(), /keeps a key to it from then on.*could read it.*Only I hold the key/su, 'what the move does to the page’s key is said beside its button');
     // A page with no hold has no appeal link: nothing stands in its place
     assert.doesNotMatch(await page.locator('dialog[open]').textContent(), /null|undefined/u);
     await page.keyboard.press('Escape');

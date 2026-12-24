@@ -180,7 +180,7 @@ export async function runToolAction(/** @type {RepoTool} */ tool, /** @type {str
 
 /**
  * Sync one or all `.tendriller/tools/<id>/` definitions onto the live Project Hub:
- * 1. Publishes/binds `reducer.mjs` onto `tool/<id>` (encrypted in `chronolog.reducers.<group>` on private logs).
+ * 1. Publishes/binds `reducer.mjs` onto `tool/<id>` (its code is public content on the log, its data encrypted on private logs).
  * 2. Bundles `view.mjs` and uploads to deduplicated Chronolog CAS (`session.content.put`).
  * 3. Registers/updates the tool in `hub.tools` so every browser immediately gets `#/tools/<id>`.
  * 4. Optionally runs `rebuild_preview` if present and requested (or on first sync).

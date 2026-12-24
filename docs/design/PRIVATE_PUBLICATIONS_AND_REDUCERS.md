@@ -1,7 +1,8 @@
 # Private app code and private releases (design)
 
-Status: implemented. A private page's reducers and its bespoke app are a key group's private
-content on the page log; only a generic boot shell is public.
+Status: private releases are implemented: a private page's bespoke app is a key group's private
+content on the page log, and only a generic boot shell is public. Private reducer code is not: reducer
+modules are public content on the log, so reducer code is not hidden from the host.
 
 ## Why
 
@@ -23,19 +24,18 @@ Hints.
 
 | Adversary | Protection |
 | --- | --- |
-| Passive or honest-but-curious host, storage breach, backups, subpoena for stored content | Protected at rest. Application data, Git `source`, reducer code, bespoke UI code, custom CSS, template params, private static assets and private branch UIs are AEAD-encrypted under device-held epoch keys. The host stores only the generic shared boot shell, Worker and WASM, and opaque ciphertext. Topic and group names stay public on the log like every page log's topic names. |
-| A member outside a key group (another member of the same page) | Cryptographically isolated. The group's data topics, its reducer code and its private releases are encrypted under that group's epoch key. |
+| Passive or honest-but-curious host, storage breach, backups, subpoena for stored content | Protected at rest. Application data, Git `source`, bespoke UI code, custom CSS, template params, private static assets and private branch UIs are AEAD-encrypted under device-held epoch keys. The host stores the generic shared boot shell, Worker and WASM, opaque ciphertext, and the reducer modules in the clear. Topic and group names stay public on the log like every page log's topic names. |
+| A member outside a key group (another member of the same page) | Cryptographically isolated. The group's data topics and its private releases are encrypted under that group's epoch key. Its reducer code is not. |
 | Active malicious host (serving trojanized JS on a visit) | Web-platform boundary, unchanged but auditable. Like every browser application, a first visit trusts the host to deliver the boot shell and Service Worker. Moving bespoke HTML out of the host means every private page boots from the same generic, open-source, reproducible shell. |
 | Opt-in hosted MCP | Host-trusted in RAM. Refused in Paranoid mode. |
 
-## Private reducer code
+## Reducer code
 
 A topic binding names its module by content address (`cas:sha256-...`), and only a holder of `bind`
-changes it. For a topic in a key group's domain the module source and its dependencies are that
-group's private content, so the host and non-members see neither the code nor the schema. A module
-required by public topics stays readable to the default group. Initialization and template sync put
-each module in the groups whose topics use it, and earlier releases of reducer code remain in the
-immutable history of the group that received them.
+changes it. The module source and its dependencies are public content on the log, on private pages
+too (`contentImports`, `session/log-page.mjs`), and the host reads them to announce the builtins a
+page needs (`server/src/log-builtins.ts`). So a reducer must hold no secrets or personal data: its
+rules, field names and texts are not hidden. Its topics' data is encrypted.
 
 ## Two-layer private publications
 

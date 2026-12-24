@@ -239,7 +239,9 @@ nor to any private page, those made later included. Home carries it out (`hostKe
 3. Each page Home can open loses the host's keyring, and its `keyring:home` is replaced by one with a
    new secret. A page Home cannot open yet keeps the host's key until Home can (`untilLinked`), so a
    new device never stands before a page nobody can open for it. A page an agent made before it had
-   an owner follows this choice from the moment the owner claims it.
+   an owner follows this choice once the owner's device opens it, and so does a page that comes back
+   from a team. A team's page is no one person's: it has a key at the host unless its own switch is off.
+   A key the person turns on for one page after choosing stays, for as long as the page is theirs.
 
 A new device then needs the recovery code, a passkey or trusted contacts for Home, and Home opens the
 pages with nobody else online. What was written before stays readable to whoever had the old keys;

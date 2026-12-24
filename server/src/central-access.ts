@@ -18,12 +18,14 @@
 // An account may choose that the host keeps no key at all ("Only I hold the key", host-keys.ts):
 // then a private page of its own is made without one, and the pages it has lose theirs. The one
 // exception: a page Home cannot open keeps its key until Home can, or a new device of the owner's
-// could not open it alone. A page's own switch still turns it on for that page.
+// could not open it alone. The choice is asked whenever the owner's device asks for the offer, so it
+// also holds for a page that became theirs later (claimed, or back from a team). A page's own switch
+// still turns it on for that page, for as long as the page is that person's.
 
 import { branded } from './brand';
 import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
-import { hostMayKeepKeys, homeOpensPage } from './host-keys';
+import { homeOpensPage, ownersChoice } from './host-keys';
 import { requireWritesOpen } from './service-state';
 import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, type GroupLockbox, type HostKeyring } from './log-service';
 import { SIGNED_IN, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, type AuthorityRegisters } from './log-authority';
@@ -49,8 +51,8 @@ interface CentralRecord {
   readonly state: 'on' | 'off';
   /** Off because the owner's account lets the host keep no key: on again once the account allows it. */
   readonly byAccount?: true;
-  /** The owner's account lets the host keep no key, and Home cannot open this page yet: kept until it can. */
-  readonly untilLinked?: true;
+  /** The person who turned it on for this very page: whatever their account chose, while the page is theirs. */
+  readonly chosenBy?: string;
   /** The owner let the host keep one so that people who sign in through a link read at once: gone with the last such link, and then off as before. */
   readonly whileLinksOpen?: { readonly byAccount?: true };
   /** What its keys are derived under beside the secret: the page log's id, or a random one when the page had no log yet. */
@@ -73,23 +75,36 @@ async function eligibility(t: Tendril): Promise<{ logId: string; private: boolea
 }
 
 /**
+ * Forget the key when the page's owner lets the host keep none, unless they turned it on for this
+ * very page: at once if their Home opens the page, else it stays until Home does. Answers whether
+ * the host keeps a key now, and whether only until then.
+ */
+async function followOwner(t: Tendril, owner: Awaited<ReturnType<typeof ownersChoice>>): Promise<{ readonly kept: boolean; readonly untilLinked: boolean }> {
+  const current = record(t);
+  if (!current?.secret || endSignInKey(t)) return { kept: false, untilLinked: false };
+  if (owner.may || (current.chosenBy !== undefined && current.chosenBy === owner.person)) return { kept: true, untilLinked: false };
+  if (await homeOpensPage(t, keyringOfRecord(current)!)) { forgetCentralAccess(t); return { kept: false, untilLinked: false }; }
+  return { kept: true, untilLinked: true };
+}
+
+/**
  * The keyring the owner's device admits (`{ keyring, wrapKey }`), or null: a public page, a
  * paranoid page, a log that waits to be restored, or central access turned off. A page with no log
  * yet has one too: the device that makes the log admits it there. Makes the secret on first ask,
  * unless the owner's account lets the host keep no key; `chosen`: the owner turns it on for this very page.
  */
 export async function centralAccessOffer(t: Tendril, { chosen = false }: { readonly chosen?: boolean } = {}): Promise<CentralOffer | null> {
-  const at = await eligibility(t);
+  const [at, owner] = await Promise.all([eligibility(t), ownersChoice(t)]);
   const current = record(t);
   if ((at ? !at.private || at.paranoid : pageLogToRestore(t) !== null) || (current?.state === 'off' && !current.byAccount)) return null;
+  const chosenBy = chosen && owner.person ? { chosenBy: owner.person } : {};
   if (current?.secret && current.logId && current.keyring && current.wrapKey) {
-    if (endSignInKey(t)) return null;
-    if (chosen && current.untilLinked) t.db.set(RECORD_KEY, { ...current, untilLinked: undefined } satisfies CentralRecord);
-    else if (current.untilLinked && await homeOpensPage(t, keyringOfRecord(current)!)) { forgetCentralAccess(t); return null; }
-    return { keyring: current.keyring, wrapKey: current.wrapKey, ...(current.untilLinked && !chosen ? { untilLinked: true } : {}) };
+    if (chosen) t.db.set(RECORD_KEY, { ...current, ...chosenBy } satisfies CentralRecord);
+    const { kept, untilLinked } = await followOwner(t, owner);
+    return kept ? { keyring: current.keyring, wrapKey: current.wrapKey, ...(untilLinked ? { untilLinked } : {}) } : null;
   }
   // Without the host's key, the page's link to Home opens it on a new device: only where Home has published the key pages link with
-  const may = chosen || await hostMayKeepKeys(t);
+  const may = chosen || owner.may;
   const untilLinked = !may && !await homeInboxKey(t.env, t.db.get('owner_account', ''));
   if (!may && !untilLinked) {
     if (!current?.byAccount) t.db.set(RECORD_KEY, { state: 'off', byAccount: true } satisfies CentralRecord);
@@ -98,7 +113,7 @@ export async function centralAccessOffer(t: Tendril, { chosen = false }: { reado
   const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const logId = at?.logId ?? HEX(crypto.getRandomValues(new Uint8Array(32)));
   const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
-  const next: CentralRecord = { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...(untilLinked ? { untilLinked } : {}) };
+  const next: CentralRecord = { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...chosenBy };
   t.db.set(RECORD_KEY, next);
   return { keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...(untilLinked ? { untilLinked } : {}) };
 }
@@ -140,11 +155,12 @@ export async function setCentralAccess(t: Tendril, on: boolean): Promise<void> {
  * the page, else as soon as it does. Answers whether the host still keeps it.
  */
 export async function leaveCentralAccess(t: Tendril): Promise<boolean> {
+  // The choice covers every page: also one they turned it on for before
   const current = record(t);
-  if (!current?.secret) { if (current?.state !== 'off') t.db.set(RECORD_KEY, { state: 'off', byAccount: true } satisfies CentralRecord); return false; }
-  if (await homeOpensPage(t, keyringOfRecord(current)!)) { forgetCentralAccess(t); return false; }
-  t.db.set(RECORD_KEY, { ...current, untilLinked: true } satisfies CentralRecord);
-  return true;
+  if (current?.chosenBy) t.db.set(RECORD_KEY, { ...current, chosenBy: undefined } satisfies CentralRecord);
+  const kept = await keepsCentralAccess(t);
+  if (!record(t)) t.db.set(RECORD_KEY, { state: 'off', byAccount: true } satisfies CentralRecord);
+  return kept;
 }
 
 /** Whether people get in through a link by signing in alone. An invite's link does not count: it carries the page keys. */
@@ -203,10 +219,9 @@ export function forgetCentralChoice(t: Tendril): void {
   if (record(t)?.state === 'off') t.db.del(RECORD_KEY);
 }
 
-/** Whether the host holds a secret that opens this page; one it keeps only until Home opens the page goes here too. */
+/** Whether the host holds a secret that opens this page; one its owner lets it keep only until Home opens the page goes here too. */
 export async function keepsCentralAccess(t: Tendril): Promise<boolean> {
-  const current = record(t);
-  return current?.untilLinked ? leaveCentralAccess(t) : Boolean(current?.secret);
+  return Boolean(record(t)?.secret) && (await followOwner(t, await ownersChoice(t))).kept;
 }
 
 /** The page's log was deleted: the next one gets a keyring of its own. Turned off stays off. */
