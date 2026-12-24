@@ -15,13 +15,14 @@ import { createBuiltinRuntime, MemoryBytesStore, sqliteProvider } from '@chronol
 import { openLogPage } from '../../session/log-page.mjs';
 import * as notes from '../../docs/tutorial/templates/notes/domain.mjs';
 import { createLocalDispatcher, FIXTURE_OWNER, startPackedHost as startPackedHostImpl, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const startPackedHost = /** @type {(...args: any[]) => ReturnType<typeof startPackedHostImpl>} */ (startPackedHostImpl);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
-const PORT = Number(process.env.LISTEN_FROM_CREATION_PORT ?? 8796);
+const PORT = await freePort();
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 

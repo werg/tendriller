@@ -263,39 +263,45 @@ export async function startPackedHost(/** @type {{ root: string, engine: string,
       }, { log, copy, fill: () => fillFixtureImages({ service: SERVICE, directory, log, timeoutMs, env }) });
     },
     dispose() { return fixture.host.dispose(); } };
-  await fixture.host.ready;
-  const accounts = fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host');
-  // The Desktop's large app bundles (Chess, Freedoom, Excalidraw, puzzles) are served from the FILES
-  // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once
-  await seedDesktopAssets(fixture.host, { root, directory });
-  if (!seed) return fixture;
-  await applyMigrations(accounts, engine);
-  const now = Date.now(), ownerToken = FIXTURE_OWNER.token;
-  const oauthGrant = crypto.randomUUID(), oauthJti = crypto.randomUUID();
-  const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const signingInput = jwtPart({ alg: 'RS256', typ: 'JWT', kid: oauthJwk.kid }) + '.' + jwtPart({
-    iss: SERVICE, aud: SERVICE + '/mcp', sub: 'e2e-owner', client_id: 'first-app-test', sid: oauthGrant,
-    jti: oauthJti, scope: 'tendrils:create tendrils:list', exp: Math.floor((now + 86_400_000) / 1000) });
-  const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',
-    oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
-  await accounts.batch([
-    accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
-    // `TENDRILLER_FIXTURE_PLAN` (e.g. `team`): the owner's plan in this local host only, for scale and
-    // chaos runs whose relay leases (charged to the page owner) would otherwise bind on Free.
-    accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind('e2e-owner', now, 'owner@example.test', process.env.TENDRILLER_FIXTURE_PLAN || 'free'),
-    accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind('github', 'e2e-subject', 'e2e-owner', 'e2e-owner', 'owner@example.test', now),
-    accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),
-    accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-      .bind(sha256(ownerToken), 'e2e-owner', now, now + 86_400_000),
-    // Each grant carries an ML-KEM-768 wrap public key for opt-in hosted participants;
-    // this synthetic grant never connects one, so a fresh valid key suffices.
-    accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
-      .bind(oauthGrant, 'e2e-owner', 'first-app-test', SERVICE + '/mcp', 'tendrils:create tendrils:list', await syntheticWrapPublicKey(), now, now + 86_400_000),
-    accounts.prepare('INSERT INTO integration_oauth_access(hash,grant_id,jti,scope,created_at,expires_at) VALUES(?,?,?,?,?,?)')
-      .bind(sha256(oauthToken), oauthGrant, oauthJti, 'tendrils:create tendrils:list', now, now + 86_400_000),
-  ]);
-  return fixture;
+  try {
+    await fixture.host.ready;
+    const accounts = fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host');
+    // The Desktop's large app bundles (Chess, Freedoom, Excalidraw, puzzles) are served from the FILES
+    // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once
+    await seedDesktopAssets(fixture.host, { root, directory });
+    if (!seed) return fixture;
+    await applyMigrations(accounts, engine);
+    const now = Date.now(), ownerToken = FIXTURE_OWNER.token;
+    const oauthGrant = crypto.randomUUID(), oauthJti = crypto.randomUUID();
+    const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const signingInput = jwtPart({ alg: 'RS256', typ: 'JWT', kid: oauthJwk.kid }) + '.' + jwtPart({
+      iss: SERVICE, aud: SERVICE + '/mcp', sub: 'e2e-owner', client_id: 'first-app-test', sid: oauthGrant,
+      jti: oauthJti, scope: 'tendrils:create tendrils:list', exp: Math.floor((now + 86_400_000) / 1000) });
+    const oauthToken = fixture.oauthToken = signingInput + '.' + Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',
+      oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
+    await accounts.batch([
+      accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
+      // `TENDRILLER_FIXTURE_PLAN` (e.g. `team`): the owner's plan in this local host only, for scale and
+      // chaos runs whose relay leases (charged to the page owner) would otherwise bind on Free.
+      accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind('e2e-owner', now, 'owner@example.test', process.env.TENDRILLER_FIXTURE_PLAN || 'free'),
+      accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind('github', 'e2e-subject', 'e2e-owner', 'e2e-owner', 'owner@example.test', now),
+      accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),
+      accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+        .bind(sha256(ownerToken), 'e2e-owner', now, now + 86_400_000),
+      // Each grant carries an ML-KEM-768 wrap public key for opt-in hosted participants;
+      // this synthetic grant never connects one, so a fresh valid key suffices.
+      accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
+        .bind(oauthGrant, 'e2e-owner', 'first-app-test', SERVICE + '/mcp', 'tendrils:create tendrils:list', await syntheticWrapPublicKey(), now, now + 86_400_000),
+      accounts.prepare('INSERT INTO integration_oauth_access(hash,grant_id,jti,scope,created_at,expires_at) VALUES(?,?,?,?,?,?)')
+        .bind(sha256(oauthToken), oauthGrant, oauthJti, 'tendrils:create tendrils:list', now, now + 86_400_000),
+    ]);
+    return fixture;
+  } catch (error) {
+    // A host that did not start still listens for its workers, which keeps the process that asked for it from ending
+    await fixture.host.dispose().catch(() => {});
+    throw error;
+  }
 }
 
 /** The packed engine's account migrations (`package/migrations/NNNN_name.sql`), statement by statement, in order. */
