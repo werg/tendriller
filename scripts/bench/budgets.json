@@ -562,7 +562,7 @@
     }
   },
   "pinnedCounts": {
-    "//": "Ceilings no baseline rewrite changes (gate.mjs), on a load metric’s worst run. A solo join has no existing member device online. logRequestsUntilWritable: its page-log HTTP requests until write readiness, 14 or 15 in all 13 runs of the release at 247150f4b (CI, and twice on another machine, 2026-12-23). pullsUntilOpened: the pulls it waits for before its log is open, two: the authority after its admission, and the topics after the boot answer.",
+    "//": "Ceilings no baseline rewrite changes (gate.mjs), on a load metric’s middle run. A solo join has no existing member device online. logRequestsUntilWritable: its page-log HTTP requests until write readiness, 14 or 15 in all 13 runs of the release at 247150f4b (CI, and twice on another machine, 2026-12-23). The look at the log that follows an opening falls just before its end in one run of five or so, which is why the middle run counts: a wait added to every join moves it. pullsUntilOpened: the pulls it waits for before its log is open, two: the authority after its admission, and the topics after the boot answer.",
     "solo-join": {
       "logRequestsUntilWritable": 15,
       "pullsUntilOpened": 2

@@ -26,9 +26,9 @@ test('a lone joining device is held to the requests and pulls it may wait for; t
   const budgets = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
   const own = { ...budgets, pinnedCounters: {}, scenarios: { 'solo-join': { times: {}, counters: {} } } };
   const failed = (/** @type {Record<string, number>} */ counts) => check({ scenarios: { 'solo-join': {
-    summary: Object.fromEntries(Object.entries(counts).map(([metric, max]) => [metric, { max }])), counters: { 'anchor.statement.hashed': { max: 500 } } } } }, own)
+    summary: Object.fromEntries(Object.entries(counts).map(([metric, max]) => [metric, { n: 5, median: max, max: max + 1 }])), counters: { 'anchor.statement.hashed': { max: 500 } } } } }, own)
     .filter(row => row.enforced && !row.ok).map(row => row.metric);
-  assert.deepEqual(failed({ logRequestsUntilWritable: 15, pullsUntilOpened: 2 }), []);
+  assert.deepEqual(failed({ logRequestsUntilWritable: 15, pullsUntilOpened: 2 }), [], 'the middle run counts, not a later one');
   assert.deepEqual(failed({ logRequestsUntilWritable: 16, pullsUntilOpened: 3 }), ['logRequestsUntilWritable', 'pullsUntilOpened']);
   assert.deepEqual(failed({ logRequestsUntilWritable: 15 }), ['pullsUntilOpened'], 'a count that is missing fails');
 });

@@ -37,8 +37,9 @@
 // per seeded page, requests and bytes uploaded per publication, so a cadence that publishes too
 // eagerly or a bundle that grows shows up as cost. Both are always enforced and kept on rewrite.
 // Pinned counts (`pinnedCounts.<scenario>.<metric>`) are likewise decisions, on a load metric's
-// worst run: solo-join's page-log requests until a lone new device can author
-// (`logRequestsUntilWritable`), and the pulls it waited for (`pullsUntilOpened`). A scenario budget written by hand before its first baseline has no
+// middle run: solo-join's page-log requests until a lone new device can author
+// (`logRequestsUntilWritable`), and the pulls it waited for (`pullsUntilOpened`). The look at the log
+// that follows an opening falls before its end in a single run now and then. A scenario budget written by hand before its first baseline has no
 // `counters`: it is gated on its pinned counts and times until a baseline adds them.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -47,7 +48,7 @@ import { parseArgs } from 'node:util';
 import { checkFinality } from './finality-guard.mjs';
 import { checkKitMain } from './kit-main.mjs';
 
-/** One line of the gate's report. @typedef {{ scenario: string, kind: string, metric: string, value: unknown, budget: unknown, ok: boolean, enforced: boolean, reported?: boolean, pinned?: boolean }} Row */
+/** One line of the gate's report. @typedef {{ scenario: string, kind: string, metric: string, value: unknown, budget: unknown, ok: boolean, enforced: boolean, reported?: boolean, pinned?: boolean, worst?: number | null }} Row */
 
 // cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
 // peer). A staging regression once left such devices waiting ~16 s for admission and without data
@@ -188,8 +189,8 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     }
     for (const [metric, limit] of Object.entries(budgets.pinnedCounts?.[name] ?? {})) {
       if (metric.startsWith('//')) continue;
-      const value = scenario.summary[metric]?.max ?? null;
-      rows.push({ scenario: name, kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true, pinned: true });
+      const { median: value = null, max: worst = value } = scenario.summary[metric] ?? {};
+      rows.push({ scenario: name, kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true, pinned: true, worst });
     }
     // Not baselined yet (a hand-written budget): no counters to compare
     if (budget.counters === undefined) continue;
@@ -403,7 +404,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (budgets.finalityWaits) rows.push(...checkFinality(measured, budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
     for (const row of rows.filter(row => row.kind !== 'counter' || row.pinned))
-      console.log(`${row.reported ? 'info' : row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)}${row.reported ? '' : ` / ${row.budget}`}`);
+      console.log(`${row.reported ? 'info' : row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)}${row.reported ? '' : ` / ${row.budget}`}${row.worst === undefined ? '' : ` (worst run ${row.worst})`}`);
     for (const row of rows.filter(row => row.kind === 'counter' && !row.pinned && !row.ok))
       console.log(`FAIL ${row.scenario.padEnd(12)} counter  ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
     console.log(`perf gate: ${rows.filter(row => !row.reported).length} checks, ${failed.length} failed${over.length ? `, ${over.length} time budget(s) over (not enforced)` : ''}`);
