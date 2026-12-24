@@ -278,10 +278,10 @@ export const isHomeVisit = (app, publicKey) => {
  * @param {LogApplicationSession} app
  */
 export function actsAsCreator(app) {
-  const { creatorPublicKeyHex, creatorAccountId } = app.genesis, regs = registersOf(app);
-  if (app.publicKeyHex === creatorPublicKeyHex) return true;
-  return creatorAccountId !== undefined && regs?.revoked.has(creatorPublicKeyHex) === true
-    && regs.accounts.get(app.publicKeyHex) === creatorAccountId && app.can('govern');
+  const { creator, creatorAccountId } = app.genesis, regs = registersOf(app);
+  if (app.id === creator) return true;
+  return creatorAccountId !== undefined && regs?.revoked.has(creator) === true
+    && regs.accounts.get(app.id) === creatorAccountId && app.can('govern');
 }
 
 /**

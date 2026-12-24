@@ -457,7 +457,7 @@ function signedInMembers(app) {
   if (!regs || role === null) return [];
   const listed = new Set(app.delegations?.().flatMap(d => d.grants.map(g => g.accountId).filter(Boolean)) ?? []);
   return app.members().filter(m => regs.settledJoins.has(m.principalHex) && grantsTo(regs, deviceSubjectOf(m.principalHex)).length === 0
-    && m.principalHex !== app.genesis.creatorPublicKeyHex && PERSON_ACCOUNT(m.accountId)
+    && m.principalHex !== app.genesis.creator && PERSON_ACCOUNT(m.accountId)
     && accountRoleOf(regs, m.accountId) === null && !listed.has(m.accountId) && !(regs.joinGroups?.get(m.principalHex)?.length))
     .map(m => ({ principalHex: m.principalHex, accountId: m.accountId, role }));
 }
@@ -492,7 +492,7 @@ export async function stopFollowingHome(app) {
     const members = new Set(app.members().map(m => m.principalHex));
     for (const principalHex of regs?.settledJoins.keys() ?? []) {
       const accountId = regs?.accounts.get(principalHex);
-      if (members.has(principalHex) || regs?.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
+      if (members.has(principalHex) || regs?.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creator) continue;
       await app.removeDevice(principalHex);
     }
     await setGrant(app, SIGNED_IN, genesisRole);

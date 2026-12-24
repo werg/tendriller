@@ -486,7 +486,7 @@ export async function syncOwnerRole(app, owner) {
 export async function giveAwayAgentCreation(app, owner) {
   if (typeof owner !== 'string' || !owner) return;
   const creator = app.genesis.creatorAccountId;
-  if (!creator || owner === creator || app.publicKeyHex !== app.genesis.creatorPublicKeyHex) return;
+  if (!creator || owner === creator || app.id !== app.genesis.creator) return;
   if (!AGENT_ACCOUNT.test(creator) && !HOSTED_ACCOUNT.test(creator)) return;
   const regs = registersOf(app), subject = accountSubject(creator);
   if (!grantsTo(regs, subject).includes('owner') || accountRoleOf(regs, owner) !== 'owner') return;
@@ -987,7 +987,7 @@ export async function openLogPage({
     throw error;
   }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
-    && identity.publicKeyHex !== genesis.creatorPublicKeyHex && kept?.genesis?.logId !== genesis.logId;
+    && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId;
   let app;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;

@@ -492,7 +492,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       // Home, here for the length of removing a device; it leaves by itself
       ...(isHomeVisit(app, m.principalHex) ? { visiting: true } : {}),
       // The device that created the page's log (its genesis names it)
-      ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
+      ...(m.principalHex === app.genesis?.creator ? { creator: true } : {}),
       scopes: m.keyringScope !== undefined ? [`keyring:${m.keyringScope}`, ...m.capabilities] : m.capabilities,
       keyReady: m.wrapKey,
     })),
@@ -1294,8 +1294,8 @@ export function groupExtensions(app) {
         // Its holders, as far as a holder may know; a viewer outside the group learns nothing about them
         const owners = new Set([...accountRoles(registersOf(app))].filter(([, r]) => r === 'owner').map(([a]) => a));
         const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && m.keyringScope === undefined).map(m => ({
-          publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.publicKeyHex,
-          agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creatorPublicKeyHex || owners.has(m.accountId ?? ''),
+          publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.id,
+          agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creator || owners.has(m.accountId ?? ''),
           label: m.accountId ?? null,
         })) : [];
         return { target, everyone: false, group: g.group, label: g.label, canRead: g.held, policy: g.held ? g.policy : null, members };
