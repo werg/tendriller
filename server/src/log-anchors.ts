@@ -18,7 +18,7 @@
 // Once nothing is owed the log costs nothing until the next write.
 
 import { cachedGenesis } from './log-authority';
-import type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from './notary-log';
+import type { DomainLogGenesis, ServiceVote, SettlementPolicy } from './notary-log';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
 import type { Tendril } from './tendril';
@@ -37,25 +37,27 @@ const ANCHOR_FAILED_KEY = 'log_anchor_failed';
 const MAX_RETRY_MS = 3_600_000;
 
 /** Chronolog's default for a policy that does not name one (`DEFAULT_SETTLEMENT`). */
-const DEFAULT_INTERVAL_MS = 60_000;
+const DEFAULT_INTERVAL_MS = 10_000;
 
 /** A loopback service origin: a developer's or a test run's own host, never a deployment. */
 const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|[\w.-]+\.localhost)$/u;
 
 /**
  * The windows a test host gives the page logs created on it (`TEST_PAGE_SETTLEMENT_JSON`,
- * `{ "slackMs": 30000, "intervalMs": 1000 }`), or null for the default (session/log-page.mjs
+ * `{ "quietMs": 500, "intervalMs": 1000 }`), or null for the default (session/log-page.mjs
  * `PAGE_HOST_SETTLEMENT`). An end-to-end run that checks that the host settles a write needs it to
  * settle within the run; nothing in a page waits for finality. Honoured only on a loopback service
  * origin, so a deployed host (production, staging, a preview) always gives pages the default.
  */
-export function testSettlementWindows(env: Pick<Env, 'PUBLIC_BASE' | 'TEST_PAGE_SETTLEMENT_JSON'>): { slackMs: number; intervalMs: number } | null {
+export function testSettlementWindows(env: Pick<Env, 'PUBLIC_BASE' | 'TEST_PAGE_SETTLEMENT_JSON'>): { quietMs: number; intervalMs: number } | null {
   const raw = env.TEST_PAGE_SETTLEMENT_JSON?.trim();
   if (!raw || !LOOPBACK_HOST.test(new URL(env.PUBLIC_BASE).hostname)) return null;
-  const { slackMs, intervalMs } = JSON.parse(raw) as { slackMs?: unknown; intervalMs?: unknown };
+  const parsed = JSON.parse(raw) as { quietMs?: unknown; slackMs?: unknown; intervalMs?: unknown };
+  const quietMs = parsed.quietMs ?? parsed.slackMs;
+  const intervalMs = parsed.intervalMs;
   const within = (v: unknown, min: number, max: number): v is number => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
-  if (!within(slackMs, 1_000, 600_000) || !within(intervalMs, 10, 60_000)) throw Error('TEST_PAGE_SETTLEMENT_JSON names slackMs (1000-600000) and intervalMs (10-60000) in ms');
-  return { slackMs, intervalMs };
+  if (!within(quietMs, 10, 600_000) || !within(intervalMs, 10, 60_000)) throw Error('TEST_PAGE_SETTLEMENT_JSON names quietMs (10-600000) and intervalMs (10-60000) in ms');
+  return { quietMs, intervalMs };
 }
 
 /** The page's finality setting: what a log created on it names in its genesis. */
@@ -155,8 +157,8 @@ export async function runAnchorDutyIfDue(
   t: Tendril,
   logId: string | null,
   service: {
-    anchor(logId: string): Promise<readonly Pick<AnchorStatement, 'covers'>[]>;
-    nextAnchorAt(logId: string): Promise<number | null>;
+    vote(logId: string): Promise<readonly ServiceVote[]>;
+    nextVoteAt(logId: string): Promise<number | null>;
     genesisOf(logId: string): Promise<DomainLogGenesis>;
   },
   keyHex: string,
@@ -171,12 +173,12 @@ export async function runAnchorDutyIfDue(
   try {
     const genesis = await cachedGenesis(service, logId);
     if (!hostAnchorsLog(genesis, keyHex)) return 0;
-    const signed = await service.anchor(logId);
-    const next = await service.nextAnchorAt(logId);
+    const signed = await service.vote(logId);
+    const next = await service.nextVoteAt(logId);
     t.db.del(ANCHOR_FAILED_KEY);
     // A run that signed nothing (nothing new yet) does not hold the next write back
     if (signed.length > 0) t.db.set(ANCHOR_RAN_KEY, now);
-    if (wrote || signed.some(s => s.covers.length > 0)) scheduleAnchorDuty(t, now + hostInterval(genesis, keyHex));
+    if (wrote || signed.length > 0) scheduleAnchorDuty(t, now + hostInterval(genesis, keyHex));
     if (next !== null) scheduleAnchorDuty(t, next);
     return signed.length;
   } catch (error) {

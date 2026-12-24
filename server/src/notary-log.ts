@@ -1,13 +1,12 @@
 import { sharedContentSource } from './shared-content';
 import {
-  composeSharedContentSources,
+  contentOfLog,
   createLogAuthorityCache,
   guestLimitsOf,
   opensWrites,
   deriveLogPrincipal,
   LOG_SERVICE_METHODS,
   openLogServiceHost,
-  parentLogSharedContentSource,
   type LogPrincipalIdentity,
   type LogServiceHost,
   type LogServiceMethod,
@@ -18,7 +17,7 @@ import { HttpError } from './http';
 import { transact, createPureR2LogStore, createReadOnlyR2LogStore, type R2TransactStats } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
 // The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
-export type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
+export type { DomainLogGenesis, ServiceVote, SettlementPolicy } from '@chronolog/peer-session/log-service';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
@@ -64,7 +63,7 @@ function readProof(method: string, args: readonly unknown[]): Proof | undefined 
       ? (args[1] as Proof)
       : method === 'authorizeSignalWatch'
         ? (args[0] as Proof)
-        : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
+        : ['pullAfter', 'compareCopies', 'entriesNamed', 'fetchLockbox'].includes(method)
           ? last?.reader
           : undefined;
 }
@@ -110,7 +109,7 @@ async function guestUploadMeter(env: Env, tid: string, service: Service, id: str
   const regs = await service.authorityRegisters(id);
   if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
-    limits = guestLimitsOf(regs.guestLimits);
+    limits = guestLimitsOf(regs, 'app');
   const bucket = Math.floor(now / limits.windowMs);
   return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, signature: Uint8Array) => {
     const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -119,7 +118,7 @@ async function guestUploadMeter(env: Env, tid: string, service: Service, id: str
     const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
     if (!standing) return;
     const subjects: [string, number][] = [
-      ['log', limits.perLog],
+      ['log', limits.perDomain],
       ['key:' + hex, limits.perKey],
     ];
     if (standing.account !== null) subjects.push(['account:' + standing.account, limits.perAccount]);
@@ -152,19 +151,22 @@ async function finishSubmits(
   service: Service,
   store: BytesStore,
   logId: string,
-  results: readonly Awaited<ReturnType<Service['submitEntry']>>[],
+  domain: string,
+  results: readonly (Awaited<ReturnType<Service['submitEntry']>> & { readonly id?: string; readonly entry?: { readonly domain: string; readonly factId: string } })[],
 ) {
   await service.genesisOf(logId);
-  for (const r of results)
-    if (r.ok && !(await store.get(`log/${logId}/d/${encodeURIComponent(r.entry.domain)}/f/${r.entry.factId}`)))
+  for (const r of results) {
+    const id = r.ok ? (r.id ?? r.entry?.factId) : undefined;
+    if (id && !(await store.get(`log/${logId}/d/${encodeURIComponent(r.entry?.domain ?? domain)}/f/${id}`)))
       throw Error('NOTARY_RECEIPT_NOT_STORED');
+  }
 }
 
 type PublicParentRef = { readonly tid: string; readonly logId: string };
 type AuthorityChange = Parameters<NonNullable<Service['authorityListener']>>[1];
-type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity' | 'autoAnchor'> & {
+type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'identity' | 'autoVote'> & {
   pageRpc?: boolean;
-  /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
+  /** A write reached a log this host signs votes for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
   onR2Stats?: (stats: R2TransactStats) => void;
   /** Whether the host refuses an account a sign-in the log has not seen yet. */
@@ -175,42 +177,40 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'cas
   publicParents?: readonly PublicParentRef[];
 };
 /** Calls signed by whoever writes: the host judges their account, as it does a signed read's. */
-const SIGNED_WRITES = new Set(['submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'putContent', 'publishCheckpoint', 'publishExportedView', 'storeLockboxes']);
-/** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
-const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
+const SIGNED_WRITES = new Set(['submitEntry', 'submitEntries', 'submitAuthorityEntry', 'selfAdmit', 'putContent', 'publishCheckpoint', 'storeLockboxes']);
+/** Calls that add entries to a log, after which a host that votes for the log owes a vote. */
+const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityEntry', 'selfAdmit', 'giveCopy', 'restoreLog']);
 /** `callFromHome`: a call through the owner's Home (`handleOwnerLogProxy`), the one way a held Home keyring still acts. */
 export type PageLogHost = LogServiceHost & { callFromHome(method: LogServiceMethod, args: readonly unknown[]): Promise<unknown> };
 export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): PageLogHost {
   const identity = serviceIdentityForPage(env, tid);
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
-  // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
+  // its own outlives it, so voting runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
   const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, publicParents, noSignIn, onAuthority, ...serviceOpts } = opts;
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
   // content (shared-content.ts), plus any public ancestor page's immutable public CAS for same-host
   // forks (zero-copy lineage read-through).
   const baseShared = sharedContentSource(env, Date.now, tid);
-  const sharedContent = publicParents && publicParents.length > 0
-    ? composeSharedContentSources([
-        baseShared,
-        ...publicParents.map(parent => parentLogSharedContentSource({
-          logId: parent.logId,
-          casStore: createReadOnlyR2LogStore(env, parent.tid, 'casStore'),
-        })),
-      ])
-    : baseShared;
-  const open = (store: BytesStore, casStore: BytesStore, suspendedAccount = opts.suspendedAccount) =>
-    openLogServiceHost({ ...serviceOpts, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
-  const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
+  const content = [
+    baseShared,
+    ...(publicParents ?? []).map(parent => contentOfLog({
+      logId: parent.logId,
+      store: createReadOnlyR2LogStore(env, parent.tid),
+    })),
+  ];
+  const open = (store: BytesStore, suspendedAccount = opts.suspendedAccount) =>
+    openLogServiceHost({ ...serviceOpts, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, autoVote: false, content, authorityCache });
+  const front = open(createPureR2LogStore(env, tid));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[], fromHome = false): Promise<unknown> => {
     let wrote = null as DomainLogGenesis | null;
     let changed: [string, AuthorityChange][] = [];
-    const { value, notify } = await transact(env, tid, async ({ store, casStore }) => {
+    const { value, notify } = await transact(env, tid, async ({ store }) => {
       wrote = null; changed = [];
       // Accounts an administrator removed, by the same copy of the log the call is judged by
       let removal: ReturnType<typeof removalOf> | null = null;
-      const service = open(store, casStore, (logId, account) => removal?.refused(account) === true || opts.suspendedAccount?.(logId, account) === true).service;
+      const service = open(store, (logId, account) => removal?.refused(account) === true || opts.suspendedAccount?.(logId, account) === true).service;
       const notify: (() => void)[] = [];
       service.authorityListener = (...a) => {
         changed.push(a);
@@ -268,15 +268,15 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
             if (await meter(input.content.signer, input.content.body.credential, input.content.signature)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
           }
         }
-        await finishSubmits(service, store, id, (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>);
+        await finishSubmits(service, store, id, input.domain, (method === 'submitEntries' ? value : [value]) as never);
       } else {
         value = await invoke();
       }
       if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
       if (state && opts.pageRpc) {
         if (method === 'deleteLog') await writeState(store, { logId: null, deleted: id });
-        if (method === 'completeRestore') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
-        if ((method === 'submitAuthorityFact' || method === 'selfAdmit') && (value as { ok?: boolean }).ok)
+        if (method === 'restoreLog') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
+        if ((method === 'submitAuthorityEntry' || method === 'selfAdmit') && (value as { ok?: boolean }).ok)
           await writeState(store, { ...state, authority: crypto.randomUUID() });
       }
       return { value, notify };
@@ -460,9 +460,10 @@ const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'ch
 // Opening a log goes through the page's object (signals travel over its sockets, not log calls)
 const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
-const restores = new Set(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
+const restores = new Set(['giveCopy', 'restoreLog']);
+const SHARED_CONTENT_METHODS = new Set<LogServiceMethod>(['getContent', 'holdsContent']);
 const CONTENT_AWARE_METHODS = new Set<LogServiceMethod>([
-  'getContent', 'holdsContent', 'putContent', 'submitEntries', 'submitEntry', 'submitAuthorityFact', 'publishCheckpoint', 'hasCasNode',
+  'getContent', 'holdsContent', 'putContent', 'submitEntries', 'submitEntry', 'submitAuthorityEntry', 'publishCheckpoint', 'hasCasNode',
 ]);
 
 /** Null means a page-owner/control route (or the ephemeral room), not a public log RPC. */
@@ -550,7 +551,7 @@ export async function handleStatelessLogRoute(
         async call(m, args) {
           const first = args[0] as { logId?: unknown; genesis?: { logId?: unknown } } | string | null;
           const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
-          if (!['info', 'hasCasNode'].includes(m) && !restores.has(m) && id !== effectiveLogId) {
+          if (!['info', 'hasCasNode'].includes(m) && !(SHARED_CONTENT_METHODS.has(m) && first === null) && !restores.has(m) && id !== effectiveLogId) {
             const state = await notaryPageState(env, tid);
             if (typeof id === 'string' && state?.logId === id) {
               effectiveLogId = state.logId;
@@ -584,8 +585,8 @@ export async function handleStatelessLogRoute(
               return null;
             }
           }
-          // Chronolog asks for the accounts of requests and entries; authority facts it judges by the log alone
-          if (m === 'submitAuthorityFact' && accounts?.anyEnded) {
+          // Chronolog asks for the accounts of requests and entries; authority entries it judges by the log alone
+          if (m === 'submitAuthorityEntry' && accounts?.anyEnded) {
             const factAuthor = (args[1] as { author?: unknown } | undefined)?.author;
             const account = factAuthor instanceof Uint8Array ? accountOfDevice(await host.service.authorityRegisters(id as string), bytesToHex(factAuthor)) : undefined;
             if (account !== undefined && accounts.refused(m, account))
@@ -598,11 +599,9 @@ export async function handleStatelessLogRoute(
             const results = (Array.isArray(out) ? out : [out]) as { ok: boolean; code?: string; reason?: string }[];
             if (results.length && results.every((r) => !r.ok && r.code === 'PRINCIPAL_SUSPENDED')) throw Error(`PRINCIPAL_SUSPENDED: ${results[0]!.reason ?? 'the membership this account had on the page has ended'}`);
           }
-          const author = m === 'selfAdmit' ? (args[1] as { joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
+          const author = m === 'selfAdmit' ? (args[1] as { join?: { entry?: unknown }; joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
           if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
-          if (m === 'publishExportedView' && (out as { viewName?: string })?.viewName === 'delegation')
-            await room(env, tid, 'sync-authority', { method: 'POST', body: JSON.stringify({ delegation: true }) });
-          if (m === 'deleteLog' || m === 'completeRestore') {
+          if (m === 'deleteLog' || m === 'restoreLog') {
             await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
               .bind(m === 'deleteLog' ? null : id, tid)
               .run();

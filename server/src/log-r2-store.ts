@@ -8,18 +8,13 @@
  */
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import {
-  OBJECT_STORE_CAS_IO_PARALLEL,
   OBJECT_STORE_INLINE_BYTES,
   OBJECT_STORE_PAGE_READ_PARALLEL,
   OBJECT_STORE_STAGE_WRITE_PARALLEL,
+  ObjectLog,
   clearObjectStoreCaches,
-  createObjectLogStore,
-  createReadOnlyObjectLogStore,
-  openObjectLogSnapshot,
-  sweepObjectLogGarbage,
-  transactObjectLogStore,
+  type ObjectLogOptions,
   type ObjectLogSnapshot,
-  type ObjectLogStoreOptions,
   type ObjectStorageBucket,
   type ObjectStoreTransactStats,
 } from '@chronolog/peer-session/log-service';
@@ -33,24 +28,27 @@ registerIsolateCacheClearer(clearObjectStoreCaches);
 export const INLINE_BYTES = OBJECT_STORE_INLINE_BYTES;
 export const STAGE_WRITE_PARALLEL = OBJECT_STORE_STAGE_WRITE_PARALLEL;
 export const PAGE_READ_PARALLEL = OBJECT_STORE_PAGE_READ_PARALLEL;
-export const CAS_IO_PARALLEL = OBJECT_STORE_CAS_IO_PARALLEL;
 export type R2TransactStats = ObjectStoreTransactStats;
 
 const prefixOf = (tid: string) => `t/${tid}/`;
 const bucketOf = (env: Env) => env.FILES as unknown as ObjectStorageBucket;
 
-function r2StoreOptions(onStats?: (stats: R2TransactStats) => void): ObjectLogStoreOptions {
+function r2StoreOptions(onStats?: (stats: R2TransactStats) => void): ObjectLogOptions {
   return {
     maxBytes: ACCOUNT_STORAGE_LIMIT,
     onStorageLimit: () => new HttpError(413, 'quota', 'Page log storage limit reached'),
-    onContention: (kind) => new HttpError(503, 'notary_busy', kind === 'cas' ? 'Concurrent CAS pack writes; retry' : 'Concurrent log writes; retry'),
+    onContention: () => new HttpError(503, 'notary_busy', 'Concurrent log writes; retry'),
     ...(onStats ? { onStats } : {}),
   };
 }
 
+function objectLog(env: Env, tid: string, onStats?: (stats: R2TransactStats) => void): ObjectLog {
+  return new ObjectLog(bucketOf(env), prefixOf(tid), r2StoreOptions(onStats));
+}
+
 /** The last key under each prefix, read from one snapshot. */
 export async function lastNotaryKeys(env: Env, tid: string, prefixes: readonly string[]): Promise<(string | null)[]> {
-  const snapshot = await openObjectLogSnapshot(bucketOf(env), prefixOf(tid), r2StoreOptions());
+  const snapshot = await objectLog(env, tid).snapshot();
   return Promise.all(prefixes.map(prefix => snapshot.lastKey(prefix)));
 }
 
@@ -60,24 +58,24 @@ export async function transact<T>(
   fn: (s: ObjectLogSnapshot) => Promise<T>,
   onStats?: (stats: R2TransactStats) => void,
 ) {
-  return transactObjectLogStore(bucketOf(env), prefixOf(tid), fn, r2StoreOptions(onStats));
+  return objectLog(env, tid, onStats).transact(fn);
 }
 
 /** Independent callers use the same transaction protocol as the hosted service. */
-export function createPureR2LogStore(env: Env, tid: string, part: 'store' | 'casStore' = 'store'): BytesStore {
-  return createObjectLogStore(bucketOf(env), prefixOf(tid), part, r2StoreOptions());
+export function createPureR2LogStore(env: Env, tid: string): BytesStore {
+  return objectLog(env, tid).store;
 }
 
 /** Request-scoped read-only snapshot store (e.g. zero-copy public parent lineage CAS read-through). */
-export function createReadOnlyR2LogStore(env: Env, tid: string, part: 'store' | 'casStore' = 'casStore'): BytesStore {
-  return createReadOnlyObjectLogStore(bucketOf(env), prefixOf(tid), part, r2StoreOptions());
+export function createReadOnlyR2LogStore(env: Env, tid: string): BytesStore {
+  return objectLog(env, tid).readOnly();
 }
 
 export async function notaryLogBytes(env: Env, tid: string) {
-  return (await openObjectLogSnapshot(bucketOf(env), prefixOf(tid), r2StoreOptions())).bytes;
+  return (await objectLog(env, tid).snapshot()).bytes;
 }
 
 /** Old snapshots get a read grace. A failed CAS cannot retire objects still reachable from the head. */
 export async function sweepNotaryGarbage(env: Env, tid: string, now = Date.now()) {
-  return sweepObjectLogGarbage(bucketOf(env), prefixOf(tid), { now });
+  return objectLog(env, tid).sweep({ now });
 }

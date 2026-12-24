@@ -27,7 +27,7 @@
 // - `refs/v1/<root>/<tid>`: a page whose OS binding names the root, or (a kit root) whose log took
 //   content under it from the host.
 import { compressedCasBodyPlainLength, decodeCasBody } from '@chronolog/peer-session/kernel';
-import { LOG_SERVICE_CONTENT_BATCH_BYTES } from '@chronolog/peer-session/log-service';
+import { LOG_SERVICE_CONTENT_BATCH_BYTES, contentInStore } from '@chronolog/peer-session/log-service';
 import { casNodeLinks } from './bytes';
 import type { Env } from './env';
 import { sha256Hex } from './ids';
@@ -631,16 +631,15 @@ const sharedHash = (key: string): string | null => key.startsWith('cas/pub/') ? 
  */
 export function sharedContentSource(env: Env, now: () => number = Date.now, tid: string | null = null) {
   const readOnly = () => Promise.reject(new Error('SHARED_CONTENT_READ_ONLY'));
-  return {
+  return contentInStore({
     store: {
       get: async (key: string) => { const hash = sharedHash(key); return hash === null ? null : readSharedNode(env, hash, now()); },
       getMany: (keys: readonly string[]) => readSharedNodes(env, keys.map(sharedHash), now()),
       put: readOnly,
       delete: readOnly,
     },
-    holdsWhole: (hash: string) => holdsWhole(env, hash, now(), tid),
-    holdsManyWhole: (hashes: readonly string[]) => holdsManyWhole(env, hashes, now(), tid),
-  };
+    whole: (hashes: readonly string[]) => holdsManyWhole(env, hashes, now(), tid),
+  });
 }
 
 // --- Admission and upload ---------------------------------------------------------------------

@@ -250,10 +250,9 @@ function openSignalHost(tendril: Tendril): SignalHost {
   const host = openLogServiceHost({
     identity: serviceIdentityForPage(tendril.env, tendril.tid),
     // One snapshot of the log for this host's life, so its keys cost one read of the manifest, not one each
-    store: cachedHeadStore(createReadOnlyR2LogStore(tendril.env, tendril.tid, 'store'), cache),
-    casStore: createPureR2LogStore(tendril.env, tendril.tid, 'casStore'),
+    store: cachedHeadStore(createReadOnlyR2LogStore(tendril.env, tendril.tid), cache),
     now: () => tendril.now(),
-    autoAnchor: false,
+    autoVote: false,
     suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || outOfRelay(tendril, next, accountId),
   });
   const next: SignalHost = { host, loadedAt: tendril.now(), mark: authorityMarks.get(tendril), appended: new WeakMap() };
