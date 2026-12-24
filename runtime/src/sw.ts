@@ -196,7 +196,7 @@ function isLazyPublicationAsset(asset: PublicationAsset & { lazy?: boolean; byte
   const baseName = asset.path.split('/').pop() ?? asset.path;
   // Match the build's on-demand SQLite provider. Precaching it here would
   // undo the worker's choice and compete with the first room sync.
-  if (/^(?:sqlite-cas|sequence-verifier)-[^.]+\.wasm$/u.test(baseName)) return true;
+  if (/^(?:sqlite-cas|sequence-verifier|receipt-verifier(?:-metered)?)-[^.]+\.wasm$/u.test(baseName)) return true;
   if (asset.path.endsWith('.json') && !CORE_JSON_ASSETS.has(baseName)) return true;
   if (typeof asset.bytes === 'number' && asset.bytes > 256 * 1024 && !/\.(?:html?|m?js|css|wasm)$/iu.test(asset.path)) return true;
   return false;

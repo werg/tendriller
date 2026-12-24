@@ -29,7 +29,7 @@ export { normalizeReleaseChannelSource } from '../contract/release-channel.mjs';
  *   readonly viewName: string,
  *   readonly cutTimeMs: number,
  *   readonly viewRoot: string,
- *   readonly auth: { readonly kind: 'quorum' | 'notary' | 'any' },
+ *   readonly auth: { readonly kind: 'quorum' | 'notary' | 'any', readonly authoritySeq?: number },
  * }} ReleaseChannelCut
  */
 /**

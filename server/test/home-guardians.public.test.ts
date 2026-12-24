@@ -136,7 +136,7 @@ describe('trusted contacts between Personal Homes', () => {
     const recovering = await LogApplicationSession.open({ genesis, identity: device, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     const attestRes = await owner.fetcher(`${owner.origin}/_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
     expect(attestRes.status, await attestRes.clone().text()).toBe(200);
-    await recovering.requestRecovery({ label: 'new laptop', attestation: await attestRes.json() as never });
+    const asked = await recovering.requestRecovery({ label: 'new laptop', attestation: await attestRes.json() as never });
     // A share signed by a key other than Ana's own is refused on her route
     const stranger = createAuthorityEntry({ logId: genesis.logId, author: eveKey, authorTimeMs: Date.now(),
       assertions: [{ relation: 'recovery_share', principalHex: device.id, sealedShare: { encapsulatedKeyHex: 'ab'.repeat(1088), ciphertextHex: 'cd'.repeat(64) } } as never] });
@@ -147,7 +147,7 @@ describe('trusted contacts between Personal Homes', () => {
       store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     await guardian.sync();
     expect(guardian.recoveryRequests().map(r => r.label)).toEqual(['new laptop']);
-    await guardianEntrance.approveRecovery(device.id, anaKey);
+    await guardianEntrance.approveRecovery(device.id, { code: asked.code });
     // The recovered device holds what the owner's account holds: the owner grant
     expect(await recovering.completeRecovery()).toMatchObject({ role: 'owner' });
     // Ana got a notice when the request appeared

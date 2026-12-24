@@ -205,10 +205,10 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
   const waitingPiece=()=>piece;
   const deliver=(/** @type {NonNullable<typeof piece>['update']} */ update)=>new Promise((resolve,reject)=>{piece={update,resolve,reject};changes.notify();});
   const typed=createTypedInput({
-    send:data=>deliver({opKind:'stdin',data}),
+    send:(/** @type {string} */ data)=>deliver({opKind:'stdin',data}),
     interrupt:()=>deliver({opKind:'signal',signal:'SIGINT'}),
     getProc:()=>proc,
-    onStop:error=>{inputError=error;changes.notify();},
+    onStop:(/** @type {unknown} */ error)=>{inputError=error;changes.notify();},
   });
   function receive(/** @type {string | Buffer} */ data) {
     const text=typeof data==='string'?data:decoder.write(data);
