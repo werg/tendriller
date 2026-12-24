@@ -1243,7 +1243,7 @@ export function createProvisionalProcController({
     commitSigned = true;
     setCommitProgress('sending', '');
     return raceSendTimeout(
-      Promise.resolve().then(() => /** @type {NonNullable<typeof commitUpdates>} */ (commitUpdates)(/** @type {ProcessSubmission & { flushVfs: boolean }} a sole writer assumes nothing */ (/** @type {unknown} */ ({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) })))),
+      Promise.resolve().then(() => /** @type {NonNullable<typeof commitUpdates>} */ (commitUpdates)(/** @type {ProcessSubmission & { flushVfs: boolean }} a sole writer assumes nothing */ (/** @type {unknown} */ ({ updates, operationId, flushVfs: ops.some(op => op.flushVfs) })))),
       resolvedSendTimeoutMs,
     );
   };

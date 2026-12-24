@@ -166,7 +166,10 @@ export interface OsRunResult {
   readonly usage?: unknown;
 }
 
-export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest' | 'authorTimeMs' | 'assumes'> {
+export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest'> {
+  readonly expects?: readonly { readonly topic: string; readonly entry: string | null }[];
+  readonly assumes?: LogSubmission['assumes'];
+  readonly from?: unknown;
   readonly operationId?: string | null;
   /** Aborts the write while this device prepares it. */
   readonly signal?: AbortSignal;

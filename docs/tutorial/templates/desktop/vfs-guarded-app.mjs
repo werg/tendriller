@@ -13,11 +13,11 @@
  */
 export function vfsGuardedApp(app, desktopDomain) {
   const guardedSubmit = async (/** @type {import('@chronolog/wasm-os/shapes').OsSubmission} */ request, /** @type {unknown[]} */ ...rest) => {
-    if (request && !request.assumes && request.domain === desktopDomain && typeof app.readView === 'function') {
+    if (request && !request.expects && !request.assumes && request.domain === desktopDomain && typeof app.readView === 'function') {
       const view = await app.readView().catch(() => null);
       try {
         if (view && typeof view.topicLastOpId === 'function' && view.topics?.includes?.('vfs')) {
-          return app.submit({ ...request, assumes: [{ topic: 'vfs', lastOpId: view.topicLastOpId('vfs') ?? null }] }, ...rest);
+          return app.submit({ ...request, expects: [{ topic: 'vfs', entry: view.topicLastOpId('vfs') ?? null }] }, ...rest);
         }
       } finally { view?.release?.(); }
     }
