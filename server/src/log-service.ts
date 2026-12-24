@@ -59,13 +59,14 @@ const ATTESTED_GROUPS_MAX = 64;
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
-import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
+import { noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { deviceBrowsers, holdOwnerDevices, noteDeviceBrowser } from './device-browsers';
 import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
 import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysFor, forgetCentralKey, handleCentralAccess, noteCentralAuthority, type CentralOffer } from './central-access';
+import { knownPageOwner, pageOwner } from './host-keys';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
@@ -788,9 +789,9 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       const { homeSeal: sent, ...params } = (args[0] ?? {}) as Record<string, unknown>;
       if (sent !== undefined && (homeSeal = homeSealOf(sent)) === null) return wire(400, { error: 'HOME_SEAL_INVALID' });
       args = [params];
-      const inbox = homeSeal && await ownerHomeInbox(tendril);
+      const about = await pageOwner(tendril), inbox = homeSeal && about.homeInbox;
       const refused = refuseOpenLog(params, accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), {
-        central: await centralAccessOffer(tendril), owner: tendril.db.get<string | null>('owner_account', null),
+        central: await centralAccessOffer(tendril, { owner: about }) ?? null, owner: tendril.db.get<string | null>('owner_account', null),
         homeKeyring: homeSeal && inbox && homeSeal.inbox === await homeInboxId(inbox) ? homeSeal.keyring : null,
       });
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
@@ -1361,6 +1362,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     const toRestore = pageLogToRestore(tendril);
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
+    const about = owner || agent.manage ? await knownPageOwner(tendril) : null;
     return json({
       logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
       // Where this agent reaches the log when its network does not reach the page's own host
@@ -1374,14 +1376,14 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       ...(owner ? { owner } : {}),
       agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
       hosted: hostedLogAccounts(tendril),
-      ...(owner ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      ...(owner ? { homeInbox: about?.homeInbox ?? null } : {}),
       // The Home log whose list the page follows: an agent that manages the page sets following up
       // (it reaches Home's log through `log/home/<method>`), with no owner device needed
       ...(owner && agent.manage ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts) on a team's page or Home: followed the same way
       ...(agent.manage ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
       // The host's central-access keyring, which an administrator admits as a key courier
-      ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril) } : {}),
+      ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril, { owner: about }) } : {}),
       ...(agent.manage ? openerHints(tendril) : {}),
     });
   }
@@ -1546,12 +1548,6 @@ function homeSealOf(value: unknown): HomeSeal | null {
     ? { keyring: s.keyring, inbox: s.inbox, box: s.box as Record<string, unknown> } : null;
 }
 
-/** What this page links to its owner's Home with: Home's inbox key, if Home published one. Home itself has none: only what Home holds could open that link. */
-export async function ownerHomeInbox(tendril: Tendril): Promise<string | null> {
-  const owner = tendril.db.get<string | null>('owner_account', null);
-  return owner ? homeInboxKey(tendril.env, owner, tendril.tid) : null;
-}
-
 export async function requirePageLink(tendril: Tendril, req: Request) {
   const bare = req.headers.get('x-tendril-bare') === '1';
   const link = bare ? tendril.mainLink() : await tendril.linkForKey(req.headers.get('x-tendril-key') ?? '');
@@ -1710,12 +1706,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const owner = principal?.role === 'owner';
     const transitory = isTransitoryRoom(tendril);
     const roomInfo = roomParticipantInfo(tendril);
+    const about = owner ? knownPageOwner(tendril) : null;
     const [name, homeInbox, home, rosterLogId, centralAccess, invite] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
-      owner ? ownerHomeInbox(tendril) : null,
+      about?.then(known => known?.homeInbox ?? null) ?? null,
       owner ? homeOfPage(tendril).catch(() => null) : null,
       owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
-      owner ? centralAccessOffer(tendril) : null,
+      about ? centralAccessOffer(tendril, { owner: about }) : null,
       inviteToJoinWith(tendril, principal),
     ]);
     return json({

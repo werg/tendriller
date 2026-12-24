@@ -10,7 +10,7 @@ import { keyringPublicKeys, pageAccessSummary, pageLogId } from '../src/log-serv
 import { centralAccessOffer } from '../src/central-access';
 import { createTeam, deleteTeam, transferPageToTeam } from '../src/teams';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.mjs';
-import { api, create, createPage, inDO, type Handle } from './helpers';
+import { api, create, createPage, inDO, req, type Handle } from './helpers';
 import { alone, centralOff, close, enter, enterByInvite, first, homeAndPage, homeOf, open, openHome, ownerOf, person, redeem, running, texts, throughHome, until, write, type Device, type HomeDevice } from './helpers/alone';
 
 const PASSKEY = 'c3'.repeat(32);
@@ -204,6 +204,63 @@ describe('"Only I hold the key"', () => {
     await visit(p, owner, page.store, true);
     await deleteTeam(env as never, owner.account, team.slug);
     await visit(p, owner, page.store, true);
+  });
+
+  it('an opening asks the accounts once about all of it; while they do not answer it gives the service nothing, and the next one follows the choice', { timeout: 240_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await close(page);
+    const opening = async () => {
+      const at = await enter(p, owner), res = await req(`${at.base}_tendril/log/page`, { headers: { Cookie: at.cookie } });
+      expect(res.status).toBe(200);
+      return await res.json() as { role: string; homeInbox: string | null; centralAccess?: { keyring: string } | null };
+    };
+    /** While `run` runs: what the page's object asks the accounts about keys; `down`: it gets no answer. */
+    const asking = async (down: boolean, run: () => Promise<unknown>) => {
+      const asked: string[] = [];
+      const real = await inDO(p.id, t => {
+        const accounts = t.env.ACCOUNTS;
+        t.env.ACCOUNTS = new Proxy(accounts, { get(target, key) {
+          if (key === 'prepare') return (sql: string) => {
+            const keys = /host_keys|inbox_key/u.test(sql);
+            if (keys) asked.push(sql);
+            if (keys && down) throw new Error('D1_ERROR: the accounts are not there now');
+            return target.prepare(sql);
+          };
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+        return accounts;
+      });
+      try { await run(); } finally { await inDO(p.id, t => { t.env.ACCOUNTS = real; }); }
+      return asked;
+    };
+    const kept = await heldFor(p);
+    expect(kept).not.toBeNull();
+    expect(await asking(false, async () => {
+      expect(await opening()).toMatchObject({ role: 'owner', homeInbox: expect.stringMatching(/^[0-9a-f]{2368}$/u), centralAccess: { keyring: expect.any(String) } });
+    })).toHaveLength(1);
+
+    // Chosen, and this page has not heard of it yet
+    await env.ACCOUNTS!.prepare("UPDATE accounts SET host_keys = 'none' WHERE id = ?").bind(owner.account).run();
+    const unanswered = async () => {
+      const info = await opening();
+      expect(info).toMatchObject({ role: 'owner', homeInbox: null });
+      expect(info, 'the device hears nothing about a key, so it leaves the page as it is').not.toHaveProperty('centralAccess');
+    };
+    await asking(true, async () => {
+      await unanswered();
+      const device = await open(await enter(p, owner), { store: page.store });
+      expect((await device.background).failures).toEqual([]);
+      expect(device.app.keyrings({ scope: 'central' })).toHaveLength(1);
+      await close(device);
+      expect(await heldFor(p)).toBe(kept);
+      await expect(home.home['hostKeys.status']!(), 'Home cannot say that the service has none').rejects.toThrow();
+    });
+    await visit(p, owner, page.store, false);
+    expect(await home.home['hostKeys.status']!()).toEqual({ state: 'none', pages: [] });
+    // Nor does the service get a new one that way
+    await asking(true, async () => { await unanswered(); expect(await heldFor(p)).toBeNull(); });
+    await close(home);
   });
 
   it('a page whose own switch is off gets no key by moving into a team', { timeout: 180_000 }, async () => {

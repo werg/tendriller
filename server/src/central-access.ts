@@ -25,7 +25,7 @@
 import { branded } from './brand';
 import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
-import { homeOpensPage, ownersChoice } from './host-keys';
+import { homeOpensPage, pageOwner, type PageOwner } from './host-keys';
 import { requireWritesOpen } from './service-state';
 import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, type GroupLockbox, type HostKeyring } from './log-service';
 import { SIGNED_IN, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, type AuthorityRegisters } from './log-authority';
@@ -79,7 +79,7 @@ async function eligibility(t: Tendril): Promise<{ logId: string; private: boolea
  * very page: at once if their Home opens the page, else it stays until Home does. Answers whether
  * the host keeps a key now, and whether only until then.
  */
-async function followOwner(t: Tendril, owner: Awaited<ReturnType<typeof ownersChoice>>): Promise<{ readonly kept: boolean; readonly untilLinked: boolean }> {
+async function followOwner(t: Tendril, owner: PageOwner): Promise<{ readonly kept: boolean; readonly untilLinked: boolean }> {
   const current = record(t);
   if (!current?.secret || endSignInKey(t)) return { kept: false, untilLinked: false };
   if (owner.may || (current.chosenBy !== undefined && current.chosenBy === owner.person)) return { kept: true, untilLinked: false };
@@ -92,9 +92,11 @@ async function followOwner(t: Tendril, owner: Awaited<ReturnType<typeof ownersCh
  * paranoid page, a log that waits to be restored, or central access turned off. A page with no log
  * yet has one too: the device that makes the log admits it there. Makes the secret on first ask,
  * unless the owner's account lets the host keep no key; `chosen`: the owner turns it on for this very page.
+ * Undefined when the owner's choice isn't known now (`owner` null): their device then leaves the page's as it is.
  */
-export async function centralAccessOffer(t: Tendril, { chosen = false }: { readonly chosen?: boolean } = {}): Promise<CentralOffer | null> {
-  const [at, owner] = await Promise.all([eligibility(t), ownersChoice(t)]);
+export async function centralAccessOffer(t: Tendril, { chosen = false, owner: asked = pageOwner(t) }: { readonly chosen?: boolean; readonly owner?: PageOwner | null | Promise<PageOwner | null> } = {}): Promise<CentralOffer | null | undefined> {
+  const [at, owner] = await Promise.all([eligibility(t), asked]);
+  if (owner === null) return undefined;
   const current = record(t);
   if ((at ? !at.private || at.paranoid : pageLogToRestore(t) !== null) || (current?.state === 'off' && !current.byAccount)) return null;
   const chosenBy = chosen && owner.person ? { chosenBy: owner.person } : {};
@@ -221,7 +223,7 @@ export function forgetCentralChoice(t: Tendril): void {
 
 /** Whether the host holds a secret that opens this page; one its owner lets it keep only until Home opens the page goes here too. */
 export async function keepsCentralAccess(t: Tendril): Promise<boolean> {
-  return Boolean(record(t)?.secret) && (await followOwner(t, await ownersChoice(t))).kept;
+  return Boolean(record(t)?.secret) && (await followOwner(t, await pageOwner(t))).kept;
 }
 
 /** The page's log was deleted: the next one gets a keyring of its own. Turned off stays off. */

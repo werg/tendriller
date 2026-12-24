@@ -14,6 +14,7 @@
 import { HttpError, json, readJson } from './http';
 import { homeInboxId } from '../../contract/keyring.mjs';
 import { keepsCentralAccess, leaveCentralAccess } from './central-access';
+import { publishedInboxKey } from './home-tendrils';
 import { HOME_RECOVERY_SLOT, type RecoveryBackup } from './home-recovery-storage';
 import { HOME_SEAL_KEY, holdsPageKeys, logServiceHost, pageLogId, type HomeSeal, type HostKeyring } from './log-service';
 import type { Env } from './env';
@@ -27,16 +28,30 @@ export async function accountHostKeys(env: Env, accountId: string): Promise<Host
   return await env.ACCOUNTS.prepare('SELECT host_keys FROM accounts WHERE id = ?').bind(accountId).first<HostKeys>('host_keys') ?? 'kept';
 }
 
-/**
- * Whether the host may keep itself a key to this page: not when its owner's account said no.
- * `person`: the account the page is one person's of; null on a team's page and one nobody claimed.
- */
-export async function ownersChoice(t: Tendril): Promise<{ readonly person: string | null; readonly may: boolean }> {
-  const row = await t.env.ACCOUNTS.prepare(
-    'SELECT a.id, a.host_keys FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ? AND p.owner_team_id IS NULL',
-  ).bind(t.tid).first<{ id: string; host_keys: HostKeys }>();
-  return { person: row?.id ?? null, may: row === null || row.host_keys === 'kept' };
+/** Whose page this is, as far as keys go. */
+export interface PageOwner {
+  /** The account the page is one person's of; null on a team's page and one nobody claimed. */
+  readonly person: string | null;
+  /** Whether the host may keep itself a key to this page: not when its owner's account said no. */
+  readonly may: boolean;
+  /** What this page links to its owner's Home with: Home's inbox key, if Home published one. Home itself has none: only what Home holds could open that link. */
+  readonly homeInbox: string | null;
 }
+
+/** Asked whenever the owner opens the page, so in one statement. */
+export async function pageOwner(t: Tendril): Promise<PageOwner> {
+  const row = await t.env.ACCOUNTS.prepare(`SELECT o.id, o.host_keys,
+      (SELECT h.inbox_key FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?2 AND h.tendril_id != ?1) AS inbox_key
+    FROM (SELECT 1) LEFT JOIN (SELECT a.id, a.host_keys FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ?1 AND p.owner_team_id IS NULL) o`,
+  ).bind(t.tid, t.db.get<string | null>('owner_account', null)).first<{ id: string | null; host_keys: HostKeys | null; inbox_key: string | null }>();
+  return { person: row?.id ?? null, may: (row?.host_keys ?? 'kept') === 'kept', homeInbox: publishedInboxKey(row?.inbox_key) };
+}
+
+/** The same for opening a page, which waits for no answer: null when the accounts can't be asked now. */
+export const knownPageOwner = (t: Tendril): Promise<PageOwner | null> => pageOwner(t).catch(error => {
+  console.error('The page opens without knowing what its owner chose about keys; the next opening asks again', error);
+  return null;
+});
 
 /**
  * Whether the owner's Home opens this page with nobody else online: the page's Home keyring is on
