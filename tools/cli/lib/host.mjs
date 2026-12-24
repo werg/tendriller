@@ -14,6 +14,7 @@ import { chmod, cp, link, mkdir, open, readFile, readdir, rename, rm, statfs, st
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { unpackTarGz } from '@tendriller/core/archive';
 import { createReleaseDownloader, extractVerifiedTarGz } from '@tendriller/core/release-verify';
 
@@ -287,7 +288,7 @@ export async function releaseConfig(release, vars) {
  */
 export function serveWorkerd(binary, { config, data, port, cwd, log }) {
   const child = spawn(binary, ['serve', '--experimental', '--data-dir', data, '-s', `http=127.0.0.1:${port}`, config], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (/** @type {string} */ text) => { for (const line of text.split('\n')) if (line.trim()) log(line); });
+  for (const input of [child.stdout, child.stderr]) createInterface({ input }).on('line', line => { if (line.trim()) log(line); });
   /** @type {Promise<string>} */
   const exited = new Promise(done => { child.once('error', error => done(error.message)); child.once('exit', (code, name) => done(name ?? `exit code ${code}`)); });
   const running = { pid: child.pid, exited, ended: /** @type {string | null} */ (null), async stop() {
