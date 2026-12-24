@@ -33,15 +33,16 @@ import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
 import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
-import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, readViewChanges, type DelegationChanges, type DelegationSource } from './log-service';
+import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyring } from './central-access';
 import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
+import { PAGE, type AuthorityRegisters } from './log-authority';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
 export const HOME_DELEGATION_VIEW = 'delegation';
 /** The methods a page reaches Home's log and its team's roster log with. */
-const HOME_LOG_METHODS = new Set(['genesisOf', 'readExportedView']);
+const HOME_LOG_METHODS = new Set(['genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'certificatesAfter']);
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const FOLLOWERS_KEY = 'home_delegation_followers';
 const FOLLOWERS_MAX = 1024;
@@ -73,18 +74,24 @@ const HOME_CACHE_KEY = 'home_delegation_home';
 const HOME_CACHE_MS = 5 * 60_000;
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
-interface DelegationRegisters {
-  readonly delegations?: ReadonlyMap<string, { readonly max: string }>;
-  readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly cutTimeMs: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
+const ROLE_RANK: Record<string, number> = { admin: 3, courier: 2, writer: 1, reader: 0 };
+
+function sourceRecordOf(regs: Pick<AuthorityRegisters, 'sources'>, alias: string): { readonly sourceLogId: string; readonly cutTimeMs: number } | null {
+  const entry = regs.sources.get(alias);
+  if (!entry) return null;
+  const record = entry.record as { readonly rule?: { readonly of?: readonly string[] }; readonly roots?: readonly { readonly throughMs: number }[] } | undefined;
+  const sourceLogId = record?.rule?.of?.[0];
+  if (typeof sourceLogId !== 'string') return null;
+  return { sourceLogId, cutTimeMs: record?.roots?.[0]?.throughMs ?? 0 };
 }
 
-/** The accounts the page log's delegations list now (their grants not lapsed). */
-export function delegatedAccounts(regs: DelegationRegisters, nowMs: number): Set<string> {
+/** The accounts seated on this page through a followed authority source (`from:<alias>/*`). */
+export function delegatedAccounts(regs: AuthorityRegisters, nowMs: number): Set<string> {
   const out = new Set<string>();
-  for (const alias of regs.delegations?.keys() ?? []) {
-    for (const [key, grant] of regs.imports.get(alias)?.grants ?? []) {
-      if (key.startsWith('account:') && (grant.expiresAtMs === undefined || grant.expiresAtMs > nowMs)) out.add(key.slice('account:'.length));
-    }
+  for (const gm of regs.groupMembers.values()) {
+    if (!gm.group.startsWith('from:')) continue;
+    if (gm.untilMs !== undefined && gm.untilMs <= nowMs) continue;
+    if (gm.member.startsWith('acct:')) out.add(gm.member.slice('acct:'.length));
   }
   return out;
 }
@@ -93,23 +100,33 @@ export function delegatedAccounts(regs: DelegationRegisters, nowMs: number): Set
 type FollowedAlias = 'home' | typeof TEAM_ROSTER_ALIAS;
 const FOLLOWED: readonly FollowedAlias[] = ['home', TEAM_ROSTER_ALIAS];
 
-/** The page's delegation under `alias` (Home's list, `home`; the team's roster, `roster`), as Home's access sheet shows it. */
+/** The page's source under `alias` (Home's log, `home`; the team's roster, `roster`), as Home's access sheet shows it. */
 export function delegationSummary(regs: unknown, alias: FollowedAlias): { sourceLogId: string; maxRole: string; cutTimeMs: number; grants: number } | null {
-  const r = regs as DelegationRegisters;
-  const d = r.delegations?.get(alias);
-  const imp = r.imports.get(alias);
-  if (!d || !imp) return null;
-  return { sourceLogId: imp.sourceLogId, maxRole: d.max, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
+  const r = regs as AuthorityRegisters;
+  const src = sourceRecordOf(r, alias);
+  if (!src) return null;
+  const prefix = `from:${alias}/`;
+  let maxRole: string | null = null;
+  for (const g of r.grants.values()) {
+    if (g.target !== PAGE || !g.subject.startsWith(prefix)) continue;
+    if (maxRole === null || (ROLE_RANK[g.role] ?? -1) > (ROLE_RANK[maxRole] ?? -1)) maxRole = g.role;
+  }
+  if (maxRole === null) return null;
+  let grants = 0;
+  for (const gm of r.groupMembers.values()) if (gm.group.startsWith(prefix)) grants += 1;
+  return { sourceLogId: src.sourceLogId, maxRole, cutTimeMs: src.cutTimeMs, grants };
 }
 
 /**
- * After an authority change of the page log: the accounts its delegations list (they may
- * sign in on the page before their first device joins). Subscribes the page with its Home when it
- * follows Home's list or the team's roster.
+ * After an authority change of the page log: the accounts seated via followed sources. Subscribes
+ * the page with its Home when it follows Home's log or the team's roster.
  */
-export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): Set<string> {
+export function noteHomeDelegation(t: Tendril, regs: AuthorityRegisters): Set<string> {
   const listed = delegatedAccounts(regs, t.now());
-  const sources = FOLLOWED.flatMap(alias => (regs.delegations?.has(alias) ? [regs.imports.get(alias)?.sourceLogId ?? ''] : [])).filter(Boolean).sort().join(',');
+  const sources = FOLLOWED.flatMap(alias => {
+    const sum = delegationSummary(regs, alias);
+    return sum ? [sum.sourceLogId] : [];
+  }).sort().join(',');
   if (sources && t.db.get<string | null>(SUBSCRIBED_KEY, null) !== sources) scheduleSubscribe(t, sources);
   return listed;
 }
@@ -168,22 +185,28 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   };
   return {
     genesisOf: logId => call('genesisOf', [logId]),
-    readExportedView: (logId, viewName, options) => call('readExportedView', options === undefined ? [logId, viewName] : [logId, viewName, options]),
+    boot: (logId, request) => call('boot', request === undefined ? [logId] : [logId, request]),
+    pullAfter: (logId, domain, cursor, options) => call('pullAfter', options === undefined ? [logId, domain, cursor] : [logId, domain, cursor, options]),
+    getLatestCheckpoint: (logId, domain, reader) => call('getLatestCheckpoint', reader === undefined ? [logId, domain] : [logId, domain, reader]),
+    certificatesAfter: (logId, domain, after, options) => call('certificatesAfter', options === undefined ? [logId, domain, after] : [logId, domain, after, options]),
   } as DelegationSource;
 }
 
-/** This object's own service, for its own log following the roster log next to it (the same three methods). */
+/** This object's own service, for its own log following the roster log next to it. */
 function localSource(t: Tendril): DelegationSource {
   const service = logServiceHost(t).service;
   return {
     genesisOf: logId => service.genesisOf(logId),
-    readExportedView: (logId, viewName, options) => service.readExportedView(logId, viewName, options),
+    boot: (logId, request) => service.boot(logId, request),
+    pullAfter: (logId, domain, cursor, options) => service.pullAfter(logId, domain, cursor, options),
+    getLatestCheckpoint: (logId, domain, reader) => service.getLatestCheckpoint(logId, domain, reader),
+    certificatesAfter: (logId, domain, after, options) => service.certificatesAfter(logId, domain, after, options),
   } as DelegationSource;
 }
 
-/** Whether a call `(method, args)` reads only `logId`'s `view` (or its genesis). */
-const readsOnly = (method: string, args: unknown, logId: string | null, view: string) =>
-  logId !== null && Array.isArray(args) && args[0] === logId && (method !== 'readExportedView' || args[1] === view);
+/** Whether a call `(method, args)` reads only `logId` (and its authority domain where applicable). */
+const readsOnly = (method: string, args: unknown, logId: string | null, _view: string) =>
+  logId !== null && Array.isArray(args) && args[0] === logId && (method === 'genesisOf' || method === 'boot' || args[1] === 'authority');
 
 /**
  * `POST /log/home/<method>` and `/log/roster/<method>` on the page origin, for the page's devices
@@ -316,20 +339,15 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
  * here: a page that holds that cut moves without calling back. Pages that stopped following are
  * forgotten.
  */
-async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string, changedFrom?: number | null, revoke?: Withdrawal, onRevoking?: (pageIds: string[]) => void): Promise<void> {
+async function pushToFollowers(t: Tendril, sourceLogId: string, _viewName: string, _changedFrom?: number | null, revoke?: Withdrawal, onRevoking?: (pageIds: string[]) => void): Promise<void> {
   const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
   if (!followers.length) return;
   const service = logServiceHost(t).service;
-  // The cut the publish changed when it is known (followers that were current hold it), else the one pushed last
-  const since = changedFrom ?? t.db.get<number | null>(PUSHED_KEY(sourceLogId), null);
-  let changes: string | undefined;
   let cutTimeMs: number | null = null;
   try {
-    const read = since === null ? null : await readViewChanges(service, sourceLogId, viewName, since);
-    cutTimeMs = read?.pages[0]?.cutTimeMs ?? (await service.readExportedView(sourceLogId, viewName, { limit: 1 })).cutTimeMs;
-    const wire = read && cutTimeMs > since! ? logWire.encode(read) : '';
-    if (wire && wire.length <= PUSH_CHANGES_MAX_BYTES) changes = wire;
-  } catch { /* no cut held, or the last pushed one is gone: each page reads what it needs */ }
+    const ckpt = await service.getLatestCheckpoint(sourceLogId, 'authority').catch(() => null);
+    cutTimeMs = ckpt?.cut.throughMs ?? (await service.authorityRegisters(sourceLogId)).timeMs;
+  } catch { /* no authority state yet */ }
   // Every follower is behind until its push lands: recorded first, so an object that stops mid-push retries the rest
   const now = t.now();
   const behind = t.db.get<Behind>(BEHIND_KEY, {});
@@ -344,7 +362,7 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
   if (cutTimeMs !== null) t.db.set(PUSHED_KEY(sourceLogId), cutTimeMs);
-  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes, onRevoking);
+  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), undefined, onRevoking);
 }
 
 /**

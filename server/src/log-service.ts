@@ -9,6 +9,7 @@ import { findSourceCommit } from '../../contract/source-commits.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
+  createAuthorityEntry,
   createLog,
   createLogIdentity,
   createLogServiceHandler,
@@ -20,15 +21,11 @@ import {
   decodeLogWire,
   deviceSubjectOf,
   encodeLogWire,
-  parseDelegationViewEntries,
-  activateForeignImport,
-  delegationViewEntries,
-  publishExportedView as publishSignedView,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
   openLogServiceHost,
-  signerId,
+  type AuthorityAssertion,
   type DomainLogGenesis,
   type LogPrincipalIdentity,
   type RelayedSignal,
@@ -69,7 +66,7 @@ import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, serveP
 import { accountPrincipal } from './shared-files';
 import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysFor, forgetCentralKey, handleCentralAccess, noteCentralAuthority, type CentralOffer } from './central-access';
 import { knownPageOwner, pageOwner } from './host-keys';
-import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
 import { AGENTS_GROUP, inviteSignsIn, LEVEL, OWNERS_GROUP, PAGE, SIGNED_IN, accountSubject, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
@@ -980,78 +977,42 @@ export async function holdsPageKeys(tendril: Tendril, logId: string, of: HostKey
   return wanted.length > 0;
 }
 
-/** What a page reaches its Home's log with (home-delegation.ts): the calls an import needs. */
-export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'readExportedView'>;
+/** What a page reaches its Home's log with (home-delegation.ts): the calls an authority source needs. */
+export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'boot' | 'pullAfter' | 'getLatestCheckpoint' | 'certificatesAfter'>;
 
-type ExportedViewPage = Awaited<ReturnType<LogServiceApi['readExportedView']>>;
-/** A source cut's changes since a cutTimeMs, as `readExportedView` pages with `since` (what a push carries, home-delegation.ts). */
-export interface DelegationChanges { readonly since: number; readonly pages: readonly ExportedViewPage[] }
-
-/** Bytes of grant keys one import fact carries here at most; a larger change goes through a session, which splits it. */
-const DIRECT_IMPORT_BYTES = 256 * 1024;
-
-/** Every page of `viewName`'s changes since `since` (the latest cut, or `cutTimeMs`'s). */
-export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string, since: number, cutTimeMs?: number): Promise<DelegationChanges> {
-  const pages: ExportedViewPage[] = [];
-  let page = await source.readExportedView(logId, viewName, { since, ...(cutTimeMs !== undefined ? { cutTimeMs } : {}) });
-  for (;;) {
-    pages.push(page);
-    if (page.next === null) return { since, pages };
-    page = await source.readExportedView(logId, viewName, { since, cutTimeMs: pages[0]!.cutTimeMs, after: page.next });
-  }
-}
+/** Placeholder for carried source changes (0.4.0 authority sources sync via `hearFrom` / `tell`). */
+export interface DelegationChanges { readonly since: number }
 
 /**
- * As a keyring whose secret the host keeps (central access): move the page log's import `alias` (a
- * delegation, Home's list or the team's roster) to the source's latest cut. The keyring is a member,
- * and a member may relay a cut: the import fact carries what changed in the cut's grants since the
- * cut the log holds, which the log checks against the source creator's signed cut. `pushed`, the
- * changes a source's object sent with its push, saves reading them back when they start at the
- * held cut. One fact, signed and submitted with no session (a session would replay the log's whole
- * authority first); a change too large for one fact, or a held cut the source no longer serves,
- * goes through the keyring's session. Returns the import's cutTimeMs, or null when the page has no
- * such import.
+ * As a keyring whose secret the host keeps (central access): relay the latest signed authority news
+ * from source `alias` (Home's log or the team's roster) into the page's log via `LogSession.hearFrom`.
+ * Returns the source's latest heard timestamp, or null when the page has no such source.
  */
-export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyring, alias: string, source: DelegationSource, pushed?: DelegationChanges): Promise<number | null> {
+export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyring, alias: string, source: DelegationSource, _pushed?: DelegationChanges): Promise<number | null> {
   const logId = pageLogId(tendril);
   if (logId === null) return null;
   const host = logServiceHost(tendril);
-  const declared = (await host.service.authorityRegisters(logId)).imports.get(alias);
+  const declared = (await host.service.authorityRegisters(logId)).sources.get(alias);
   if (!declared) return null;
-  let changes = pushed?.since === declared.cutTimeMs && pushed.pages.length > 0 ? pushed : null;
-  if (changes === null) {
-    const latest = await source.readExportedView(declared.sourceLogId, declared.viewName, { limit: 1 });
-    if (latest.cutTimeMs <= declared.cutTimeMs) return declared.cutTimeMs;
-    changes = await readViewChanges(source, declared.sourceLogId, declared.viewName, declared.cutTimeMs, latest.cutTimeMs).catch(error => {
-      if (/EXPORT_VIEW_TIME_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) return null;
-      throw error;
-    });
-  }
-  const cut = changes?.pages[0];
-  if (cut !== undefined && cut.cutTimeMs <= declared.cutTimeMs) return declared.cutTimeMs;
-  const entries = changes?.pages.flatMap(p => p.entries) ?? [];
+  const record = declared.record as { readonly rule?: { readonly of?: readonly string[] }; readonly roots?: readonly { readonly throughMs: number }[] } | undefined;
+  const sourceLogId = record?.rule?.of?.[0];
+  if (typeof sourceLogId !== 'string') return null;
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   try {
-    if (cut === undefined || entries.reduce((n, e) => n + e.key.byteLength, 0) > DIRECT_IMPORT_BYTES) {
-      const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
-      await session.bootFromHost();
-      return (await session.importExportedView({ sourceHost: source as unknown as LogServiceApi, alias })).cutTimeMs;
-    }
-    const removed = entries.filter(e => e.value === null).map(e => new TextDecoder().decode(e.key));
-    const set = parseDelegationViewEntries(entries.filter(e => e.value !== null) as { key: Uint8Array; value: Uint8Array }[]);
-    await activateForeignImport(host.service, logId, {
-      activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName, held: declared,
-      cut: cut.cut, grants: { set, removed }, authorTimeMs: tendril.now(),
-    });
-    return cut.cutTimeMs;
+    const pageSession = new LogSession({ logId, identity: keyring, host: host.service, domains: [], now: () => tendril.now() });
+    const sourceSession = new LogSession({ logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, domains: [], now: () => tendril.now() });
+    await Promise.all([pageSession.bootFromHost(), sourceSession.bootFromHost()]);
+    await pageSession.hearFrom(sourceSession);
+    const updated = pageSession.authority?.latest().registers.sources.get(alias);
+    const updatedRec = updated?.record as { readonly roots?: readonly { readonly throughMs: number }[] } | undefined;
+    return updatedRec?.roots?.[0]?.throughMs ?? record?.roots?.[0]?.throughMs ?? 0;
   } finally { wipeIdentity(keyring); }
 }
 
 /**
  * A log on this object's service whose only member is a keyring the host keeps (`secretHex` derives
  * it over `saltHex`, contract/keyring.mjs): its creator, an owner. One public domain, `domain`; no
- * one joins (the host issues sign-in attestations only for the page's own log), and no one anchors
- * it (settlement `'none'`). Returns its id.
+ * one joins (the host issues sign-in attestations only for the page's own log). Returns its id.
  */
 export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string, domain: string): Promise<string> {
   const identity = await keyringOf(secretHex, saltHex);
@@ -1059,10 +1020,8 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
     const genesis = await createLog(logServiceHost(tendril).service, {
       creator: identity, creatorAccountId: accountId,
       domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
-      // Its one member is the host-kept keyring and nothing reads its finality: its views' cuts are
-      // signed by the keyring, the one key on the log's list, which is what an importing page checks
       finality: 'none',
-      signers: { list: [signerId(identity.publicKeyHex)] },
+      signers: { devices: [identity.id] },
       grants: [{ subject: SIGNED_IN, role: 'reader', target: PAGE }],
     });
     return genesis.logId;
@@ -1070,11 +1029,9 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
 }
 
 /**
- * As the keyring that owns a `createKeyringLog` log: publish its delegation view `viewName` with
- * `grants`, unless its latest cut lists the same. Only what changed is published (`changes`), so the
- * service and every log that follows the view do work in proportion to the change; a signed request
- * on this object's own service, with no session. Returns the cut's cutTimeMs, whether it is new, and
- * the cutTimeMs it changed (null for a first cut).
+ * As the keyring that owns a `createKeyringLog` log (e.g. a team's roster log): update the log's
+ * authority grants to match `grants` (`acct:<accountId>` -> role), and tell the service to vote
+ * its authority root so following pages can verify seats and departures.
  */
 export async function publishDelegationAsKeyring(
   tendril: Tendril,
@@ -1082,75 +1039,45 @@ export async function publishDelegationAsKeyring(
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
 ): Promise<{ cutTimeMs: number; published: boolean; since: number | null }> {
   const host = logServiceHost(tendril);
-  let cut: { cutTimeMs: number; entries: ViewEntry[] } | null = null;
-  try { cut = await readWholeView(host.service, log.logId, log.viewName); } catch (error) {
-    if (!/EXPORT_VIEW_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) throw error;
+  const regs = await host.service.authorityRegisters(log.logId);
+  const since = regs.timeMs > 0 ? regs.timeMs : null;
+  const wanted = new Map(grants.map(g => [accountSubject(g.accountId), g]));
+  const existing = new Map<string, { role: string; expiresAtMs?: number }>();
+  for (const g of regs.grants.values()) {
+    if (g.target === PAGE && g.subject.startsWith('acct:')) {
+      existing.set(g.subject, { role: g.role, ...(g.expiresAtMs !== undefined ? { expiresAtMs: g.expiresAtMs } : {}) });
+    }
   }
-  const wanted = delegationViewEntries(grants as Parameters<typeof delegationViewEntries>[0]);
-  const held = new Map((cut?.entries ?? []).map(e => [new TextDecoder().decode(e.key), hexOf(e.value)]));
-  const set = wanted.filter(([key, value]) => held.get(key) !== hexOf(value));
-  const keep = new Set(wanted.map(([key]) => key));
-  const removed = [...held.keys()].filter(key => !keep.has(key));
-  if (cut && set.length === 0 && removed.length === 0) return { cutTimeMs: cut.cutTimeMs, published: false, since: cut.cutTimeMs };
-  const body = cut
-    ? { domain: log.domain, viewName: log.viewName, changes: { set, removed }, keyMode: 'order-keyed' as const }
-    : { domain: log.domain, viewName: log.viewName, entries: wanted, keyMode: 'order-keyed' as const };
+  const assertions: AuthorityAssertion[] = [];
+  for (const [subject, cur] of existing) {
+    const next = wanted.get(subject);
+    if (!next || next.role !== cur.role || next.expiresAtMs !== cur.expiresAtMs) {
+      assertions.push({ relation: 'revoke_grant', subject, role: cur.role, target: PAGE });
+    }
+  }
+  for (const [subject, next] of wanted) {
+    const cur = existing.get(subject);
+    if (!cur || cur.role !== next.role || cur.expiresAtMs !== next.expiresAtMs) {
+      assertions.push({ relation: 'grant', subject, role: next.role, target: PAGE, ...(next.expiresAtMs !== undefined ? { expiresAtMs: next.expiresAtMs } : {}) });
+    }
+  }
+  if (assertions.length === 0) return { cutTimeMs: regs.timeMs, published: false, since };
   const identity = await keyringOf(log.secretHex, log.saltHex);
   try {
-    // The keyring created the log, so it signs the cut importers check
-    const view = await publishSignedView(host.service, log.logId, identity, body, { nowMs: () => tendril.now() });
-    return { cutTimeMs: view.cutTimeMs, published: true, since: cut?.cutTimeMs ?? null };
+    const now = Math.max(tendril.now(), regs.timeMs + 1);
+    const { entry, keys } = createAuthorityEntry({ logId: log.logId, author: identity, authorTimeMs: now, assertions });
+    await host.service.submitEntries(log.logId, 'authority', [{ entry, keys }]);
+    await host.service.vote(log.logId).catch(() => {});
+    return { cutTimeMs: now, published: true, since };
   } finally { wipeIdentity(identity); }
 }
 
-type ViewEntry = { readonly key: Uint8Array; readonly value: Uint8Array };
-
-/** Every entry of exported view `viewName`'s latest cut, read page by page (`readExportedView` pages). */
-async function readWholeView(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string): Promise<{ cutTimeMs: number; entries: ViewEntry[] }> {
-  let page = await source.readExportedView(logId, viewName);
-  const entries: ViewEntry[] = [];
-  for (;;) {
-    for (const e of page.entries) if (e.value !== null) entries.push({ key: e.key, value: e.value });
-    if (page.next === null) return { cutTimeMs: page.cutTimeMs, entries };
-    page = await source.readExportedView(logId, viewName, { cutTimeMs: page.cutTimeMs, after: page.next });
-  }
-}
-
-/** Whether `accountId` is listed in this log's own delegation view's latest cut (Home's list). */
+/** Whether `accountId` holds a role on this log's authority registers (Home's list). */
 export async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
   try {
-    // One lookup of the account's key in the latest cut (this object's own service: its answer is trusted)
-    const [[key]] = delegationViewEntries([{ accountId, role: 'reader' }]);
-    const found = await logServiceHost(tendril).service.proveExportedViewLookup(logId, HOME_DELEGATION_VIEW, new TextEncoder().encode(key));
-    return found.proof.kind === 'inclusion';
+    const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
+    return accountPageRole(regs, accountId) !== null;
   } catch { return false; }
-}
-
-/**
- * Home's delegation view is its roster: on Home's origin it is served (whole, or one lookup) only to
- * Home's owner and to the accounts it lists; the owner's pages read it through their own host
- * (home-delegation.ts). Other exported views stay public. Returns the request to serve, or a refusal.
- */
-async function guardDelegationRead(tendril: Tendril, req: Request): Promise<Request | Response> {
-  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
-  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
-  let args: unknown;
-  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
-  const [logId, viewName] = Array.isArray(args) ? args : [];
-  if (viewName === HOME_DELEGATION_VIEW && typeof logId === 'string') {
-    let principal: Awaited<ReturnType<typeof pagePrincipal>> | null = null;
-    try { principal = await pagePrincipal(tendril, req); } catch (err) { if (!(err instanceof HttpError) || (err.status !== 401 && err.status !== 403)) throw err; }
-    const allowed = principal !== null && principal.accountId !== null && (principal.role === 'owner' || await delegationViewLists(tendril, logId, principal.accountId));
-    if (!allowed) return wire(403, { error: "FORBIDDEN: Home's list is for its owner and the people it lists" });
-  }
-  return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
-}
-
-/** The cutTimeMs of the page log's latest cut of Home's list (`HOME_DELEGATION_VIEW`), or null without one. */
-async function delegationCutTime(tendril: Tendril): Promise<number | null> {
-  const logId = pageLogId(tendril);
-  if (logId === null) return null;
-  return logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW, { limit: 1 }).then(cut => cut.cutTimeMs, () => null);
 }
 
 /** The page's log, once it has one. */
@@ -1882,9 +1809,9 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     await admitPageTraffic(tendril.env, tendril.tid, null);
     return ownerLogCall(tendril, req, method, principal.accountId ?? '', principal);
   }
-  // On private bare-URL pages, block unauthenticated CAS existence probing (`hasCasNode`) while
-  // keeping signature-carrying Chronolog device flows (`boot`, `submitEntry`, `pullAfter`, etc.) working.
-  if (method === 'hasCasNode' && req.headers.get('x-tendril-bare') === '1' && !tendril.db.get<boolean>('open_readers', false)) {
+  // On private bare-URL pages, block unauthenticated CAS existence probing (`holdsContent`) while
+  // keeping signature-carrying Chronolog device flows (`boot`, `submitEntries`, `pullAfter`, etc.) working.
+  if (method === 'holdsContent' && req.headers.get('x-tendril-bare') === '1' && !tendril.db.get<boolean>('open_readers', false)) {
     await pagePrincipal(tendril, req);
   }
   // Visitor/device-signed log calls charge only the page's public budget, never the owner's account budget.
@@ -1919,19 +1846,10 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (checked instanceof Response) return checked;
     ({ request, logId: restoring } = checked);
   }
-  if (method === 'readExportedView' || method === 'proveExportedViewLookup' || method === 'proveExportedViewRange') {
-    const guarded = await guardDelegationRead(tendril, request);
-    if (guarded instanceof Response) return guarded;
-    request = guarded;
-  }
-  // The cut of Home's list a publish changes: its push carries what changed since (home-delegation.ts)
-  const changedFrom = method === 'publishExportedView' ? await delegationCutTime(tendril) : null;
   const res = await handler(request);
   if (rosterDenied !== null) return rosterDenied;
   if (res === null) throw new HttpError(404, 'not_found');
-  // A new cut of Home's list: the pages that follow it move to it
-  if (method === 'publishExportedView' && res.ok) scheduleHomeDelegationPush(tendril, changedFrom);
-  if (method === 'completeRestore' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);
+  if (method === 'giveCopy' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);
   if (method === 'deleteLog' && res.ok) {
     const deleted = (decodeLogWire(await res.clone().text()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
     if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); forgetCentralKey(tendril); }
@@ -1950,7 +1868,7 @@ function serviceKeys(tendril: Tendril): { issuerPublicKeyHex: string; anchorKeyH
 }
 
 /** A test host's page-log windows (log-anchors.ts `testSettlementWindows`), which a log the page creates names. */
-function settlementWindows(tendril: Tendril): { settlementWindows?: { slackMs: number; intervalMs: number } } {
+function settlementWindows(tendril: Tendril): { settlementWindows?: { quietMs: number; intervalMs: number } } {
   const windows = testSettlementWindows(tendril.env);
   return windows ? { settlementWindows: windows } : {};
 }
@@ -1979,10 +1897,10 @@ export async function pageAccessSummary(tendril: Tendril, noted: ReturnType<type
   const members = pageMembers(genesis, regs).map(m => ({
     publicKey: m.publicKey, role: m.role, accountId: m.accountId,
     keyring: m.keyringScope === null ? null : m.keyringScope.replace(/^invite:.*/u, 'invite'),
-    keyReady: regs.wrapKeys.has(m.publicKey),
+    keyReady: regs.wrapKeys.has(principalOfSubject(deviceSubjectOf(m.publicKey))),
     /** The page gives its account a role by name, beside any list it follows. */
     ...(m.accountId !== null && accountPageRole(regs, m.accountId) !== null ? { named: true } : {}),
-    ...(m.publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}),
+    ...(principalOfSubject(deviceSubjectOf(m.publicKey)) === genesis.creator ? { creator: true } : {}),
     ...(noted.has(m.publicKey) ? { ...noted.get(m.publicKey)! } : {}),
   }));
   // The role a signed-in account the page names no other way holds: the page's grant to `@signed-in`

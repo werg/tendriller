@@ -127,18 +127,18 @@ export { rosterDelegationSource };
  * @param {LogApplicationSession} app
  * An account a rule for its organization let in (a device of it was attested for a group the log
  * names) holds of its own only what names it otherwise: `@signed-in` counts for whom Home invited.
- * @returns {(principalHex: string) => { readonly role: string | null, readonly organization: boolean }}
+ * @returns {(principalHex: import('@chronolog/peer-session').PrincipalId) => { readonly role: string | null, readonly organization: boolean }}
  */
 function ownRoles(app) {
   const regs = registersOf(app);
   if (!regs) return () => ({ role: null, organization: false });
   const without = (/** @type {Partial<Record<string | symbol, unknown>>} */ replaced) => new Proxy(regs, { get: (target, prop) => (prop in replaced ? replaced[prop] : Reflect.get(target, prop, target)) });
-  const own = without({ delegations: new Map() });
+  const own = without({ sources: new Map() });
   const named = new Set([...regs.grants.values()].map(g => g.subject).concat([...regs.groupMembers.values()].map(m => m.member)).filter(s => s.startsWith('org:')));
-  const accountOf = (/** @type {string} */ key) => regs.accounts.get(key);
+  const accountOf = (/** @type {import('@chronolog/peer-session').PrincipalId} */ key) => regs.accounts.get(key);
   const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(key)] : [])));
   const personal = throughOrganization.size === 0 ? own : without({
-    delegations: new Map(), joinGroups: new Map(),
+    sources: new Map(), joinGroups: new Map(),
     grants: new Map([...regs.grants].filter(([, g]) => g.subject !== SIGNED_IN)),
     groupMembers: new Map([...regs.groupMembers].filter(([, m]) => m.member !== SIGNED_IN)),
   });
@@ -335,14 +335,14 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return withCode(seed, async (bytes, keyring) => {
       const codes = app.keyrings({ scope: RECOVERY_SCOPE });
       if (codes.length === 0) throw off();
-      if (!codes.some(k => k.principalHex === keyring.publicKeyHex)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+      if (!codes.some(k => k.principalHex === keyring.id)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
       if (!app.isMember() && !await approveWithCode(keyring)) {
         openOnceIn(bytes);
         return { recovered: false, approval: approvalNeeded(app) };
       }
       const keys = await app.unlockWith(keyring);
-      // Where no device is left that may sign Home's list, the code hands that on to this one
-      if (app.session.host && await app.updateViewSigners(HOME_DELEGATION_VIEW, { signer: keyring }).then(() => true, () => false)) await delegation.flush();
+      // Sync Home's authority state once unlocked
+      if (app.session.host) await delegation.flush().catch(() => {});
       await cameBack.set('1').catch(() => {});
       for (const tell of cameBackHeard) tell();
       return { recovered: true, keys };
@@ -373,7 +373,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   const notTheirs = () => refused('HOME_RECOVERY_APPROVAL', 'This recovery code cannot let this device in: it belongs to somebody else, or this Home did not approve the device it was made on. Approve this device from another Home device.');
   /** Let this waiting device in with the code's keyring; false while other approvers have to confirm still. @param {LogPrincipalIdentity} keyring */
   async function approveWithCode(keyring) {
-    const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
+    const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.id);
     if (!request) {
       throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices, and this one has not asked yet. Check your connection, then use your code again.');
     }
@@ -486,12 +486,12 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const page = await LogApplicationSession.open({ genesis: await host.genesisOf(summary.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
         // Home holds a page's keys only while it runs: what comes in as this keyring later (a new
         // device, with nobody else there) needs those Home made itself from the service too
-        /** @type {Map<string, number>} */
+        /** @type {Map<string, string>} */
         const kept = new Map();
         const keepKeys = async () => {
           const now = [...registersOf(page)?.groups ?? []].map(([group, g]) => /** @type {const} */ ([group, g.currentEpoch]));
           if (now.every(([group, epoch]) => kept.get(group) === epoch)) return;
-          await confirmMemberKeys(page, page.publicKeyHex);
+          await confirmMemberKeys(page, page.id);
           for (const [group, epoch] of now) kept.set(group, epoch);
         };
         const close = async () => { await page.close().catch(() => {}); identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
@@ -500,7 +500,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         } catch (error) { await close(); throw error; }
         if (!page.isMember()) { await close(); return null; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), /** @type {typeof fetch} */ (routes.fetch));
-        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.publicKeyHex) ?? null });
+        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.id) ?? null });
         return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, keepKeys, close };
       };
       // A device of the page may replace its Home keyring just then: the page has another one now
@@ -609,7 +609,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
     const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
     // This device's own account (the one the log binds its key to) is never removed from Home here
-    const own = registersOf(app)?.accounts.get(app.publicKeyHex) ?? null;
+    const own = registersOf(app)?.accounts.get(app.id) ?? null;
     const home = await governed(app, () => removeDevice(app, publicKey));
     const accountGone = home.applied && accountId && accountId !== own
       && !app.members().some(m => m.accountId === accountId && m.role)
@@ -637,7 +637,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (!targets.length) continue;
           let proposed = false;
           for (const key of targets) {
-            const outcome = await actOn(pageId, ({ page }) => (accountGone ? removeDevice(page, key, own) : page.removeDevice(key)));
+            const outcome = await actOn(pageId, async ({ page }) => { if (accountGone) await removeDevice(page, key, own); else await page.removeDevice(key); });
             proposed ||= Boolean(/** @type {{ readonly proposed?: unknown } | undefined} */ (outcome)?.proposed);
           }
           (proposed ? pendingAccess : removedFrom).push(pageId);
@@ -813,15 +813,15 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         manager();
         return withCode(seed, async (bytes, keyring) => {
           const before = await active();
-          if (expectedEnrollment !== undefined && before?.publicKey !== keyring.publicKeyHex && (before?.enrollment ?? null) !== expectedEnrollment) {
+          if (expectedEnrollment !== undefined && before?.publicKey !== keyring.id && (before?.enrollment ?? null) !== expectedEnrollment) {
             throw refused('HOME_RECOVERY_CHANGED', 'Recovery changed on another device. Reopen setup to use the current method.');
           }
           // Recovery counts as on (`homeRecoveryEnabled`) only once all of this has finished
-          return settingUpKeyring(app, keyring.publicKeyHex, async () => {
+          return settingUpKeyring(app, keyring.id, async () => {
             // An owner's code is an owner's keyring: it hands the signing of Home's list on to the device
             // its person comes back with, and lets that device in where Home approves each one.
             // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
-            const self = app.members().find(m => m.principalHex === app.publicKeyHex);
+            const self = app.members().find(m => m.principalHex === app.id);
             if (app.admissionMode === 'approval' && self?.attested) {
               throw refused('HOME_RECOVERY_DEVICE', 'Make the recovery code on a device this Home approved: this one is in by its sign-in only, so a code made here could not let your next device in.');
             }
@@ -859,7 +859,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         try {
           return await withCode(seed, async (bytes, keyring) => {
             const kit = await requireActive();
-            if (kit.publicKey !== keyring.publicKeyHex) throw refused('HOME_RECOVERY_CODE_STALE', 'Enter the recovery code for this Home.');
+            if (kit.publicKey !== keyring.id) throw refused('HOME_RECOVERY_CODE_STALE', 'Enter the recovery code for this Home.');
             await saveCopies(bytes, kit.enrollment, options);
             return { enrollment: kit.enrollment };
           });

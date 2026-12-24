@@ -1,16 +1,44 @@
 // The shapes verified observations take (see log-observations.mjs). Types only.
-import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { JsonValue } from '@chronolog/peer-session';
-
-type Observations = LogApplicationSession['observations'];
-type Outbox = LogApplicationSession['outbox'];
-type PageVerdict = Awaited<ReturnType<Observations['verify']>>;
-type PageConsent = Awaited<ReturnType<Observations['consent']>>;
-type PageExport = Awaited<ReturnType<Observations['defineExport']>>;
-type PageConnection = Awaited<ReturnType<Observations['connect']>>;
+import type { LogSource, LogSourceRule } from '@chronolog/peer-session/log-service';
 
 /** What an export covers: one topic's state at a JSON path, its program's answer to a query, or a proved page program. */
-export type ObservationProjection = PageExport['projection'];
+export type ObservationProjection =
+  | { readonly kind: 'json-path'; readonly topic: string; readonly path: readonly (string | number)[] }
+  | { readonly kind: 'query'; readonly topic: string; readonly input: JsonValue }
+  | { readonly kind: 'page-sequence'; readonly program: unknown };
+
+export interface PageExport {
+  readonly name: string;
+  readonly domain: string;
+  readonly projection: ObservationProjection;
+  readonly evidence?: 'proof';
+}
+
+export interface PageConnection {
+  readonly name: string;
+  readonly source: string;
+  readonly domain: string | null;
+  readonly projection: ObservationProjection;
+}
+
+export interface PageConsent {
+  readonly name: string;
+  readonly export: string;
+  readonly to: '*' | readonly string[];
+  readonly quorum?: number;
+}
+
+export interface PageVerdict {
+  readonly id: string;
+  readonly source: string;
+  readonly domain: string;
+  readonly projection: ObservationProjection;
+  readonly result: { readonly present: boolean; readonly value: JsonValue };
+  readonly coverage: { readonly count: number; readonly digest: string };
+  readonly evidence: 'replay' | 'page-proof' | 'attested' | 'shown';
+  readonly consent?: PageConsent | null;
+}
 
 /** A declared export: `{ name, topic, query }` or `{ name, topic, path? }`, in the topic's domain unless `domain` names another. */
 export interface ObservationExportDeclaration {
@@ -30,7 +58,7 @@ export interface ObservationExportDeclaration {
   readonly deliver?: string | readonly string[] | null;
 }
 
-/** What a receiving page expects of a source, and where its page lives (to follow its outbox). */
+/** What a receiving page expects of a source, and where its page lives. */
 export interface ObservationConnectionDeclaration {
   readonly name: string;
   /** The source page's 64-hex log id. */
@@ -53,9 +81,9 @@ export interface ObservationsDeclaration {
   readonly outbox?: boolean | string;
 }
 
-/** What a verification established, as plain JSON: Chronolog's verdict without the covered fact ids. */
-export type ObservationVerdict = Pick<PageVerdict, 'id' | 'source' | 'domain' | 'projection' | 'result' | 'evidence' | 'consent'> & {
-  /** How many signed facts the certificate covers, and their digest. */
+/** What a verification established, as plain JSON. */
+export type ObservationVerdict = Pick<PageVerdict, 'id' | 'source' | 'domain' | 'projection' | 'result' | 'evidence'> & {
+  readonly consent: PageConsent | null;
   readonly coverage: Pick<PageVerdict['coverage'], 'count' | 'digest'>;
 };
 
@@ -63,7 +91,16 @@ export type ObservationVerdict = Pick<PageVerdict, 'id' | 'source' | 'domain' | 
 export interface RejectedObservation { readonly certificate: string; readonly error: string }
 
 /** A connection's state on this device, with the deliveries the follower refused. */
-export type ObservationState = Awaited<ReturnType<Observations['get']>> & { readonly rejected: readonly RejectedObservation[] };
+export interface ObservationState {
+  readonly status: 'verified' | 'behind' | 'incomparable' | 'pending' | 'conflict';
+  readonly source: string;
+  readonly certificate?: string;
+  readonly result?: { readonly present: boolean; readonly value: JsonValue };
+  readonly coverage?: { readonly count: number; readonly digest: string };
+  readonly evidence?: PageVerdict['evidence'];
+  readonly consent?: PageConsent | null;
+  readonly rejected: readonly RejectedObservation[];
+}
 
 /** One poll of a followed source page; `delivered` is null when the follower just started. */
 export interface FollowedObservations { readonly name: string; readonly delivered: number | null; readonly rejected: readonly RejectedObservation[] }
@@ -74,7 +111,7 @@ export interface SharedObservation {
   readonly certificate: string;
   readonly source: string;
   readonly result: { readonly present: boolean; readonly value: JsonValue };
-  /** `chronolog-page-observation-packet/v1` JSON: verify it with `verifyPageObservation` or at `/verify/`. */
+  /** Serialized observation/shown packet text. */
   readonly packet: string;
 }
 
@@ -95,25 +132,26 @@ export type ObservationMethods = {
   'observations.get'(name: string): Promise<ObservationState>;
   'observations.evidence'(): Promise<readonly ObservationVerdict[]>;
   'observations.follow'(name: string): Promise<FollowedObservations>;
+  'observations.show'(domain: string, rows: readonly { readonly path: readonly (string | number)[]; readonly taker: readonly (string | number)[] | null; readonly entry?: string }[], options?: { readonly as?: string }): Promise<string | null>;
+  'observations.setSource'(name: string, source: LogSourceRule | null, options?: { readonly for?: string }): Promise<void>;
+  'observations.sources'(): Promise<readonly LogSource[]>;
   'outbox.install'(domain?: string): Promise<{ readonly domain: string }>;
-  'outbox.send'(name: string, target: string, options?: ObservationEvidenceOptions): ReturnType<Outbox['send']>;
+  'outbox.send'(name: string, target: string, options?: ObservationEvidenceOptions): Promise<{ readonly id: string }>;
   'observations.consent'(name: string, to: string | readonly string[] | null | undefined, options?: { readonly quorum?: number }): Promise<PageConsent>;
   'observations.attest'(name: string): Promise<{ readonly name: string; readonly statement: string }>;
   'observations.withdrawConsent'(name: string): Promise<{ readonly withdrawn: string }>;
   'observations.consentOf'(name: string): Promise<PageConsent | null>;
-  'observations.witnesses'(name: string): ReturnType<Observations['proofWitnesses']>;
+  'observations.witnesses'(name: string): Promise<unknown>;
   'observations.attachProof'(name: string, bundle: unknown): Promise<ObservationVerdict>;
   'observations.configure'(declaration: ObservationsDeclaration | null | undefined): Promise<{ readonly ok: true }>;
-  'outbox.deliveries'(target?: string): ReturnType<Outbox['deliveries']>;
+  'outbox.deliveries'(target?: string): Promise<readonly unknown[]>;
 };
 
 /** The owner extensions for `observations.*` and `outbox.*` (served by `pageOwnerExtensions`). */
 export interface ObservationExtensions {
-  /** Empty for a session without page observations. */
   readonly methods: Partial<ObservationMethods>;
   readonly access: Partial<Readonly<Record<keyof ObservationMethods, 'read' | 'write' | 'admin'>>>;
   subscribe(emit: (message: { readonly topic: 'observations' }) => void): () => void;
-  /** Resolves once the declaration is applied and stored connections follow again. */
   readonly ready: Promise<void>;
   close(): Promise<void>;
 }

@@ -21,7 +21,7 @@ import { useStyle } from './foundation.mjs';
  * `session.extensions.call`; each route answers its own shape.
  * @typedef {(name: string, ...args: unknown[]) => unknown} PageCall
  */
-/** A pending recovery request, as far as these panels read it. @typedef {{ principalHex?: string, publicKey?: string, label?: string | null, matchCode: string, readyAtMs: number, shares: number, threshold: number, self?: boolean }} RecoveryRequest */
+/** A pending recovery request, as far as these panels read it. @typedef {{ principalHex?: string, publicKey?: string, label?: string | null, matchCode?: string, readyAtMs: number, shares: number, threshold: number, self?: boolean }} RecoveryRequest */
 /** @typedef {{ threshold: number, delayMs: number, contacts: readonly { label?: string }[] }} Guardians */
 /** What `recovery.status` answers, as far as it is read here. @typedef {{ guardians: Guardians | null, requests?: readonly RecoveryRequest[], self: { member: boolean, request: RecoveryRequest | null } }} RecoveryStatus */
 /** A Home this account helps. @typedef {{ homeId: string, owner: string | null, error?: unknown, listed?: boolean, requests?: readonly { device: string, label: string | null, matchCode: string, readyAtMs: number, shares: number, threshold: number, answered: boolean }[] }} GuardedHomeView */
@@ -99,7 +99,7 @@ function requestCard(request, call, onChange) {
   const when = readyIn(request.readyAtMs);
   return el('div.card.ask', { dataset: { recoveryRequest: /** @type {string} */ (request.principalHex) } },
     el('p', el('strong', `${request.label || 'A device'} is asking your trusted contacts to get into your Home`)),
-    el('div.code', { 'aria-label': `Match code ${request.matchCode}` }, request.matchCode),
+    ...(request.matchCode ? [el('div.code', { 'aria-label': `Match code ${request.matchCode}` }, request.matchCode)] : []),
     el('p.hint', `${request.shares} of ${request.threshold} contacts approved. ${when ? `It can complete ${when}.` : 'It can complete once enough approve.'} If this isn’t you, cancel it now.`),
     el('div.row', cancel));
 }

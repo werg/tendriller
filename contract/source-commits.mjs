@@ -5,19 +5,36 @@
 // signed `source` pushes. The host keeps where each was pushed (its fact), learned by reading the
 // log's public domains once, a bounded step per request. It decides nothing: whoever asks checks the
 // object against the SHA it asked for, and a push the log's rules refuse is found the same way.
+import { decodeAnyEntry, readEntry } from '@chronolog/peer-session';
 import { base64ToBytes, bytesToBase64, gitObjectSha } from './source.mjs';
 import { upstreamCopyOf } from './source-upstreams.mjs';
 
 const PAGE = 100;
 const SHA = /^[0-9a-f]{40}$/u;
-/** A stored fact of a page log, as far as it is read here. @typedef {{ readonly factId: string, readonly publicFact?: unknown }} StoredFact */
-/** A signed `source` push inside a public fact: what a writer put there, so every field is checked. @typedef {{ topic?: unknown, input?: { action?: unknown, commits?: unknown } | null } | null} PushPart */
+/** A stored entry of a page log (0.4.0 StoredLogEntry or legacy StoredFact), as far as it is read here. @typedef {{ readonly id?: string, readonly factId?: string, readonly entry?: Uint8Array, readonly publicFact?: unknown }} StoredFact */
+/** A signed `source` push inside a public entry: what a writer put there, so every field is checked. @typedef {{ topic?: unknown, input?: { action?: unknown, commits?: unknown } | null } | null} PushPart */
 const isRepository = (/** @type {unknown} */ topic) => topic === 'source' || (typeof topic === 'string' && topic.startsWith('repo.'));
 
-/** The commit objects a stored public fact carries, by the SHA each really has; a kept upstream copy counts under its pin. @param {StoredFact | undefined} entry */
+/** Extract command parts from a stored public entry (v2 CBOR bytes or legacy JSON). @param {StoredFact | undefined} entry */
+function partsOf(entry) {
+  if (!entry) return [];
+  if (entry.entry instanceof Uint8Array) {
+    try {
+      const outer = decodeAnyEntry(entry.entry);
+      if (outer.kind === 'open') {
+        const body = readEntry(outer);
+        return body.commands.map(c => ({ topic: c.topic, input: /** @type {{ action?: unknown, commits?: unknown } | null} */ (c.input) }));
+      }
+    } catch { return []; }
+    return [];
+  }
+  const fact = /** @type {{ parts?: readonly PushPart[] } | null | undefined} */ (entry.publicFact);
+  return fact?.parts ?? [];
+}
+
+/** The commit objects a stored public entry carries, by the SHA each really has; a kept upstream copy counts under its pin. @param {StoredFact | undefined} entry */
 function* commitsIn(entry) {
-  const fact = /** @type {{ parts?: readonly PushPart[] } | null | undefined} */ (entry?.publicFact);
-  for (const part of fact?.parts ?? []) {
+  for (const part of partsOf(entry)) {
     if (!part || !isRepository(part.topic) || part.input?.action !== 'push' || !Array.isArray(part.input.commits)) continue;
     for (const { sha, raw: encoded } of /** @type {{ sha?: unknown, raw?: unknown }[]} */ (part.input.commits)) {
       if (typeof sha !== 'string' || !SHA.test(sha) || typeof encoded !== 'string') continue;
@@ -67,7 +84,8 @@ export async function findSourceCommit({ sha, domains, pull, entry, state, pages
       const cursor = /** @type {string | null | undefined} */ (state.get(key)) ?? '';
       const page = await pull(domain, cursor, PAGE);
       for (const fact of page.entries) for (const commit of commitsIn(fact)) {
-        if (!state.get(`source_commit:${commit.sha}`)) state.set(`source_commit:${commit.sha}`, [domain, fact.factId]);
+        const id = fact.id ?? fact.factId;
+        if (id && !state.get(`source_commit:${commit.sha}`)) state.set(`source_commit:${commit.sha}`, [domain, id]);
       }
       if (page.next !== cursor) state.set(key, page.next);
       const found = await known();
