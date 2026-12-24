@@ -5,7 +5,7 @@
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
-import { KEYS_LATE_MS } from '../contract/limits.mjs';
+import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.mjs';
 import { stopExtensions } from '../contract/page-stops.mjs';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
@@ -610,10 +610,11 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  *   refresh?: (() => Promise<unknown>) | null,
  *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
  *   home?: boolean,
+ *   ownDevicesAfterMs?: number,
  * }} [options] `store` is this device's own, where it keeps which devices the person has seen (without
- * one there are no `own-device` notices); `home`: this is the person's Home. `refresh` asks the host again what it offers this page, and acts on it (openLogPage's `refreshRoles`).
+ * one there are no `own-device` notices); `home`: this is the person's Home; `ownDevicesAfterMs`: how long after the opening it looks for them. `refresh` asks the host again what it offers this page, and acts on it (openLogPage's `refreshRoles`).
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let /** @type {Set<string> | null} */ known = null;
   /** @type {AdmissionNotice[]} */
@@ -650,6 +651,31 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       ...news.map(key => ({ id: `own-device:${key}`, kind: /** @type {const} */ ('own-device'), subject: /** @type {const} */ ('device'), devices: [describe(key)] })),
     ];
   };
+  // What a person waits for goes first: the state never waits for this look, which comes a moment after
+  // the page opened. Its result follows as news, and so does that of a change that can alter it
+  /** @type {readonly AdmissionNotice[]} */
+  let own = [];
+  let /** @type {Parameters<typeof ownDevices>[0]} */ latest = [], looked = '', /** @type {Promise<void> | null} */ looking = null, look = () => {};
+  /** @type {Promise<void>} */
+  const settled = new Promise(resolve => {
+    look = resolve;
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (setTimeout(resolve, ownDevicesAfterMs))).unref?.();
+  });
+  const lookForOwnDevices = async (/** @type {typeof latest} */ members) => {
+    if (!seen) return;
+    latest = members;
+    await (looking ??= settled.then(async () => {
+      while (!app.signal?.aborted) {
+        const basis = JSON.stringify([app.session.authority?.version, seen.confirmed(), latest.map(m => [m.publicKey.slice(-16), m.label])]);
+        if (basis === looked) return;
+        const found = await ownDevices(latest);
+        looked = basis;
+        if (JSON.stringify(found) === JSON.stringify(own)) continue;
+        own = found;
+        for (const push of pushes) push();
+      }
+    }).catch(() => {}).finally(() => { looking = null; })); // this device's store did not answer: the next change looks again
+  };
   const orgMembers = () => fetchDepartures !== null && app.can('admit') && [...registersOf(app)?.joinGroups.values() ?? []].some(of => of.length > 0);
   const orgState = (/** @type {AdmissionState} */ value) => {
     if (!value.administrator || !orgMembers()) return value.departures;
@@ -683,7 +709,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       }
       known = keys;
     }
-    const own = await ownDevices(value.members).catch(() => /** @type {AdmissionNotice[]} */ ([]));
+    void lookForOwnDevices(value.members);
     const named = new Set(own.flatMap(n => 'devices' in n ? n.devices.map(d => d.publicKey) : []));
     return { ...value, notices: [...own, ...notices.filter(n => !('publicKey' in n && named.has(n.publicKey)))] };
   };
@@ -714,8 +740,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
     'admission.confirmDevices': async (/** @type {readonly string[]} */ devices) => {
       const members = new Set((await app.members()).map(m => m.principalHex));
-      await seen?.confirm(devices.filter(key => members.has(key)));
-      for (const push of pushes) push();
+      const theirs = devices.filter(key => members.has(key));
+      await seen?.confirm(theirs);
+      // One that came while the page was open has a notice of that too
+      for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirs.includes(n.publicKey)) notices.splice(i, 1); }
+      look();
+      await looking;
+      looked = '';
+      await lookForOwnDevices((await admissionState(app)).members);
       return state();
     },
     /** The host's key to this page was just turned on or off: act on it now, not at the next opening. */

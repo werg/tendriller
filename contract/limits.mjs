@@ -39,6 +39,9 @@
  */
 export const KEYS_LATE_MS = 4_000;
 
+/** How long after a page opened its device looks for others of the person's account that joined meanwhile: what a person waits for goes first. */
+export const OWN_DEVICES_AFTER_MS = 2_000;
+
 /** Resource policy for page-code publication and its retained immutable bytes. */
 export const RESOURCE_LIMITS = Object.freeze({
   file_bytes: 8 * 1024 * 1024,

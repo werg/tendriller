@@ -396,12 +396,23 @@ test('a device names the devices of its own account that joined while it was awa
     const opened = await openLogPage({ base: HOME, store, imports: home.imports, topics: home.topics, groups: home.groups, definition: home.definition, builtins,
       settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
     // Each call is a new opening on this device: only its store remembers
-    const opening = () => admissionExtensions(opened.app, { store, home: true }).methods;
-    const notices = async () => { await opened.app.sync(); return (await opening()['admission.state']()).notices.map(n => ({ kind: n.kind, devices: 'devices' in n ? n.devices.map(d => d.publicKey) : [] })); };
+    const opening = (/** @type {Pick<MemoryBytesStore, 'get' | 'put'>} */ kept = store) => admissionExtensions(opened.app, { store: kept, home: true, ownDevicesAfterMs: 0 }).methods;
+    /** What an opening says once it is through with this device's store: the first state does not wait for that. */
+    const found = async () => {
+      /** @type {Set<Promise<unknown>>} */
+      const busy = new Set();
+      const watched = (/** @type {Promise<any>} any: what the store answers */ work) => { busy.add(work); void work.finally(() => busy.delete(work)).catch(() => {}); return work; };
+      const methods = opening({ get: key => watched(store.get(key)), put: (key, bytes) => watched(store.put(key, bytes)) });
+      await methods['admission.state']();
+      await new Promise(resolve => setTimeout(resolve, 10)); // it begins a moment after the opening
+      do { await Promise.allSettled(busy); await new Promise(resolve => setImmediate(resolve)); } while (busy.size);
+      return (await methods['admission.state']()).notices;
+    };
+    const notices = async () => { await opened.app.sync(); return (await found()).map(n => ({ kind: n.kind, devices: 'devices' in n ? n.devices.map(d => d.publicKey) : [] })); };
     const confirm = (/** @type {string[]} */ keys) => opening()['admission.confirmDevices'](keys);
     const until = async (/** @type {() => boolean} */ met) => { for (let i = 0; !met(); i += 1) { assert.ok(i < 400, 'in time'); await opened.app.sync(); await new Promise(resolve => setTimeout(resolve, 25)); } };
     const holdsKeys = () => until(() => opened.app.holdsGroup(opened.app.groupOfTopic('homeAccess')));
-    return { ...opened, key: opened.app.publicKeyHex, opening, notices, confirm, until, holdsKeys };
+    return { ...opened, key: opened.app.publicKeyHex, opening, found, notices, confirm, until, holdsKeys };
   };
   const phone = await device();
   assert.deepEqual(await phone.notices(), [], 'nothing to compare with, and nobody else');
@@ -415,17 +426,26 @@ test('a device names the devices of its own account that joined while it was awa
 
   // The phone was away meanwhile, and names the laptop on every opening, with how and when it came
   await phone.until(() => phone.app.isMember(laptop.key));
-  const [{ devices: [arrived] }] = /** @type {any} any: the notice's own fields */ ((await phone.opening()['admission.state']()).notices);
+  const [{ devices: [arrived] }] = /** @type {any} any: the notice's own fields */ (await phone.found());
   assert.equal(arrived.way, 'account');
   assert.ok(Math.abs(arrived.atMs - Date.now()) < 240_000);
   assert.deepEqual(await phone.notices(), [{ kind: 'own-device', devices: [laptop.key] }]);
+  // A person's first write waits for the state, and the state for no store: this one never answers
+  const never = () => new Promise(() => {});
+  const at = await phone.opening({ get: never, put: never })['admission.state']();
+  assert.equal(at.phase, 'admitted');
+  assert.deepEqual(at.notices, []);
 
   // A tablet joins, and says itself that it is known: its own word counts for nothing
+  const stays = laptop.opening(), named = async () => (await stays['admission.state']()).notices.flatMap(n => 'devices' in n ? n.devices.map(d => d.publicKey) : []);
+  assert.deepEqual(await named(), []);
   const tablet = await device();
   await tablet.holdsKeys();
   await tablet.confirm([tablet.key, laptop.key]);
   assert.deepEqual(await laptop.notices(), [{ kind: 'own-device', devices: [tablet.key] }]);
-  await laptop.confirm([tablet.key]);
+  // An opening that was there before the tablet hears of it too
+  for (let i = 0; !(await named()).includes(tablet.key); i += 1) { assert.ok(i < 200, 'the open page names the tablet'); await new Promise(resolve => setTimeout(resolve, 25)); }
+  assert.deepEqual((await stays['admission.confirmDevices']([tablet.key])).notices, []);
   assert.deepEqual(await laptop.notices(), []);
   // Nor does the laptop's, while the phone does not know the laptop; once it does, one confirmation was enough
   await phone.until(() => /** @type {any} any: the program's own state */ (phone.app.topic('homeAccess'))?.confirmed?.[laptop.key]?.length === 2);
