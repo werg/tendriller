@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { env, exports } from 'cloudflare:workers';
 import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
-import { encodeEntry, QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
@@ -46,8 +46,8 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
   const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains, programs: [topic],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  const authored = await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ entry: encodeEntry(authored.entry), keys: [owner.publicKey] }] }))[0]?.ok).toBe(true);
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(1);
   // What was written there is on the page's own log, and the other way round
   const elsewhere = connectLogService(`${h.page_url}_tendril/log`, { fetch: ((url: string, init: RequestInit) => {
     const { cache: _cache, credentials: _credentials, ...rest } = init as RequestInit & { credentials?: string }; return raw(url, rest);

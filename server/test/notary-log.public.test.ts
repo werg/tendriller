@@ -20,9 +20,9 @@ import {
   ContentAddressedStore,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityEntry, decodeAnyEntry, deviceSubjectOf, epochKeyCommitment, publicNames, readEntry, signLogSignalFrame } from '@chronolog/peer-session';
+import { createAuthorityEntry, deviceSubjectOf, publicNames, signLogSignalFrame } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
-import { computeCasHash, encodeCasNode, encodeEntry, QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
 import { createPureR2LogStore, invalidateNotaryPage, setNotaryPageState } from '../src/notary-log';
 import type { Env } from '../src/env';
@@ -65,12 +65,9 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     programs: [topic],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }],
   });
-  const item = async (n: number) => ({
-    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
-    keys: [owner.publicKey],
-  });
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(1)] }))[0]?.ok).toBe(true);
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(2)] }))[0]?.ok).toBe(true);
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(2);
   expect(
     (
       await host.submitEntries(logId, {
@@ -114,9 +111,8 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     (await host.storeLockboxes(logId, signHostRequest({ ...auth, action: 'store_lockboxes', body: { lockboxes: [box] } })))
       .ok,
   ).toBe(true);
-  const epoch = epochKeyCommitment(key);
-  const asked = { group, epoch, recipientHex: owner.id };
-  expect((await host.fetchLockbox(logId, { ...asked, reader: signHostRequest({ ...auth, action: 'fetch_lockbox', body: asked }) }))?.recipientHex).toBe(owner.id);
+  const asked = { group, epoch: null, recipientHex: owner.id };
+  expect((await host.fetchLockbox(logId, signHostRequest({ ...auth, action: 'fetch_lockbox', body: asked })))?.recipientHex).toBe(owner.id);
   expect(
     await host.listLockboxes(
       logId,
@@ -272,12 +268,8 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     programs: [prog],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: prog.hash, initialState: [] }],
   });
-  const item = async (n: number) => ({
-    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
-    keys: [guest.publicKey],
-  });
-  const first = await item(1);
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [first] }))[0]?.ok).toBe(true);
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(1);
   const data = Uint8Array.of(9),
     hash = computeCasHash(data, []);
   const upload = () =>
@@ -292,14 +284,11 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
       }),
     );
   expect(await upload()).toMatchObject({ stored: 1 });
-  // A guest's facts count against its budget (two per key here); an upload counts against the same
-  // budget with its facts (Chronolog meters uploads on top of facts, not facts on top of uploads)
-  expect(await host.submitEntries(logId, { domain: 'feed', items: [first, await item(2), await item(3)] })).toMatchObject([
-    { ok: true },
-    { ok: true },
-    // Over a guest limit the log refuses the fact as over quota
-    { ok: false, code: 'quota' },
-  ]);
+  // A guest's entries count against its budget (two per key here); an upload counts against the same
+  // budget with its entries
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 3 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(1);
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
 
@@ -591,14 +580,13 @@ it('settles application writes on the page object\'s own alarm: a statement list
   const { logId, domains: made } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  const item = async (n: number) => ({
-    entry: encodeEntry((await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).entry),
-    keys: [owner.publicKey],
-  });
   // Writes as a page's devices send them: one at a time, then a batch, a moment apart
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(1)] }))[0]?.ok).toBe(true);
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(1);
   await new Promise((resolve) => setTimeout(resolve, 300));
-  expect((await host.submitEntries(logId, { domain: 'feed', items: [await item(2), await item(3)] })).every((r) => r.ok)).toBe(true);
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
+  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 3 } });
+  expect((await session.syncWithHost()).pushedCount).toBe(2);
   const entries = (await host.pullAfter(logId, 'feed', '')).entries, written = entries.map((e) => e.id);
   expect(written).toHaveLength(3);
   const votes = async () => (await host.pullAfter(logId, 'feed', '', { votesAfter: '' })).votes ?? [];

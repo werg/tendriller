@@ -21,7 +21,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityEntry, deviceSubjectOf, principalOfSubject, signHostRequest, signLogSignalFrame, type PrincipalId } from '@chronolog/peer-session';
+import { createAuthorityEntry, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews } from '../src/log-service';
 import { firstCentralAccess } from '../../session/log-central-access.mjs';
 import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
@@ -34,7 +34,7 @@ const notes = {
 
 /** A signed signal frame on topic `ping` from `who`. */
 /** A signed `ping` frame, to the topic's group or (`to`: the recipient's whole key) to one device. */
-function signalFrame(logId: string, who: LogPrincipalIdentity, seq: number, to: PrincipalId | null = null): Uint8Array {
+function signalFrame(logId: string, who: LogPrincipalIdentity, seq: number, to: LogPrincipalIdentity['id'] | null = null): Uint8Array {
   const issuedAtMs = Date.now();
   return signLogSignalFrame(who.signingSeed, {
     logId, author: who.id, session: 'ab'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
@@ -88,7 +88,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
 
   it("lets a Home's log start with its maker's device among signers, a person's", () => {
     const service = 'b'.repeat(64), maker = createLogIdentity(), other = createLogIdentity();
-    const open = (devices: readonly PrincipalId[], home: boolean, accountId = 'acct-1') => refuseOpenLog({
+    const open = (devices: readonly LogPrincipalIdentity['id'][], home: boolean, accountId = 'acct-1') => refuseOpenLog({
       genesis: { trustedIssuers: [service], creator: maker.id, signers: { devices } }, facts: [],
     }, accountId, service, 'host', { home });
     expect(open([maker.id], true)).toBeNull();
@@ -312,21 +312,21 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const ownerSocket = await watch(h, genesis.logId, owner);
     const sent = signalFrame(genesis.logId, owner, 1);
     expect(await ownerSocket.send(sent)).toMatchObject({ result: { seq: expect.any(Number) } });
-    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: signalKeyId(owner.publicKeyHex) }] });
+    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.id }] });
     // Public-domain logs allow read-only signal watches but refuse outsider sends.
     const publicViewer = await watch(h, genesis.logId, outsider);
-    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: signalKeyId(owner.publicKeyHex) }] });
+    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.id }] });
     expect(await publicViewer.send(signalFrame(genesis.logId, outsider, 1))).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
     // A frame addressed to one member reaches that member only: pushed signals name keys by id
     const otherSocket = await watch(h, genesis.logId, other);
     expect(await otherSocket.next(1)).toMatchObject({ signals: [{ topic: 'ping' }] });
-    const toReader = signalFrame(genesis.logId, owner, 2, reader.publicKeyHex);
-    expect(await ownerSocket.send(toReader, reader.publicKeyHex)).toMatchObject({ result: { seq: expect.any(Number) } });
-    expect(await listening.next(3)).toMatchObject({ signals: [{ payload: { f: toReader }, from: signalKeyId(owner.publicKeyHex), to: signalKeyId(reader.publicKeyHex) }] });
-    const toOther = signalFrame(genesis.logId, owner, 3, other.publicKeyHex);
-    expect(await ownerSocket.send(toOther, other.publicKeyHex)).toMatchObject({ result: { seq: expect.any(Number) } });
+    const toReader = signalFrame(genesis.logId, owner, 2, reader.id);
+    expect(await ownerSocket.send(toReader, reader.id)).toMatchObject({ result: { seq: expect.any(Number) } });
+    expect(await listening.next(3)).toMatchObject({ signals: [{ payload: { f: toReader }, from: owner.id, to: reader.id }] });
+    const toOther = signalFrame(genesis.logId, owner, 3, other.id);
+    expect(await ownerSocket.send(toOther, other.id)).toMatchObject({ result: { seq: expect.any(Number) } });
     // The other member hears its own frame next, never the reader's; the reader hears nothing more
-    expect(await otherSocket.next(2)).toMatchObject({ signals: [{ payload: { f: toOther }, to: signalKeyId(other.publicKeyHex) }] });
+    expect(await otherSocket.next(2)).toMatchObject({ signals: [{ payload: { f: toOther }, to: other.id }] });
     const toAll = signalFrame(genesis.logId, owner, 4);
     expect(await ownerSocket.send(toAll)).toMatchObject({ result: { seq: expect.any(Number) } });
     expect(await listening.next(4)).toMatchObject({ signals: [{ payload: { f: toAll }, to: null }] });
@@ -682,7 +682,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // router gives no receipt for it, and a visitor's own x-tendril-* header never reaches the page
     const settled = (await visitor.pullAfter(genesis.logId, 'feed', '')).entries[0]!.entry!;
     const forged = settled.slice(); forged[forged.length - 1]! ^= 0xff;
-    const refused = await visitor.submitEntries(genesis.logId, { domain: 'feed', items: [{ entry: forged, keys: [owner.publicKey] }] })
+    const refused = await visitor.submitEntries(genesis.logId, { domain: 'feed', items: [{ entry: forged, keys: [['mldsa65', owner.publicKey]] }] })
       .then(r => r[0] ?? { ok: false as const, code: 'empty' })
       .catch((e: Error) => ({ ok: false as const, code: e.message }));
     expect(refused.ok).toBe(false);
@@ -741,11 +741,11 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     await expect(createLog(client(h), { creator: owner, creatorAccountId: h.account! })).rejects.toThrow(/PAGE_LOG_RESTORING/u);
     // Another log is never restored onto the page; Home's proxy restores nothing
     const other = 'f'.repeat(64);
-    const giveRequest = (id: string) => signHostRequest({ action: 'give_copy', to: client(h, true).address, logId: id, body: {}, issuedAtMs: Date.now(), signer: owner });
-    await expect(client(h, true).giveCopy({ genesis: { ...genesis, logId: other }, request: giveRequest(other) } as never))
+    const giveRequest = (id: string) => signHostRequest({ action: 'give_copy', to: client(h, true).address, logId: id, body: { copy: 1, part: 0, last: true } as never, issuedAtMs: Date.now(), signer: owner });
+    await expect(client(h, true).giveCopy(other, { genesis: { ...genesis, logId: other }, entries: [], keys: [] } as never, giveRequest(other)))
       .rejects.toThrow(/RESTORE_REFUSED/u);
     await expect(inDO(h.id, async t => (await (await import('../src/log-service')).handleOwnerLogProxy(t,
-      new Request('https://tendril.internal/account/log/giveCopy', { method: 'POST', body: encodeLogWire([{ genesis, request: giveRequest(logId) }]) }), 'giveCopy', h.account!)).status))
+      new Request('https://tendril.internal/account/log/giveCopy', { method: 'POST', body: encodeLogWire([logId, { genesis, entries: [], keys: [] }, giveRequest(logId)]) }), 'giveCopy', h.account!)).status))
       .resolves.toBe(404);
 
     // The stranger's replica stages the history, but only an administrator opens it
@@ -765,7 +765,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await after.syncWithHost()).pushedCount).toBe(1);
     expect((await client(h, true).pullAfter(logId, 'feed', '')).entries).toHaveLength(3);
     // Restoring it again is refused by the page: it holds its log
-    await expect(client(h, true).giveCopy({ genesis: { ...genesis, logId: other }, request: giveRequest(other) } as never))
+    await expect(client(h, true).giveCopy(other, { genesis: { ...genesis, logId: other }, entries: [], keys: [] } as never, giveRequest(other)))
       .rejects.toThrow(/RESTORE_REFUSED/u);
 
     // A log its administrators delete is not brought back by a device that kept it
@@ -773,7 +773,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(deleted.deletedLogId).toBe(logId);
     expect(await pageInfo()).toMatchObject({ logId: null, deletedLogId: logId });
     await expect((await replica(owner, ownerStore)).restoreHost()).rejects.toThrow(/^LOG_GONE: this log was deleted$/u);
-    await expect(client(h, true).giveCopy({ genesis, request: giveRequest(logId) } as never)).rejects.toThrow(/RESTORE_REFUSED/u);
+    await expect(client(h, true).giveCopy(logId, { genesis, entries: [], keys: [] } as never, giveRequest(logId))).rejects.toThrow(/RESTORE_REFUSED/u);
   });
   it('starts a page over with a new log when its owner gives up on a lost log no device holds', async () => {
     const h = await create();

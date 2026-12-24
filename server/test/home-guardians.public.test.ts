@@ -11,7 +11,8 @@ import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogWire,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import { createAuthorityEntry, LogEntrance } from '@chronolog/peer-session';
+import { bytesToHex, createAuthorityEntry } from '@chronolog/peer-session';
+import { LogEntrance } from '@chronolog/peer-session/entrance';
 import { sha256Hex } from '../src/ids';
 import { provisionHomeWithSteward } from '../src/steward';
 import { inDO, req } from './helpers';

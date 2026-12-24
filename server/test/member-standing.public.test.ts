@@ -6,7 +6,7 @@ import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, generateEpochKey, groupEpoch, signHostRequest, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import { epochKeyCommitment, pageRoleOf } from '@chronolog/peer-session';
+import { pageRoleOf } from '@chronolog/peer-session';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createPage, inDO, req } from './helpers';
 import { BOTH, NEITHER, can, closePages, member, page, webhook } from './helpers/member-page';
@@ -39,12 +39,11 @@ it('a member\'s device starts again from what the page\'s service keeps for it',
   await p.app.write('notes', 'add', 'one'); await p.app.sync();
   await vi.waitFor(async () => { await p.app.sync(); expect((await p.app.publishCheckpoint('page')).length).toBeGreaterThan(0); }, { timeout: 60_000, interval: 500 });
   await expect(p.service.getLatestCheckpoint(p.genesis.logId, 'page')).rejects.toThrow(/LOG_READ_UNAUTHORIZED/u);
-  const epoch = epochKeyCommitment(p.key);
-  await expect(p.service.fetchLockbox(p.genesis.logId, { group: p.group, epoch, recipientHex: a.identity.id })).rejects.toThrow(/LOCKBOX_FETCH_UNAUTHORIZED/u);
+  const body = { group: p.group, epoch: null, recipientHex: a.identity.id };
+  await expect(p.service.fetchLockbox(p.genesis.logId, signHostRequest({ logId: p.genesis.logId, to: p.service.address, signer: createLogIdentity(), issuedAtMs: Date.now(), action: 'fetch_lockbox', body }))).rejects.toThrow(/LOCKBOX_FETCH_UNAUTHORIZED/u);
   // The device itself gets both as before: its keys by a signed request, the checkpoint with its boot
-  const body = { group: p.group, epoch, recipientHex: a.identity.id };
   const reader = signHostRequest({ logId: p.genesis.logId, to: p.service.address, signer: a.identity, issuedAtMs: Date.now(), action: 'fetch_lockbox', body });
-  expect((await p.service.fetchLockbox(p.genesis.logId, { ...body, reader }))?.recipientHex).toBe(a.identity.id);
+  expect((await p.service.fetchLockbox(p.genesis.logId, reader))?.recipientHex).toBe(a.identity.id);
   const again = await p.device(a.identity);
   await again.sync();
   await vi.waitFor(async () => { await again.sync(); expect(await again.query('notes', null)).toContain('one'); });

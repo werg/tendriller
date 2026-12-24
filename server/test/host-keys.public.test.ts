@@ -372,7 +372,7 @@ describe('"Only I hold the key"', () => {
     expect(await held()).toBeNull();
     await again.admission['admission.hostKey']!();
     expect(again.app.keyrings({ scope: 'central' })).toHaveLength(0);
-    for (const [group, epoch] of epochs(again)) expect(epoch, group).toBeGreaterThan(before.get(group) ?? 0);
+    for (const [group, epoch] of epochs(again)) expect(epoch, group).not.toBe(before.get(group));
     expect(await inDO(p.id, async t => (await centralAccessOffer(t)))).toBeNull();
   });
 });

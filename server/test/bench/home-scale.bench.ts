@@ -228,8 +228,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const { centralAccessOffer } = await import('../../src/central-access');
       const { session } = await ownPrivateLog(t, follower, owner);
       const offer = (await centralAccessOffer(t))!;
-      const { sourceValue } = await import('@chronolog/state-tree/shown');
-      const { name: _, ...rule } = sourceValue('roster', { of: [rosterLogId, 'authority'], at: [['seats'], ['audience'], ['registers']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null });
+      const rule = { of: [rosterLogId, 'authority'], at: [['seats'], ['audience'], ['registers']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null };
       await submit(session, [
         { relation: 'admit', principalHex: offer.keyring, keyringScope: 'central' },
         { relation: 'grant', subject: deviceSubjectOf(offer.keyring), role: 'courier', target: 'page' },

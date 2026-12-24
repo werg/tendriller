@@ -66,8 +66,8 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
   expect(genesis).toBeTruthy();
   const readStream = (logId: string, viewName: string) =>
     readVerifiedReleaseChannel(
-      { logId, baseUrl: base, viewName, entries: [] },
-      { fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init) },
+      { logId, logUrl: base + '/_tendril/log', viewName },
+      { keys: ['*'], fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init) },
     );
   // Simulate process loss after the signed catalog, before the state update.
   await inDO(id, async (t) => {

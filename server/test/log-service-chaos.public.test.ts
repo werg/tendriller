@@ -201,7 +201,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     // Final sync so both sessions hold all 3 team notes + 1 feed note, and verify Bob auto-rewrapped his 2 epoch-1 offline ops!
     // A retry can wrap directly with the now-known epoch, without an in-call rewrap counter.
-    const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,to:api.address,signer:bob,issuedAtMs:Date.now(),action:'read_log',body:null})});
+    const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,to:api.address,signer:bob,issuedAtMs:Date.now(),action:'read',body:null})});
     expect(received.entries).toHaveLength(3);
     await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
     expect((aliceS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);
