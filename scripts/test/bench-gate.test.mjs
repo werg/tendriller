@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { budgetsFrom, check } from '../bench/gate.mjs';
 import { requestSteps } from '../bench/stats.mjs';
 
@@ -19,4 +20,15 @@ test('the phone-sized large page reports its CBOR calls without a budget; other 
   assert.deepEqual(failed('large'), ['cbor.encode', 'cbor.decode', 'fold.rebuild:app']);
   const rewritten = budgetsFrom({ options: { large: {} }, scenarios: { 'large-phone': { summary: {}, counters } } }, { scenarios: ['large-phone'] });
   assert.deepEqual(Object.keys(rewritten.scenarios['large-phone']?.counters ?? {}), ['fold.rebuild:app']);
+});
+
+test('a lone joining device is held to the requests and pulls it may wait for; the marks it is handed have no limit', () => {
+  const budgets = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
+  const own = { ...budgets, pinnedCounters: {}, scenarios: { 'solo-join': { times: {}, counters: {} } } };
+  const failed = (/** @type {Record<string, number>} */ counts) => check({ scenarios: { 'solo-join': {
+    summary: Object.fromEntries(Object.entries(counts).map(([metric, max]) => [metric, { max }])), counters: { 'anchor.statement.hashed': { max: 500 } } } } }, own)
+    .filter(row => row.enforced && !row.ok).map(row => row.metric);
+  assert.deepEqual(failed({ logRequestsUntilWritable: 15, pullsUntilOpened: 2 }), []);
+  assert.deepEqual(failed({ logRequestsUntilWritable: 16, pullsUntilOpened: 3 }), ['logRequestsUntilWritable', 'pullsUntilOpened']);
+  assert.deepEqual(failed({ logRequestsUntilWritable: 15 }), ['pullsUntilOpened'], 'a count that is missing fails');
 });

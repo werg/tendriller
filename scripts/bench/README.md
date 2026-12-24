@@ -87,7 +87,9 @@ not comparable with a quiet run.
      itself with the host's sign-in attestation and must author at once; each load ends at
      `canAuthor` (30 s at most: a wait on a peer has none to end it, and the scenario fails).
      `logRequestsUntilWritable` counts its page-log requests (`/_tendril/log/*`, sockets
-     excluded) until then, pinned in `pinnedCounts` (always enforced); its `canAuthor` time is
+     excluded) until then, `pullsUntilOpened` the `pullAfter` requests it sent before its log was
+     open (the join's own; a pull that something else starts meanwhile is one round trip more to
+     wait for). Both are pinned in `pinnedCounts` (always enforced); its `canAuthor` time is
      budgeted and warns.
    - `navigation`: open a real note card and close its sheet repeatedly, recording `openMs`, `closeMs`, and document requests. Every sample requires the same document, restored URL, and preserved unsent draft; any document request fails the scenario.
    - `converge`: the owner tab authors a note through the real form; times until
