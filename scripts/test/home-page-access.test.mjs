@@ -12,6 +12,7 @@ const openLogPage = async options => { const opened = await openPageLog(options)
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
+import { seenDevices } from '../../session/log-arrivals.mjs';
 import { recoveryExtensions } from '../../session/log-recovery.mjs';
 import { governanceExtensions } from '../../session/log-governance.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
@@ -386,6 +387,13 @@ for (const keptInHome of [false, true]) test(`"Only I hold the key": nothing the
   assert.deepEqual((/** @type {{ text: string }[]} */ (again.app.topic('notes') ?? [])).map(n => n.text), ['before']);
   await again.app.close();
   await homeDevice.app.close();
+});
+
+test('a device that joins between a page\'s opening and its first look at the person\'s devices is news', async () => {
+  const [self, tablet, laptop] = ['1', '2', '3'].map(digit => digit.repeat(64)), store = new MemoryBytesStore();
+  const looks = () => seenDevices(/** @type {any} any: all it reads of the page without Home */ ({ logId: 'log', publicKeyHex: self }), { store }).unseen([tablet, laptop], new Set([self, tablet]));
+  assert.deepEqual(await looks(), { news: [laptop], first: [tablet] });
+  assert.deepEqual(await looks(), { news: [laptop], first: [tablet] }, 'and stays that at later openings');
 });
 
 test('a device names the devices of its own account that joined while it was away, until the person says they know them', { timeout: 240_000 }, async () => {
