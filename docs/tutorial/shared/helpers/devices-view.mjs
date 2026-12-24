@@ -526,6 +526,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       invite: 'came in by an invite link', central: 'was let in with the key kept by the service', contacts: 'came back through your trusted contacts' }[d.way];
     return `${d.label} (${short(d.publicKey)}) ${how}${d.atMs === null ? '' : ` on ${new Date(d.atMs).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`}`;
   };
+  /** Whether it joined before this page was opened here, so while the person was away. */
+  const joinedBefore = (/** @type {OwnNotice} */ item) => (item.devices[0].atMs ?? 0) < performance.timeOrigin;
   /** A device of the person's own account they have not seen here yet, or, the first time, all of them. */
   const ownNotice = (/** @type {OwnNotice} */ item) => {
     const first = item.kind === 'own-devices', keys = item.devices.map(d => d.publicKey);
@@ -542,7 +544,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const known = button(first ? 'OK' : 'That was me', () => { void call('admission.confirmDevices', keys).catch(() => {}); }, { className: 'ds-btn ghost sm', dataset: { action: 'confirm-own' } });
     return element('li', { dataset: { kind: item.kind } }, icon('devices'), first
       ? element('span', {}, 'Your devices with access to this page:', element('ul', {}, ...item.devices.map(d => element('li', {}, element('span', { textContent: `${cameIn(d)}.` }), state?.administrator ? removeOne(d) : null))))
-      : element('span', { textContent: `New since you were last here: ${cameIn(item.devices[0])}. Was that you?` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
+      : element('span', { textContent: `${joinedBefore(item) ? 'New since you were last here' : 'New device'}: ${cameIn(item.devices[0])}. Was that you?` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
   };
   const departureId = (/** @type {Departure} */ item) => `departed:${item.accountId}:${item.since}`;
   const departureText = (/** @type {Departure} */ item) => `${item.label} ${item.reason === 'left' ? `left ${item.groupName} on ${new Date(item.since).toLocaleDateString()}`
@@ -614,7 +616,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       dismiss(item.id)));
     // One that joined while they were away is brought forward once, then stays in the list until answered.
     // Not one that joined since this page was opened: the two may be opening it side by side
-    const strange = value.notices.filter(item => item.kind === 'own-device' && (item.devices[0].atMs ?? 0) < performance.timeOrigin).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
+    const strange = value.notices.filter(item => item.kind === 'own-device' && joinedBefore(item)).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
     if (strange.length) { note(...strange); attention(); }
     // A used code asks for the next at every opening, until that one is kept
     if (value.recoveryCode === 'used' && value.owner && !askedForNext) { askedForNext = true; attention(); }

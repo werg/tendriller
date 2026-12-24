@@ -496,8 +496,11 @@ try {
   // Plain sign-in only: the online first browser verifies the host attestation against the pinned key
   // and owner account, signs the admission and wraps the keys. No code, request or package is copied.
   await expect(saveButton(second.page)).toBeEnabled({ timeout: 60_000 });
-  await expect(page.locator('#devices')).toContainText('New device signed in', { timeout: 30_000 });
-  await expect(page.locator('#devices')).toContainText(`${secondKey.slice(0, 8)}…${secondKey.slice(-4)}`);
+  // A device of the owner's own account: the notice says which, how it came in, and asks whether that was them
+  const arrival = page.locator('#devices .admission-notices li[data-kind=own-device]').filter({ hasText: `${secondKey.slice(0, 8)}…${secondKey.slice(-4)}` });
+  await expect(arrival).toContainText(/^New device: .+ signed in with your account on .+\. Was that you\?/u, { timeout: 30_000 });
+  await expect(arrival.getByRole('button', { name: 'That was me', includeHidden: true })).toHaveCount(1);
+  await expect(arrival.getByRole('button', { name: 'Remove', includeHidden: true })).toHaveCount(1);
   await expect(second.page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
   // Both replicas list both devices from the signed membership; the phone marks itself.
   for (const target of [page, second.page]) for (const key of [firstKey, secondKey]) await expect(target.locator('#devices .admission-members')).toContainText(`key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });

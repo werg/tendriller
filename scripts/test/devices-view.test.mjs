@@ -153,8 +153,10 @@ test('a device of the person’s own account that joined while they were away is
   assert.doesNotMatch(first, /Was that you|New since/);
   // Brought forward only where it joined before this page was opened, not where the two open it side by side
   let forward = 0;
-  await mounted(t, state(news({ atMs: performance.timeOrigin + 1_000 })), undefined, { onAttention: () => { forward += 1; } });
+  const beside = await mounted(t, state(news({ atMs: performance.timeOrigin + 1_000 })), undefined, { onAttention: () => { forward += 1; } });
   assert.equal(forward, 0);
+  assert.match(beside.text(), /New device: Ada \(cccc.*signed in with your account on .*Was that you\?.*That was me.*Remove/s, 'and they were here, so it isn’t called new since last time');
+  assert.doesNotMatch(beside.text(), /New since/);
   await mounted(t, state(news({ atMs: performance.timeOrigin - 1_000 })), undefined, { onAttention: () => { forward += 1; } });
   assert.equal(forward, 1);
 });
