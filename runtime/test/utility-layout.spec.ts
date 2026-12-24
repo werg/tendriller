@@ -239,7 +239,7 @@ for (const width of [320]) {
     await page.getByRole('textbox', { name: 'Invite label (optional)', exact: true }).fill('Tablet visitor');
     await page.getByRole('button', { name: '24 hours', exact: true }).click();
     await page.getByRole('button', { name: 'Create invite link', exact: true }).click();
-    expect(createdBody).toEqual({ role: 'guest', label: 'Tablet visitor', expires_in: 86400 });
+    await expect.poll(() => createdBody).toEqual({ role: 'guest', label: 'Tablet visitor', expires_in: 86400 });
     await expect(page.getByText('Link created and copied to clipboard.', { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('share-invite-created.png') });
   });
