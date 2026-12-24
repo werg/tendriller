@@ -121,9 +121,9 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   opens never takes the place of one you opened. What you type while a command runs is kept and runs
   after it, and several pasted lines run together. Ctrl+click on a path in a terminal opens it. A member
   can close the windows they opened, on every device.
-- **Chronolog 0.3.11: a device that was let in always gets the page's keys,** whoever let it in. After a
+- **Chronolog 0.3.12: a device that was let in always gets the page's keys,** whoever let it in. After a
   second person's confirmation, or another administrator's, it could wait for a key that nobody sent.
-- **Chronolog OS 0.13.2** goes with it.
+- **Chronolog OS 0.13.3** goes with it.
 - **Chronolog 0.3.9: two devices that renew a page's keys or remove somebody at the same moment both
   succeed.** Everyone gets the right key, and everybody who was removed is out.
 - **Chronolog OS 0.13.0: `node` nests calls thousands deep,** then ends with a `RangeError`, as Node does.
