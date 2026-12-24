@@ -29,12 +29,11 @@ const TOPIC_SPEC: Record<ComputerTool['topicKind'], { defaultTopic: string; patt
   vfs: { defaultTopic: 'vfs', pattern: /^vfs(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
 };
 
-/** The files a previewed process tree's programs write, or null. */
-export function writtenFiles(state: unknown): string[] | null {
-  const { procs, driveOutput } = (state ?? {}) as { procs?: unknown; driveOutput?: { commands?: { arguments?: { path?: unknown } }[] } | null };
-  const commands = procs ? driveOutput?.commands ?? [] : [];
+/** The files a previewed process tree's programs write (`outcomes[i].applies`), or null. */
+export function writtenFiles(outcomes: readonly { readonly applies?: readonly { readonly commands?: readonly { readonly arguments?: { readonly path?: unknown } }[] }[] }[] | undefined): string[] | null {
+  const commands = (outcomes ?? []).flatMap(outcome => (outcome?.applies ?? []).flatMap(a => a?.commands ?? []));
   if (!commands.length) return null;
-  return [...new Set(commands.map(item => item?.arguments?.path).filter(path => typeof path === 'string'))].slice(0, 32);
+  return [...new Set(commands.map(item => item?.arguments?.path).filter((path): path is string => typeof path === 'string'))].slice(0, 32);
 }
 
 /** The approval a connection lacks to run a program that writes files, in words, or null. A connection

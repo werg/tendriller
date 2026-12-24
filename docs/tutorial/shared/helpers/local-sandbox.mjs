@@ -561,13 +561,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       return { ok: true };
     },
     /** @param {SandboxWireSubmission} [options] */
-    'sandbox.submit': async ({ domain = null, updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
+    'sandbox.submit': async ({ domain = null, updates = [], assumes, expects, from, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
         const branch = await get(domain);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
-          authorTimeMs,
-          assumes,
+          ...(expects !== undefined ? { expects } : assumes !== undefined ? { assumes } : {}),
+          ...(from !== undefined ? { from } : {}),
           ...(signal ? { signal } : {}),
         });
         if (processBase === undefined) return result;
@@ -584,9 +584,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       }));
     },
     /** @param {SandboxWireSubmission & { mode?: 'private' | 'shared' }} [options] */
-    'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
+    'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, assumes, expects, selectProcess, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:simulate', updates, () => withAbort(abortToken, async signal => {
-        // The process planner checks every outcome and any staged drive effects.
+        // The process planner checks every outcome (including `applies`).
         // Other processes and topic states can stay in the worker.
         const reply = (/** @type {import('@chronolog/peer-session').LogSimulation | Awaited<ReturnType<LogBranch['simulate']>>} */ result, { slimHistory = false } = {}) => {
           if (!selectProcess) return /** @type {SandboxReply} */ (result);
@@ -599,14 +599,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
             outcomes: result.outcomes,
             ...(at !== undefined ? { authorTimeMs: at } : {}),
             ...(id !== undefined ? { operationId: id } : {}),
-            states: { [topic]: {
-              procs: /** @type {ProcMap} */ ({ [pid]: proc }), driveOutput: state?.driveOutput, staged: state?.staged,
-            } },
+            states: { [topic]: { procs: /** @type {ProcMap} */ ({ [pid]: proc }) } },
           });
         };
+        const cond = expects !== undefined ? { expects } : assumes !== undefined ? { assumes } : {};
         if (mode === 'private') {
           const branch = await get(domain);
-          const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes, ...(signal ? { signal } : {}) }));
+          const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), ...cond, ...(signal ? { signal } : {}) }));
           if (processBase === undefined || !selectProcess?.topic) return result;
           const { procs, ...effects } = /** @type {NonNullable<NonNullable<SandboxReply['states']>[string]>} */ (result.states?.[selectProcess.topic]);
           return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs ?? {}, previous(branch, processBase)) };
@@ -615,14 +614,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           return reply(await app.simulate({
             updates,
             ...(operationId !== undefined ? { operationId } : {}),
-            ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
-            ...(assumes !== undefined ? { assumes } : {}),
+            ...cond,
             ...(signal ? { signal } : {}),
           }), { slimHistory: true });
         }
         const probe = await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: true });
         try {
-          return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }), { slimHistory: true });
+          return reply(await probe.simulate({ updates, ...cond, ...(signal ? { signal } : {}) }), { slimHistory: true });
         } finally {
           await probe.close();
         }
@@ -659,14 +657,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         /** @type {ProcRecord | null} */
         let proc = null;
         for (const batch of /** @type {readonly SandboxBatch[]} */ (batches)) {
-          const { batchId, authorTimeMs, operationId } = batch;
+          const { batchId, operationId } = batch;
           if (batch.dependsOn?.some(id => !accepted.has(id))) {
             batchResults.push({ batchId, accepted: false, conflict: true, reason: 'proc:predecessor_refused', outcomes: [] });
             continue;
           }
           const submission = {
             updates: local ? scratchpadUpdates(batch.updates) : batch.updates,
-            ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
             ...(single && !local && operationId !== undefined ? { operationId } : {}),
           };
           const result = probe ? await probe.submit(submission) : await source.simulate(submission);
@@ -688,7 +685,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      * Probe the exact cumulative batch with a single continuation quantum.
      * @param {{ domain?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, opUpdates?: readonly (readonly SandboxUpdate[])[], authorTimeMs?: number, dependencies?: readonly (readonly number[] | undefined)[] }} [options]
      */
-    'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
+    'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], dependencies = [] } = {}) => {
       const probe = mode === 'private' ? await get(domain) :
         await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
       /** @type {number[]} */
@@ -713,7 +710,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
             return { ...update, input: { ...update.input, arguments: { ...args, step: i === all.length - 1 } } };
           });
           const result = await probe.simulate({
-            updates: mode === 'private' ? scratchpadUpdates(updates) : updates, authorTimeMs,
+            updates: mode === 'private' ? scratchpadUpdates(updates) : updates,
           });
           const reason = firstRejection(result.outcomes);
           if (reason) {

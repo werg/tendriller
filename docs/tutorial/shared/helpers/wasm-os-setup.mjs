@@ -405,17 +405,17 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
 }
 
 /**
- * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources and to
- * `rules` (`voters`, `minQuorum`), keeping their state: a page bound before a fix gets it. Binds
- * nothing when they already match. Returns `{ upgraded: [topics] }`.
+ * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources,
+ * keeping their state and rules: a page bound before a fix gets it. Use `setSudoRules` to change
+ * `voters` or `minQuorum`. Binds nothing when they already match. Returns `{ upgraded: [topics] }`.
  * @param {App} app
  * @param {Parameters<Os['upgradeOsServices']>[1]} [options]
  * @param {{ callerDir?: string | null }} [options2]
  */
-export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = 'sudo', ...rules } = {}, { callerDir = null } = {}) {
+export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = 'sudo' } = {}, { callerDir = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const { upgradeOsServices } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
-  return upgradeOsServices(app, { name, mail, sudo, ...rules });
+  return upgradeOsServices(app, { name, mail, sudo });
 }
 
 /**
@@ -613,10 +613,12 @@ export async function prepareProcTree(app, { apps = [], artifactsDir = null, was
   return { std, module: await putProcTreeProgram(app.cas), registeredApps: putApps.filter(Boolean) };
 }
 
+const COMMAND_SENDERS = Object.freeze(['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*']);
+const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });
 const PROC_TREE = 'chronolog/proc-tree';
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding(/** @type {{ topic: string, domain: string, module: string, std: Record<string, string>, descriptors: string[], allowPublicWrite: boolean }} */ { topic, domain, module, std, descriptors, allowPublicWrite }) {
-  return { domain, topic, module, imports: std, ...(descriptors.length > 0 ? { config: { allowPublicWrite, ...(topic === 'proc-tree' ? {instanceCommands:['spawn','applyFrom']} : {}), derive: { descriptors } } } : {}) };
+  return { domain, topic, module, imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree' ? { instanceCommands: ['spawn', 'start'] } : {}), derive: { descriptors } } : {}) } };
 }
 
 /**
@@ -665,6 +667,8 @@ export async function ensureProcTreeTopic(app, {
         imports: newer ? existing.imports : std,
         config: {
           ...(config ?? {}),
+          takesFrom: COMMAND_SENDERS,
+          ...RUN_CLOCK,
           allowPublicWrite,
           derive: { ...(config?.derive ?? {}), descriptors: merged },
         },
@@ -690,7 +694,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = null, allowPu
       module: std['chronolog/source'],
       exportName: 'sourceRepo',
       imports: std,
-      config: { allowPublicPush },
+      config: { allowPublicPush, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK },
     });
     if (bound.ok === false) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
   }

@@ -94,33 +94,32 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     let items = await pendingTimers();
     if (wake) {
       for (const { topic, args, operationId, at } of items) {
-        // The step is dated by this device's log clock: never before what it has seen in the domain
-        const authorTimeMs = live.session.nextAuthorTime(/** @type {string} a timer's topic has a domain */ (live.session.domainOfTopic(topic)));
-        if (at > authorTimeMs) continue;
+        if (at > Date.now()) continue;
         active.throwIfAborted();
-        const submission = { updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], authorTimeMs, operationId };
+        const submission = { updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], operationId };
         // A step can write files, with the rights of whoever signs it. Only the agent's own process
         // may use this agent's: another's step lands only where it runs as in this preview
         const view = await live.readView();
-        const lastOpId = view.topics.includes('vfs') ? view.topicLastOpId('vfs') ?? null : undefined;
+        const lastEntry = view.topics.includes('vfs') ? view.topicLastOpId('vfs') ?? null : undefined;
         await view.release();
         const preview = await live.simulate(submission);
-        const state = /** @type {{ drive?: string, driveOutput?: { commands?: readonly unknown[] } | null, procs?: Record<string, { ownerKey?: string }> } | undefined} the tree's state */ (preview.states[topic]);
+        const state = /** @type {{ drive?: string, procs?: Record<string, { ownerKey?: string }> } | undefined} the tree's state */ (preview.states[topic]);
         if (preview.outcomes.some(item => item.outcome !== 'accepted')) {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
           continue;
         }
         const own = Boolean(live.publicKeyHex) && state?.procs?.[args.pid]?.ownerKey === live.publicKeyHex;
-        if (state?.driveOutput?.commands?.length && (!own ||
-            typeof state.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
+        const wroteDrive = preview.outcomes.some(item => (item.applies ?? []).some(a => (a.commands?.length ?? 0) > 0));
+        if (wroteDrive && (!own ||
+            typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
           refused.add(operationId);
           report({ state: 'proc_timer_drive_denied' });
           continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ ...submission, target: 'log', attest: true,
-          ...(own || lastOpId === undefined ? {} : { assumes: [{ topic: 'vfs', lastOpId }], operationId: `${operationId}.${String(lastOpId).slice(0, 12)}` }) });
+        const op = await live.submit({ ...submission, from: preview, target: 'log', attest: true,
+          ...(own || lastEntry === undefined ? {} : { expects: [{ topic: 'vfs', entry: lastEntry }], operationId: `${operationId}.${String(lastEntry).slice(0, 12)}` }) });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.
         const result = await op.materialized();

@@ -6,12 +6,15 @@ import { prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 
 /** @typedef {{ provisioned: false, reason: string, topic?: string } | { provisioned: true, topic: string, domain: string, image: string }} BrowserOsProvision */
 
+const COMMAND_SENDERS = Object.freeze(['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*']);
+const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });
+
 /**
  * Bind `source`, `vfs`, `procs`, and `os/dev` on a newly browser-created page log using the host's
  * shared OS image root (`/_tendril/shared/roots`). Best-effort and lazy: never blocks page boot
  * when offline or when a host serves no complete shared OS image.
  * @param {import('@chronolog/peer-session').LogApplicationSession | null | undefined} app
- * @param {{ base?: string | URL, fetch?: (input: URL, init?: RequestInit) => Promise<Response>, name?: string, drive?: string, domain?: string, exceptions?: string, sdkBaseUrl?: string }} [options]
+ * @param {{ base?: string | URL, fetch?: (input: URL, init?: RequestInit) => Promise<Response>, name?: string, drive?: string, domain?: string, sdkBaseUrl?: string }} [options]
  * @returns {Promise<BrowserOsProvision>}
  */
 export async function provisionBrowserOsFromHost(app, {
@@ -20,7 +23,6 @@ export async function provisionBrowserOsFromHost(app, {
   name = 'dev',
   drive = 'vfs',
   domain = 'app',
-  exceptions = 'wasm-eh-v1',
   sdkBaseUrl = '/_tendril/sdk',
 } = {}) {
   if (!app?.can?.('bind')) return { provisioned: false, reason: 'bind_unavailable' };
@@ -46,8 +48,6 @@ export async function provisionBrowserOsFromHost(app, {
   const fetchNode = os.fetchNodeAlone ? os.fetchNodeAlone(app) : ((/** @type {string} */ hash) => app.session.fetchContent([hash], undefined, { links: false }));
   /** @type {string | null} */
   let chosenRoot = null;
-  /** @type {string | null} */
-  let fallbackRoot = null;
   for (const hex of candidateRoots) {
     const statusRes = await doFetch(new URL(`/_tendril/shared/roots/${hex}`, base), { cache: 'no-store' }).catch(() => null);
     const status = statusRes?.ok ? /** @type {{ state?: unknown } | null} */ (await statusRes.json().catch(() => null)) : null;
@@ -55,13 +55,9 @@ export async function provisionBrowserOsFromHost(app, {
     const ref = `cas:sha256-${hex}`;
     const info = await os.readOsImageRoot(app.cas, ref, { fetchNode: /** @type {NonNullable<Parameters<typeof os.readOsImageRoot>[2]>['fetchNode']} */ (fetchNode) }).catch(() => null);
     if (!info) continue;
-    if ((info.exceptions ?? null) === (exceptions ?? null)) {
-      chosenRoot = ref;
-      break;
-    }
-    fallbackRoot ??= ref;
+    chosenRoot = ref;
+    break;
   }
-  chosenRoot ??= fallbackRoot;
   if (!chosenRoot) return { provisioned: false, reason: 'no_complete_image' };
 
   const std = await seedStandardModules(app.cas);
@@ -76,7 +72,7 @@ export async function provisionBrowserOsFromHost(app, {
         module: std['chronolog/source'],
         exportName: 'sourceRepo',
         imports: std,
-        config: { allowPublicPush: true },
+        config: { allowPublicPush: true, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK },
       });
     }
     if (!bindings?.has('procs') && std['chronolog/proc-tree']) {
@@ -85,7 +81,7 @@ export async function provisionBrowserOsFromHost(app, {
         topic: 'procs',
         module: std['chronolog/proc-tree'],
         imports: std,
-        config: { drive, derive: { descriptors: config?.derive?.descriptors ?? [] } },
+        config: { drive, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, derive: { descriptors: config?.derive?.descriptors ?? [] } },
       });
     }
     return extra;
@@ -98,7 +94,6 @@ export async function provisionBrowserOsFromHost(app, {
     image: chosenRoot,
     procs: 'procs',
     alsoBind,
-    ...(exceptions ? { exceptions } : {}),
   });
 
   const sdkPkg = await prepareTendrillerSdkPackage(app.cas, { baseUrl: sdkBaseUrl }).catch(() => null);

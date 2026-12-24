@@ -120,11 +120,12 @@ export interface DriveCommand {
   };
 }
 /** What one accepted command answers in its outcome (`outcomes[i].result`); `opId` names its write. */
-export interface OsRunOutcome { readonly opId?: string; readonly result?: SandboxCommandResult | null }
+export interface OsRunOutcome { readonly opId?: string; readonly result?: SandboxCommandResult | null; readonly unsaved?: readonly DriveCommand[] }
+/** Commands one topic sent to another with its fold answer (`outcomes[i].applies`). */
+export interface SentTopicCommands { readonly topic: string; readonly commands: readonly DriveCommand[] }
 /** The state of an `os/<name>` topic, as the tools read it after a run. */
 export interface OsTopicState {
-  readonly driveOutput?: { readonly opId?: string; readonly commands?: DriveCommand[] } | null;
-  readonly staged?: { readonly opId?: string; readonly topics?: Readonly<Record<string, unknown>> } | null;
+  readonly drive?: string;
 }
 /** A package an OS has installed (`/pkg/<name>`). */
 export interface OsPackage {

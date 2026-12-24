@@ -14,10 +14,10 @@ export const stepUpdate = (/** @type {string} */ topic, /** @type {WakeArguments
  * Submit to the private workspace.
  * @param {Pick<DesktopBranch, 'submit'>} branch
  * @param {NonNullable<BranchSubmission['updates']>} updates
- * @param {{ authorTimeMs?: number, signal?: AbortSignal }} [options]
+ * @param {{ signal?: AbortSignal }} [options]
  */
-export async function submitPrivate(branch, updates, { authorTimeMs, signal } = {}) {
-  const result = await branch.submit({ updates, ...(authorTimeMs !== undefined ? { authorTimeMs } : {}), ...(signal ? { signal } : {}) });
+export async function submitPrivate(branch, updates, { signal } = {}) {
+  const result = await branch.submit({ updates, ...(signal ? { signal } : {}) });
   if (!result.accepted) throw Object.assign(new Error(procFailureReason(result.outcomes)), { outcome: 'rejected' });
   return result;
 }

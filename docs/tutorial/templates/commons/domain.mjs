@@ -74,16 +74,15 @@ function mayWrite({ path, action }, who, homes, users) {
 
 /**
  * The paths an action writes, or null when it is not a drive write the home rule knows. A machine
- * command's writes (\`applyFrom { topic }\`: the machine topic stages them for this same fact, and
- * vfs applies them all or none as the fact's author's) are every path its staged commands name.
+ * command's writes (\`applyFrom { commands }\`: sent by an allowed sender topic \`tx.from.topic\`
+ * with its fold answer, and vfs applies them all or none as the fact's author's) are every path its
+ * commands name.
  */
 function pathsOf(input, tx, ctx) {
   if (input.action === 'applyFrom') {
-    const staged = typeof input.topic === 'string' ? ctx.topic(input.topic) : null;
-    const output = staged && typeof staged === 'object' ? staged.driveOutput : null;
-    if (!output || output.opId !== tx.opId || !Array.isArray(output.commands)) return null;
+    if (!tx.from || typeof tx.from.topic !== 'string' || !Array.isArray(input.commands)) return null;
     const paths = [];
-    for (const c of output.commands) {
+    for (const c of input.commands) {
       const inner = c && typeof c === 'object' && c.arguments && typeof c.arguments === 'object'
         ? pathsOf({ ...c.arguments, action: c.command }, tx, ctx) : null;
       if (inner === null) return null;
@@ -293,7 +292,11 @@ export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
   // The drive and shared machines (`os/<name>` Wasm-native OS, bound at setup) fold in their own
   // domain: a machine command one device waits on never holds up the wall
-  vfs: Object.freeze({ module: 'app/drive', domain: 'os', config: { policy: {
-    accountsTopic: 'os/commons', homePrefix: '/home', adminPaths: ['/system'],
-  } } }),
+  vfs: Object.freeze({ module: 'app/drive', domain: 'os', config: {
+    takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'],
+    clockBehindMs: 86_400_000,
+    policy: {
+      accountsTopic: 'os/commons', homePrefix: '/home', adminPaths: ['/system'],
+    },
+  } }),
 });

@@ -19,7 +19,7 @@ const dec = new TextDecoder('utf-8', { fatal: true });
 
 /** What the page build leaves in the `os/build` topic's state.
  * @typedef {{ exitCode: number, stdout: string, stderr?: string }} CompilerResult
- * @typedef {{ driveOutput: { commands: { command: string, arguments: { path: string, base64?: unknown, casRef?: unknown, tree?: unknown } }[] } }} CompilerState */
+ * @typedef {{ command: string, arguments: { path: string, base64?: unknown, casRef?: unknown, tree?: unknown } }} CompilerWrite */
 
 async function startBuilder(/** @type {string | undefined} */ root, /** @type {string | undefined} */ workspaceRoot) {
   const os = (/** @type {string} */ file) => importWasmOsModule(file, { root, workspaceRoot });
@@ -41,7 +41,7 @@ async function startBuilder(/** @type {string | undefined} */ root, /** @type {s
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
-    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: imports['chronolog/vfs'], imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
     if (!binding.ok) throw error('Could not bind build VFS.');
     await app.sync();
     const tool = readStarterPackageBytes('tendril-build');
@@ -174,9 +174,9 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
     const argv = ['tendril-build', 'page', '/mnt/page', '--out', '/mnt/dist', '--minify',
       '--config', '/mnt/config.json', '--importmap', '/mnt/importmap.json'];
     const run = await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv } } }] });
-    const state = /** @type {CompilerState | undefined} */ (run.states?.['os/build']);
-    const result = /** @type {{ result?: CompilerResult } | undefined} */ (run.outcomes?.[0]?.result)?.result;
-    if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || run.outcomes[0]?.reason || 'Compiler refused the page.');
+    const outcome = /** @type {{ result?: { result?: CompilerResult, unsaved?: readonly CompilerWrite[] }, applies?: readonly { topic?: string, commands?: readonly CompilerWrite[] }[], reason?: string } | undefined} */ (run.outcomes?.[0]);
+    const result = outcome?.result?.result;
+    if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || outcome?.reason || 'Compiler refused the page.');
     const report = JSON.parse(result.stdout);
     if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');
     /** @type {Map<string, Uint8Array>} */
@@ -195,7 +195,8 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
     const casRefFiles = [];
     /** @type {{ prefix: string, hash: string }[]} */
     const writeTrees = [];
-    for (const { command, arguments: args } of /** @type {CompilerState} it answered above */ (state).driveOutput.commands) {
+    const writes = outcome?.result?.unsaved ?? (outcome?.applies ?? []).flatMap(a => a.commands ?? []);
+    for (const { command, arguments: args } of writes) {
       if (command === 'mkdir') continue;
       if (command === 'writeTree' && (args.path === '/dist' || args.path?.startsWith('/dist/')) && typeof args.tree === 'string' && args.tree.startsWith('cas:sha256-')) {
         writeTrees.push({ prefix: args.path === '/dist' ? '' : args.path.slice(6), hash: args.tree.slice(11) });

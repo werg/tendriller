@@ -183,10 +183,8 @@ const implementation = {
     const admin = isAdmin(ctx, tx);
 
     if (input.action === 'applyFrom') {
-      const from = typeof input.topic === 'string' ? input.topic : '';
-      if (!from) return { ok: false, code: 'wm:invalid_input' };
-      const staged = ctx.topic(from)?.staged;
-      const list = staged && staged.opId === tx.opId && staged.topics && Array.isArray(staged.topics.wm) ? staged.topics.wm : [];
+      if (!tx.from || typeof tx.from.topic !== 'string' || !Array.isArray(input.commands)) return { ok: false, code: 'wm:invalid_input' };
+      const list = input.commands;
       if (list.length === 0) return { ok: true, state: cur };
       let next = cur;
       for (const item of list) {
@@ -1063,13 +1061,13 @@ export const definition = defineApplication({
       command: 'recountUnlisted',
     }),
     applyFrom: defineCommand({
-      description: 'Apply wm commands staged by an OS topic in the same atomic fact (e.g. via /sys/topics/wm/ctl).',
+      description: 'Apply wm commands sent by an OS or process topic with its fold answer (`applies`).',
       input: {
         type: 'object',
         properties: {
-          topic: { type: 'string', description: 'Source OS topic name (e.g. os/desktop).' },
+          commands: { type: 'array', items: { type: 'object' }, description: 'Commands sent by the sender topic.' },
         },
-        required: ['topic'],
+        required: ['commands'],
         additionalProperties: false,
       },
       topic: 'wm',
@@ -1345,12 +1343,15 @@ const desktopDrivePolicy = Object.freeze({
 import { resolveDesktopDomain } from './domain-id.mjs';
 export { resolveDesktopDomain };
 
+const COMMAND_SENDERS = Object.freeze(['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*']);
+const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });
+
 export const topics = Object.freeze({
   'os/journals': Object.freeze({ module: 'app/journals', config: { topic: 'os/desktop', drive: 'vfs' } }),
   runs: Object.freeze({ module: null }),
-  wm: Object.freeze({ module: 'app/wm' }),
-  vfs: Object.freeze({ module: 'chronolog/vfs', config: { policy: desktopDrivePolicy } }),
-  db: Object.freeze({ module: 'chronolog/sql' }),
+  wm: Object.freeze({ module: 'app/wm', config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } }),
+  vfs: Object.freeze({ module: 'chronolog/vfs', config: { policy: desktopDrivePolicy, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } }),
+  db: Object.freeze({ module: 'chronolog/sql', config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } }),
   ...conversation.topics,
   ...browserTopics, // the Shared Browser window (shared-browser.mjs)
   mail: Object.freeze({ module: null }),

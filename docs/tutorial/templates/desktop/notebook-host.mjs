@@ -39,8 +39,8 @@ import { friendlyError } from './friendly-failures.mjs';
  *   { op: 'execute-as-of', cell: string, source: string, named: KernelName, minutesAgo: number } |
  *   { op: 'execute', cell: string, source: string, intent: string, named: KernelName | null, maxQuanta?: number, stream?: boolean }} KernelRequest
  */
-/** @typedef {{ outcome?: string, reason?: string, rejectionCode?: string }} Outcome one update of a preview */
-/** What the sandbox preview of an operation answers. @typedef {{ outcomes?: Outcome[], states?: Record<string, { procs?: KernelProcs, driveOutput?: { commands?: unknown[] } } | undefined> } | null | undefined} Preview */
+/** @typedef {{ outcome?: string, reason?: string, rejectionCode?: string, applies?: readonly { topic: string, commands: readonly unknown[] }[] }} Outcome one update of a preview */
+/** What the sandbox preview of an operation answers. @typedef {{ outcomes?: Outcome[], states?: Record<string, { procs?: KernelProcs } | undefined> } | null | undefined} Preview */
 /** @typedef {{ operationId: string, authorTimeMs: number, signal?: AbortSignal }} SubmitOptions */
 /** @typedef {{ operationId: string, at: number }} SignedRun */
 /** What the desktop's trust badge of a run is read from. @typedef {{ signerKey: string | null, factId: string | null, mine: boolean, output: string }} RunEvidence */

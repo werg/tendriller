@@ -706,8 +706,8 @@ export function createOsBridge(page, {
         };
       };
 
-      const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {OsRunOutcome | undefined} */ run, /** @type {{ readonly count?: number } | null} */ before) => {
-        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (/** @type {unknown} the same topic, as Chronolog OS types it */ (state)), /** @type {Parameters<typeof isOsRunModifying>[1]} */ (run), before)) return true;
+      const isModifying = (/** @type {OsRunState | undefined} */ state, /** @type {{ readonly result?: OsRunOutcome, readonly applies?: readonly unknown[] } | undefined} */ outcome, /** @type {{ readonly count?: number } | null} */ before) => {
+        if (isOsRunModifying(/** @type {Parameters<typeof isOsRunModifying>[0]} */ (/** @type {unknown} the same topic, as Chronolog OS types it */ (state)), /** @type {Parameters<typeof isOsRunModifying>[1]} */ (/** @type {unknown} */ (outcome)), before)) return true;
         if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
           return Object.keys(state.accounts).length > before.count;
         }
@@ -735,6 +735,7 @@ export function createOsBridge(page, {
         });
       };
 
+      let trial = null;
       if (signal?.aborted) throw abortError();
       if (mode !== 'commit') {
         const simulate = !branch && typeof session.simulate === 'function';
@@ -745,19 +746,20 @@ export function createOsBridge(page, {
             ? await raceAbort(previewBranch ? previewBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }))
             : null);
           const res = previewBranch
-            ? await raceAbort(previewBranch.submit({ updates, authorTimeMs, ...(signal ? { signal } : {}) }))
+            ? await raceAbort(previewBranch.submit({ updates, ...(signal ? { signal } : {}) }))
             : await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }));
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
-          const state = /** @type {OsRunState | undefined} */ (res.states?.[topic]), run = /** @type {OsRunOutcome | undefined} */ (outcomes[0]?.result);
+          const state = /** @type {OsRunState | undefined} */ (res.states?.[topic]), outcome = outcomes[0], run = /** @type {OsRunOutcome | undefined} */ (outcome?.result);
           const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
             ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
           if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
             return { _retryWithAllWriteTopics: true };
           }
-          if (mode === 'ephemeral' || !accepted || !isModifying(state, run, before)) {
+          if (mode === 'ephemeral' || !accepted || !isModifying(state, outcome, before)) {
             return formatResult(accepted, accepted ? await raceAbort(readable(run?.result)) : null, reason, true);
           }
+          if (!previewBranch) trial = res;
         } finally {
           if (openedBranch) {
             try { await openedBranch.close(); }
@@ -768,7 +770,7 @@ export function createOsBridge(page, {
 
       let /** @type {OsWriteOutcome | undefined} */ done, /** @type {{ readonly operationId?: string, readonly result?: OsCommandResult | null } | null | undefined} */ matched, /** @type {OsOperation | undefined} */ op;
       try {
-        op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
+        op = await raceAbort(session.submit({ ...submission, ...(trial ? { ...(trial.operationId !== undefined ? { operationId: trial.operationId } : {}), from: trial } : {}), attest, ...(signal ? { signal } : {}) }));
         done = await raceAbort(op.materialized(signal ? { signal } : {}));
         if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
             !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {

@@ -10,7 +10,7 @@
  *   action: string, input: Record<string, unknown>, [key: string]: unknown }} ToolArgs */
 /** @typedef {{ topic: string, command: string, input: unknown }} Update */
 /** A topic's state after a submit: what the command wrote and answered.
- * @typedef {{ driveOutput?: { opId?: string, commands?: { command?: string, action?: string, path?: string, arguments?: { path?: string } }[] }, results?: { result?: unknown }[] }} TopicState */
+ * @typedef {{ command?: string, action?: string, path?: string, arguments?: { path?: string } }} SentWrite */
 /** @typedef {{ outcomes: readonly { outcome: string, reason?: string | null, result?: unknown }[], accepted?: boolean, factId?: string, states?: Readonly<Record<string, unknown>> }} StagedResult */
 /** An in-memory fork of one log domain.
  * @typedef {{ pending: readonly { factId: string }[], publish(options: { attest: boolean }): Promise<readonly { operationId?: string, id?: string }[]>, close(): Promise<unknown>,
@@ -200,12 +200,9 @@ async function run(session, key, args, entry, signal) {
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
   const result = entry ? await /** @type {Fork} */ (target).submit({ updates }) : await /** @type {ComputerSession} */ (target).simulate({ updates });
   const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every((/** @type {{ outcome: string }} */ o) => o.outcome === 'accepted'));
-  const state = /** @type {TopicState | undefined} */ (result.states?.[topic]);
   const out = { topic, preview: true, accepted, outcomes: result.outcomes };
   if (entry && accepted) {
-    // A run's record names its write; an OS keeps what an earlier command staged until another stages something
-    const run = key === 'page_branch_run' ? /** @type {{ opId?: string } | null | undefined} */ (result.outcomes[0]?.result) : null;
-    const writes = !run || run.opId === state?.driveOutput?.opId ? state?.driveOutput?.commands ?? [] : [];
+    const writes = /** @type {SentWrite[]} */ ((result.outcomes ?? []).flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? [])));
     const change = { factId: result.factId, topic, command: updates[0].command,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length };

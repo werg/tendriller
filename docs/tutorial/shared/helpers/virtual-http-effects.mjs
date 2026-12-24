@@ -146,7 +146,7 @@ export function createVirtualHttpEffects({ scope, author, journal = virtualHttpJ
     const id = 'virtual-http.' + claimToken + '.' + effect.id;
     if (row.phase === 'ready') {
       if (!allowDispatch) return;
-      await submit('claimVirtualHttp', identity, { operationId: id + '.claim', authorTimeMs: row.createdAtMs });
+      await submit('claimVirtualHttp', identity, { operationId: id + '.claim' });
       if (!live(effect)) return;
       const acquired = await journal.edit(key, current => current?.phase === 'ready' && current.claimToken === claimToken && live(effect)
         ? { value: { ...current, phase: 'dispatching' }, result: true } : { result: false });
@@ -162,7 +162,7 @@ export function createVirtualHttpEffects({ scope, author, journal = virtualHttpJ
     }
     if (row?.phase !== 'receipt' || !live(effect)) return;
     await submit('completeVirtualHttp', { ...identity, response: row.receipt },
-      { operationId: id + '.receipt', authorTimeMs: row.receivedAtMs });
+      { operationId: id + '.receipt' });
     await journal.edit(key, current => current?.phase === 'receipt' && current.claimToken === claimToken
       ? { value: { phase: 'done', claimToken, createdAtMs: current.createdAtMs } } : {});
     if (onReceipt) void virtualReceipt(effect,row.receipt,claimToken).then(onReceipt).catch(()=>{});

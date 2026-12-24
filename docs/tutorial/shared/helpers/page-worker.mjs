@@ -428,18 +428,8 @@ export function servePageWorker({
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: /** @type {RequestCache} */ (pageRequestCache(base, url, init?.method)) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
-            const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', base))).arrayBuffer());
-            const resolvedProcessProofs = effProcessProofs === true
-              ? {
-                  loadVerifier: async () => {
-                    const [{ SEQUENCE_VERIFIER_SHA256 }, { zkVerifierLoader }] = await Promise.all([
-                      import('@chronolog/peer-session/kernel'),
-                      importOptionalHelper('wasm-os-zk-verifier.mjs', '@chronolog/wasm-os/zk-verifier'),
-                    ]);
-                    return zkVerifierLoader({ url: new URL('_tendril/sequence-verifier.wasm', base), sha256: SEQUENCE_VERIFIER_SHA256 })();
-                  },
-                }
-              : effProcessProofs;
+            // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
+            const resolvedProcessProofs = effProcessProofs === true ? {} : effProcessProofs;
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,
               fetch: logFetch,
@@ -484,7 +474,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);

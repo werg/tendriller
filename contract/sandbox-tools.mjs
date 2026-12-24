@@ -61,14 +61,15 @@ import { readRunOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 const runResult = (/** @type {Pick<import('./sandbox-tools-types.mjs').SandboxBranchResult, 'outcomes'>} */ { outcomes }) =>
   /** @type {OsRunOutcome | undefined} */ (outcomes?.[0]?.result)?.result ?? null;
 /**
- * What one run staged, by the id its record names (`opId`): a topic keeps an earlier command's until another stages something.
- * @param {OsTopicState | null | undefined} state
- * @param {{ readonly opId?: string } | null | undefined} run the run's record
+ * What one run sent to other topics with its fold answer (`applies`), or returned unsaved when `applyDrive: false`.
+ * @param {{ readonly result?: unknown, readonly applies?: readonly import('./sandbox-tools-types.mjs').SentTopicCommands[] } | null | undefined} outcome
  */
-const stagedBy = (state, run) => ({
-  commands: state?.driveOutput?.opId === run?.opId && Array.isArray(state?.driveOutput?.commands) ? state.driveOutput.commands : [],
-  topics: state?.staged?.opId === run?.opId ? Object.keys(state?.staged?.topics ?? {}) : [],
-});
+const sentBy = outcome => {
+  const applies = Array.isArray(outcome?.applies) ? outcome.applies : [];
+  const unsaved = /** @type {OsRunOutcome | null | undefined} */ (outcome?.result)?.unsaved;
+  const commands = Array.isArray(unsaved) ? unsaved : applies.flatMap(a => Array.isArray(a?.commands) ? a.commands : []);
+  return { commands, topics: applies.map(a => a.topic) };
+};
 /** A run's result with output kept as a blob (large, or not text) read into it. @param {{ readonly content?: import('./sandbox-tools-types.mjs').SandboxContent }} reader @param {SandboxCommandResult | null | undefined} result @returns {Promise<SandboxCommandResult | null>} */
 const readable = async (reader, result) => result && reader.content
   ? readRunOutput(/** @type {Parameters<typeof readRunOutput>[0]} */ (/** @type {unknown} */ (reader)), result) : result ?? null;
@@ -429,10 +430,9 @@ export async function invokeLogTool(session, {
   );
   if (shouldTryEphemeral && session.simulate) {
     const sim = await session.simulate({ updates });
-    const topicState = /** @type {OsTopicState | null | undefined} */ (sim.states?.[topic]);
     const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
-    const staged = stagedBy(topicState, /** @type {OsRunOutcome | null | undefined} */ (sim.outcomes?.[0]?.result));
-    const modified = allAccepted && (staged.commands.length > 0 || staged.topics.length > 0);
+    const sent = sentBy(sim.outcomes?.[0]);
+    const modified = allAccepted && (sent.commands.length > 0 || sent.topics.length > 0);
     if (ephemeral === 'always' || !modified) {
       const latestResult = await readable(session, runResult(sim));
       return {
@@ -446,6 +446,32 @@ export async function invokeLogTool(session, {
         result: allAccepted ? latestResult : null,
       };
     }
+    const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
+    const op = await session.submit({
+      domain: resolvedDomain,
+      operationId: sim.operationId ?? opId,
+      from: sim,
+      updates,
+      attest: effectiveAttest,
+    });
+    let done;
+    if (effectiveAttest === 'deferred') {
+      done = await op.materialized();
+    } else {
+      done = await op.materialized();
+    }
+    const accepted = done.outcome === 'accepted';
+    const found = accepted ? await session.query(topic, { query: 'result', operationId: sim.operationId ?? opId }).catch(() => null) : null;
+    return {
+      preview: false,
+      ephemeral: false,
+      modified: accepted,
+      accepted,
+      rejectionCode: accepted ? null : done.rejectionCode ?? 'refused',
+      topic,
+      operationId: sim.operationId ?? opId,
+      result: accepted ? await readable(session, /** @type {OsRunOutcome | null} */ (found)?.result) : null,
+    };
   }
 
   const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
@@ -521,29 +547,25 @@ export async function execOsCmd(target, { topic, domain, cmd, argv, isBranch, ap
   const updates = [{ topic, command: 'run', input: { command: commandInput, ...(applyDrive ? {} : { applyDrive: false }) } }];
   if (isBranch) {
     const res = await /** @type {SandboxBranch} */ (target).submit({ operationId: opId, updates });
-    const topicState = /** @type {OsTopicState | null} */ (res.states?.[topic] ?? await target.query(topic, null).catch(() => null));
     const result = await readable(target, runResult(res));
     const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
       accepted: res.accepted,
       rejectionCode,
       result,
-      driveCommands: stagedBy(topicState, /** @type {OsRunOutcome | null | undefined} */ (res.outcomes?.[0]?.result)).commands,
+      driveCommands: sentBy(res.outcomes?.[0]).commands,
     };
   }
   const session = /** @type {SandboxSession} */ (target);
   const op = await session.submit({ domain, operationId: opId, attest: true, updates });
   const done = await op.materialized();
   if (typeof session.sync === 'function') await session.sync();
-  const [found, topicState] = /** @type {[OsRunOutcome | null, OsTopicState | null]} */ (await Promise.all([
-    session.query(topic, { query: 'result', operationId: opId }).catch(() => null),
-    session.query(topic, null).catch(() => null),
-  ]));
+  const found = /** @type {OsRunOutcome | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
   return {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
     result: await readable(session, found?.result),
-    driveCommands: stagedBy(topicState, found).commands,
+    driveCommands: Array.isArray(found?.unsaved) ? found.unsaved : [],
   };
 }
 

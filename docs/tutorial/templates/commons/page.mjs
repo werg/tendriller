@@ -531,16 +531,11 @@ async function boot() {
       //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
       //    make zero drive or staged writes finish instantaneously without touching the shared log;
       //    refused writes fail fast locally without spamming the sequencer.
+      let trial = null;
       if (typeof session.simulate === 'function') {
         const sim = await session.simulate({ updates });
-        const simState = /** @type {OsSimState} */ (sim.states?.[topic]);
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
-        // What this run staged: the topic keeps an earlier command's until another stages something
-        const { opId } = /** @type {{ opId?: string }} */ (sim.outcomes?.[0]?.result ?? {});
-        const modified = allAccepted && (
-          (simState?.driveOutput?.opId === opId && (simState?.driveOutput?.commands?.length ?? 0) > 0) ||
-          (simState?.staged?.opId === opId && Object.keys(simState?.staged?.topics ?? {}).length > 0)
-        );
+        const modified = allAccepted && sim.outcomes.some(o => (o.applies?.length ?? 0) > 0);
         if (!modified) {
           if (!allAccepted) {
             const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
@@ -555,11 +550,13 @@ async function boot() {
           keepRuns(); render();
           return;
         }
+        trial = sim;
       }
       // 2. Modifying commands: use the non-blocking shared-computer fast path (`attest: 'deferred'`)
       //    so the signed intent sequences immediately without head-of-line lag contention.
       const op = await session.submit({
-        operationId,
+        operationId: trial?.operationId ?? operationId,
+        ...(trial ? { from: trial } : {}),
         attest: 'deferred',
         updates,
       });

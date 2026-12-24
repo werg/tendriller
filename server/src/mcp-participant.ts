@@ -1003,12 +1003,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             if (missing) {
               // It lands only where its program does what it did here
               const view = await app.readView();
-              const assumes = view.topics.filter(topic => topic === route.topic || topic === 'vfs').map(topic => ({ topic, lastOpId: view.topicLastOpId(topic) ?? null }));
+              const expects = view.topics.filter(topic => topic === route.topic || topic === 'vfs').map(topic => ({ topic, entry: view.topicLastOpId(topic) ?? null }));
               await view.release();
-              const { states, authorTimeMs } = await app.simulate({ updates: [update] });
-              const files = writtenFiles(states?.[route.topic]);
+              const trial = await app.simulate({ updates: [update] });
+              const files = writtenFiles((trial as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
               if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
-              op = await app.submit({ operationId, updates: [update], authorTimeMs, assumes });
+              op = await app.submit({ operationId: (trial as { operationId?: string }).operationId ?? operationId, from: trial, updates: [update], expects } as never);
             } else op = await bound.command(commandName, input as never, { operationId });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
           requests[operationId] = { fingerprint, operationId };

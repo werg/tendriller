@@ -872,7 +872,6 @@ export function createProvisionalProcController({
           batchId: batchKey(b.authorId, b.batchId),
           authorId: b.authorId,
           operationId: b.authorId === authorId ? `proc.${b.batchId}` : undefined,
-          authorTimeMs: Number.isSafeInteger(b.authorTimeMs) && b.authorTimeMs >= 0 ? b.authorTimeMs : undefined,
           dependsOn: b.parentBatchId ? [batchKey(b.authorId, b.parentBatchId)] : [],
           updates: stepMode === 'editor' ? buildProcUpdates(pid, b.ops, { topic, stepMode }) : buildProcUpdates(pid, b.ops, { topic, stepMode }),
         }));
@@ -1159,7 +1158,6 @@ export function createProvisionalProcController({
               ...(staged ? { conditional: true, expectedReads: batch.expectedReads } : {}),
               effectFree: suffix === '.r1' && orderedInput && !batch.lineModeRebase,
               ordered,
-              authorTimeMs: batch.authorTimeMs,
               dependsOn: operationJournal?.dependencies() ?? [],
             });
             let prepPromise;

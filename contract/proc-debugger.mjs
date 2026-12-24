@@ -36,7 +36,8 @@ import { refusalReason } from './sandbox-tools.mjs';
  * @property {string} [stderr]
  * @property {number} [stdoutBytes] the whole length, where `stdout` holds only the end of it
  * @property {number} [stderrBytes]
- * @property {{ commands?: DriveCommand[] } | null} [driveOutput]
+ * @property {readonly { topic?: string, commands?: readonly DriveCommand[] }[]} [applies]
+ * @property {readonly string[]} [writtenPaths]
  */
 /** @typedef {ReturnType<typeof buildProcExecutionTimeline>} ProcTimeline */
 /** @typedef {ProcTimeline['frames'][number]} ProcFrame */
@@ -87,10 +88,10 @@ export function buildProcExecutionTimeline(rawSnapshots = []) {
     out = followOutput(out, s);
     err = followOutput(err, s, 'stderr');
     const stdoutDelta = out.added, stderrDelta = err.added;
-    const driveCmds = Array.isArray(s.driveOutput?.commands) ? s.driveOutput.commands : [];
-    const writtenPaths = driveCmds
-      .map(c => c?.arguments?.path)
-      .filter(p => typeof p === 'string');
+    const driveCmds = Array.isArray(s.applies) ? s.applies.flatMap(a => Array.isArray(a?.commands) ? a.commands : []) : [];
+    const writtenPaths = Array.isArray(s.writtenPaths)
+      ? s.writtenPaths.filter(p => typeof p === 'string')
+      : driveCmds.map(c => c?.arguments?.path).filter(p => typeof p === 'string');
 
     frames.push({
       index: i,
