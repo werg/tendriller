@@ -1,10 +1,42 @@
-// The Chronolog archives a test world installs: the tarballs package.json pins (`file:` specs, e.g.
-// test/artifacts/external/chronolog-peer-session-0.2.7.tgz), else the commit-named archives an
-// earlier pin left in test/artifacts or a local build left in dist.
-import { existsSync, readFileSync } from 'node:fs';
+// The Chronolog archives a test world or release kit installs:
+// - when package.json pins an exact npm version (the default), deterministically pack
+//   node_modules/@chronolog/<name> once into node_modules/.cache/chronolog-archives/
+// - when package.json pins a local `file:` tarball, return that tarball directly.
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { packArchive } from '../archive-metadata.mjs';
+import { ownedTempDir } from './owned-temp-dir.mjs';
 
 const NAMES = [['session', 'peer-session'], ['pack', 'pack']];
+const EXACT_NPM_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+
+function packInstalledPackage(root, name) {
+  const pkgDir = join(root, 'node_modules/@chronolog', name);
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) return null;
+  const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+  const provPath = join(pkgDir, 'provenance.json');
+  const provKey = existsSync(provPath)
+    ? createHash('sha256').update(readFileSync(provPath)).digest('hex').slice(0, 12)
+    : 'noprov';
+  const cacheDir = join(root, 'node_modules/.cache/chronolog-archives');
+  const outFile = join(cacheDir, `chronolog-${name}-${pkgJson.version}-${provKey}.tgz`);
+  if (existsSync(outFile)) return outFile;
+  mkdirSync(cacheDir, { recursive: true });
+  const stage = ownedTempDir(`chronolog-pack-${name}-`);
+  try {
+    cpSync(pkgDir, join(stage, 'package'), { recursive: true, dereference: true });
+    const tmpFile = `${outFile}.${process.pid}.tmp`;
+    packArchive(tmpFile, stage, ['package']);
+    // Atomic move into cache so parallel test workers never see a partial tarball.
+    try { cpSync(tmpFile, outFile, { force: false, errorOnExist: true }); } catch {}
+    rmSync(tmpFile, { force: true });
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return outFile;
+}
 
 export function chronologArchives(root) {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -13,7 +45,15 @@ export function chronologArchives(root) {
   for (const [role, name] of NAMES) {
     const spec = specs[`@chronolog/${name}`];
     const candidates = [];
-    if (typeof spec === 'string' && spec.startsWith('file:')) candidates.push(join(root, spec.slice('file:'.length)));
+    if (typeof spec === 'string' && spec.startsWith('file:')) {
+      candidates.push(join(root, spec.slice('file:'.length)));
+    } else if (typeof spec === 'string' && EXACT_NPM_VERSION.test(spec)) {
+      const packed = packInstalledPackage(root, name);
+      if (packed) {
+        out[role] = packed;
+        continue;
+      }
+    }
     const provenance = join(root, 'node_modules/@chronolog', name, 'provenance.json');
     if (existsSync(provenance)) {
       const { source, dirty } = JSON.parse(readFileSync(provenance, 'utf8'));
@@ -23,7 +63,7 @@ export function chronologArchives(root) {
         join(root, 'dist', `chronolog-${name}-${source}.tgz`));
     }
     out[role] = candidates.find(path => existsSync(path));
-    if (!out[role]) throw Error(`No archive for @chronolog/${name} (looked in ${candidates.join(', ') || 'nothing: no file: spec or provenance'})`);
+    if (!out[role]) throw Error(`No archive for @chronolog/${name} (looked in ${candidates.join(', ') || 'node_modules/@chronolog/' + name})`);
   }
   return out;
 }

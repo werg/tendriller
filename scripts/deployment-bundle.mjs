@@ -43,7 +43,10 @@ export function osInventory(root) {
   if (!names.includes('@chronolog/wasm-os')) throw Error('Missing OS package');
   const archives = names.map(name => {
     const { version, integrity, resolved } = packages['node_modules/' + name] ?? {};
-    if (!version || !/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity) || !resolved || resolved !== pins[name])
+    const pin = pins[name];
+    const matchesFile = resolved === pin;
+    const matchesNpm = version === pin && typeof resolved === 'string' && /^https:\/\/registry\.npmjs\.org\//u.test(resolved);
+    if (!version || !/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity) || !resolved || (!matchesFile && !matchesNpm))
       throw Error('Invalid OS archive pin for ' + name);
     return { name, version, integrity };
   });

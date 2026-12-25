@@ -12,9 +12,10 @@
 // pinned signing tool and verified page by page); the release asset is a gzip tarball of it.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { chronologArchives } from './lib/chronolog-archives.mjs';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { packTarGz, unpackTarGz } from '../contract/archive.mjs';
 import { extractVerifiedTarGz } from '../contract/release-verify.mjs';
 import { SEA_PLATFORMS, fetchPinnedNode, readSeaNodePin, sha256Hex } from './sea-node-pin.mjs';
@@ -207,6 +208,10 @@ export function localSeaComponents(root, dist = join(root, 'dist')) {
     return { file: record.file, sha256: record.sha256, size: record.size };
   };
   const pinned = name => {
+    if (name === '@chronolog/peer-session') {
+      const { sessionPath: path } = chronologArchives(root), bytes = readFileSync(path);
+      return { path, file: basename(path), sha256: sha256Hex(bytes), size: bytes.length };
+    }
     const spec = pkg.devDependencies?.[name];
     if (typeof spec !== 'string' || !spec.startsWith('file:')) throw fail('sea_input_missing', `Pin ${name} as a file: archive in package.json.`);
     const path = resolve(root, spec.slice(5)), bytes = readFileSync(path);

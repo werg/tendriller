@@ -14,6 +14,7 @@ import { SEA_PLATFORMS, readSeaNodePin } from './sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from './sea.mjs';
 import { verifyAdhocMachoSignature } from './macho-signature.mjs';
 import { macCpu } from './sea-codesign.mjs';
+import { chronologArchives } from './lib/chronolog-archives.mjs';
 
 const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'session']);
 export const FIRST_APP_PROFILES = Object.freeze({
@@ -154,8 +155,10 @@ function verifySeaAsset(dist, item, platform) {
 
 function chronologPins(root, session) {
   const packPin = json(join(root, 'package.json')).devDependencies?.['@chronolog/pack'];
-  if (!packPin?.startsWith('file:')) fail('Pin the Chronolog pack archive.');
-  const packPath = resolve(root, packPin.slice(5));
+  if (typeof packPin !== 'string' || (!packPin.startsWith('file:') && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(packPin))) {
+    fail('Pin the Chronolog pack archive.');
+  }
+  const packPath = chronologArchives(root).pack;
   const packArchive = packedArchive(packPath);
   if (packArchive.package.name !== '@chronolog/pack') fail('Wrong Chronolog pack archive.');
   cleanIdentity(packArchive.json('provenance.json'), 'werg/chronolog', 'Chronolog pack', session);
@@ -274,8 +277,10 @@ export function prepareRelease({ root, version, contract }) {
     fail('The engine must bind the exact Chronolog session bytes used when compiling its Worker.');
 
   const pin = json(join(root, 'package.json')).devDependencies?.['@chronolog/peer-session'];
-  if (typeof pin !== 'string' || !pin.startsWith('file:')) fail('Pin the public Chronolog session archive in package.json.');
-  const sessionPath = resolve(root, pin.slice(5)), sessionArchive = packedArchive(sessionPath);
+  if (typeof pin !== 'string' || (!pin.startsWith('file:') && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(pin))) {
+    fail('Pin the public Chronolog session archive in package.json.');
+  }
+  const sessionPath = chronologArchives(root).session, sessionArchive = packedArchive(sessionPath);
   const sessionProof = sessionArchive.json('provenance.json');
   const session = cleanIdentity(sessionProof, 'werg/chronolog', 'Chronolog session dependency');
   if (sessionArchive.package.name !== '@chronolog/peer-session' || sessionProof.profile !== 'chronolog-interpretation-v1' ||

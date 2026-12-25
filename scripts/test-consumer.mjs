@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CORE_RELEASE } from '../contract/index.mjs';
 import { createHash } from 'node:crypto';
+import { chronologArchives } from './lib/chronolog-archives.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 const root = resolve(import.meta.dirname, '..');
 // A sibling of the source tree cannot silently resolve undeclared dependencies
@@ -221,13 +222,12 @@ export default {
   // archive only after proving the basic host needs no hidden Chronolog dependency; never
   // resolve it through the repository's node_modules.
   const packageJson = JSON.parse(readFileSync(join(root, 'package.json')));
-  const sessionSource = packageJson.devDependencies['@chronolog/peer-session'];
-  assert.ok(sessionSource.startsWith('file:'), 'Pin the qualified public Chronolog archive.');
+  const { sessionPath } = chronologArchives(root);
   // The native RTC dependency is pinned by the session archive and installed by npm.
   for (let attempt = 1; ; attempt++) {
     try {
       run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-        '--cache', join(directory, 'npm-cache'), resolve(root, sessionSource.slice(5)), `@types/node@${packageJson.devDependencies['@types/node']}`]);
+        '--cache', join(directory, 'npm-cache'), sessionPath, `@types/node@${packageJson.devDependencies['@types/node']}`]);
       break;
     } catch (error) {
       if (attempt >= 2 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN/i.test(String(/** @type {NodeJS.ErrnoException} */ (error)?.code ?? /** @type {Error} */ (error)?.message ?? ''))) throw error;

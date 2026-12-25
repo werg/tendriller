@@ -68,3 +68,39 @@ test('the locked session archive derives from the one peer-session pin and rejec
   pin(archive); writeFileSync(join(root, archive), 'changed');
   assert.throws(() => readLockedSessionArchive(root), /HASH_MISMATCH/);
 });
+
+test('accepts an exact npm version pin verified against package-lock.json and installed node_modules', t => {
+  const dir = tempDir(t, 'npm-session-pin-');
+  const pkgDir = join(dir, 'node_modules/@chronolog/peer-session');
+  mkdirSync(pkgDir, { recursive: true });
+  const version = '0.4.1';
+  const source = 'c'.repeat(40);
+  const integrity = sri(Buffer.from('published tarball'));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ devDependencies: { '@chronolog/peer-session': version } }));
+  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({
+    packages: {
+      'node_modules/@chronolog/peer-session': {
+        version,
+        resolved: `https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-${version}.tgz`,
+        integrity,
+      },
+    },
+  }));
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+    name: '@chronolog/peer-session',
+    version,
+    exports: { './webrtc-native': { import: './native.mjs' } },
+  }));
+  writeFileSync(join(pkgDir, 'provenance.json'), JSON.stringify({
+    format: 'chronolog-peer-session-package/v3',
+    repository: 'werg/chronolog',
+    source,
+    sourceTree: 'b'.repeat(40),
+    dirty: false,
+    profile: 'chronolog-interpretation-v1',
+    zeroNativeBuild: true,
+  }));
+  writeFileSync(join(pkgDir, 'native.mjs'), 'export const rtc = true;');
+  assert.deepEqual(readSessionPin(dir), { source });
+  assert.equal(readLockedSessionArchive(dir).archive, pkgDir);
+});

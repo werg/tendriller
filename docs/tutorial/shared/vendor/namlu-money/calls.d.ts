@@ -8,16 +8,18 @@
  */
 /**
  * - `approval`: waits for the person in Namlu's window (`approveUrl`).
+ * - `waiting`: it is signed, and the ledger here has not taken it so far; `reason` says why, if it said no.
+ *   It can still happen until the ledger is a minute further on, so don't pay again under another id.
  * - `accepted`: the ledger here took it, and it may still change.
  * - `final`: it can no longer change. Ship goods now.
  * - `refused`: it did not happen and never will. `reason` says why.
  * - `declined`: the person said no in Namlu's window.
  * - `expired`: nobody answered there within a day.
  */
-export type Status = "approval" | "accepted" | "final" | "refused" | "declined" | "expired";
+export type Status = "approval" | "waiting" | "accepted" | "final" | "refused" | "declined" | "expired";
 export interface Standing {
     status: Status;
-    /** Why it was refused; or, while `accepted`, why the ledger would refuse it as things stand here. */
+    /** Why it was refused; or, while `waiting`, why the ledger refuses it as things stand here. */
     reason?: string;
     approveUrl?: string;
     /** What the person was asked about a hold or an allowance that is there already. Pass it on to follow the answer. */

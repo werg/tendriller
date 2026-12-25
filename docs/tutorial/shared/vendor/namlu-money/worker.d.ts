@@ -23,6 +23,10 @@ export interface MoneyWorker extends Served {
  * this device checks itself, with a key that never leaves the Worker.
  */
 export declare function moneyWorker(options?: MoneyWorkerOptions): MoneyWorker;
-/** The key of this place, made the first time. Two tabs may both make one: the first that is kept counts. */
+/**
+ * The key of this place, made the first time. Two tabs may both make one: the first that is kept counts.
+ * TODO(chronolog-ledger, Spec 14 §4.1): with its daily key, the counter and the end of its chain beside it.
+ * None of them ever goes into an export, and a store that was restored from a copy takes a new card first.
+ */
 export declare function keyIn(store: MoneyStore): Promise<LogPrincipalIdentity>;
 export {};

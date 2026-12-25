@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// Pin published @chronolog/* packages in test/artifacts/external.json (downloaded
-// and SHA-256 verified by scripts/fetch-artifacts.mjs instead of committing binary
-// .tgz archives into git).
+// Pin published @chronolog/* packages:
+// - npm packages (`@chronolog/peer-session`, `@chronolog/pack`, `@chronolog/wasm-os`,
+//   `@chronolog/wasm-os-tools`, `@chronolog/wasm-os-apps`) are pinned as exact versions
+//   directly in `package.json` and locked via `package-lock.json` (release or canary).
+// - Non-npm binary packs (`@chronolog/wasm-os-nixpkgs`, GitHub Release asset) stay in
+//   `test/artifacts/external.json`, downloaded and SHA-256 verified by `scripts/fetch-artifacts.mjs`.
 //
 // Usage:
-//   npm run sync:upstream -- --chronolog 0.2.8 --os 0.8.5 --tools 0.6.2 --apps 0.6.1
-//   npm run sync:upstream -- --os-release os-set-<digest> [--chronolog 0.2.8]
+//   npm run sync:upstream -- --chronolog 0.4.1 --os 0.14.0 --tools 0.10.0 --apps 0.7.0
+//   npm run sync:upstream -- --os-release os-set-<digest> [--chronolog 0.4.1]
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,6 +20,15 @@ const ROOT = resolve(import.meta.dirname, '..');
 const MANIFEST = join(ROOT, 'test/artifacts/external.json');
 const ARTIFACTS = join(ROOT, 'test/artifacts');
 const PKG_PATH = join(ROOT, 'package.json');
+const LOCK_PATH = join(ROOT, 'package-lock.json');
+
+const NPM_PACKAGES = new Set([
+  '@chronolog/peer-session',
+  '@chronolog/pack',
+  '@chronolog/wasm-os',
+  '@chronolog/wasm-os-tools',
+  '@chronolog/wasm-os-apps',
+]);
 
 const { values } = parseArgs({
   options: {
@@ -57,19 +69,16 @@ function pruneStaleCommitted(prefix) {
   }
 }
 
-const requested = [
-  ...(values.chronolog
-    ? [
-        ['@chronolog/peer-session', values.chronolog, 'chronolog-peer-session-'],
-        ['@chronolog/pack', values.chronolog, 'chronolog-pack-'],
-      ]
-    : []),
-  ...(values.os ? [['@chronolog/wasm-os', values.os, 'chronolog-wasm-os-']] : []),
-  ...(values.tools ? [['@chronolog/wasm-os-tools', values.tools, 'chronolog-wasm-os-tools-']] : []),
-  ...(values.apps ? [['@chronolog/wasm-os-apps', values.apps, 'chronolog-wasm-os-apps-']] : []),
-];
+const npmPins = new Map();
+if (values.chronolog) {
+  npmPins.set('@chronolog/peer-session', values.chronolog);
+  npmPins.set('@chronolog/pack', values.chronolog);
+}
+if (values.os) npmPins.set('@chronolog/wasm-os', values.os);
+if (values.tools) npmPins.set('@chronolog/wasm-os-tools', values.tools);
+if (values.apps) npmPins.set('@chronolog/wasm-os-apps', values.apps);
 
-if (requested.length === 0 && !values['os-release']) {
+if (npmPins.size === 0 && !values['os-release']) {
   console.error('Usage: node scripts/sync-upstream.mjs [--chronolog <ver>] [--os <ver>] [--tools <ver>] [--apps <ver>] [--os-release <tag>] [--wait-seconds 180] [--no-install]');
   process.exit(1);
 }
@@ -79,8 +88,9 @@ const byName = new Map(manifest.map((entry) => [entry.name, entry]));
 const pkg = JSON.parse(readFileSync(PKG_PATH, 'utf8'));
 pkg.devDependencies ??= {};
 
-// Optional atomic sync of all 4 Wasm OS archives (wasm-os, tools, apps, nixpkgs) from a signed
-// GitHub `os-set-*` release tag (avoids manual external.json edits and npm CDN propagation lag).
+// Optional atomic sync of a signed GitHub `os-set-*` release tag:
+// - pins wasm-os, wasm-os-tools, and wasm-os-apps directly to their exact npm versions
+// - pins non-npm `@chronolog/wasm-os-nixpkgs` in test/artifacts/external.json (SHA-256 verified).
 if (values['os-release']) {
   const tag = values['os-release'];
   const relRes = await fetch(`https://api.github.com/repos/werg/chronolog-os/releases/tags/${encodeURIComponent(tag)}`, {
@@ -100,60 +110,38 @@ if (values['os-release']) {
     const asset = (rel.assets ?? []).find(a => pattern.test(a.name));
     if (!asset) throw new Error(`Release ${tag} is missing asset matching ${pattern}`);
     const version = pattern.exec(asset.name)[1];
+    pruneStaleCommitted(prefix);
+    if (NPM_PACKAGES.has(name)) {
+      if (!npmPins.has(name)) npmPins.set(name, version);
+      continue;
+    }
     const ghUrl = asset.browser_download_url;
     const expectedSha = typeof asset.digest === 'string' && asset.digest.startsWith('sha256:') ? asset.digest.slice(7) : null;
-    // Prefer npm tarball when already live on CDN (except nixpkgs which is GitHub-only); fall back immediately to GitHub release asset.
-    let url = ghUrl;
-    let bytes = null;
-    if (name !== '@chronolog/wasm-os-nixpkgs') {
-      const encoded = name.replace('/', '%2f');
-      const metaRes = await fetch(`https://registry.npmjs.org/${encoded}/${version}`, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-      const npmUrl = metaRes?.ok ? (await metaRes.json())?.dist?.tarball : null;
-      if (typeof npmUrl === 'string' && npmUrl.startsWith('https://')) {
-        const npmTar = await fetch(npmUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null);
-        if (npmTar?.ok) {
-          bytes = Buffer.from(await npmTar.arrayBuffer());
-          url = npmUrl;
-        }
-      }
-    }
-    if (!bytes) {
-      const tarRes = await fetchWithRetry(ghUrl, { retry404Ms: 10_000 });
-      bytes = Buffer.from(await tarRes.arrayBuffer());
-    }
+    const tarRes = await fetchWithRetry(ghUrl, { retry404Ms: 10_000 });
+    const bytes = Buffer.from(await tarRes.arrayBuffer());
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     if (expectedSha && sha256 !== expectedSha) {
       throw new Error(`SHA-256 mismatch for ${asset.name}: expected ${expectedSha}, got ${sha256}`);
     }
-    byName.set(name, { name, file: asset.name, url, sha256 });
+    byName.set(name, { name, file: asset.name, url: ghUrl, sha256 });
     pkg.devDependencies[name] = `file:test/artifacts/external/${asset.name}`;
-    pruneStaleCommitted(prefix);
-    console.log(`Pinned ${name}@${version} -> test/artifacts/external/${asset.name} (sha256 ${sha256.slice(0, 12)}...) [${url === ghUrl ? 'github' : 'npm'}]`);
+    console.log(`Pinned ${name}@${version} -> test/artifacts/external/${asset.name} (sha256 ${sha256.slice(0, 12)}...) [github]`);
   }
 }
 
-for (const [name, version, prefix] of requested) {
+for (const [name, version] of npmPins) {
   const encoded = name.replace('/', '%2f');
   const metaUrl = `https://registry.npmjs.org/${encoded}/${version}`;
   const metaRes = await fetchWithRetry(metaUrl, { timeoutMs: 30_000 });
   const meta = await metaRes.json();
-  const url = meta?.dist?.tarball;
-  const expectedIntegrity = meta?.dist?.integrity;
-  if (typeof url !== 'string' || !url.startsWith('https://')) throw new Error(`Missing tarball URL for ${name}@${version}`);
-  const tarRes = await fetchWithRetry(url, { timeoutMs: 60_000 });
-  const bytes = Buffer.from(await tarRes.arrayBuffer());
-  const actualIntegrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-  if (expectedIntegrity && actualIntegrity !== expectedIntegrity) {
-    throw new Error(`Integrity mismatch for ${name}@${version}: expected ${expectedIntegrity}, got ${actualIntegrity}`);
-  }
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  const file = `${prefix}${version}.tgz`;
-  byName.set(name, { name, file, url, sha256 });
-  pkg.devDependencies[name] = `file:test/artifacts/external/${file}`;
-  pruneStaleCommitted(prefix);
-  console.log(`Pinned ${name}@${version} -> test/artifacts/external/${file} (sha256 ${sha256.slice(0, 12)}...)`);
+  if (meta?.version !== version) throw new Error(`Registry metadata mismatch for ${name}@${version}`);
+  byName.delete(name);
+  pkg.devDependencies[name] = version;
+  pruneStaleCommitted(`${name.replace('@', '').replace('/', '-')}-`);
+  console.log(`Pinned ${name}@${version} -> npm registry`);
 }
 
+// Keep only non-npm binary packs in external.json.
 const nextManifest = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 writeFileSync(MANIFEST, JSON.stringify(nextManifest, null, 2) + '\n');
 writeFileSync(PKG_PATH, JSON.stringify(pkg, null, 2) + '\n');
@@ -162,11 +150,19 @@ mkdirSync(join(ARTIFACTS, 'external'), { recursive: true });
 await fetchArtifacts({ manifest: MANIFEST, target: join(ARTIFACTS, 'external') });
 
 if (!values['no-install']) {
+  // Strip stale file: lockfile entries for any npm-pinned packages so npm re-resolves them cleanly.
+  if (existsSync(LOCK_PATH) && npmPins.size > 0) {
+    const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
+    if (lock.packages) {
+      for (const name of npmPins.keys()) delete lock.packages[`node_modules/${name}`];
+      if (lock.packages['']?.devDependencies) {
+        for (const [name, version] of npmPins) lock.packages[''].devDependencies[name] = version;
+      }
+      writeFileSync(LOCK_PATH, JSON.stringify(lock, null, 2) + '\n');
+    }
+  }
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: ROOT, stdio: 'inherit' });
-  // `npm install` does not rehash a `file:` tarball when its filename and version stay identical
-  // (e.g. `@chronolog/wasm-os-nixpkgs@0.1.0`). Keep `package-lock.json` integrity in sync so `npm ci` never fails EINTEGRITY.
-  const lockPath = join(ROOT, 'package-lock.json');
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+  const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
   let lockChanged = false;
   for (const entry of nextManifest) {
     const lockPkg = lock.packages?.[`node_modules/${entry.name}`];
@@ -177,5 +173,5 @@ if (!values['no-install']) {
       lockChanged = true;
     }
   }
-  if (lockChanged) writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+  if (lockChanged) writeFileSync(LOCK_PATH, JSON.stringify(lock, null, 2) + '\n');
 }
