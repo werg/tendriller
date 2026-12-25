@@ -395,7 +395,7 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
     /** @type {ReturnType<typeof mountEgress>} */
     let egress;
     const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog });
-    egress = mountEgress({ session, simulate, storage, procTopic, deviceKey: session?.publicKeyHex ?? null,
+    egress = mountEgress({ session, simulate, storage, procTopic, deviceKey: /** @type {{ identity?: { id?: string }, id?: string, publicKeyHex?: string }} */ (session)?.identity?.id ?? /** @type {{ id?: string }} */ (session)?.id ?? session?.publicKeyHex ?? null,
       createEgressGateway: http.createEgressGateway,
       ask: askWithDialog({ openDialog: design.openDialog, onManage: manage }),
       onError: error => onError?.(error) });

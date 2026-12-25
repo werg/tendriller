@@ -101,6 +101,8 @@ export function serveBrowserOwner(options) {
       let owned;
       try { owned = await span('worker:open-session', () => config.openSession(context)); } finally { stopHeartbeat(); }
       if (!owned?.session) throw Error('OWNER_SESSION_REQUIRED');
+      const ownedId = /** @type {{ readonly id?: unknown }} */ (owned.session).id;
+      if (typeof ownedId === 'string' && ownedId) post({ protocol: TAB_OWNER_PROTOCOL, type: 'identity', id: ownedId });
       return {
         ...owned,
         onWake() {

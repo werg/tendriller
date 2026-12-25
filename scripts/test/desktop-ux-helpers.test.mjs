@@ -274,3 +274,29 @@ test('localSandboxExtensions hydrates all domain topics before branching so non-
     await ext.close();
   }
 });
+
+test('pageSession exposes the 64-hex principal id on session.id, session.identity.id, and presence.self without altering publicKey', async () => {
+  const { pageSession } = await import('../../session/page-session.mjs');
+  const fullPub = 'ab'.repeat(1952);
+  const shortId = 'cd'.repeat(32);
+  /** @type {Parameters<typeof pageSession>[0]} */
+  const raw = fake({
+    applicationId: 'desktop',
+    publicKeyHex: fullPub,
+    presence: {
+      set: async () => {},
+      list: () => [],
+      onChange: () => () => {},
+    },
+    onChange: () => () => {},
+    onStatus: () => () => {},
+    operations: { get: async () => null, retry: async () => null, subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
+    refusals: async () => [],
+    givenUp: async () => [],
+  });
+  const ps = pageSession(raw, { id: shortId });
+  assert.equal(/** @type {{ id?: string }} */ (/** @type {unknown} */ (ps)).id, shortId);
+  assert.equal(/** @type {{ id?: string }} */ (ps.identity).id, shortId);
+  assert.equal(ps.identity.publicKey, fullPub);
+  assert.equal(ps.presence.self, shortId);
+});

@@ -125,17 +125,24 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
     async bcJob(who, n) {
       const win = await type(who, 'bc');
       const quickbar = win.locator('.shell-quickbar', { hasText: 'is running' });
+      const pill = win.locator('.wm-sync-pill');
       if (await quickbar.waitFor({ state: 'visible', timeout: 25_000 }).then(() => true, () => false)) {
+        await pill.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
         await win.locator('.xterm:visible').last().click();
         await who.page.keyboard.type(`${n}+100`);
         await who.page.keyboard.press('Enter');
-        await waitForOutputLine(win.locator('.xterm-rows:visible, .cterm-screen:visible').last(), String(n + 100), { timeout: 30_000 }).catch(() => {});
+        await expect(win.locator('.xterm:visible').last()).toContainText(String(n + 100), { timeout: 20_000 }).catch(() => {});
+        await pill.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+        await win.locator('.xterm:visible').last().click();
         await who.page.keyboard.type('quit');
         await who.page.keyboard.press('Enter');
-        await quickbar.waitFor({ state: 'hidden', timeout: 25_000 }).catch(async () => {
-          await who.page.keyboard.press('Control+c');
-          await quickbar.waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {});
-        });
+        const exited = await quickbar.waitFor({ state: 'hidden', timeout: 15_000 }).then(() => true, () => false);
+        if (!exited) {
+          const stopBtn = quickbar.getByRole('button', { name: 'Stop' });
+          if (await stopBtn.isVisible().catch(() => false)) await stopBtn.click().catch(() => {});
+          else await who.page.keyboard.press('Control+c');
+          await quickbar.waitFor({ state: 'hidden', timeout: 20_000 }).catch(() => {});
+        }
       }
       await run(who, 'true', n);
     },

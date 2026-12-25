@@ -45,7 +45,7 @@ export function mountPackage(
     canvas = /** @type {HTMLCanvasElement & { __ctx?: CanvasRenderingContext2D | null }} */ (el('canvas')),
     emptyCta = el('.pkg-empty-cta'),
     note = el('small');
-  const self = session.identity.publicKey;
+  const self = /** @type {{ id?: string, publicKey: string }} */ (session.identity).id ?? session.identity.publicKey;
   /** @type {import('./step-program.mjs').StepDisplay | undefined} */
   let app;
   /** @type {Uint8Array | null | undefined} */

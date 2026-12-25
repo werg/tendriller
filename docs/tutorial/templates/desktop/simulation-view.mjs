@@ -404,7 +404,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   /** @type {Map<number, string>} */
   const finals = new Map();
   /** @type {HTMLElement & { simFinals?: Map<number, string> }} */ (root).simFinals = finals;
-  const mine = (/** @type {import('./sim-tape.mjs').SimSeat | null} */ s) => Boolean(s && s.author === session.identity.publicKey && s.client === tabId);
+  const selfAuthor = /** @type {{ id?: string, publicKey: string }} */ (session.identity).id ?? session.identity.publicKey;
+  const mine = (/** @type {import('./sim-tape.mjs').SimSeat | null} */ s) => Boolean(s && s.author === selfAuthor && s.client === tabId);
   const report = (/** @type {unknown} */ e) => {
     status.textContent = /** @type {Caught} */ (e)?.message || String(e);
     readoutRow.hidden = false;
@@ -412,7 +413,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 
   // The lobby: who plays (names and colours), who watches, and one invite to the game. Names come
   // from the window group's presence, else from the device key.
-  const me = { author: session.identity.publicKey, client: tabId };
+  const me = { author: selfAuthor, client: tabId };
   const gated = Boolean(app.lobby);
   const openCanvas = app.inputModel === 'open-canvas';
   let labels = /** @type {Map<string, string>} */ (new Map()), labelsAt = -Infinity;
@@ -950,7 +951,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       void (async () => {
         for await (const frame of joined.signals.subscribe({ topics: ['sim', 'watch'], signal: lifetime })) {
           if (frame.topic === 'watch') {
-            if (frame.authorId !== session.identity.publicKey) lastSpectatorAt = performance.now();
+            if (frame.authorId !== selfAuthor) lastSpectatorAt = performance.now();
             continue;
           }
           const from = current.seats.findIndex(s => s?.author === frame.authorId);
@@ -995,7 +996,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     // Whether this seat writes the shared snapshots and tapes: the lowest seat whose holder is here
     const writer = () => {
       if (seat < 0) return false;
-      const here = new Set([session.identity.publicKey, ...(group?.viewers().map(v => v.device) ?? [])]);
+      const here = new Set([selfAuthor, ...(group?.viewers().map(v => v.device) ?? [])]);
       return current.seats.findIndex(s => s && here.has(s.author)) === seat;
     };
     let inFlightCommits = 0;
@@ -1010,7 +1011,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       void (async () => {
         try {
           const op = await session.command('simInput', args,
-            { operationId: `sim.${current.id}.${seat}.${k}.${session.identity.publicKey.slice(0, 12)}` });
+            { operationId: `sim.${current.id}.${seat}.${k}.${selfAuthor.slice(0, 12)}` });
           const done = await op.materialized();
           if (done.outcome !== 'accepted' && valid())
             status.textContent = done.rejectionCode === 'wm:sim_sealed'

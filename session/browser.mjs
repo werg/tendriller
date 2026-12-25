@@ -259,6 +259,7 @@ async function openOwnerOnce(options) {
     onSilent: () => silent.abort(Object.assign(Error('The session worker stopped answering while it opened'), { code: 'BOOT_TIMEOUT' })) });
   const signal = options.signal ? AbortSignal.any([options.signal, silent.signal]) : silent.signal;
   let attachment;
+  let /** @type {string | null} */ sessionId = null;
   try { attachment = await connectTabWorkerOwner({
     profileId: options.profileId,
     workerUrl,
@@ -280,6 +281,7 @@ async function openOwnerOnce(options) {
           stage = data.stage;
           try { options.onProgress?.({ elapsedMs: Math.max(0, Math.round(now() - openedAt)), stage: data.stage }); } catch {}
         }
+        else if (data.type === 'identity' && typeof data.id === 'string' && data.id) sessionId = data.id;
         else if (data.type === 'timeline') replayTimeline(data.entries, { source: 'worker' });
         else if (data.type === 'ready') { readyAt = now(); measure('owner:worker-ready', openedAt); }
       };
@@ -298,7 +300,10 @@ async function openOwnerOnce(options) {
   }); } finally { watchdog.stop(); }
   measure('owner:attach', readyAt);
   // The Worker's log application session, as page code reads it (identity, page history)
-  const session = /** @type {BrowserPageSession} */ (pageSession(attachment.session, options.applicationId ? { applicationId: options.applicationId } : {}));
+  const session = /** @type {BrowserPageSession} */ (pageSession(attachment.session, {
+    ...(options.applicationId ? { applicationId: options.applicationId } : {}),
+    ...(sessionId ? { id: sessionId } : {}),
+  }));
   let detached = false, /** @type {Promise<void> | undefined} */ closing, /** @type {Promise<void> | undefined} */ wiping;
   // Idempotent: a page's own teardown and the removal wipe may both detach.
   const detach = () => {

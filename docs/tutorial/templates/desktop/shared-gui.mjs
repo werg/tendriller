@@ -192,7 +192,7 @@ export function sharedGui({
     function ensureTurnSeat() {
       if (closed || !latest.seats || latest.sim) return;
       const can = canWrite();
-      const claim = turnSeatClaim({ seats: latest.seats, me: session.identity?.publicKey, canWrite: can, could: couldWrite,
+      const claim = turnSeatClaim({ seats: latest.seats, me: /** @type {{ id?: string, publicKey?: string } | undefined} */ (session.identity)?.id ?? session.identity?.publicKey, canWrite: can, could: couldWrite,
         stopped: explicitlyLeftSeat });
       couldWrite = can;
       if (claim) claimTurnSeat();

@@ -724,10 +724,11 @@ const boot = async () => {
   // Check the current record again after saves. A terminal may have started a
   // job, or someone may have closed it and opened a new window with the same ID.
   const procRunning = (/** @type {{ status?: string } | null | undefined} */ proc) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
-  const myPrincipal = () => names?.account || session?.publicKeyHex;
+  const myDeviceId = () => /** @type {{ id?: string } | undefined} */ (session?.identity)?.id ?? /** @type {{ id?: string } | undefined} */ (session)?.id ?? session?.publicKeyHex;
+  const myPrincipal = () => names?.account || myDeviceId();
   // What the room may know this person by: a member admitted by device key owns windows as that key, signed in or not
   /** @returns {Set<unknown>} */
-  const myKeys = () => new Set([myPrincipal(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
+  const myKeys = () => new Set([myPrincipal(), myDeviceId(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   function closeRestriction(/** @type {PageWindow} */ win) {
     if (win.isLocal) return '';
     if (!canWrite()) return 'You need write access to close a shared window';
@@ -741,7 +742,7 @@ const boot = async () => {
   function ownsWindowAndJob(/** @type {PageWindow} */ win) {
     const proc = procOf(win);
     const mine = myKeys();
-    return Boolean(mine.has(win.owner) && proc && (mine.has(proc.owner) || proc.ownerKey === session.publicKeyHex));
+    return Boolean(mine.has(win.owner) && proc && (mine.has(proc.owner) || mine.has(proc.ownerKey)));
   }
   async function closeWindowAndProcess(/** @type {PageWindow} */ clicked) {
     const plan = windowClosePlan(allWindows(), clicked.id, procOf, procRunning);

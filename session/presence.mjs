@@ -42,7 +42,7 @@
  */
 /**
  * What `pagePresence` reads of a session: a log application session, its port client, or a page session.
- * @typedef {{ readonly presence?: unknown, readonly publicKeyHex?: unknown, readonly identity?: { readonly publicKey?: unknown } | null }} PresenceSession
+ * @typedef {{ readonly presence?: unknown, readonly id?: unknown, readonly publicKeyHex?: unknown, readonly identity?: { readonly id?: unknown, readonly publicKey?: unknown } | null }} PresenceSession
  */
 
 export const PRESENCE_SECTIONS = Object.freeze(['who', 'activity', 'call', 'agent']);

@@ -228,14 +228,15 @@ export function describeDefinition(definition) {
  * defaults to the log's id. `definition` (the app's commands and queries) answers `describe()`.
  * @template {LogSession} S
  * @param {S} log
- * @param {{ applicationId?: string, definition?: Parameters<typeof describeDefinition>[0], extensions?: PageExtensions | null }} [options]
+ * @param {{ applicationId?: string, definition?: Parameters<typeof describeDefinition>[0], extensions?: PageExtensions | null, id?: string }} [options]
  * @returns {PageSession<S>}
  */
-export function pageSession(log, { applicationId = log.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (log).extensions ?? null } = {}) {
+export function pageSession(log, { applicationId = log.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (log).extensions ?? null, id = undefined } = {}) {
   // No write of the page waits for ever behind a command it stopped at
   const session = withStops(log);
-  const sessionId = /** @type {{ readonly id?: unknown }} */ (session).id;
-  const identity = Object.freeze({ publicKey: session.publicKeyHex, ...(typeof sessionId === 'string' ? { id: sessionId } : {}) });
+  const rawId = typeof id === 'string' && id ? id : /** @type {{ readonly id?: unknown }} */ (session).id;
+  const sessionId = typeof rawId === 'string' && rawId ? rawId : null;
+  const identity = Object.freeze({ publicKey: session.publicKeyHex, ...(sessionId ? { id: sessionId } : {}) });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
     return describeDefinition(definition);
@@ -254,7 +255,7 @@ export function pageSession(log, { applicationId = log.applicationId, definition
       return { async *[Symbol.asyncIterator]() { for await (const signal of source) yield { ...signal, scope: applicationId }; } };
     },
   }) : unavailableSignals(session);
-  const presence = pagePresence(session);
+  const presence = pagePresence(sessionId ? { presence: session.presence, id: sessionId, publicKeyHex: session.publicKeyHex, identity } : session);
   // Content put with no visibility is as open as the page's own domain. The log session alone would
   // seal it: on a public page under no key (`CONTENT_KEY_MISSING`), or under some declared group's.
   // Naming a key group seals it to that group, naming a domain follows that domain.
@@ -336,6 +337,7 @@ export function pageSession(log, { applicationId = log.applicationId, definition
   /** @type {ProxyHandler<S>} */
   const handler = {
     get(target, property) {
+      if (property === 'id' && sessionId) return sessionId;
       if (property === 'identity') return identity;
       if (property === 'applicationId') return applicationId;
       if (property === 'operations') return operations;
