@@ -5,62 +5,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { cp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { createBuiltinRuntime, MemoryBytesStore, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import * as notes from '../../docs/tutorial/templates/notes/domain.mjs';
-import { createLocalDispatcher, FIXTURE_OWNER, startPackedHost as startPackedHostImpl, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
+import { createLocalDispatcher, FIXTURE_OWNER, startPackedHost as startPackedHostImpl } from '../first-app-fixture.mjs';
 import { freePort } from '../lib/free-port.mjs';
+import { confinedPreload, lastJson, personFetch, wholeJson } from './helpers/confined-agent.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const startPackedHost = /** @type {(...args: any[]) => ReturnType<typeof startPackedHostImpl>} */ (startPackedHostImpl);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);
-const require = createRequire(import.meta.url);
 const PORT = await freePort();
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
-
-/** The fixture's network minus every page host; `LISTEN_FIXTURE_REFUSE=log` also takes the service's page-log addresses away. */
-async function confinedPreload(directory) {
-  const local = await writeLocalNetworkPreload(join(directory, 'local-network.mjs')), path = join(directory, 'confined-network.mjs');
-  await writeFile(path, `import ${JSON.stringify(pathToFileURL(local).href)};
-import { getGlobalDispatcher, setGlobalDispatcher } from ${JSON.stringify(pathToFileURL(require.resolve('undici')).href)};
-const refused = () => Object.assign(Error('connect ECONNREFUSED (page host)'), { code: 'ECONNREFUSED' });
-const pageHost = value => new URL(value).hostname.endsWith('.pages.localhost');
-setGlobalDispatcher(getGlobalDispatcher().compose(dispatch => (options, handler) => {
-  if (pageHost(options.origin)) throw refused();
-  if (process.env.LISTEN_FIXTURE_REFUSE === 'log' && /^\\/api\\/agent\\/pages\\/[a-z2-7]{12}\\/log\\/(?!page$)/.test(String(options.path))) throw refused();
-  return dispatch(options, handler);
-}));
-const Local = globalThis.WebSocket;
-globalThis.WebSocket = class extends Local { constructor(url, protocols) { if (pageHost(url)) throw refused(); super(url, protocols); } };
-`);
-  return path;
-}
-
-/** The person's browser session on the page's own host: the owner's sign-in, as the service does it. */
-async function personFetch({ service, accounts, page }) {
-  await accounts.prepare("UPDATE accounts SET access_mode = 'separate' WHERE id = 'e2e-owner'").run();
-  const pageUrl = new URL(page.page_url), key = /\/s\/([a-z0-9]+)\//u.exec(pageUrl.pathname)[1];
-  const sent = await fetch(`${service}/auth/page?tendril=${page.id}&key=${key}`, { redirect: 'manual', headers: { cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
-  const landed = await fetch(new URL(sent.headers.get('location'), service), { redirect: 'manual' });
-  const cookie = landed.headers.getSetCookie().map(value => value.split(';')[0]).find(value => value.startsWith('__Host-tendril='));
-  assert.ok(cookie, `no page session (${sent.status}, ${landed.status})`);
-  return (input, init = {}) => {
-    const headers = new Headers(init.headers);
-    if (new URL(String(input)).hostname === pageUrl.hostname) { headers.set('cookie', cookie); headers.set('origin', pageUrl.origin); headers.set('sec-fetch-site', 'same-origin'); }
-    return fetch(input, { ...init, headers });
-  };
-}
-
-const lastJson = text => { for (const line of String(text).trim().split('\n').reverse()) { try { return JSON.parse(line); } catch { /* not a result */ } } return null; };
-const wholeJson = text => { try { return JSON.parse(text); } catch { return null; } };
 
 test('an agent hears its page from creation, through the service when its network refuses the page host', { timeout: 900_000 }, async t => {
   const directory = ownedTempDir('tlisten-'), app = join(directory, 'workspace'), engine = join(directory, 'engine');
@@ -152,6 +115,11 @@ test('an agent hears its page from creation, through the service when its networ
   assert.deepEqual(heard(await ok(['listen', 'notes', '--timeout', '30'])), ['still there?']);
   assert.deepEqual(heard(await ok(['listen', 'notes', '--timeout', '30', '--replay-pending'])), ['still there?'], 'a lost output is returned again');
   assert.deepEqual(heard(await ok(['listen', 'notes', '--timeout', '0'])), []);
+
+  // An agent program that was cut off starts again with the next command, and opens the page it knew
+  process.kill((await jsonFile(join(app, '.tendriller/agent/daemon.json'))).pid, 'SIGKILL');
+  await write('and after a restart?');
+  assert.deepEqual(heard(await ok(['listen', 'notes', '--timeout', '0'])), ['and after a restart?']);
 
   // A page that wants no agent says so, and nothing is started for it
   const quiet = await ok(['page', 'new', 'poster', '--template', 'notes', '--name', 'Poster', '--agent-handle', 'poster-maker', '--passive']);

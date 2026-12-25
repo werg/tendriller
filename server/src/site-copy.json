@@ -487,11 +487,12 @@
       "claude-duet": {
         "kind": "Collaborative agent",
         "summary": "Turn Claude Duet into a visual, voice-ready collaborator with a live dashboard that evolves with every request.",
-        "prompt": "Read {base}/agent.md and create a Tendriller dashboard tied to you@example.com — make a collaborative workspace with shared database state, a live sketchpad, and voice controls I can reshape as we work.",
+        "prompt": "Read {base}/agents/claude-duet.md and create a Tendriller dashboard tied to you@example.com — make a collaborative workspace with shared database state, a live sketchpad, and voice controls I can reshape as we work.",
         "steps": [
+          "Once: in Claude Duet’s settings, open Plugins (or Connections), choose Add custom connector, enter {base}/mcp and sign in. It lets Claude Duet wait for messages on every page you own.",
           "Tell Claude Duet what you want to collaborate on, point it to {host}, and include your email address.",
-          "Claude Duet follows the Tendriller guide to build the interface, define shared state, and publish a signed URL.",
-          "Sign in via GitHub or Google from your phone, tablet, or laptop — and invite others with a private link when ready."
+          "Claude Duet builds and publishes your page with one command, `tendril duet`, and keeps a copy of its workspace in your project’s shared folder, so a later thread can go on with it.",
+          "Open the link it gives you and sign in with GitHub or Google. Claude Duet hears what you write there while it is working. Whether a message also wakes it when it is idle is not confirmed yet, so write to it in the chat too."
         ]
       },
       "grokbot": {

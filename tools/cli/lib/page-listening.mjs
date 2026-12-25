@@ -34,7 +34,7 @@ const AGENT_START_MS = 120_000, PAGE_OPEN_MS = 120_000;
 /** How this process's host hears a listener. @typedef {{ host: string, holds: string, route: string }} ListeningHost */
 /** One change of a heard write. @typedef {{ topic: string, command: unknown, input: unknown }} HeardChange */
 /** What a person did, as `tendril listen` returns it. @typedef {{ id: string, author: string, account?: string, at: string | null, changes: HeardChange[] }} HeardEvent */
-/** A listen result. @typedef {{ slug: string, id: string, heard: HeardEvent[], timedOut: boolean, earlier?: HeardEvent[], next: string }} Heard */
+/** A listen result. @typedef {{ slug: string, id: string, heard: HeardEvent[], timedOut: boolean, earlier?: HeardEvent[], synced?: boolean, next: string }} Heard */
 /** A command as a history read delivers it. @typedef {import('@tendriller/core/history-events').HistoryEvent & { readonly credentialAccount?: string }} HeardCommand */
 /** Where `listen` reads up to, as the workspace keeps it. @typedef {{ pageId?: string, from: string, acked: string | null, next: string | null, rejected?: string[], ackedRejected?: string[], earlier?: HeardEvent[] }} ListenState */
 /** Opens (or lends) a page's session only to see that it opens. @typedef {(ref: string, options: { signal?: AbortSignal, autoStart?: boolean }) => Promise<{ detach(): Promise<unknown> }>} ProbePage */
@@ -173,6 +173,13 @@ export async function beginListening(workspace, page, { flags = {}, env = proces
   try { agent = found ?? await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal }); }
   catch (error) { signal?.throwIfAborted(); failure = /** @type {NodeJS.ErrnoException} */ (error); }
   if (!agent?.running) {
+    const { holdsPrivateFiles } = await import('./kept-copy.mjs');
+    if (!await holdsPrivateFiles(workspace.paths.agent)) {
+      return refuse('workspace-not-private', `The workspace is in a folder that cannot keep files private to this user (${workspace.root}), so its agent program does not run there.`, [
+        `Run \`tendril duet ${slug} --folder ${quoted(workspace.root)}\`: it works on this machine's own disk and keeps this folder as the lasting copy.`,
+        `Move the workspace to a folder on this machine's own disk, then run the same command again.`,
+      ]);
+    }
     return refuse('agent-not-running', `Its agent program did not start${failure ? ` (${failure.code ?? failure.message})` : ''}; see .tendriller/agent/on-demand.log.`, [
       `Run \`tendril agent run\` yourself to see why, leave it running, then run the same command again.`,
     ]);
@@ -297,6 +304,14 @@ async function readHeard(/** @type {AttachedSession} */ session, /** @type {stri
   }
 }
 
+/** Bring the session up to what the page's log holds now. False when the log does not answer. */
+async function catchUp(/** @type {AttachedSession} */ session, /** @type {AbortSignal} */ signal) {
+  const { sync } = /** @type {{ sync?(): Promise<unknown> }} */ (session);
+  if (typeof sync !== 'function') return true; // an owner that has nothing to ask
+  try { await Promise.race([sync.call(session), new Promise((_, reject) => { AbortSignal.any([signal, AbortSignal.timeout(20_000)]).addEventListener('abort', () => reject(Error('no answer')), { once: true }); })]); return true; }
+  catch { signal.throwIfAborted(); return false; }
+}
+
 /**
  * `tendril listen <page>`: wait until a person writes to the page, return what they did, and exit.
  * It works on every page this agent takes part in, whatever its app is. The place read up to is
@@ -324,6 +339,9 @@ export async function listenToPage(/** @type {Workspace} */ workspace, /** @type
     if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal: lifetime });
     owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env), waitMs: PAGE_OPEN_MS });
     const { session } = owned;
+    // The agent program asks the page's log every few seconds, and not at all while its machine was paused:
+    // one check says what is there now, so it asks first
+    const synced = !once || await catchUp(session, lifetime);
     const ignored = await agentKeys(workspace, page, lifetime);
     if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());
     const state = await readState(workspace, page.id);
@@ -353,7 +371,8 @@ export async function listenToPage(/** @type {Workspace} */ workspace, /** @type
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
       if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,
-        next: `${'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
+        ...(synced ? {} : { synced }),
+        next: `${!synced ? 'The page\'s log did not answer just now, so this is only what had arrived here before. Check again.' : 'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }

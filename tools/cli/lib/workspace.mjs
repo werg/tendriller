@@ -48,6 +48,8 @@ const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
 const sha512Sri = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
 
 export const WORKSPACE_FILE = 'tendriller.json';
+/** Marks the lasting copy of a workspace (kept-copy.mjs): a folder to restore from, never one to work in. */
+export const KEPT_FILE = 'tendriller-kept.json';
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const PAGE_ID = /^[a-z2-7]{12}$/u;
 const AGENT_TOKEN = /^ta_[a-z2-7]{32}$/u;
@@ -101,16 +103,17 @@ async function replaceJson(path, value, mode = 0o644) {
  * `pages`, and replace it, so the later replace could silently drop the earlier registration. The lock is
  * a write transaction on `.tendriller/config.lock.sqlite`: the OS releases it when the holder crashes, so
  * there is no stale-lock state to clean up. `fn` runs with the lock held; keep it short and never await
- * the network inside it. A caller already inside the lock must not take it again.
+ * the network inside it. A caller already inside the lock must not take it again. `lock` names another
+ * lock file, for work that takes longer and may itself need this one (kept-copy.mjs).
  */
 /** @type {Map<string, Promise<unknown>>} */
 const configLockChains = new Map();
 /**
  * @template T
- * @param {{ root: string, secret: string }} paths @param {() => Promise<T>} fn
+ * @param {{ root: string, secret: string }} paths @param {() => Promise<T>} fn @param {string} [lock]
  */
-export async function withWorkspaceConfigLock(paths, fn) {
-  const key = resolve(paths.root);
+export async function withWorkspaceConfigLock(paths, fn, lock = 'config.lock.sqlite') {
+  const key = join(resolve(paths.root), lock);
   const previous = configLockChains.get(key) ?? Promise.resolve();
   let releaseChain = () => {};
   const current = new Promise(done => { releaseChain = () => done(undefined); });
@@ -122,7 +125,7 @@ export async function withWorkspaceConfigLock(paths, fn) {
   try {
     await mkdir(paths.secret, { recursive: true, mode: 0o700 });
     const { DatabaseSync } = await import('node:sqlite');
-    db = new DatabaseSync(join(paths.secret, 'config.lock.sqlite'));
+    db = new DatabaseSync(join(paths.secret, lock));
     // SQLite waits for another process's transaction; within this process the chain above already queued us.
     // The lock file keeps its default journal: processes that open a new lock file at the same moment and
     // each switch it to WAL can fail at once with "database is locked", whatever the busy timeout.
@@ -153,7 +156,7 @@ export function globalWorkspaceDir(env = process.env) {
 export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
   if (env.TENDRIL_WORKSPACE) return resolve(env.TENDRIL_WORKSPACE);
   for (let current = resolve(cwd); ; current = dirname(current)) {
-    if (existsSync(join(current, WORKSPACE_FILE))) return current;
+    if (existsSync(join(current, WORKSPACE_FILE)) && !existsSync(join(current, KEPT_FILE))) return current;
     if (dirname(current) === current) return null;
   }
 }
@@ -815,6 +818,7 @@ export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { 
 export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, WebSocket } = {}) {
   if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace. To work on a page that exists already, run tendril connect PAGE_URL: its owner approves a link.', 64);
   const paths = workspacePaths(root);
+  if (existsSync(join(root, KEPT_FILE))) throw failure('workspace_is_a_copy', `${root} is the lasting copy of a workspace, not one to work in. Run \`tendril duet --folder ${root}\`: it restores the workspace on this machine's own disk and saves back here.`, 64);
   const config = /** @type {WorkspaceConfig} */ (await readJson(paths.config));
   if (config?.schemaVersion !== 1 || typeof config.service !== 'string' || !config.agent?.id)
     throw failure('workspace_state_invalid', `${paths.config} is not a Tendriller workspace file.`);

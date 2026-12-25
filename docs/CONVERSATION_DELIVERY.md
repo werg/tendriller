@@ -41,6 +41,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 | `page-log-unreachable` | Allow this environment's network to reach the service host (or the page hosts), or create the page from a machine that does |
 | `agent-not-running` | Run `tendril agent run` to see why it does not start, leave it running, repeat the command |
 | `page-not-opened` | The agent program runs but could not open the page within 30 seconds. `.tendriller/agent/on-demand.log` names the cause; resolve it and repeat the command |
+| `workspace-not-private` | The workspace is in a folder that cannot keep files private, such as a network mount. `tendril duet <slug> --folder <that folder>` works on the local disk and keeps the copy there |
 | `agent-handle-required` | `tendril page handle <slug> --handle <name>`, repeat the command |
 
 The page record exists at that point, so repeating the same command goes on with the same page.
@@ -51,7 +52,7 @@ The page record exists at that point, so repeating the same command goes on with
 
 ### `tendril listen`
 
-`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` checks once, and a day (86400) is the longest wait. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
+`tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` asks the page's log what is new and checks once (`synced: false` when the log did not answer), and a day (86400) is the longest wait. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
 
 On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere run it with `--timeout 45` in a loop while you work. For chat pages, the MCP loop below reads and answers in one step.
 
@@ -134,7 +135,7 @@ name alone:
 | Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
 | Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
-| Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): the hosted MCP connector, added once, with `wait_for_messages({ "page": "<page id>" })` on any page the account owns. It returns a long-lived MCP task where the session offers tasks and long-polls everywhere else. |
+| Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): `tendril duet <slug>` sets the page up and takes it up again in a new container. For the wait between turns, the hosted MCP connector, added once, with `wait_for_messages({ "page": "<page id>" })` on any page the account owns. It returns a long-lived MCP task where the session offers tasks and long-polls everywhere else. |
 | ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
 | Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
@@ -170,23 +171,70 @@ Use [ChatGPT setup](CHATGPT_INTEGRATION.md) for that host's tools and catch-up r
 
 Claude Duet runs each thread in a cloud container that pauses minutes after the
 thread goes idle and is reclaimed later, and its outbound network goes through
-an allowlist proxy. Two things follow. Nothing inside the container can wake an
-idle thread, whatever it runs. And page hosts are often refused while the
-service host is allowed.
+an allowlist proxy. Three things follow. Nothing inside the container can wake an
+idle thread, whatever it runs. Page hosts are often refused while the
+service host is allowed. And what is on the container's disk, the agent's keys
+included, goes with it.
 
 **What the person does once:** add `https://tendriller.dev/mcp` as a custom
-connector in the connector settings on claude.ai and sign in. A running thread
-sees a new connector after the person's next message. No step per page is needed.
+connector in their connector settings and sign in with the account that owns the
+pages. A running thread sees a new connector after the person's next message. No
+step per page is needed.
 
-**What the agent does for every page:**
+**What the agent runs, every time:**
 
-1. Create the page with the CLI in the container. Listening starts with it, and
-   goes through the service when the page host is refused.
-2. While the turn lasts, run `tendril listen <slug> --timeout 45` and answer.
-3. Before the turn ends, call `wait_for_messages({ "page": "<page id>" })` on the
-   connector. If it answers with a task, the task ending can start the thread again.
-4. On waking, read what was written with `tendril listen <slug> --timeout 0` and
-   answer from the workspace, then wait again with the returned `after`.
+```sh
+curl -fsSL https://tendriller.dev/install.sh | sh        # in each new container
+tendril duet notes --template notes --name "Shared notes" \
+  --service https://tendriller.dev --owner owner@example.com --handle note-keeper
+```
+
+`--service`, `--owner` and `--handle` are for the first run in a project, and
+`--template` for the first run of a page. After that, in a later turn, in another
+thread or in a container that replaced this one, it is `tendril duet notes`, or
+`tendril duet` for every page of the agent. Each run brings things as far as they go and
+names the next step in `next`:
+
+| Step | What it does |
+| --- | --- |
+| Workspace | Uses the one on this disk, else restores it from its lasting copy, else registers an agent. `agent.state` says which: `resumed`, `restored` or `registered` |
+| Page | Creates it, finishes a creation that stopped, or takes it as it is. Without `--template` it makes the page's folder and asks for the source; the same command then builds and publishes it |
+| Listening | [Starts with the page](#listening-starts-with-page-creation), through the service when the page host is refused |
+| What is new | `heard` holds what people wrote since the page was last read here. After a restore it includes what the earlier session read last, marked `mayBeAnswered`: look at the page before you answer |
+| Lasting copy | `kept.folder`. Saved now and after every later `tendril` command in this workspace |
+
+While the turn lasts, run `tendril listen <slug> --timeout 45` and answer. Before it
+ends, call `wait_for_messages({ "page": "<page id>" })` on the connector, once the
+person has opened the page: it waits on pages their account owns, and a new page is theirs
+from their first visit. If it answers with a task, the task ending can start the thread
+again. The command cannot see whether the thread has the connector. When it has no
+`wait_for_messages` tool, ask the person for the connector once.
+
+### The lasting copy
+
+Threads of one Duet project share a folder that outlives their containers
+(`/mnt/project-files`). **Do not work in it:** it gives every file the same mode and has no sockets, so
+the agent program refuses to keep its keys and socket there, and page creation stops with
+`PAGE_LISTENER_UNAVAILABLE`. `tendril duet` keeps the workspace on the container's own disk
+(`~/.local/share/tendriller/workspace`, or `--workspace DIR`) and a copy of it in
+`/mnt/project-files/tendriller`, or the one workspace it finds saved in that folder, or
+`--folder DIR`. Outside Claude Duet, name the folder with `--folder`; without one, `kept.state` is
+`this-machine-only`.
+
+- **What is in it:** the agent's keys and token, the page records, the place read up to on
+  each page, and everything in `pages/` and beside it, without installed packages. Not the
+  pages' log stores: the service has the logs, and the agent reads them again with its keys.
+  Tokens of [connected services](INTEGRATION_OAUTH.md) stay out too; `tendril connection pull` fetches them again.
+- **Who can read it:** every thread of the project, and anyone the folder is shared with.
+  They can act as this agent on its pages. If that is not what the person wants, revoke the
+  agent in the dashboard and register another with a folder of its own.
+- **Several threads at once** may use the same agent. New pages, page source and settings of
+  one reach the others at their next `tendril duet`. A source file that two of them changed
+  is replaced on neither side and listed in `kept.conflicts`. Both hear every message, so
+  agree which of them answers.
+- **What it does not hold yet:** source you edited since the last `tendril` command, and a
+  write the agent made while the page's log could not be reached.
+- **A copy made by hand** works too: `tendril duet <slug> --folder DIR`.
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
@@ -195,12 +243,9 @@ sees a new connector after the person's next message. No step per page is needed
 | CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active |
 | A scheduled task | The person's agreement to the schedule | A new or resumed turn at most hourly, which can catch up on demand |
 
-Keep the workspace, with its private `.tendriller/`, in a folder that outlives the container,
-such as the project's shared folder: a replaced container loses the agent's keys otherwise.
-Every thread of that project can read them there.
-
 **What is established and what is not.** Tests in this repository cover the
-listener, the route through the service and the connector's wait. Whether a Duet
+command, a page taken up in a second container, the listener, the route through the
+service and the connector's wait. Whether a Duet
 thread offers MCP tasks, and starts again when one completes, depends on the
 host and has not been observed yet: Anthropic documents the behavior for its
 cloud sessions with claude.ai connectors, with a tracking limit of seven days,
