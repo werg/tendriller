@@ -15,7 +15,7 @@ const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart
 
 const session = {
   logId: 'log-fixture',
-  publicKeyHex: 'alice-device',
+  publicKeyHex: 'a'.repeat(64),
   async query(topic, input) {
     if (topic === 'procs' && input?.query === 'list') return { procs: structuredClone(procs), drive: 'vfs' };
     if (topic === 'vfs' && input?.query === 'readdir') return [];

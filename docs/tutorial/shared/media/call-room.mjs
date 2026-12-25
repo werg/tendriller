@@ -71,7 +71,7 @@ import { devicePrincipalId } from './inference-protocol.mjs';
  * The page session, as far as a call uses it.
  * @typedef {object} RoomSession
  * @property {AbortSignal} [signal]
- * @property {{ readonly publicKey: string } | null} [identity]
+ * @property {{ readonly publicKey: string, readonly id?: string } | null} [identity]
  * @property {import('@tendriller/core/presence').PagePresence | null} [presence]
  * @property {() => readonly RoomMember[] | Promise<readonly RoomMember[]>} [members]
  * @property {(listener: () => void) => () => unknown} [onChange]
@@ -262,8 +262,9 @@ export function createMediaRoom({
   if (!session) throw Error('createMediaRoom requires a Chronolog session');
   const stop = new AbortController();
   const lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([stop.signal, session.signal].filter(Boolean)));
-  const rawMyKey = session.identity?.publicKey ?? '';
+  const rawMyKey = session.identity?.id ?? session.identity?.publicKey ?? '';
   let myKey = rawMyKey;
+  const isSelf = (/** @type {string | null | undefined} */ key) => Boolean(key) && (key === myKey || key === rawMyKey);
   const myKeyReady = /^[0-9a-f]{3904}$/u.test(rawMyKey)
     ? devicePrincipalId(rawMyKey).then(id => { myKey = id; readParticipants(); emitChange(); return id; }).catch(() => rawMyKey)
     : Promise.resolve(rawMyKey);
@@ -333,7 +334,8 @@ export function createMediaRoom({
    * @param {{ handle?: string | null }} [options]
    */
   const labelFor = (key, { handle } = {}) => {
-    const member = membersByKey.get(String(key ?? '').toLowerCase());
+    const k = String(key ?? '').toLowerCase();
+    const member = membersByKey.get(k) ?? (isSelf(key) ? membersByKey.get(rawMyKey.toLowerCase()) : undefined);
     const at = handle ? `@${handle}` : null;
     return member ? memberLabel(member, { handle: at }) : at ?? anonymousLabel(key);
   };
@@ -755,7 +757,7 @@ export function createMediaRoom({
         // Another participant's signal: each field is checked or coerced where it is used.
         const payload = /** @type {{ callId?: unknown, to?: unknown, utteranceId?: unknown, seq?: unknown, text?: unknown, startedAtMs?: unknown, endedAtMs?: unknown, language?: unknown }} */ (frame.payload);
         if (frame.topic === callSignalTopics.mediaResend) {
-          if (payload.callId === callId && payload.to === myKey && frame.authorId !== myKey && joined) resendTo(frame.authorId);
+          if (payload.callId === callId && isSelf(String(payload.to ?? '')) && !isSelf(frame.authorId) && joined) resendTo(frame.authorId);
         } else if (frame.topic === callSignalTopics.final) {
           if (payload.callId !== callId || !payload.text) continue;
           const utterance = {

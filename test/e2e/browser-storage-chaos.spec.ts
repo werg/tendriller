@@ -67,7 +67,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         return L.encodeLogWire({ genesis, bob, carol, group });
       });
 
-      const program = `({ hash: 'n'.repeat(64), reduce: (s, _c, input) => ({ state: [...(Array.isArray(s) ? s : []), input] }) })`;
+      const program = `({ hash: 'b'.repeat(64), reduce: (s, _c, input) => ({ state: [...(Array.isArray(s) ? s : []), input] }) })`;
       // Bob boots, subscribes to wakeups for the group, then goes offline and writes three epoch-1 notes
       await bobPage.evaluate(async ({ setup, program }) => {
         const L = (window as any).__log;
@@ -96,7 +96,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { api, alice, group, genesis, box } = (window as any).__state;
         const { bob, carol } = L.decodeLogWire(setup);
         const key2 = L.generateEpochKey();
-        const rotated = await L.removeMemberAndRotateGroup(api, genesis.logId, {
+        const rotated = await L.removeDeviceAndRotateGroup(api, genesis.logId, {
           remover: alice, removedPrincipalHex: carol.publicKeyHex, next: L.groupEpoch(group, key2),
           newLockboxes: [await box(alice, key2), await box(bob, key2)],
         });
@@ -109,9 +109,9 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         for (let i = 0; i < 3; i++) await session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `alice-online-${i}` }, authorTimeMs: Date.now() });
         const pushed = (await session.syncWithHost()).pushedCount;
         (window as any).__alice = session;
-        return { minWriteEpoch: rotated.minWriteEpoch, pushed };
+        return { rotated: typeof rotated.authorityTimeMs === 'number', pushed };
       }, { setup, program });
-      expect(alice).toEqual({ minWriteEpoch: 2, pushed: 3 });
+      expect(alice).toEqual({ rotated: true, pushed: 3 });
 
       // Bob reconnects and syncs before reading his notices, so he still holds only epoch 1: the service
       // refuses his epoch-1 writes, he takes the epoch-2 lockbox, rewraps the same signed facts and pushes

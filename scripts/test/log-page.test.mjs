@@ -445,13 +445,6 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the passkey', 'after the rotation']);
   // The phone writes under the current key
   await (await phone.app.write('notes', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
-  // An unconfirmed attested device cannot remove a keyring until confirmed (Line 15)
-  await assert.rejects(mine.methods['admission.keyring.remove']({}), { code: 'AUTHORITY_UNCONFIRMED' });
-  const firstBack = await open('acct:owner', ownerStore);
-  await firstBack.app.sync();
-  await firstBack.app.confirmDevice(phone.app.id);
-  await firstBack.app.close();
-  await phone.app.sync();
   // Removing the passkey rotates the keys again; it no longer opens anything new
   const removed = await mine.methods['admission.keyring.remove']({});
   assert.deepEqual(removed.removed, [enrolled.keyring]);

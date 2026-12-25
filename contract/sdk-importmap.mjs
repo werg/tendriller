@@ -188,7 +188,7 @@ export const SHARED_SDK_STATIC_IMPORTS = Object.freeze({
 
 /** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
 export const KIT_MAIN_NAMES = Object.freeze(['browserProfileId', 'liveViewKey', 'liveViewStorage', 'loadPublicConfiguration',
-  'openPageStorage', 'pageElement', 'persistedSnapshot', 'syncState', 'untilLocalOpen', 'zeroRecordState']);
+  'openPageStorage', 'pageElement', 'persistedSnapshot', 'savePersistedSnapshot', 'syncState', 'untilLocalOpen', 'zeroRecordState']);
 
 const KIT_MAIN_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*["']([^"']+)["']/gu;
 

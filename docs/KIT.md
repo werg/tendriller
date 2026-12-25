@@ -3,7 +3,7 @@
 
 Import from `@tendriller/kit` only what every page needs before it shows anything:
 
-`browserProfileId`, `liveViewKey`, `liveViewStorage`, `loadPublicConfiguration`, `openPageStorage`, `pageElement`, `persistedSnapshot`, `syncState`, `untilLocalOpen`, `zeroRecordState`
+`browserProfileId`, `liveViewKey`, `liveViewStorage`, `loadPublicConfiguration`, `openPageStorage`, `pageElement`, `persistedSnapshot`, `savePersistedSnapshot`, `syncState`, `untilLocalOpen`, `zeroRecordState`
 
 Everything else is imported from its own file, so that a page loads only what it uses. The build says which file
 has a name that was imported from the wrong place.

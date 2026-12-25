@@ -99,7 +99,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   const first = await receipt('p1');
   assert.deepEqual({ status: first.status, via: first.via, approval: first.approval, origin: first.origin, body: atob(first.base64) },
     { status: 200, via: 'direct', approval: 'once', origin: cors, body: 'hello from cors' });
-  assert.equal(first.signer, 'alice-device');
+  assert.equal(first.signer, 'a'.repeat(64));
   await prompt.waitFor({ state: 'hidden' });
 
   // The plain origin sends no CORS headers: the browser refuses, and no host relays it. The wait

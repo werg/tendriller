@@ -53,9 +53,9 @@ export async function qualifyFirstAppSignals({ page, peer, expect, agentKey }) {
   const sentAt = Date.now();
   await send('second');
   await expect.poll(labels, { timeout: 30_000 }).toContain('second');
-  // Addressed to the agent: delivered; addressed to another device: never delivered to it
+  // Addressed to the agent: delivered; addressed to another member: never delivered to the agent
   await send('to-agent', { to: agentKey });
-  await send('to-someone-else', { to: 'e'.repeat(64) });
+  await send('to-someone-else', { to: browserKey });
   await send('after-addressed');
   await expect.poll(labels, { timeout: 30_000 }).toContain('after-addressed');
   const checked = await snapshot();

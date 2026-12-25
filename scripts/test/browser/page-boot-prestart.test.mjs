@@ -47,7 +47,7 @@ test('the page Worker and its WASM load from the document before page.mjs; nothi
   };
   for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
   await writeFile(join(src, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./page.mjs"></script></body></html>');
-  await buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: { applicationId: 'a'.repeat(64) } } });
+  await buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', runtimeGroups: 1, configuration: { applicationId: 'a'.repeat(64) } } });
 
   const hintsText = await readFile(join(out, BOOT_HINTS_FILE), 'utf8');
   const hints = JSON.parse(hintsText);
