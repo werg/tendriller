@@ -17,7 +17,7 @@ export { shapeSessionView, burndown };
 //   await c.metrics.push('cpu', 42);            await c.chart.series('tests', 'passed', [[Date.now(), 12]]);
 //   await c.notes.keyPoint('Chose SQLite');     await c.log.event('Build passed', { kind: 'milestone' });
 import { createTopicReader, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { readAgentFeed as readPipeAgentFeed, agentRequestCommands, askItems, askPeople } from './agent-requests.mjs';
+import { readAgentFeed as readPipeAgentFeed, agentRequestCommands, askItems, askPeople, sameAuthor } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
 export const SESSION_TOPIC = 'session';
@@ -491,14 +491,14 @@ export function pendingMessages(feed, { selfPublicKey }) {
   /** @type {Set<string>} */
   const answered = new Set();
   for (const message of feed.messages ?? []) {
-    if (message.author === selfPublicKey && message.inReplyTo) answered.add(`${message.inReplyTo.author}:${message.inReplyTo.operationId}`);
+    if (sameAuthor(message.author, selfPublicKey) && message.inReplyTo) answered.add(`${message.inReplyTo.author}:${message.inReplyTo.operationId}`);
   }
   for (const [key, receipts] of Object.entries(feed.receipts ?? {})) {
-    if (receipts.some(receipt => receipt.author === selfPublicKey && receipt.state === 'done')) answered.add(key);
+    if (receipts.some(receipt => sameAuthor(receipt.author, selfPublicKey) && receipt.state === 'done')) answered.add(key);
   }
   // An ask is for people; its answer reaches the asker as a reply addressed to it
-  return (feed.messages ?? []).filter(message => message.author !== selfPublicKey && !message.ask
-    && (message.to.length === 0 || message.to.includes('*') || message.to.includes(selfPublicKey))
+  return (feed.messages ?? []).filter(message => !sameAuthor(message.author, selfPublicKey) && !message.ask
+    && (message.to.length === 0 || message.to.includes('*') || message.to.some(entry => sameAuthor(entry, selfPublicKey)))
     && !answered.has(`${message.author}:${message.operationId}`))
     .map(message => {
       let data = null;

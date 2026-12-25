@@ -87,8 +87,8 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
           const cmd = updates[0]?.input?.command?.cmd ?? '';
           return {
             accepted: true,
-            outcomes: [{ outcome: 'accepted', result: { result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } } }],
-            states: { 'os/desktop': { driveOutput: { commands: cmd.includes('>') ? [{ command: 'writeFile' }] : [] } } },
+            outcomes: [{ outcome: 'accepted', ...(cmd.includes('>') ? { applies: [{ topic: 'vfs', commands: [{ command: 'writeFile' }] }] } : {}), result: { result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } } }],
+            states: { 'os/desktop': {} },
           };
         },
         async close() {},
@@ -210,18 +210,18 @@ for (const writeTarget of /** @type {const} */ (['log', 'family'])) {
     assert.equal(history.facts.length, 1);
     const command = readEntry(decodeEntry(history.facts[0].entry));
     assert.equal(command.family !== null ? 'family' : 'log', writeTarget);
-    const assertions = (/** @type {any} */ entry) => (entry.says ?? []).filter((/** @type {any} */ part) => part.kind === 'assertion' && part.relation === 'claim');
+    const claimNotes = (/** @type {any} */ entry) => (entry.notes ?? []).filter((/** @type {any} */ note) => note.relation === 'claim');
     if (writeTarget === 'log') {
-      assert.equal(assertions(command).length, 1);
-      assert.equal(assertions(command)[0].tuple[4], 'wasi-proc-v3');
+      assert.equal(claimNotes(command).length, 1);
+      assert.equal(claimNotes(command)[0].value.runtime, 'wasi-proc-v3');
     } else {
-      assert.equal(assertions(command).length, 0, 'authority assertions must never be family-targeted');
+      assert.equal(claimNotes(command).length, 0, 'derivation claims must never be family-targeted');
       await app.sync();
       const pulled = await host.pullAfter(genesis.logId, 'os', '');
-      const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter(fact => fact && assertions(fact).length);
+      const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter(fact => fact && claimNotes(fact).length);
       assert.equal(claims.length, 1);
       assert.equal(claims[0].family, null);
-      assert.equal(assertions(claims[0])[0].tuple[4], 'wasi-proc-v3');
+      assert.equal(claimNotes(claims[0])[0].value.runtime, 'wasi-proc-v3');
     }
 
     const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });

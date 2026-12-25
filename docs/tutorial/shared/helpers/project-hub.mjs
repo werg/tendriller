@@ -11,7 +11,7 @@ export { shapeHubView, resolveHubIdentity, hubAgentAliases };
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestCommands, askPeople, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
+import { agentRequestCommands, askPeople, parseAddressing, readAgentFeed as readPipeAgentFeed, sameAuthor, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
 export const HUB_TOPIC = 'hub';
@@ -1047,7 +1047,7 @@ export function createProjectHub(session) {
           ...message, fromHandle: verifiedAgentHandle(message, agents, aliases) ?? undefined,
         }));
         for (const m of all) {
-          const sameSender = m.author === selfKey && (!m.fromHandle || !selfHandle || m.fromHandle === selfHandle.toLowerCase());
+          const sameSender = sameAuthor(m.author, selfKey) && (!m.fromHandle || !selfHandle || m.fromHandle === selfHandle.toLowerCase());
           if (sameSender && m.inReplyTo) answered.add(`${m.inReplyTo.author}:${m.inReplyTo.operationId}`);
         }
         return all.filter(m =>

@@ -170,7 +170,7 @@ function derivedResult(ctx,tx){
       // What the run before it in this write answered: its record, as the OS's program made it
       const os=ctx.topic('os/desktop'), row=ctx.resultOf(0);
       if(tx.updateIndex!==1 || tx.updates.length!==2 || tx.updates[0].topic!=='os/desktop' ||
-         !os || row?.opId!==tx.opId)
+         !os || typeof row?.opId!=='string')
         return null;
       return {os,row};
 }
@@ -367,7 +367,7 @@ const implementation = {
       if(!w?.pkg || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
         return {ok:false,code:'wm:missing_execution'};
       const run=ctx.topic('runs'), r=run?.receipt, m=run?.metadata;
-      if(!r || r.intent!==tx.opId || r.author!==tx.author || m.id!==w.id ||
+      if(!r || r.intent!==(tx.factId ?? tx.opId) || r.author!==tx.author || m.id!==w.id ||
          m.build!==w.build || m.base!==(w.points.at(-1)?.id??null))
         return {ok:false,code:'wm:stale_run'};
       const [action,x,y]=m.args;
@@ -1296,7 +1296,7 @@ export default {
     const updates = tx.updates;
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
         tx.updateIndex !== 1 || updates.length !== 2 || updates[0].topic !== ctx.config.topic ||
-        row?.opId !== tx.opId) return {ok:false,code:'journal:unmatched'};
+        typeof row?.opId !== 'string') return {ok:false,code:'journal:unmatched'};
     // A program started in a terminal is recorded by its words: the line that would start it
     const word = value => /^[\\w./:=@%+,-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\\\''") + "'";
     const line = typeof row.command?.cmd === 'string' ? row.command.cmd

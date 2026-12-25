@@ -38,7 +38,8 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
   try {
     await app.sync();
     const std = await seedStandardModules(app.cas);
-    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std })).ok, true);
+    const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
     await app.sync();
 
     // Create standalone bundled Wasm OS (zero sibling chronolog-os checkout required!)
@@ -49,14 +50,14 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       module: std['chronolog/source'],
       exportName: 'sourceRepo',
       imports: std,
-      config: { allowPublicPush: true },
+      config: { allowPublicPush: true, ...runConfig },
     })).ok, true);
     assert.equal((await app.session.bindTopic({
       domain: 'os',
       topic: 'procs',
       module: std['chronolog/proc-tree'],
       imports: std,
-      config: { derive: { descriptors: [os.descriptor] } },
+      config: { ...runConfig, derive: { descriptors: [os.descriptor] } },
     })).ok, true);
     await app.sync();
 

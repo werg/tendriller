@@ -563,11 +563,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       return { ok: true };
     },
     /** @param {SandboxWireSubmission} [options] */
-    'sandbox.submit': async ({ domain = null, updates = [], assumes, expects, from, processBase, abortToken } = {}) => {
+    'sandbox.submit': async ({ domain = null, updates = [], operationId, authorTimeMs, assumes, expects, from, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
         const branch = await get(domain);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
+          ...(operationId !== undefined ? { operationId } : {}),
+          ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
           ...(expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {}),
           ...(from !== undefined ? { from } : {}),
           ...(signal ? { signal } : {}),

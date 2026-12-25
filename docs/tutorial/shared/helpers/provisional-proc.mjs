@@ -1342,7 +1342,7 @@ export function createProvisionalProcController({
         return;
       } catch (fastErr) {
         const err = /** @type {Partial<AttemptError> | null | undefined} */ (fastErr);
-        if (err?.outcome === 'rejected' && waitForRoom(ops, err.message)) {
+        if (!batch.piece && err?.outcome === 'rejected' && waitForRoom(ops, err.message)) {
           sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
           return;
         }
@@ -1477,7 +1477,7 @@ export function createProvisionalProcController({
       }
     }
 
-    if (waitForRoom(ops, refusal ?? batch.lastError)) {
+    if (!batch.piece && waitForRoom(ops, refusal ?? batch.lastError)) {
       sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
       return;
     }

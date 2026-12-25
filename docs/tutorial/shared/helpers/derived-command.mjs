@@ -30,7 +30,7 @@ export default {
       file.write(0,{base64:out.stdout});
       if(file.size()!==job.size || file.readBase64(0,job.size)!==out.stdout)
         return {ok:false,code:'run:invalid_length'};
-      const receipt={intent:tx.opId,author:tx.author,descriptor:job.descriptor,
+      const receipt={intent:tx.factId ?? tx.opId,author:tx.author,descriptor:job.descriptor,
         inputDigest:sha256(job.inputs.stdinBase64),usage:out.usage,
         digest:sha256(file.read(0,job.size)),root:file.commit(),size:job.size};
       if (job.expectedDigest != null && job.expectedDigest !== receipt.digest)

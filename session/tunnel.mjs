@@ -771,18 +771,12 @@ export function createTunnelClient(session, {
   const lifetime = combineSignals(stop.signal, session.signal, signal);
   const relay = relayEndpoint(session, id);
   lifetime.addEventListener('abort', () => relay.close(), { once: true });
-  /** Accept either a 64-hex principal id (Chronolog 0.4.0) or a 3904-hex ML-DSA-65 public key. */
-  const resolvePeer = async (/** @type {string | null} */ p) => {
-    if (!p || p.length !== 3904) return p;
-    const { deviceSubjectOf, principalOfSubject } = await import('@chronolog/peer-session');
-    return principalOfSubject(deviceSubjectOf(p));
-  };
   let /** @type {RelayPeer | null} */ selected = peer && relayKey ? { peer, relayKey } : null;
   let /** @type {Promise<RelayPeer> | null} */ finding = null;
   /** @returns {Promise<RelayPeer>} */
   function findRelay() {
     if (selected) return Promise.resolve(selected);
-    return finding ??= resolvePeer(peer).then(resolvedPeer => new Promise((/** @type {(relay: RelayPeer) => void} */ resolve, reject) => {
+    return finding ??= new Promise((/** @type {(relay: RelayPeer) => void} */ resolve, reject) => {
       const search = new AbortController();
       const until = combineSignals(search.signal, lifetime, AbortSignal.timeout(timeoutMs));
       const abort = () => {
@@ -791,7 +785,7 @@ export function createTunnelClient(session, {
       if (until.aborted) { abort(); return; }
       until.addEventListener('abort', abort, { once: true });
       watchTunnels(session, {
-        signal: until, tunnelId: id, peer: resolvedPeer,
+        signal: until, tunnelId: id, peer,
         onChange(tunnels) {
           const candidate = tunnels.find(t => t.relayKey && (!relayKey || t.relayKey === relayKey));
           if (!candidate) return;
@@ -800,7 +794,7 @@ export function createTunnelClient(session, {
           search.abort();
         },
       });
-    })).finally(() => { finding = null; });
+    }).finally(() => { finding = null; });
   }
 
   /** @type {Map<string, PendingRequest>} */
@@ -1059,13 +1053,25 @@ export function watchTunnels(session, { onChange, signal, tunnelId = null, peer:
     expiryTimer.unref?.();
   };
 
+  // Accept either a 64-hex principal id (Chronolog 0.4.0) or a 3904-hex ML-DSA-65 public key (mocks & legacy callers).
+  let /** @type {Promise<string | null> | null} */ resolvedPeerPromise = null;
+  const matchesPeer = async (/** @type {string} */ peer) => {
+    if (!requestedPeer || peer === requestedPeer) return true;
+    if (requestedPeer.length !== 3904) return false;
+    resolvedPeerPromise ??= import('@chronolog/peer-session')
+      .then(({ deviceSubjectOf, principalOfSubject }) => principalOfSubject(deviceSubjectOf(requestedPeer)))
+      .catch(() => null);
+    const resolved = await resolvedPeerPromise;
+    return resolved !== null && peer === resolved;
+  };
+
   const loop = (async () => {
     try {
       for await (const frame of session.signals.subscribe({ topics: [TUNNEL_ANNOUNCE_TOPIC], signal: lifetime })) {
         const p = /** @type {(Partial<TunnelAnnouncement> & { readonly peer?: string }) | null | undefined} */ (frame.payload);
         if (!p || typeof p.tunnelId !== 'string' || !TUNNEL_ID_RE.test(p.tunnelId)) continue;
         const peer = frame.authorId || p.peer || '';
-        if ((tunnelId && p.tunnelId !== tunnelId) || (requestedPeer && peer !== requestedPeer)) continue;
+        if ((tunnelId && p.tunnelId !== tunnelId) || !(await matchesPeer(peer))) continue;
         const relayKey = typeof p.relayKey === 'string' ? p.relayKey : null;
         const key = `${peer}:${p.tunnelId}:${relayKey ?? ''}`;
         if (p.status === 'offline') {
@@ -1103,7 +1109,7 @@ export function watchTunnels(session, { onChange, signal, tunnelId = null, peer:
 
   void sendSignalReliable(session, TUNNEL_DISCOVER_TOPIC, {
     ...(tunnelId ? { tid: tunnelId } : {}),
-    ...(requestedPeer ? { to: requestedPeer } : {}),
+    ...(requestedPeer && requestedPeer.length !== 3904 ? { to: requestedPeer } : {}),
   }, { ttlMs: 3_000, signal: lifetime }).catch(() => {});
 
   const close = () => {

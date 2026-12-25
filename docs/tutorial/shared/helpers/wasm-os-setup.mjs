@@ -614,7 +614,7 @@ const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });
 const PROC_TREE = 'chronolog/proc-tree';
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding(/** @type {{ topic: string, domain: string, module: string, std: Record<string, string>, descriptors: string[], allowPublicWrite: boolean }} */ { topic, domain, module, std, descriptors, allowPublicWrite }) {
-  return { domain, topic, module, imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start'] } : {}), derive: { descriptors } } : {}) } };
+  return { domain, topic, module, imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start', 'applyFrom'] } : {}), derive: { descriptors } } : {}) } };
 }
 
 /**
@@ -668,6 +668,7 @@ export async function ensureProcTreeTopic(app, {
           takesFrom: COMMAND_SENDERS,
           ...RUN_CLOCK,
           allowPublicWrite,
+          ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start', 'applyFrom'] } : {}),
           derive: { ...(config?.derive ?? {}), descriptors: merged },
         },
       });

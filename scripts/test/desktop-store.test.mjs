@@ -19,7 +19,13 @@ import { fake } from './helpers/fake.mjs';
  *   topicLastOpId: (topic: string) => string | null, topicStateRoot?: (topic: string) => string | null,
  *   query: (topic: string, input?: { query?: string, includeDescriptors?: boolean, arguments?: { history?: string } | null }) => Promise<unknown>,
  *   queryMany?: (requests: readonly (Query & { input?: { query?: string } })[]) => Promise<QueryResult[]> }} standIn */
-const viewOf = standIn => /** @type {import('../../docs/tutorial/templates/desktop/desktop-store.mjs').DesktopView} */ (fake(standIn));
+const viewOf = standIn => /** @type {import('../../docs/tutorial/templates/desktop/desktop-store.mjs').DesktopView} */ (fake({
+  topicSource: (/** @type {string} */ topic) => ({
+    lastOpId: standIn.topicLastOpId(topic),
+    stateRoot: standIn.topicStateRoot ? standIn.topicStateRoot(topic) : null,
+  }),
+  ...standIn,
+}));
 /** A guest scope as the admission cache passes it on (no limits).
  * @param {{ who: 'anyone' | 'signed-in', topics?: string[] | null }} scope */
 const guestScope = scope => /** @type {import('@tendriller/core/log-admission').GuestScope} */ (fake(scope));

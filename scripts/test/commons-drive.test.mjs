@@ -77,7 +77,7 @@ test('a person is their account on every device, as a guest or as a member', asy
 
 test('the machine makes a new user\'s home directory before the home is claimed, and nothing in it', async () => {
   const { drive } = await loadDrive();
-  const as = (who, command) => drive.reduce(null, guest(who, { action: 'applyFrom', topic: 'os/commons' }), ctxFor({ topics: { 'os/commons': { driveOutput: { opId: 'op-1', commands: [command] } } } }));
+  const as = (who, command) => drive.reduce(null, { ...guest(who, { action: 'applyFrom', commands: [command] }), from: { topic: 'os/commons' } }, ctxFor());
   // As Chronolog OS's `account` leaves it, applied in the claim's own fact (docs/PARALLEL_FOLDS.md)
   const home = { command: 'mkdir', arguments: { path: '/home/bob', recursive: true } };
   assert.equal(as('bob', home).ok, true);
@@ -88,14 +88,13 @@ test('the machine makes a new user\'s home directory before the home is claimed,
 test('an os/commons command\'s staged drive writes pass the home rule all or none, and may make /home', async () => {
   const { drive, reached } = await loadDrive();
   const state = claimed(drive, 'ada');
-  const staged = commands => ctxFor({ topics: { 'os/commons': { driveOutput: { opId: 'op-9', commands } } } });
-  const run = commands => drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-9'), staged(commands));
+  const run = commands => drive.reduce(state, { ...guest('ada', { action: 'applyFrom', commands }, 'op-9'), from: { topic: 'os/commons' } }, ctxFor());
   const own = [{ command: 'mkdir', arguments: { path: '/home' } }, { command: 'mkdir', arguments: { path: '/home/ada/build' } }, { command: 'writeFile', arguments: { path: '/home/ada/build/out', text: '1' } }];
   assert.equal(run(own).ok, true);
   assert.equal(reached.at(-1).action, 'applyFrom');
   assert.equal(run([...own, { command: 'delete', arguments: { path: '/home/bob/notes' } }]).code, 'commons:not_yours');
   assert.equal(run([{ command: 'delete', arguments: { path: '/home' } }]).code, 'commons:not_yours');
-  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-other'), staged(own)).code, 'commons:admin_only', 'another fact\'s staging is not this one\'s');
+  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', commands: own }, 'op-other'), ctxFor()).code, 'commons:admin_only', 'a direct applyFrom with no sender topic is refused');
   assert.equal(run([{ command: 'mystery', arguments: {} }]).code, 'commons:admin_only');
 });
 
@@ -124,23 +123,23 @@ test('non-admins cannot delete/move /shared or /home/<name> directly, and anonym
 
 test('svelte Wasm-native os/commons topic governs home ownership and staged applyFrom writes identically', async () => {
   const { drive, reached } = await loadDrive();
-  const osCtx = (commands = []) => ({
+  const osCtx = () => ({
     can: () => false,
-    topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', accounts: USERS, driveOutput: { opId: 'op-os', commands } } : undefined,
+    topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', accounts: USERS } : undefined,
   });
   const claim = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), osCtx());
   assert.equal(claim.ok, true);
   const stagedOk = drive.reduce(
     claim.state,
-    guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-os'),
-    osCtx([{ command: 'writeFile', arguments: { path: '/home/ada/hello.txt', text: 'wasm-os' } }]),
+    { ...guest('ada', { action: 'applyFrom', commands: [{ command: 'writeFile', arguments: { path: '/home/ada/hello.txt', text: 'wasm-os' } }] }, 'op-os'), from: { topic: 'os/commons' } },
+    osCtx(),
   );
   assert.equal(stagedOk.ok, true);
   assert.equal(reached.at(-1).action, 'applyFrom');
   const stagedBlocked = drive.reduce(
     claim.state,
-    guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-os'),
-    osCtx([{ command: 'writeFile', arguments: { path: '/home/bob/hijack.txt', text: 'no' } }]),
+    { ...guest('ada', { action: 'applyFrom', commands: [{ command: 'writeFile', arguments: { path: '/home/bob/hijack.txt', text: 'no' } }] }, 'op-os'), from: { topic: 'os/commons' } },
+    osCtx(),
   );
   assert.equal(stagedBlocked.code, 'commons:not_yours');
 });

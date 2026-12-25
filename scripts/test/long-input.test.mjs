@@ -17,7 +17,7 @@ const until = async (/** @type {() => unknown} */ done) => {
 function terminal(/** @type {{ after(fn: () => unknown): void }} */ t, { journal = false, ...options } = {}) {
   const state = { read: '', inbox: /** @type {string[]} */ ([]), reads: true, step: 1, status: 'waiting', http: false, log: /** @type {string[]} */ ([]), offline: false };
   const proc = () => /** @type {any} the record's fields the controller reads */ ({ pid, incarnation: 1, step: state.step, checkpointRoot: 'c' + state.step, stateRoot: 's' + state.step,
-    status: state.status, waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: false, raw: true }, stdout: state.read, stepHistory: [],
+    status: state.status, waitReason: state.http ? 'http:fetch' : 'stdin', tty: { cols: 80, rows: 24, echo: false, raw: true }, stdout: state.read, stepHistory: [],
     inbox: state.inbox.map(data => ({ kind: 'stdin', data })), ...(state.http ? { httpRequest: { id: 'r' } } : {}) });
   const refusal = (/** @type {readonly any[]} */ updates) => updates.some(u => u.command === 'deliver' && state.http) ? 'proc:http_pending'
     : state.inbox.join('').length + updates.reduce((sum, u) => sum + (u.input.arguments.data?.length ?? 0), 0) > ROOM ? 'proc:inbox_full' : null;

@@ -52,6 +52,7 @@ async function openDesktop(t, program = 'awk') {
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
   const { createOs, jobDescriptors } = await importWasmOsModule('os.mjs');
   const { putJobProgram } = await importWasmOsModule('jobs.mjs');
+  const { readContinuationFile } = await importWasmOsModule('continuation-file.mjs');
   const { bindProcTree } = await importWasmOsModule('proc-tree.mjs');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
@@ -62,7 +63,7 @@ async function openDesktop(t, program = 'awk') {
   const image = join(import.meta.dirname, '../../node_modules/@chronolog/wasm-os-nixpkgs');
   const { file } = JSON.parse(readFileSync(join(image, 'jobs.json'), 'utf8')).programs[program];
   const base = join(image, file.replace(/\.wasm$/u, ''));
-  const descriptor = await putJobProgram(app.cas, { ...JSON.parse(readFileSync(`${base}.json`, 'utf8')), bytes: new Uint8Array(readFileSync(`${base}.wasm`)) });
+  const descriptor = await putJobProgram(app.cas, readContinuationFile(JSON.parse(readFileSync(`${base}.json`, 'utf8')), new Uint8Array(readFileSync(`${base}.wasm`)), program));
   await createOs(app, { name: 'desktop', packages: {}, jobs: { [program]: descriptor } });
   const { config } = present(/** @type {any} */ (app.session.authority).latest().registers.bindings.get('os/desktop'));
   await bindProcTree(app, { descriptors: jobDescriptors(config) });

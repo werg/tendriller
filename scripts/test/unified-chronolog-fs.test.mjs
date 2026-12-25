@@ -50,10 +50,11 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const std = await seedStandardModules(app.cas);
   const wmHash = await app.cas.put(new TextEncoder().encode(WM_REDUCER_SOURCE), [], 'public');
   const allImports = { ...std, 'app/wm': `cas:sha256-${wmHash}` };
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: allImports })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'db', module: std['chronolog/sql'], imports: allImports })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'wm', module: allImports['app/wm'], imports: allImports })).ok, true);
+  const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'db', module: std['chronolog/sql'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'wm', module: allImports['app/wm'], imports: allImports, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
@@ -397,8 +398,9 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   await app.sync();
 
   const std = await seedStandardModules(app.cas);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std })).ok, true);
+  const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
+  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
@@ -434,8 +436,10 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const summary = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['summary']} */ (await app.query('source', { kind: 'summary' }));
   assert.equal(summary.commitCount, 3);
   const { commits } = /** @type {import('../../contract/source-types.mjs').SourceQueryAnswers['commits']} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
-  const list = await app.cas.get(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), 'public');
-  assert.equal(/** @type {{ profile?: string }} */ (openContentList(String(commits[0].treeRef).replace(/^cas:sha256-/u, ''), () => [/** @type {NonNullable<typeof list>} */ (list)]).text).profile, 'authored-content-v1', 'private /src directories are sealed');
+  const treeHash = String(commits[0].treeRef).replace(/^cas:sha256-/u, '');
+  assert.equal(await app.cas.get(treeHash, 'public'), null, 'private /src directories are not stored in public CAS');
+  const list = await app.cas.get(treeHash, 'private');
+  assert.equal(/** @type {{ profile?: string }} */ (openContentList(treeHash, () => [/** @type {NonNullable<typeof list>} */ (list)]).text).profile, 'chronolog-blob-v2', 'private /src directories are sealed');
 
   // 2. Edit `/src/page.mjs` in-place via `page_fs edit` (reads encrypted `/src`, edits, seals new commit!)
   await pageFsOp(app, {

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore, createNodeWasiRunLane } from '@chronolog/peer-session/native';
-import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogWire, encodeLogWire, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogValue, encodeLogValue, LOG_WIRE_TYPE, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
@@ -84,9 +84,12 @@ function agentPageRoutes(context) {
     rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(String(input), init), signals: false }),
     async openLog(/** @type {unknown} */ param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
+        method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: /** @type {BodyInit} */ (encodeLogValue([param])),
       });
-      const body = /** @type {{ result?: unknown, error?: string, message?: string, code?: string } | null | undefined} */ (decodeLogWire(await response.text()));
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const type = response.headers?.get?.('content-type') ?? '';
+      const body = /** @type {{ result?: unknown, error?: string, message?: string, code?: string } | null | undefined} */ (
+        bytes.byteLength === 0 ? null : type.includes('json') ? JSON.parse(new TextDecoder().decode(bytes)) : decodeLogValue(bytes));
       if (!response.ok) throw Object.assign(Error(body?.error ?? body?.message ?? `The page host answered ${response.status}`), { code: body?.code ?? `http_${response.status}` });
       return /** @type {Awaited<ReturnType<NonNullable<LogPageOptions['openLog']>>>} */ (/** @type {{ result?: unknown }} */ (body).result);
     },

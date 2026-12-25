@@ -48,7 +48,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
   try {
     await app.sync();
     const std = await seedStandardModules(app.cas);
-    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std })).ok, true);
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } })).ok, true);
     await app.sync();
     await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
 

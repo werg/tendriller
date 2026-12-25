@@ -257,8 +257,9 @@ export async function withdrawSince(app, { by, sinceMs = -1 } = {}) {
     throw refused('WITHDRAW_INPUT_INVALID', 'Undo names a key (hex) or account:<id>, and a time in milliseconds.');
   }
   const account = subject.startsWith('account:') ? subject.slice('account:'.length) : null;
+  const subjectId = account === null && subject.length === 3904 ? principalOfSubject(deviceSubjectOf(subject)) : null;
   /** @typedef {ReturnType<LogApplicationSession['session']['finalCommands']>[number] | ReturnType<LogApplicationSession['session']['provisionalCommands']>[number]} Command */
-  const authored = (/** @type {Command} */ c) => (account !== null ? c.credentialAccount === account : c.authorHex === subject);
+  const authored = (/** @type {Command} */ c) => (account !== null ? c.credentialAccount === account : c.authorHex === subject || (subjectId !== null && c.authorHex === subjectId));
   const finalCommands = app.session.finalCommands.bind(app.session);
   const provisionalCommands = app.session.provisionalCommands.bind(app.session);
   // Commands dated at or after sinceMs: authored order is (time, id), and no id sorts after f…f

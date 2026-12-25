@@ -1,4 +1,5 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { pinApplicationInterface } from './pinned-interface.mjs';
 import { retainedFeedInput, forkResourcesInput } from './retained-feed.mjs';
 import agentPipeProgram from './programs/agent-pipe-source.mjs';
@@ -55,6 +56,20 @@ export function normalizeAuthorHex(value) {
   const trimmed = value.trim();
   if (/^[a-f0-9]{64}$/iu.test(trimmed)) return trimmed.toLowerCase();
   return normalizePublicKeyHex(trimmed);
+}
+
+/**
+ * Whether two author identifiers name the same device, matching a 64-hex Chronolog 0.4.0 principal
+ * id against a 3904-hex or base64url ML-DSA-65 public key.
+ * @param {unknown} a @param {unknown} b
+ */
+export function sameAuthor(a, b) {
+  const na = normalizeAuthorHex(a), nb = normalizeAuthorHex(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const pidA = na.length === 3904 ? principalOfSubject(deviceSubjectOf(na)) : na;
+  const pidB = nb.length === 3904 ? principalOfSubject(deviceSubjectOf(nb)) : nb;
+  return pidA === pidB;
 }
 
 /** The reactions a message can carry (one per signer per emoji). */
@@ -369,7 +384,7 @@ export function verifiedAgentHandle(message, agents = [], aliases = []) {
   const matches = (/** @type {RosterAgent} */ agent) => String(agent.handle ?? '').toLowerCase() === claimed;
   const roster = agents.filter(matches);
   const candidates = roster.length ? roster : aliases.filter(matches);
-  if (!candidates.length || !candidates.every(agent => normalizeAuthorHex(agent.public_key ?? agent.publicKey) === author)) return null;
+  if (!candidates.length || !candidates.every(agent => sameAuthor(agent.public_key ?? agent.publicKey, author))) return null;
   return claimed;
 }
 
@@ -396,7 +411,7 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
   const agents = rosterAgents(roster);
   const msgFromHandle = verifiedAgentHandle(message, agents);
-  if (authorHex === selfHex && (!msgFromHandle || !cleanSelfHandle || msgFromHandle === cleanSelfHandle)) return false;
+  if (sameAuthor(authorHex, selfHex) && (!msgFromHandle || !cleanSelfHandle || msgFromHandle === cleanSelfHandle)) return false;
   if (message.expectReply === false) return false;
   const hopCount = typeof message.hopCount === 'number' ? message.hopCount : 0;
   if (hopCount >= maxHops) return false;
@@ -405,11 +420,11 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const to = Array.isArray(message.to) ? message.to : [];
   if (toHandles.includes('*') || to.includes('*')) return true;
   if (toHandles.length > 0) {
-    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => normalizeAuthorHex(entry) === selfHex));
+    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => sameAuthor(entry, selfHex)));
     // If the caller did not supply selfHandle, fall back to key match if keys were also attached.
-    return to.some(entry => normalizeAuthorHex(entry) === selfHex);
+    return to.some(entry => sameAuthor(entry, selfHex));
   }
-  if (to.length > 0) return to.some(entry => normalizeAuthorHex(entry) === selfHex);
+  if (to.length > 0) return to.some(entry => sameAuthor(entry, selfHex));
 
   // Unaddressed message: never auto-wake on agents backchannel, and respect optional room subscriptions.
   if (message.channel === 'agents') return false;

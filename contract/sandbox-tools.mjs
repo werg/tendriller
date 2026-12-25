@@ -560,12 +560,19 @@ export async function execOsCmd(target, { topic, domain, cmd, argv, isBranch, ap
   const op = await session.submit({ domain, operationId: opId, attest: true, updates });
   const done = await op.materialized();
   if (typeof session.sync === 'function') await session.sync();
-  const found = /** @type {OsRunOutcome | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
+  const found = /** @type {(OsRunOutcome & { readonly wrote?: readonly string[], readonly applies?: readonly { readonly commands?: readonly DriveCommand[] }[] }) | null} */ (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null));
+  const driveCommands = Array.isArray(found?.unsaved)
+    ? found.unsaved
+    : Array.isArray(found?.applies)
+      ? found.applies.flatMap(a => Array.isArray(a?.commands) ? a.commands : [])
+      : Array.isArray(found?.wrote)
+        ? found.wrote.map(path => ({ command: 'move', arguments: { to: path } }))
+        : [];
   return {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
     result: await readable(session, found?.result),
-    driveCommands: Array.isArray(found?.unsaved) ? found.unsaved : [],
+    driveCommands,
   };
 }
 

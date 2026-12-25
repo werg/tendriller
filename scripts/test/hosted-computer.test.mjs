@@ -60,9 +60,9 @@ test('hosted process and VFS inputs validate strictly', () => {
 });
 
 test('a hosted preview names the files a program writes, and a connection limited to other commands may not write them', () => {
-  const staged = (/** @type {string[]} */ ...paths) => ({ procs: {}, driveOutput: { commands: paths.map(path => ({ command: 'writeFile', arguments: { path } })) } });
+  const staged = (/** @type {string[]} */ ...paths) => [{ applies: [{ commands: paths.map(path => ({ command: 'writeFile', arguments: { path } })) }] }];
   assert.deepEqual(writtenFiles(staged('/a.txt', '/a.txt', '/b.txt')), ['/a.txt', '/b.txt']);
-  for (const nothing of [undefined, null, {}, { procs: {}, driveOutput: null }, staged()]) assert.equal(writtenFiles(nothing), null);
+  for (const nothing of [undefined, null, [], [{}], [{ applies: [] }], staged()]) assert.equal(writtenFiles(nothing), null);
   const { send } = definition.commands;
   assert.equal(missingFileApproval(definition, { commands: null }, send), null, 'every command is approved');
   assert.equal(missingFileApproval(definition, { commands: ['send', 'vfsWrite'] }, send), null, 'one that writes files is');

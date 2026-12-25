@@ -52,14 +52,19 @@ function fixture(t) {
   copySourceClosure(resolve(import.meta.dirname, '../..'), ['scripts/publish-release.mjs'], root);
   writeFileSync(join(root, 'bin/gh'), fakeGh); chmodSync(join(root, 'bin/gh'), 0o755);
   writeFileSync(join(root, 'bin/package.json'), '{"type":"module"}');
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3', devDependencies: { '@chronolog/pack': 'file:pack.tgz' } }));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3', devDependencies: { '@chronolog/pack': 'file:pack.tgz', '@chronolog/peer-session': 'file:session.tgz' } }));
   writeFileSync(join(root, '.gitignore'), 'bin/\ndist/\nremote/\n');
   const chronolog = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
   const archive = Buffer.from(packTarGz([
     { path: 'package/package.json', bytes: JSON.stringify({ name: '@chronolog/pack' }) },
     { path: 'package/provenance.json', bytes: JSON.stringify(chronolog) },
   ]));
+  const sessionArchive = Buffer.from(packTarGz([
+    { path: 'package/package.json', bytes: JSON.stringify({ name: '@chronolog/peer-session' }) },
+    { path: 'package/provenance.json', bytes: JSON.stringify(chronolog) },
+  ]));
   writeFileSync(join(root, 'pack.tgz'), archive);
+  writeFileSync(join(root, 'session.tgz'), sessionArchive);
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=Release test', '-c', 'user.email=release@example.test', 'commit', '-qm', 'Fixture source'], { cwd: root });

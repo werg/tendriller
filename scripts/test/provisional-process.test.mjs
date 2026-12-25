@@ -67,7 +67,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
   };
   const app = await open();
   const imports = await seedStandardModules(app.cas);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports, config: { takesFrom: ['procs', 'os/*'], clockBehindMs: 86_400_000 } })).ok, true);
   if (piAgent || nano) {
     const artifact = ext => nano ? new URL(import.meta.resolve('@chronolog/wasm-os-nixpkgs/jobs/nano-nano.continuation.' + ext))
       : resolveWasmArtifact('pi.continuation.' + ext);
@@ -113,8 +113,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
         const count = proc.step + Number(step);
         const next = { ...proc, step: count, checkpointRoot: 'checkpoint-' + count, stdout: proc.stdout + data };
         const commands = [{ command: 'writeFile', arguments: { path: pid === '${pid}' ? '/saved.txt' : '/' + pid + '.txt', text: next.stdout } }];
-        return { ok: true, state: { procs: { ...state.procs, [pid]: next },
-          driveOutput: step ? { opId: tx.opId, commands } : null }, applies: step ? ['vfs'] : [] };
+        return { ok: true, state: { procs: { ...state.procs, [pid]: next } }, ...(step ? { applies: [{ topic: 'vfs', commands }] } : {}) };
       },
       query(state, query) { return state.procs[query.arguments?.pid ?? query.pid] ?? null; },
     };`;
@@ -143,7 +142,7 @@ const asSimulated = value => /** @type {import('@chronolog/wasm-os/proc-interact
 
 function outbox(app, storage, submit, onSettled) {
   return createProcOutbox({
-    storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
+    storage, key, scope: app.applicationId, pid, author: app.id,
     lookup: id => app.operations.get(id), retry: id => app.operations.retry(id), submit, onSettled,
   });
 }
@@ -170,7 +169,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   assert.deepEqual(task.intent.submission.expects, []);
 
   const queue = createProcOutbox({
-    storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
+    storage, key, scope: app.applicationId, pid, author: app.id,
     lookup: async () => { throw Error('owner disconnected'); },
     async submit(submission) {
       await app.submit({ ...submission, attest: true });
@@ -361,7 +360,7 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
   for (const field of ['step', 'checkpointRoot', 'ramRoot', 'stateRoot', 'fuelUsed']) assert.equal(preview[field], final[field], field);
   const file = instance => instance.query('vfs', { query: 'readRange', arguments: { path: '/shared/.pi/session.jsonl', encoding: 'utf8' } });
   assert.match((await file(app)).text, /"role":"user"[^\n]*hello from pi/u);
-  for (const policy of [{ mode: /** @type {const} */ ('execute') }, { mode: /** @type {const} */ ('claims-only'), trustedSigners: new Set([app.publicKeyHex]), threshold: 1 }]) {
+  for (const policy of [{ mode: /** @type {const} */ ('execute') }, { mode: /** @type {const} */ ('claims-only'), trustedSigners: new Set([app.id]), threshold: 1 }]) {
     const replica = await open(createLogIdentity(), new MemoryBytesStore(), policy);
     assert.deepEqual((await read(replica)).proc, final);
     assert.deepEqual(await file(replica), await file(app));
@@ -429,10 +428,13 @@ test('high trust retries printable typing once at a retained cursor and holds pr
     assert.equal(controller.getState().staleDraft,!expected);
   }
   const proc={incarnation:3,step:2,checkpointRoot:'latest'};
-  for(const state of [{driveOutput:{commands:[{}]}},{staged:{topics:{}}},{procs:{[pid]:{...proc,httpRequest:{}}}}]){
+  for(const sim of [
+    {outcomes:[{outcome:'accepted',applies:[{topic:'vfs',commands:[{command:'writeFile',arguments:{}}]}]}],states:{procs:{procs:{[pid]:proc}}}},
+    {outcomes:[{outcome:'accepted',applies:[{topic:'db',commands:[{command:'exec',arguments:{}}]}]}],states:{procs:{procs:{[pid]:proc}}}},
+    {outcomes:[{outcome:'accepted'}],states:{procs:{procs:{[pid]:{...proc,httpRequest:{}}}}}},
+  ]){
     await assert.rejects(planProcOperation({id:'trial',scope:'log',pid,ordered:true,expected:procBasis(proc),
-      effectFree:true,read:async()=>({proc}),updates:build('x'),simulate:async()=>({
-        outcomes:[{outcome:'accepted'}],states:{procs:{procs:{[pid]:proc},...state}}})}),/effect_boundary/);
+      effectFree:true,read:async()=>({proc}),updates:build('x'),simulate:async()=>sim}),/effect_boundary/);
   }
 });
 
@@ -537,8 +539,8 @@ async function sharedTerminal(t, { interleave = null, now = undefined } = {}) {
   let ctrl;
   const journal = outbox(app, webStorage(), async submission => {
     submitted.push(submission.operationId);
-    authored.push(submission.authorTimeMs);
     const ref = await app.submit({ ...submission, attest: true });
+    authored.push(Number((await ref.inspect()).authorTimestampMs));
     const done = await ref.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode), { outcome: done.outcome });
     if (autoSync) await app.sync();
@@ -639,7 +641,7 @@ test('a dependent terminal batch follows its predecessor in typing order past a 
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
   await until(() => submitted.length >= 2);
   const [first, second] = submitted;
-  assert.equal(authored[0], typedAt);
+  assert.ok(authored[0] >= typedAt);
   assert.ok(authored[1] > authored[0], 'the dependent batch is authored after its predecessor');
   await peerWrite('other', 'unrelated\r');
   await sync();
@@ -770,15 +772,25 @@ test('a private Pi window runs a command typed while the previous one commits, o
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const sent = [];
+  const simulated = new Map();
   const ctrl = createController({
     pid, mode: 'private', authorId: 'tab', orderedInput: true, holdForBarrier: true, debounceMs: 1, maxWaitMs: 5,
     getCommittedProc: () => procs[pid], refreshCommitted: async () => procs[pid],
     previewProvisional: async () => ({ proc: procs[pid] }),
     prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
-      read: async () => ({ proc: procs[pid] }), simulate: async ({ updates }) => asSimulated(await branch.simulate({ updates })) }),
-    commitUpdates: async (/** @type {Submitted} */ { updates, expected }) => {
+      read: async () => ({ proc: procs[pid] }), simulate: async ({ updates, operationId }) => {
+        const sim = await branch.simulate({ updates, ...(operationId ? { operationId } : {}) });
+        if (operationId) simulated.set(operationId, sim);
+        return asSimulated(sim);
+      } }),
+    commitUpdates: async (/** @type {Submitted} */ { updates, operationId, expected }) => {
       if (sent.length === 0) await gate;
-      const res = await branch.submit({ updates });
+      const from = operationId ? simulated.get(operationId) : undefined;
+      const res = await branch.submit({
+        updates,
+        ...(operationId ? { operationId } : {}),
+        ...(from?.authorTimeMs !== undefined ? { authorTimeMs: from.authorTimeMs } : {}),
+      });
       assert.equal(res.accepted, true);
       procs = /** @type {Procs} */ (res.states.procs).procs;
       sent.push(expected);
@@ -1273,7 +1285,7 @@ test('a process journal, guarded input and staged save all stay on the selected 
     id:'input.tree',scope,pid,topic,ordered:true,expected:procBasis(proc),
     read:async()=>({proc,reads:{}}),updates,
     simulate:async spec=>({
-      outcomes: spec.updates.map(()=>({outcome:'accepted',applies:[{topic:'vfs',commands:[{command:'writeFile',arguments:{path:'/shared/foo'}}]}]})),
+      outcomes: spec.updates.map(u=>({outcome:'accepted',...(u.topic===topic?{applies:[{topic:'vfs',commands:[{command:'writeFile',arguments:{path:'/shared/foo'}}]}]}:{})})),
       states:{[topic]:{procs:{[pid]:proc}}},
     }),
     conditional:true,expectedReads:{},

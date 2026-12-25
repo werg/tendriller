@@ -43,7 +43,7 @@ function desktop(app, administrator) {
   /** @type {{ message: string, tone?: string, press: (text: string) => Promise<unknown>, open: boolean }[]} */
   const shown = [];
   const follow = followRootRequests({
-    me: () => ({ principals: [app.publicKeyHex], device: app.publicKeyHex, administrator }),
+    me: () => ({ principals: [app.id], device: app.id, administrator }),
     notify(message, { tone, actions = [] }) {
       const notice = { message, tone, open: true, press: async (/** @type {string} */ text) => {
         const action = actions.find(a => a.text === text);

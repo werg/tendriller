@@ -308,7 +308,7 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
     // Without a staged OS launch the reducer must refuse. A stale package
     // rejects the guard in schema validation before reaching the reducer.
     const op = await app.submit({ updates: [apply] });
-    assert.equal((await op.materialized()).rejectionCode, 'proc:nothing_to_apply');
+    assert.equal((await op.materialized()).rejectionCode, 'proc:nothing_to_start');
 
     // A page bound when Chronolog's process tree was older gets today's on its next setup, and only then
     const binding = () => present(app.session.authority?.latest().registers.bindings?.get('procs')), now = binding(), tree = 'chronolog/proc-tree';

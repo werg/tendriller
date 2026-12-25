@@ -243,7 +243,7 @@ test('a ban is an authority fact every replica applies; a guest cannot ban or ki
   assert.equal((await settle(guest, update('wm', 'kick', { subject: other.publicKeyHex }))).rejectionCode, 'wm:admin_only');
   assert.deepEqual([...owner.banned()], []);
   // The admin kicks and bans the guest
-  assert.equal((await settle(owner, update('wm', 'kick', { subject: guestId.publicKeyHex }))).outcome, 'accepted');
+  assert.equal((await settle(owner, update('wm', 'kick', { subject: guest.id }))).outcome, 'accepted');
   await owner.ban(guestId.publicKeyHex);
   await guest.sync();
   const refused = await openWin(guest, 'g2');
@@ -252,7 +252,7 @@ test('a ban is an authority fact every replica applies; a guest cannot ban or ki
   const executing = await open();
   for (const replica of [owner, other, trusting, executing]) {
     assert.deepEqual(Object.keys(await windows(replica)).sort(), ['o1'], 'every replica folds the kick and the refusal alike');
-    assert.deepEqual([...replica.banned()], [guestId.publicKeyHex]);
+    assert.deepEqual([...replica.banned()], [`pid:${guest.id}`]);
   }
   // Reopened from its own store, the banned guest still reads the same outcome
   await guest.close();
@@ -294,7 +294,7 @@ async function undoScenario(t, withdrawSince) {
 
   const undo = await withdrawSince(owner, { by: guestId.publicKeyHex, sinceMs: since });
   assert.deepEqual([undo.withdrawn, undo.topics], [2, ['wm']], 'only the guest\'s facts since the time are withdrawn');
-  assert.deepEqual(undo.refused.map(r => [r.authorHex, r.topics]), [[memberId.publicKeyHex, ['wm']]], 'a fact built on them is listed as refused');
+  assert.deepEqual(undo.refused.map(r => [r.authorHex, r.topics]), [[member.id, ['wm']]], 'a fact built on them is listed as refused');
   const trusting = await open(createLogIdentity(), new MemoryBytesStore(), TRUST);
   const cold = await open();
   for (const replica of [owner, guest, member, trusting, cold])

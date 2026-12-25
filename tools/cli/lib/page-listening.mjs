@@ -251,11 +251,17 @@ async function runningAgent(/** @type {Workspace} */ workspace) {
   return { running: true, mode: daemon?.alive ? daemon.mode : 'standing' };
 }
 
-/** Hex keys of every agent on the page: their writes never wake anyone. */
+/** Hex keys and 64-hex principal ids of every agent on the page: their writes never wake anyone. */
 async function agentKeys(/** @type {Workspace} */ workspace, /** @type {ListenPage} */ page, /** @type {AbortSignal} */ signal) {
-  const info = /** @type {{ agents?: { public_key?: unknown }[] } | null} */ (await (await workspace.client()).page(page.id).request('', { signal }).catch(() => null));
-  return new Set((Array.isArray(info?.agents) ? info.agents : []).flatMap(agent => typeof agent?.public_key === 'string'
-    ? [/^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex')] : []));
+  const [info, { deviceSubjectOf, principalOfSubject }] = await Promise.all([
+    /** @type {Promise<{ agents?: { public_key?: unknown }[] } | null>} */ ((await workspace.client()).page(page.id).request('', { signal }).catch(() => null)),
+    import('@chronolog/peer-session'),
+  ]);
+  return new Set((Array.isArray(info?.agents) ? info.agents : []).flatMap(agent => {
+    if (typeof agent?.public_key !== 'string') return [];
+    const hex = /^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex');
+    return hex.length === 3904 ? [hex, principalOfSubject(deviceSubjectOf(hex))] : [hex];
+  }));
 }
 
 /**

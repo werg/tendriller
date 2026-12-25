@@ -200,7 +200,7 @@ export function desktopProcessViews({
       storage: processStorage.storage,
       key: `process-input:${processStorage.viewId}:${topic}:${win.pid}`,
       scope: session.applicationId,
-      author: session.publicKeyHex,
+      author: /** @type {{ id?: string }} */ (session).id ?? session.publicKeyHex,
       pid: win.pid,
       lookup: id => session.operations.get(id),
       retry: id => session.operations.retry(id),
@@ -535,7 +535,7 @@ export function desktopProcessViews({
     const showHttpStatus = (/** @type {string} */ text) => { if (!destroyed && llmStatusEl) llmStatusEl.textContent = text; };
     const httpEffects = isPiAgent ? createVirtualHttpEffects({
       scope: `${session.applicationId}:${win.isLocal ? 'private' : 'shared'}`,
-      author: session.publicKeyHex,
+      author: /** @type {{ id?: string }} */ (session).id ?? session.publicKeyHex,
       live: effect => !destroyed && !scrubber?.historical && (win.isLocal || canWrite()) &&
         matchesVirtualHttpEffect(procOf(win), effect),
       invoke: request => /** @type {NonNullable<typeof llmServer>} Pi has one */ (llmServer).handleVirtualHttpRequest(request),

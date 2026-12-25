@@ -68,7 +68,7 @@ export function roleOf({ admission, names } = {}) {
   const banned = new Set(admission?.banned ?? []);
   const account = names?.account ?? null;
   const guests = admission?.guests ?? null;
-  if ((key && banned.has(key)) || (account && banned.has(`account:${account}`)))
+  if ((key && (banned.has(key) || banned.has(`pid:${key}`))) || (account && banned.has(`account:${account}`)))
     return { role: 'banned', label: 'Banned', tone: 'danger', why: 'An administrator of this page stopped this device or account from making changes. You can still watch.' };
   if (admission?.administrator)
     return { role: 'admin', label: 'Administrator', tone: 'accent', why: 'You administer this page: you decide who may use it.' };

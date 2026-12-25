@@ -129,7 +129,7 @@ export function desktopRootRuns({ session, os, domain, osTopic, me }) {
   const submit = (/** @type {Parameters<Session['submit']>[0]} */ submission) => session.submit({ ...submission, attest: true });
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/root-run'), import('./desktop-design.mjs'), import('./friendly-failures.mjs')])
     .then(([{ runApproved }, { toast }, { friendlyError }]) => followRootRequests({
-      me: () => ({ ...me(), device: session.publicKeyHex }),
+      me: () => ({ ...me(), device: /** @type {{ id?: string }} */ (session).id ?? session.publicKeyHex }),
       notify: toast,
       explain: code => { const plain = friendlyError(code); return plain ? `${plain.title} ${plain.next}` : code; },
       read: async id => /** @type {RootRequest | null} */ (await query('sudo', { query: 'get', arguments: { id, nowMs: Date.now() } })),

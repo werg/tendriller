@@ -130,12 +130,12 @@ const newFixture = async (t, options = {}) => {
 test('desktop native VFS enforces admin paths, home ownership and byte/CAS limits for direct and staged guest writes', async t => {
   const { owner, open } = await newFixture(t);
   const reader = await open();
-  const source = `export default { reduce(state, tx) { return { ok: true, state: {
-    accounts: state?.accounts ?? {}, driveOutput: { opId: tx.opId, commands: tx.payload.arguments.commands },
-  } }; }, query(state) { return state; } };`;
+  const source = `export default { reduce(state, tx) { const commands = tx.payload.arguments.commands ?? []; return { ok: true, state: {
+    accounts: state?.accounts ?? {},
+  }, ...(commands.length ? { applies: [{ topic: 'vfs', commands }] } : {}) }; }, query(state) { return state; } };`;
   const module = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
   const bound = await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: `cas:sha256-${module}`,
-    initialState: { accounts: { ['sha256-' + createHash('sha256').update(reader.publicKeyHex).digest('hex')]: { user: 'guest-test' } } },
+    initialState: { accounts: { [reader.id]: { user: 'guest-test' } } },
   });
   assert.equal(bound.ok, true, bound.code);
   assert.equal((await result(owner, update('os/desktop', 'stage', { commands: [] }))).outcome, 'accepted');
@@ -155,9 +155,8 @@ test('desktop native VFS enforces admin paths, home ownership and byte/CAS limit
   const big = await write(reader, '/shared/big', { casRef: `cas:sha256-${blob.hash}`, size: 300 * 1024 });
   assert.equal(big.outcome, 'accepted', JSON.stringify(big));
   const staged = await result(reader,
-    update('os/desktop', 'stage', { commands: [{ command: 'writeFile', arguments: { path: '/system/config', text: 'blocked' } }] }),
-    update('vfs', 'applyFrom', { topic: 'os/desktop' }));
-  assert.equal(staged.rejectionCode, 'vfs:admin_only');
+    update('os/desktop', 'stage', { commands: [{ command: 'writeFile', arguments: { path: '/system/config', text: 'blocked' } }] }));
+  assert.match(staged.rejectionCode, /^vfs:admin_only\b/u);
 });
 
 test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and chronolog_tx', async t => {
@@ -177,7 +176,7 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
   await Promise.all([owner.sync(), reader.sync()]);
   const rows = await reader.query('db', { query: 'sql', arguments: { sql: 'SELECT title, owner FROM tasks ORDER BY title', format: 'objects' } });
   assert.deepEqual(rows.rows, [{ title: 'Review the shared workspace', owner: 'team' },
-    { title: 'shared apples', owner: owner.publicKeyHex }, { title: 'shared bananas', owner: reader.publicKeyHex }]);
+    { title: 'shared apples', owner: owner.id }, { title: 'shared bananas', owner: reader.id }]);
   const search = { query: 'sql', arguments: { sql: "SELECT title FROM tasks WHERE tasks MATCH 'bananas'" } };
   assert.deepEqual(await owner.query('db', search), await reader.query('db', search));
   assert.deepEqual((await reader.query('db', search)).rows, [['shared bananas']]);
@@ -420,10 +419,9 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
   const { owner, open } = await newFixture(t);
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
-  const principalOf = key => 'sha256-' + createHash('sha256').update(key).digest('hex');
   assert.equal((await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
-    initialState: { accounts: { [principalOf(guest.publicKeyHex)]: { user: 'guest-test', uid: 1000 },
-      [principalOf(owner.publicKeyHex)]: { user: 'owner-test', uid: 1001 } } },
+    initialState: { accounts: { [guest.id]: { user: 'guest-test', uid: 1000 },
+      [owner.id]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
   // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
@@ -441,7 +439,7 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
   const [message] = (await owner.query('mail', null)).messages;
   assert.equal((await owner.query('mail', null)).messages.length, 1);
   assert.equal(message.from.user, 'guest-test');
-  assert.equal(message.from.author, guest.publicKeyHex);
+  assert.equal(message.from.author, guest.id);
   const requests = Object.values((await owner.query('sudo', null)).requests);
   assert.equal(requests.length, 1);
   const [req] = requests;
@@ -856,9 +854,9 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
   for(const point of w.points){
     assert.equal(point.execution.descriptor,descriptor);
     assert.ok(point.execution.usage.wasmOps>0);
-    assert.equal(point.execution.author,participant.publicKeyHex);
+    assert.equal(point.execution.author,participant.id);
   }
-  const claimsOnly=await open(undefined,undefined,{mode:'claims-only',trustedSigners:new Set([participant.publicKeyHex]),threshold:1});
+  const claimsOnly=await open(undefined,undefined,{mode:'claims-only',trustedSigners:new Set([participant.id]),threshold:1});
   assert.equal(claimsOnly.session.interruptedFolds.size,0);
   assert.deepEqual((await read(claimsOnly)).points,w.points);
   assert.deepEqual(await readStep(claimsOnly,record(w),w.points.at(-1)),new Uint8Array([3,0,0,0]));
@@ -876,7 +874,7 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
   assert.equal(failed.rejectionCode,'wm:missing_execution');
   assert.deepEqual(await cold.query('runs',null),before);
   assert.deepEqual((await read(cold)).points,w.points);
-  const untrusted=await open(undefined,undefined,{mode:'claims-only',trustedSigners:new Set([createLogIdentity().publicKeyHex]),threshold:1});
+  const untrusted=await open(undefined,undefined,{mode:'claims-only',trustedSigners:new Set([createLogIdentity().id]),threshold:1});
   assert.match(untrusted.session.interruptedFolds.get('app')?.message??'',/AWAITING_ATTESTATION/);
 });
 
@@ -1205,16 +1203,18 @@ test('a window picture rides on a public page\'s save to the fork family, and a 
     preview: { bytes: picture, mediaType: 'image/webp' } }));
   assert.equal(point.id, 'turn');
   await owner.sync();
-  const save = owner.session.heldFacts('app').find(f => f.parts.some(p => p.kind === 'command' && p.topic === 'wm' && p.input?.command === 'saveGui'));
-  assert.equal(save.target.kind, 'family', 'the save goes to the fork family');
   const peer = await open();
   const saved = (await peer.query('wm', { query: 'wm', arguments: {} })).windows[win.id].points.at(-1);
   assert.equal(saved.id, 'turn');
   assert.match(saved.factId, /^[0-9a-f]{64}$/u, 'the point names the fact that saved it');
+  const { decodeEntry, readEntry } = await import('@chronolog/peer-session');
+  const exported = await owner.exportHistory({ factIds: [saved.factId] });
+  assert.equal(exported.facts.length, 1);
+  assert.notEqual(readEntry(decodeEntry(exported.facts[0].entry)).family, null, 'the save goes to the fork family');
   const previews = sessionPreviews(peer);
   const found = await previewOfWrite(previews, 'wm', saved.factId);
   assert.ok(found, 'the peer lists the picture under that fact');
-  assert.deepEqual([found.topic, found.bytes, found.mediaType, found.authorHex], ['wm', 900, 'image/webp', owner.publicKeyHex]);
+  assert.deepEqual([found.topic, found.bytes, found.mediaType, found.authorHex], ['wm', 900, 'image/webp', owner.id]);
   assert.deepEqual(new Uint8Array(await previews.read(found)), picture);
   assert.equal(await previewOfWrite(previews, 'wm', saved.id), null, 'not under the client\'s point id');
   // A point that claims a fact keeps the one that saved it
@@ -1279,10 +1279,9 @@ test('private process replies transfer changed rows and new scrubber frames with
   
   /** @type {Record<string, { step: number, [key: string]: unknown }>} */
   let procs = { editor: idle, sibling: idle, exited: idle };
-  const outcomes = [{ outcome: /** @type {const} */ ('accepted') }];
-  const effects = { driveOutput: { commands: [{ command: 'writeFile' }] }, staged: { topics: {} } };
+  const outcomes = [{ outcome: /** @type {const} */ ('accepted'), applies: [{ topic: 'vfs', commands: [{ command: 'writeFile' }] }] }];
   const result = () => structuredClone({ accepted: true, outcomes, states: {
-    procs: { ...effects, procs }, vfs: { unused: 'x'.repeat(1 << 20) },
+    procs: { procs }, vfs: { unused: 'x'.repeat(1 << 20) },
   } });
   let lost = false, reject = false, onlyVfs = false;
   const branch = {
@@ -1318,7 +1317,7 @@ test('private process replies transfer changed rows and new scrubber frames with
   const committed = procs;
   procs = { ...procs, editor: { ...updated, stepHistory: [frame(1), { ...frame(2), stdout: 'changed' }] } };
   const preview = await client.simulate({ selectProcess: { topic: 'procs', pid: 'editor' } });
-  assert.deepEqual(preview.states, { procs: { ...effects, procs: { editor: procs.editor } } });
+  assert.deepEqual(preview.states, { procs: { procs: { editor: procs.editor } } });
   assert.deepEqual(preview.outcomes, outcomes);
   assert.ok(sizes.at(-1) < 30_000);
   procs = committed;
@@ -1762,10 +1761,11 @@ test('private previews retain independent edits and skip dependents after a refu
   const { methods } = localSandboxExtensions({ app: fake({ async branch() {
     /** @type {import('@chronolog/peer-session').LogBranch} */
     const branch = fake({ async openPreview() {
-      return { async close() { released = true; }, async submit({ authorTimeMs }) {
-        calls.push(authorTimeMs);
-        if (authorTimeMs === 2) return { accepted: false, outcomes: [{ outcome: /** @type {const} */ ('rejected'), reason: 'denied' }] };
-        return { accepted: true, outcomes: [{ outcome: /** @type {const} */ ('accepted') }], states: { procs: { procs: { p: { step: authorTimeMs } } } } };
+      return { async close() { released = true; }, async submit({ updates }) {
+        const id = /** @type {{ input?: { id?: number } } | undefined} */ (updates[0])?.input?.id;
+        calls.push(id);
+        if (id === 2) return { accepted: false, outcomes: [{ outcome: /** @type {const} */ ('rejected'), reason: 'denied' }] };
+        return { accepted: true, outcomes: [{ outcome: /** @type {const} */ ('accepted') }], states: { procs: { procs: { p: { step: id } } } } };
       } };
     } });
     return branch;
@@ -1773,7 +1773,7 @@ test('private previews retain independent edits and skip dependents after a refu
   const result = await methods['sandbox.previewProvisional']({
     mode: 'private', pid: 'p',
     batches: [1, 2, 3, 4].map(id => ({
-      batchId: String(id), authorTimeMs: id, dependsOn: id === 3 ? ['2'] : [], updates: [],
+      batchId: String(id), dependsOn: id === 3 ? ['2'] : [], updates: [/** @type {any} */ ({ topic: 'procs', command: 'step', input: { id } })],
     })),
   });
   assert.equal(released, true);
