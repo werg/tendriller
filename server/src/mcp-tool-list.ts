@@ -102,7 +102,7 @@ export function toolTitle(name: string): string {
 
 /** Tools that do something more each time they are called with the same arguments. */
 const REPEATS: ReadonlySet<string> = new Set(['report_feedback', 'register_agent', 'agent_message', 'account_action', 'account_action_run',
-  'connect_external_provider', 'invoke_external_connection', 'page_tool_run', 'page_os_exec', 'page_notebook', 'desktop_notebook_run']);
+  'connect_external_provider', 'invoke_external_connection', 'page_fs', 'page_fs_write', 'page_tool_run', 'page_os_exec', 'page_notebook', 'desktop_notebook_run']);
 export const repeatable = (name: string): boolean => !REPEATS.has(name);
 
 /**

@@ -36,6 +36,9 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
       expect(tool.annotations.readOnlyHint !== tool.annotations.destructiveHint, tool.name).toBe(true);
     }
     expect(new Set(tools.map(tool => tool.title)).size).toBe(tools.length);
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    expect(byName.get('page_fs_read')?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(byName.get('page_fs_write')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
   });
 
   it('no tool both reads and writes, takes an HTTP method, or reaches another company’s service', async () => {
