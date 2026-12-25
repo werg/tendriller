@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-25-tools-that-read-or-write",
+      "date": "2026-12-25",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Every hosted tool has a title and either reads or writes",
+      "summary": "An assistant can now let you allow reading without allowing changes. page_fs, page_notebook, page_env and account_action are split; clients that saved the old names can go on using them.",
+      "body": "Hosted MCP now lists `page_fs_read` and `page_fs_write`, `page_notebook_read`, `page_env_read` and `page_env_write`, and `account_actions_read` and `account_action_run`. Every tool has a title that assistants can show you, and its description says what it does. A call with wrong arguments now says which one is wrong.\n\nIf your assistant saved the old list, the old names still work. Refresh its list to get the new ones.\n\nThe tools for other services (`list_external_connections`, `connect_external_provider`, `invoke_external_connection`) are listed only after signing in, and Claude is not offered them.\n\nHow to use Tendriller in Claude is now at /claude.",
+      "docs_path": "/docs/MCP_AGENT_GUIDE.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-25-claude-can-connect",
       "date": "2026-12-25",
       "category": "feature",
