@@ -60,7 +60,7 @@ async function connect() {
     const session = attachment.session;
     shell.bindSession?.(session);
     pageForks = mountPageForks({ root: document.querySelector('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
-    window.tendril.application.install(createApplicationBackend(session));
+    window.tendril.application.install(/** @type {any} */ (createApplicationBackend(/** @type {any} */ (session))));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
     // Who may join the call is the page's admission: invite, approve and remove devices here.

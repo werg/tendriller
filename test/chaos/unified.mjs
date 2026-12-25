@@ -98,11 +98,11 @@ export const UNIFIED_EXECUTORS = {
       const genesis = await createLog(api, {
         creator: owner, creatorAccountId: `chaos-owner-${params.epoch}`,
         domains: [{ domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] }],
-        initialGroups: [groupEpoch(group, k1, 1, [p1.publicKey])],
+        initialGroups: [groupEpoch(group, k1, [p1.publicKey])],
       });
       const lb1 = await sealGroupLockbox({
-        logId: genesis.logId, group, epoch: 1, epochKey: k1,
-        recipientPublicKeyHex: bob.publicKeyHex, recipientWrapPublicKey: bob.wrapPublicKey, pseudonymSeed: p1.seed,
+        logId: genesis.logId, group, epochKey: k1,
+        recipientHex: bob.id, recipientWrapPublicKey: bob.wrapPublicKey, pseudonymSeed: p1.seed,
       });
       await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: bob.publicKeyHex, role: 'writer', lockboxes: [lb1] });
 
@@ -116,12 +116,12 @@ export const UNIFIED_EXECUTORS = {
       const k2 = generateEpochKey();
       const p2 = createPseudonym();
       const lb2 = await sealGroupLockbox({
-        logId: genesis.logId, group, epoch: 2, epochKey: k2,
-        recipientPublicKeyHex: bob.publicKeyHex, recipientWrapPublicKey: bob.wrapPublicKey, pseudonymSeed: p2.seed,
+        logId: genesis.logId, group, epochKey: k2,
+        recipientHex: bob.id, recipientWrapPublicKey: bob.wrapPublicKey, pseudonymSeed: p2.seed,
       });
       await rotateGroupEpoch(api, genesis.logId, {
         rotator: owner,
-        next: groupEpoch(group, k2, 2, [p2.publicKey]),
+        next: groupEpoch(group, k2, [p2.publicKey]),
         newLockboxes: [lb2],
       });
 

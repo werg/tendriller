@@ -8,7 +8,7 @@ import { agentCardOf, presenceAgents, presenceOf } from './presence.mjs';
 // Use the authenticated event.author, never a claimed author in an input.
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). @param {number} minLength @param {number} maxLength @returns {{ type: 'string', minLength: number, maxLength: number }} */
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
-const signingKey = /** @type {const} */ ({ type: 'string', minLength: 3904, maxLength: 3904 });
+const signingKey = /** @type {const} */ ({ anyOf: [{ type: 'string', minLength: 64, maxLength: 64 }, { type: 'string', minLength: 3904, maxLength: 3904 }] });
 const targetItem = /** @type {const} */ ({ type: 'string', minLength: 1, maxLength: 3904 });
 
 export const agentRequestTopics = Object.freeze(['agent/message']);
@@ -43,6 +43,18 @@ export function normalizePublicKeyHex(value) {
     } catch { return null; }
   }
   return null;
+}
+
+/**
+ * Normalize a 64-char hex Chronolog 0.4.0 PrincipalId or 3904-char hex / base64url ML-DSA-65 public key.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function normalizeAuthorHex(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (/^[a-f0-9]{64}$/iu.test(trimmed)) return trimmed.toLowerCase();
+  return normalizePublicKeyHex(trimmed);
 }
 
 /** The reactions a message can carry (one per signer per emoji). */
@@ -320,7 +332,7 @@ export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHa
       toHandles.push(h);
       handles.push(agent.handle);
     }
-    const key = normalizePublicKeyHex(agent.public_key ?? agent.publicKey);
+    const key = normalizeAuthorHex(agent.public_key ?? agent.publicKey);
     if (key && !to.includes(key)) {
       to.push(key);
     }
@@ -352,12 +364,12 @@ const rosterAgents = roster => Array.isArray(roster) ? roster : (/** @type {Agen
  */
 export function verifiedAgentHandle(message, agents = [], aliases = []) {
   const claimed = typeof message?.fromHandle === 'string' ? message.fromHandle.toLowerCase() : null;
-  const author = normalizePublicKeyHex(message?.author);
+  const author = normalizeAuthorHex(message?.author);
   if (!claimed || !author) return null;
   const matches = (/** @type {RosterAgent} */ agent) => String(agent.handle ?? '').toLowerCase() === claimed;
   const roster = agents.filter(matches);
   const candidates = roster.length ? roster : aliases.filter(matches);
-  if (!candidates.length || !candidates.every(agent => normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === author)) return null;
+  if (!candidates.length || !candidates.every(agent => normalizeAuthorHex(agent.public_key ?? agent.publicKey) === author)) return null;
   return claimed;
 }
 
@@ -374,13 +386,13 @@ export function verifiedAgentHandle(message, agents = [], aliases = []) {
  * @param {{ selfPublicKey?: unknown, selfHandle?: string | null, roster?: AgentRoster | readonly RosterAgent[] | null, rooms?: readonly string[] | null, maxHops?: number, controls?: Readonly<Record<string, RoomControl>> | null }} [options]
  */
 export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5, controls = null } = {}) {
-  const selfHex = normalizePublicKeyHex(selfPublicKey);
+  const selfHex = normalizeAuthorHex(selfPublicKey);
   if (!message || !selfHex) return false;
   // An ask is for people, and its answer comes back as a reply addressed to the asker
   if (message.ask) return false;
   // People hushed agents in this room: the reducer would refuse a reply there anyway
   if (message.channel !== 'agents' && roomHushed(controls, message.room ?? 'main')) return false;
-  const authorHex = normalizePublicKeyHex(message.author) ?? message.author;
+  const authorHex = normalizeAuthorHex(message.author) ?? message.author;
   const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
   const agents = rosterAgents(roster);
   const msgFromHandle = verifiedAgentHandle(message, agents);
@@ -393,11 +405,11 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const to = Array.isArray(message.to) ? message.to : [];
   if (toHandles.includes('*') || to.includes('*')) return true;
   if (toHandles.length > 0) {
-    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => normalizePublicKeyHex(entry) === selfHex));
+    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => normalizeAuthorHex(entry) === selfHex));
     // If the caller did not supply selfHandle, fall back to key match if keys were also attached.
-    return to.some(entry => normalizePublicKeyHex(entry) === selfHex);
+    return to.some(entry => normalizeAuthorHex(entry) === selfHex);
   }
-  if (to.length > 0) return to.some(entry => normalizePublicKeyHex(entry) === selfHex);
+  if (to.length > 0) return to.some(entry => normalizeAuthorHex(entry) === selfHex);
 
   // Unaddressed message: never auto-wake on agents backchannel, and respect optional room subscriptions.
   if (message.channel === 'agents') return false;
@@ -408,7 +420,7 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const listed = Array.isArray(roster) ? null : /** @type {AgentRoster | null | undefined} */ (roster);
   const primaryId = listed?.primary_agent_id ?? listed?.primaryId ?? null;
   const selfEntry = agents.find(a => {
-    const entryHex = normalizePublicKeyHex(a.public_key ?? a.publicKey);
+    const entryHex = normalizeAuthorHex(a.public_key ?? a.publicKey);
     return (entryHex !== null && entryHex === selfHex)
       || (cleanSelfHandle && String(a.handle ?? '').toLowerCase() === cleanSelfHandle);
   });
@@ -459,7 +471,7 @@ export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstO
   if (!message || message.expectReply === false || typeof ageAnchor !== 'number' || !Number.isSafeInteger(ageAnchor)
     || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
   return !(roster?.agents ?? []).some(agent => {
-    const key = normalizePublicKeyHex(agent.public_key);
+    const key = normalizeAuthorHex(agent.public_key);
     const worker = key ? liveMap?.[key] : null;
     return worker?.enrolled === true && worker.chatReceiverActive === true
       && shouldAgentRespond(message, { selfPublicKey: key, selfHandle: agent.handle, roster });
@@ -775,7 +787,7 @@ export async function streamAgentReply(session, {
   signal,
 }) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
-  const author = normalizePublicKeyHex(messageAuthor);
+  const author = normalizeAuthorHex(messageAuthor);
   if (!author || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
   const payload = {
     messageAuthor: author,

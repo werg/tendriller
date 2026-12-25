@@ -180,7 +180,7 @@ const MAX_CONFIRMED = 500;
 // The entry of Home's inbox key (HOME_INBOX_ENTRY in session/log-home.mjs), and how many of those before it stay
 const INBOX = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e', MAX_EARLIER = 64;
 const MAX_LINKS = 2000, MAX_REMOVALS = 16, MAX_KEEP = 512, MAX_OPEN = 500;
-const deviceKey = /^[0-9a-f]{3904}$/, browserId = /^[0-9a-f]{32}$/;
+const deviceKey = /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/, browserId = /^[0-9a-f]{32}$/;
 const orNull = (value, test) => value === null || (typeof value === 'string' && test.test(value));
 
 // Devices being removed from Home and the pages (session/log-home-removal.mjs), until every page
@@ -212,14 +212,16 @@ function step(state, input, isOut) {
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('administrator') || ctx.can('agent')) return { ok: false, code: 'admin_required' };
+    if (ctx.can('agent')) return { ok: false, code: 'admin_required' };
     const {command, arguments:input} = tx.payload;
     const { links = {}, confirmed = {}, removals = {} } = state ?? {}, held = { links, confirmed, removals };
     if (command === 'confirm') {
+      if (!ctx.can('writer')) return { ok: false, code: 'admin_required' };
       if (!Array.isArray(input?.devices) || input.devices.length > MAX_CONFIRMED || !input.devices.every(key => typeof key === 'string' && hex.test(key))) return { ok: false, code: 'invalid_devices' };
       const mine = [...new Set([...(confirmed[tx.author] ?? []), ...input.devices])].slice(-MAX_CONFIRMED);
       return { ok: true, state: { ...held, confirmed: { ...confirmed, [tx.author]: mine } } };
     }
+    if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
     if (command === 'removal' || command === 'removal-step' || command === 'removal-done') {
       if (!input || typeof input.device !== 'string' || !deviceKey.test(input.device) || input.device === tx.author) return { ok: false, code: 'invalid_removal' };
       if (command === 'removal') return begin(held, input, Number(tx.authorTimestampMs));
@@ -263,7 +265,7 @@ export const groups = { access: { members: ['owner', 'home-recovery'], agents: f
 
 const homeAccessId = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64});
 
-const removedDevice = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{3904}$',maxLength:3904});
+const removedDevice = /** @type {const} */ ({type:'string',pattern:'^[0-9a-f]{64}$',minLength:64,maxLength:64});
 
 export const definition = defineApplication({
   id: 'home',

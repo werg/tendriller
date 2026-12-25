@@ -21,7 +21,7 @@ const CHANNELS = new Set(['chat', 'agents']);
 /**
  * What a message worker needs of the page session.
  * @typedef {ConsumerSession & import('@tendriller/kit/helpers/agent-requests').AgentPresenceSession & {
- *   readonly identity: { readonly publicKey: string },
+ *   readonly identity: { readonly publicKey: string, readonly id?: string },
  *   extensions?: ConsumerExtensions | null,
  *   command(name: string, input: unknown, options: { operationId: string }): PromiseLike<{ materialized(options: { signal: AbortSignal }): PromiseLike<{ outcome: unknown }> }>,
  *   query(name: string, input: null): unknown,
@@ -104,7 +104,7 @@ export async function runRequestWorker(session, {
           throw Error('AGENT_CONSUMER_REVIEW_REVISION: pending requests no longer match the current coherent snapshot.');
         }
         const previous = new Map((state.pending?.rows ?? []).map(row => [row.eventId, row]));
-        const self = session.identity.publicKey;
+        const self = session.identity.id ?? session.identity.publicKey;
         const candidates = batch.events.filter(event => event.topic === 'agent/message'
           && !previous.has(event.id) && selectedTopics.includes(messageOf(event).channel));
         // The roster is host metadata read now; durable facts below remain authoritative.

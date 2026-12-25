@@ -2,7 +2,7 @@
 // controls, with their complete read projection. People and agents write the same signed facts.
 export default `import { appendEvents, readFeed, collectEvents, contentResourceRoots } from 'tendriller/retained-feed';
 import { withDb } from 'chronolog/sqlite-helpers';
-const KEY = /^[a-f0-9]{3904}$/u;
+const KEY = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u;
 const validRecipient = value => value === '*' || (typeof value === 'string' && KEY.test(value));
 const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
 const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);

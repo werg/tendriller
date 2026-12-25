@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/u
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.mjs';
-import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
@@ -530,7 +530,7 @@ try {
   stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderConnection(); } });
   void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderConnection(); } }).catch(() => {});
 
-  window.tendril.application.install(createApplicationBackend(session));
+  window.tendril.application.install(/** @type {any} */ (createApplicationBackend(/** @type {any} */ (session))));
   window.tendril.signals.install(session.signals);
   window.tendril.transport.install(session);
   telemetry = mountDevTelemetry({ session, runtime: window.tendril });
@@ -545,7 +545,7 @@ try {
     shell.setSubtitle(snapshot ? `${snapshot.value.stock.length} bins · not current` : 'Not loaded yet');
     if (!snapshot) collection.setItems([]);
   };
-  live = createLiveView(reads, deriveInventory, { watchTopics: ['inventory'], persistKey: viewKey, storage: liveViewStorage(profileId), onError: onViewError });
+  live = createLiveView(reads, deriveInventory, { watchTopics: ['inventory'], onError: onViewError });
   live.subscribe(render);
   try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { onViewError(error); }
   window.tendril.ready();

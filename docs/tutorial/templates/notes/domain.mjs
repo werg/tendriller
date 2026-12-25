@@ -9,7 +9,7 @@ const reference = /** @type {const} */ ({
     profile: { type: 'string', enum: ['authored-content-v1'] },
     applicationId: { type: 'string', minLength: 64, maxLength: 64 },
     id: { type: 'string', minLength: 64, maxLength: 64 },
-    epoch: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    epoch: { anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }] },
     bytes: { type: 'integer', minimum: 1, maximum: 8388608 },
     mediaType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp'] },
   },

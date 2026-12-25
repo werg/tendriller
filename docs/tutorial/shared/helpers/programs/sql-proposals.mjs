@@ -20,9 +20,9 @@ const canonical = value => value === null || typeof value !== 'object'
 
 /** The topic state these programs share: the database root beside whatever else a program keeps. @typedef {{ dbRoot?: string | null, [field: string]: unknown }} ProgramState */
 /** @typedef {{ topic: string, input?: { command?: string, arguments?: { id?: string, transition?: string } } }} TxUpdate */
-/** @typedef {{ opId: string, operationId?: string, author: string, updates?: TxUpdate[], payload?: { command?: string } }} Tx */
+/** @typedef {{ opId: string, factId?: string, operationId?: string, author: string, updates?: TxUpdate[], payload?: { command?: string } }} Tx */
 /** @typedef {{ kind?: string, sqlTopic?: string, statements?: unknown, preconditions?: unknown }} ProposalPayload */
-/** @typedef {{ id?: string, state?: string, payload?: ProposalPayload, approvals?: { approve?: string[] }, history?: { opId?: string }[] }} WorkflowItem */
+/** @typedef {{ id?: string, state?: string, payload?: ProposalPayload, approvals?: { approve?: string[] }, history?: { opId?: string, transition?: string, actor?: string }[] }} WorkflowItem */
 /**
  * @typedef {object} ReducerContext
  * @property {{ sqlProposals?: ProposalRoute }} [config]
@@ -63,8 +63,8 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
     && !description.queries.some(existing => existing.name === entry.name));
   // An approval's outcome, kept by the request that made it (`tx.operationId`, the id its author
   // chose) and naming the write as programs see it (`opId`), as workflow history and conflicts do
-  const recordOutcome = (/** @type {ProgramState | null} */ state, /** @type {Tx} */ tx, /** @type {{ id?: string, [field: string]: unknown }} */ decided, /** @type {unknown[]} */ events = []) => {
-    const result = { ...decided, opId: tx.opId };
+  const recordOutcome = (/** @type {ProgramState | null} */ state, /** @type {Tx} */ tx, /** @type {{ id?: string, opId?: string, [field: string]: unknown }} */ decided, /** @type {unknown[]} */ events = []) => {
+    const result = { opId: tx.opId, ...decided };
     const db = openDb(state?.dbRoot ?? null);
     try {
       db.exec('CREATE TABLE IF NOT EXISTS _chronolog_sql_proposals (operation_id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL, result TEXT NOT NULL)', [], { mode: 'admin' });
@@ -101,20 +101,23 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
               id: input.id, sqlTopic, approved: false, applied: false, approvalPending: true, conflictRecorded: false,
             });
           }
-          if (item.state !== 'approved' || item.history?.at(-1)?.opId !== tx.opId)
+          const approvedEntry = item.history?.at(-1);
+          if (item.state !== 'approved' || approvedEntry?.transition !== 'approve' || approvedEntry?.actor !== tx.author
+              || typeof approvedEntry?.opId !== 'string' || (tx.factId === undefined && approvedEntry.opId !== tx.opId))
             ctx.reject('proposal:approval_missing');
-          const result = sqlComponent.reduce(state, { ...tx, payload: {
+          const approvalOpId = approvedEntry.opId;
+          const result = sqlComponent.reduce(state, { ...tx, opId: approvalOpId, payload: {
             action: 'exec', statements: item.payload.statements, preconditions: item.payload.preconditions,
             ...(input.recordConflictOnRace === false ? {} : { onPreconditionFailed: 'record_conflict' }),
           } }, ctx);
           if (!result.ok) return result;
           const nextState = { ...(state ?? {}), ...result.state };
           const conflicts = sqlProgram.query(nextState, {
-            query: 'conflicts', arguments: { opId: tx.opId, unresolvedOnly: false },
+            query: 'conflicts', arguments: { opId: approvalOpId, unresolvedOnly: false },
           }, ctx);
           const conflictRecorded = Array.isArray(conflicts?.conflicts) && conflicts.conflicts.length > 0;
           return recordOutcome(nextState, tx, {
-            id: input.id, sqlTopic, approved: true, applied: !conflictRecorded, approvalPending: false, conflictRecorded,
+            opId: approvalOpId, id: input.id, sqlTopic, approved: true, applied: !conflictRecorded, approvalPending: false, conflictRecorded,
           }, result.events ?? []);
         },
       },

@@ -224,7 +224,7 @@ test('built-in chat routes through the page log agentMessage command, reads repl
     commands: { ...agentRequestCommands },
     queries: { ...agentRequestQueries },
   });
-  const { host, session, identity, open } = await openChatPage(t, definition);
+  const { host, session, open } = await openChatPage(t, definition);
   // The page's agent: another device of the same page log
   const agentSession = await open('agent:atlas');
   const agentIdentity = agentSession.identity;
@@ -266,7 +266,7 @@ test('built-in chat routes through the page log agentMessage command, reads repl
   assert.equal(mounted.textarea.value, '', 'draft clears once stored locally');
   assert.equal(feedAfterSend.messages.length, 1);
   assert.equal(feedAfterSend.messages[0].text, 'Hello from the page chat');
-  assert.equal(feedAfterSend.messages[0].author, identity.publicKey);
+  assert.equal(feedAfterSend.messages[0].author, session.id);
   assert.match(mounted.feed.textContent, /Saved here/, 'local storage is distinct from receipt/answer');
   assert.doesNotMatch(mounted.feed.textContent, /Seen by agent|Answered/);
 

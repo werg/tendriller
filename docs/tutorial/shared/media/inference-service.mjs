@@ -1,4 +1,4 @@
-import { INFERENCE_TOPICS, INFERENCE_LIMITS, validDeviceId, deviceFingerprint, validId, inferenceError, sha256, jsonCopy, validRequest, requestFingerprint } from './inference-protocol.mjs';
+import { INFERENCE_TOPICS, INFERENCE_LIMITS, validDeviceId, deviceFingerprint, devicePrincipalId, validId, inferenceError, sha256, jsonCopy, validRequest, requestFingerprint } from './inference-protocol.mjs';
 
 /** @typedef {import('./inference-protocol.mjs').InferenceRequest} InferenceRequest */
 /** @typedef {{ bytes: Uint8Array, mediaType: string, prompt: string, context: unknown, source: { candidateId: string, sha256: string, contentId: string }, signal: AbortSignal }} InferenceInput */
@@ -30,7 +30,17 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
     || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 4
     || !Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1 || maxEvidenceBytes > INFERENCE_LIMITS.evidenceBytes
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || typeof infer !== 'function') throw inferenceError('invalid');
-  const allowed = new Set(allowedDevices), stopped = new AbortController();
+  /** @type {Map<string, string> | undefined} */ let allowedByAuthor;
+  const resolveAllowed = async () => {
+    if (allowedByAuthor) return allowedByAuthor;
+    const map = new Map();
+    for (const id of allowedDevices) {
+      map.set(id, id);
+      map.set(await devicePrincipalId(id), id);
+    }
+    return allowedByAuthor = map;
+  };
+  const stopped = new AbortController();
   /** @typedef {{ fingerprint: string, owner: AbortController, response: InferenceReply | null }} InferenceRecord */
   /** @type {Map<string, InferenceRecord>} */ const records = new Map();
   /** @type {Set<string>} */ const cancellations = new Set();
@@ -77,13 +87,16 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
     try {
       for await (const envelope of session.signals.subscribe({ topics: [INFERENCE_TOPICS.request, INFERENCE_TOPICS.cancel], mode: 'all', signal: lifetime })) {
         lifetime.throwIfAborted();
+        const allowed = await resolveAllowed();
+        lifetime.throwIfAborted();
+        const callerDevice = allowed.get(envelope.authorId);
         // Identity comes from the authenticated envelope, never a payload role.
-        if (envelope.scope !== session.applicationId || !allowed.has(envelope.authorId)) continue;
+        if (envelope.scope !== session.applicationId || !callerDevice) continue;
         const input = /** @type {{ workerFingerprint?: unknown, requestId?: unknown } | null | undefined} */ (envelope.payload);
         workerFingerprint ??= await deviceFingerprint(session.identity.publicKey);
         lifetime.throwIfAborted();
         if (!input || input.workerFingerprint !== workerFingerprint || !validId(input.requestId)) continue;
-        const key = `${envelope.authorId}/${input.requestId}`;
+        const key = `${callerDevice}/${input.requestId}`;
         if (envelope.topic === INFERENCE_TOPICS.cancel) {
           if (Object.keys(input).sort().join(',') !== 'requestId,workerFingerprint') continue;
           if (!cancellations.has(key) && cancellations.size >= maxRequests * 4) cancellationOverflow = true;
@@ -97,7 +110,7 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
           request = validRequest(jsonCopy(input, INFERENCE_LIMITS.wireBytes), { applicationId: session.logId ?? session.applicationId,
             workerFingerprint, maxEvidenceBytes });
         } catch { continue; }
-        const responseBase = { recipientFingerprint: await deviceFingerprint(envelope.authorId), requestId: request.requestId,
+        const responseBase = { recipientFingerprint: await deviceFingerprint(callerDevice), requestId: request.requestId,
           candidateId: request.candidateId, sha256: request.sha256, contentId: request.reference.id };
         lifetime.throwIfAborted();
         const fingerprint = requestFingerprint(request), previous = records.get(key);

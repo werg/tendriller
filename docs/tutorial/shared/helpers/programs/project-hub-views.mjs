@@ -1,4 +1,4 @@
-const normalizePublicKeyHex = (/** @type {unknown} */ value) => typeof value === "string" && /^[a-f0-9]{3904}$/.test(value) ? value : null;
+const normalizePublicKeyHex = (/** @type {unknown} */ value) => typeof value === "string" && /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(value) ? value : null;
 const parseJsonSafe = (/** @type {unknown} */ raw, /** @type {unknown} */ fallback) => {
   if (typeof raw !== 'string') return fallback;
   try { return JSON.parse(raw); } catch { return fallback; }

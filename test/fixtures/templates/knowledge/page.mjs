@@ -6,7 +6,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountGovernanceBanner } from '@tendriller/kit/helpers/governance';
 import { enableHostedMcp } from '@tendriller/kit/helpers/hosted-mcp';
 import { deriveKnowledge, knowledgeCommandName } from './domain.mjs';
-import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { visibilityLabel } from '@tendriller/kit/helpers/visibility';
 import {
@@ -460,7 +460,7 @@ try {
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
   live = createLiveView(reads, view => deriveKnowledge(view, { topic: 'memory', query: '', tag: '', mode: 'hybrid', limit: 60 }), {
-    persistKey: viewKey, storage: liveViewStorage(profileId), onError: showViewError,
+    onError: showViewError,
   });
   live.subscribe(snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot); else void refreshSearch(); });
   await refreshAccess();

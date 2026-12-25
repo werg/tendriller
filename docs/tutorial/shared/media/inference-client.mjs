@@ -1,4 +1,4 @@
-import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPattern, validDeviceId, deviceFingerprint, validId, inferenceError, sha256, jsonCopy, abortable } from './inference-protocol.mjs';
+import { INFERENCE_TOPICS, INFERENCE_LIMITS, normalizeEvidenceType, digestPattern, validDeviceId, deviceFingerprint, devicePrincipalId, validId, inferenceError, sha256, jsonCopy, abortable } from './inference-protocol.mjs';
 
 // Content publication can exhaust its immediate CAS retries while a reattached
 // browser is applying catch-up changes. Retry only preparation of the same
@@ -96,6 +96,7 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
       let dispatched = false;
       /** @type {AsyncIterator<{ readonly scope: string, readonly authorId: string, readonly payload: unknown }> | undefined} */ let iterator;
       /** @type {string | undefined} */ let workerFingerprint;
+      /** @type {string | undefined} */ let workerPrincipalId;
       /** @type {string | undefined} */ let recipientFingerprint;
       const cancelRemote = () => {
         if (!dispatched) return;
@@ -115,7 +116,7 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
             const next = await replies.next();
             if (next.done) throw lifetime.reason ?? inferenceError('unavailable');
             const item = next.value;
-            if (item.authorId !== workerDeviceId || item.scope !== session.applicationId) continue;
+            if ((item.authorId !== workerDeviceId && item.authorId !== workerPrincipalId) || item.scope !== session.applicationId) continue;
             /** @type {{ recipientFingerprint?: unknown, requestId?: unknown, candidateId?: unknown, sha256?: unknown, contentId?: unknown, kind?: unknown, code?: string, suggestion?: unknown } | null} */ let reply;
             try { reply = jsonCopy(item.payload, INFERENCE_LIMITS.wireBytes); } catch { continue; }
             if (!reply || reply.recipientFingerprint !== recipientFingerprint
@@ -129,8 +130,8 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         // A subscription failure while staging must not become an unhandled
         // rejection; the same promise is still awaited for its actual outcome.
         response.catch(() => {});
-        [workerFingerprint, recipientFingerprint] = await abortable(Promise.all([
-          deviceFingerprint(workerDeviceId), deviceFingerprint(session.identity.publicKey),
+        [workerFingerprint, workerPrincipalId, recipientFingerprint] = await abortable(Promise.all([
+          deviceFingerprint(workerDeviceId), devicePrincipalId(workerDeviceId), deviceFingerprint(session.identity.publicKey),
         ]), lifetime);
         const bytes = new Uint8Array(await abortable(captured.blob.arrayBuffer(), lifetime));
         if (await abortable(sha256(bytes), lifetime) !== captured.sha256) throw inferenceError('source');

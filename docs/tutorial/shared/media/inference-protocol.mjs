@@ -48,6 +48,19 @@ export async function deviceFingerprint(publicKey) {
   // A valid id is hex pairs, so the match is not null.
   return sha256(Uint8Array.from(/** @type {RegExpMatchArray} */ (publicKey.match(/../gu)), value => Number.parseInt(value, 16)));
 }
+const PRINCIPAL_HEAD = new Uint8Array([
+  ...new TextEncoder().encode('chronolog/principal/v2'),
+  0x82, 0x69, ...new TextEncoder().encode('ml-dsa-65'), 0x59, 0x07, 0xa0,
+]);
+/** Chronolog 0.4.0 64-hex PrincipalId derived from a 3904-hex ML-DSA-65 public key. @param {unknown} publicKey */
+export async function devicePrincipalId(publicKey) {
+  if (!validDeviceId(publicKey)) throw inferenceError('invalid');
+  const keyBytes = Uint8Array.from(/** @type {RegExpMatchArray} */ (publicKey.match(/../gu)), value => Number.parseInt(value, 16));
+  const combined = new Uint8Array(PRINCIPAL_HEAD.length + keyBytes.length);
+  combined.set(PRINCIPAL_HEAD, 0);
+  combined.set(keyBytes, PRINCIPAL_HEAD.length);
+  return sha256(combined);
+}
 /**
  * The value as it arrives over the wire, within `maximum` bytes; `unknown` in, the caller's shape out.
  * @template [T=unknown]

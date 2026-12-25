@@ -62,6 +62,7 @@ export async function createTestLogServiceHandler(options = {}) {
   const identity = createLogIdentity();
   const host = openLogServiceHost({
     identity,
+    origins: options.origins ?? (() => true),
     ...(options.now ? { now: options.now } : {}),
     store: createSqlLogStorage(nodeSqlRunner(db)),
   });
@@ -226,8 +227,9 @@ function serveSignalSockets(server, host) {
             const request = /** @type {Parameters<typeof host.service.authorizeSignalWatch>[0] & { logId: string }} the service checks it */ (decodeLogWire(text));
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
-            entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
-            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerId)) });
+            const signerId = answer.signerId ?? answer.signerHex;
+            entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId, ring: answer.ring };
+            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, signerId)) });
           } catch (err) {
             send(entry, { error: err instanceof Error ? err.message : String(err) });
             close(entry, 1008, 'Signal watch refused');

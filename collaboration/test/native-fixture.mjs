@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as p from '@chronolog/peer-session';
 import * as log from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
@@ -68,7 +69,7 @@ export async function preparePage(root, /** @type {{ identity?: ReturnType<typeo
   try {
     const created = await log.createLog(host.service, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['events'] }] });
     const cas = new log.ContentAddressedStore({ store });
-    const setup = new log.LogSession({ logId: created.logId, identity, host: host.service, domains: created.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: created.logId, identity, host: host.service, domains: created.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
     await setup.bootFromHost();
     const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(EVENTS_REDUCER), [], 'public');
     if (!(await setup.bindTopic({ domain: 'app', topic: 'events', module, initialState: { notes: [] } })).ok) throw Error('FIXTURE_BIND_FAILED');

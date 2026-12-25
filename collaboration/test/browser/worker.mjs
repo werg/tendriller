@@ -1,6 +1,7 @@
 /// <reference path="../../../server/src/wasm.d.ts" />
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
-import { IndexedDbBytesStore, QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { IndexedDbBytesStore, createBuiltinRuntime, fetchWasmModule, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.mjs';

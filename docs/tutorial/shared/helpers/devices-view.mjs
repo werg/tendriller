@@ -611,9 +611,22 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderLink(value);
     renderHomeUnlock(value);
     renderPasskey(value);
-    renderList(notices, value.notices.filter(item => !seen.has(item.id)), item => item.id, item => 'devices' in item ? ownNotice(item) : element('li', { dataset: { kind: item.kind } },
-      icon(item.kind === 'passkey-added' ? 'key' : 'devices'), element('span', { textContent: noticeText(item) }),
-      dismiss(item.id)));
+    const takenOverItems = (value.takenOver ?? []).map(t => ({ id: `taken-over:${t.device}:${t.atMs}`, kind: /** @type {const} */ ('taken-over'), ...t }));
+    const noticeItems = [...takenOverItems, ...value.notices.filter(item => !seen.has(item.id))];
+    renderList(notices, noticeItems, item => item.id, item => {
+      if (item.kind === 'taken-over') {
+        const who = value.members.find(m => m.publicKey === item.device)?.label ?? short(item.device);
+        return element('li', { dataset: { kind: 'taken-over', device: item.device } },
+          icon('devices'),
+          element('span', { textContent: `${who} took this page over by signing in alone on ${new Date(item.atMs).toLocaleDateString()}.` }),
+          item.canTakeBack ? button('Take page back', () => void call('admission.takeOverBack').then(() => toast('Took the page back.')).catch(() => {}), { className: 'ds-btn sm', dataset: { action: 'take-over-back' } }) : null,
+          value.administrator ? button('Confirm device', () => void call('admission.confirmDevice', item.device).then(() => toast('Device confirmed.')).catch(() => {}), { className: 'ds-btn ghost sm', dataset: { action: 'confirm-takeover' } }) : null);
+      }
+      return 'devices' in item ? ownNotice(item) : element('li', { dataset: { kind: item.kind } },
+        icon(item.kind === 'passkey-added' ? 'key' : 'devices'), element('span', { textContent: noticeText(item) }),
+        dismiss(item.id));
+    });
+    if (takenOverItems.some(t => !seen.has(`shown:${t.id}`))) { note(...takenOverItems.map(t => `shown:${t.id}`)); attention(); }
     // One that joined while they were away is brought forward once, then stays in the list until answered.
     // Not one that joined since this page was opened: the two may be opening it side by side
     const strange = value.notices.filter(item => item.kind === 'own-device' && joinedBefore(item)).map(item => `shown:${item.id}`).filter(id => !seen.has(id));
