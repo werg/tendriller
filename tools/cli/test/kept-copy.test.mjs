@@ -67,6 +67,33 @@ test('two sessions of one agent keep each other’s pages and edits', async t =>
   assert.equal(existsSync(join(two, 'pages/list/page.mjs')), false);
 });
 
+test('two sessions that register pages at the same moment both keep them', async t => {
+  const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), two = join(tempDir(t, 'kept-copy-'), 'live'), three = join(tempDir(t, 'kept-copy-'), 'live');
+  await writeKeptCopy(one, folder);
+  await readKeptCopy(two, folder);
+  await put(one, { 'tendriller.json': config({ notes: page('p1'), list: page('p2') }) });
+  await put(two, { 'tendriller.json': config({ notes: page('p1'), plan: page('p3') }) });
+  const before = await read(folder, 'tendriller.json');
+  await writeKeptCopy(one, folder);
+  // The second read the copy before the first one saved, so its list replaces the first one's
+  await writeFile(join(folder, 'tendriller.json'), before);
+  await writeKeptCopy(two, folder);
+  await writeFile(join(folder, 'tendriller.json'), json(config({ notes: page('p1'), plan: page('p3') })));
+  await readKeptCopy(three, folder);
+  assert.deepEqual(Object.keys(JSON.parse(await read(three, 'tendriller.json')).pages), ['list', 'notes', 'plan']);
+  assert.equal(existsSync(join(three, '.tendriller/registrations')), false);
+  // Neither takes the other's list for a removal of its own page
+  await readKeptCopy(one, folder);
+  assert.deepEqual(Object.keys(JSON.parse(await read(one, 'tendriller.json')).pages).sort(), ['list', 'notes', 'plan']);
+  // The next save puts the list right, and a page that one removes stays removed
+  await writeKeptCopy(three, folder);
+  assert.deepEqual(Object.keys(JSON.parse(await read(folder, 'tendriller.json')).pages), ['list', 'notes', 'plan']);
+  await put(three, { 'tendriller.json': config({ notes: page('p1'), plan: page('p3') }) });
+  await writeKeptCopy(three, folder);
+  assert.equal(existsSync(join(folder, '.tendriller/registrations/list.json')), false);
+  assert.deepEqual(Object.keys(JSON.parse(await read(folder, 'tendriller.json')).pages), ['notes', 'plan']);
+});
+
 test('a file both sessions changed is left as each has it, and reported until they agree', async t => {
   const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), two = join(tempDir(t, 'kept-copy-'), 'live'), file = 'pages/notes/page.mjs';
   await writeKeptCopy(one, folder);
