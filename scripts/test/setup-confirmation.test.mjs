@@ -54,18 +54,19 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   const secret = 'ab'.repeat(32);
 
   // The keyring is admitted, but its lockboxes never reach the host
-  lockboxes.down = 1;
+  lockboxes.down = 10;
   await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), /HOST_UNAVAILABLE/u);
   let state = await admission.methods['admission.state']();
   assert.equal(state.keyrings.length, 1, 'the log names the keyring');
   assert.equal(state.keyrings[0].settingUp, true, 'but it is still being set up: no view shows it as on');
 
   // Trying again while the host still refuses fails visibly, not with "already set up"
-  lockboxes.down = 1;
+  lockboxes.down = 10;
   await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { code: 'MEMBER_KEYS_NOT_STORED' });
   assert.equal((await admission.methods['admission.state']()).keyrings[0].settingUp, true);
 
   // Once the host takes them, enrolling again delivers the missing lockboxes and only then answers
+  lockboxes.down = 0;
   const again = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(again.created, false);
   assert.equal(again.repaired, true, 'it stored what the host lacked');
@@ -118,7 +119,7 @@ test('connecting to Home: Home\'s keyring counts (homeSharing) only once its key
   const lockboxes = lockboxStore(host.service);
   const admission = admissionExtensions(owner.app);
   const pushed = [];
-  const stop = admission.subscribe(message => pushed.push(message.state));
+  const stop = admission.subscribe(message => { if ('state' in message) pushed.push(message.state); });
   const release = lockboxes.hold();
   const enrolling = admission.methods['admission.keyring.enroll']('cd'.repeat(32), { scope: 'home' });
   // The admission settles while the lockboxes wait at the host
@@ -156,13 +157,14 @@ test('Home recovery that stopped part way is not on; enabling again finishes it,
   const admission = admissionExtensions(first.app);
   const lockboxes = lockboxStore(host.service);
   const code = 'ef'.repeat(32);
-  lockboxes.down = 1;
+  lockboxes.down = 10;
   await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), /HOST_UNAVAILABLE/u);
   assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, false, 'recovery is not on: the host holds no keys for the code');
   assert.equal(copies.size, 0, 'and no copy of a code that opens nothing was kept');
-  lockboxes.down = 1;
+  lockboxes.down = 10;
   await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'MEMBER_KEYS_NOT_STORED' });
   assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, false);
+  lockboxes.down = 0;
   await home.methods['homeRecovery.enable'](code, { hosted: true });
   assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, true);
   assert.equal(copies.size, 1);
@@ -183,14 +185,15 @@ test('central access is on only once the host holds its keyring\'s keys; a faile
   const offer = { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) };
   const route = /** @type {import('../../session/log-central-access.mjs').CentralAccessRoute} */ (async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' }));
   const central = () => (admissionExtensions(owner.app).methods)['admission.state']().then(s => s.centralAccess);
-  lockboxes.down = 1;
+  lockboxes.down = 10;
   await assert.rejects(setCentralAccess(owner.app, route, true), /HOST_UNAVAILABLE/u);
   assert.equal(await central(), false, 'admitted, but its keys are not with the host');
+  lockboxes.down = 0;
   await setCentralAccess(owner.app, route, true);
   assert.equal(await central(), true);
   // The host's keyring opens the current keys sealed to it
   const regs = owner.app.session.authority.latest().registers;
-  const wanted = [...regs.groups].map(([group, g]) => ({ group, epoch: g.currentEpoch, recipientHex: courier.publicKeyHex }));
+  const wanted = [...regs.groups].map(([group, g]) => ({ group, epoch: g.currentEpoch, recipientHex: courier.id }));
   const held = await owner.app.session.lockboxPresence(wanted);
   assert.equal(held.size, wanted.length);
   await host.close();

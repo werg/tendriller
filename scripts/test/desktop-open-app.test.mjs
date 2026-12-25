@@ -31,7 +31,7 @@ async function desktop(/** @type {import('node:test').TestContext} */ t) {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {} }, privateLog: false }))) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {} }, privateLog: false }))) });
   const app = await LogApplicationSession.open({ host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false,
     derive: { policy: { mode: 'execute' }, attest: true }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
   t.after(() => app.close());

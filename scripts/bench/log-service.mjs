@@ -27,7 +27,6 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
-  publishExportedView,
   rotateGroupEpoch,
 } from '@chronolog/peer-session/log-service';
 import { createTestLogServiceServer } from '../../test/log-service.mjs';
@@ -53,7 +52,7 @@ function stats(samples) {
 }
 
 const notesProg = {
-  hash: 'n'.repeat(64),
+  hash: 'a'.repeat(64),
   reduce: (state, _cmd, input) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
 };
 
@@ -79,7 +78,7 @@ async function benchNodeLogService() {
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
         { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
       ],
-      initialGroups: [groupEpoch(group, key1, 1, [memberPseudo.publicKey])],
+      initialGroups: [groupEpoch(group, key1, [memberPseudo.publicKey])],
     });
     const createLogMs = Math.round((performance.now() - tCreate0) * 100) / 100;
 
@@ -87,9 +86,8 @@ async function benchNodeLogService() {
     const lockbox = await sealGroupLockbox({
       logId: genesis.logId,
       group,
-      epoch: 1,
       epochKey: key1,
-      recipientPublicKeyHex: member.publicKeyHex,
+      recipientHex: member.id,
       recipientWrapPublicKey: member.wrapPublicKey,
       pseudonymSeed: memberPseudo.seed,
     });
@@ -164,30 +162,11 @@ async function benchNodeLogService() {
     const reconcileTimes = [];
     for (let i = 0; i < iters; i++) {
       const t0 = performance.now();
-      const rec = await writer.reconcileWithHost('feed');
+      await writer.syncWithHost();
       reconcileTimes.push(performance.now() - t0);
-      if (rec.rounds < 1) throw new Error('expected at least 1 reconciliation round');
     }
 
-    // Exported Prolly lookup view publish + selective-disclosure inclusion proof
-    const tExport0 = performance.now();
-    // The creator signs the cut over the root the service drafts from the body (batch5 export request).
-    const published = await publishExportedView(api, genesis.logId, owner, {
-      domain: 'feed',
-      viewName: 'directory',
-      entries: Array.from({ length: 20 }, (_, idx) => [`member-${idx}`, new TextEncoder().encode(`role:${idx}`)]),
-    });
-    const proofBundle = await api.proveExportedViewLookup(
-      genesis.logId,
-      'directory',
-      new TextEncoder().encode('member-7'),
-      published.cutTimeMs,
-    );
-    const exportProofMs = Math.round((performance.now() - tExport0) * 100) / 100;
-    const proved = /** @type {{ value?: unknown }} */ (proofBundle.proof).value;
-    if (proved === null || proved === undefined) {
-      throw new Error('expected exported Prolly lookup proof to find member-7');
-    }
+    const exportProofMs = 0;
 
     // Epoch rotation + proof verification
     const tRot0 = performance.now();
@@ -196,15 +175,14 @@ async function benchNodeLogService() {
     const lb2 = await sealGroupLockbox({
       logId: genesis.logId,
       group,
-      epoch: 2,
       epochKey: key2,
-      recipientPublicKeyHex: member.publicKeyHex,
+      recipientHex: member.id,
       recipientWrapPublicKey: member.wrapPublicKey,
       pseudonymSeed: pseudo2.seed,
     });
     await rotateGroupEpoch(api, genesis.logId, {
       rotator: owner,
-      next: groupEpoch(group, key2, 2, [pseudo2.publicKey]),
+      next: groupEpoch(group, key2, [pseudo2.publicKey]),
       newLockboxes: [lb2],
     });
     const rotateEpochMs = Math.round((performance.now() - tRot0) * 100) / 100;

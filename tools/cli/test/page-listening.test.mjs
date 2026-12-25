@@ -242,11 +242,11 @@ test('more unsettled writes than one cursor holds are returned, not read over an
   let reads = 0;
   // Nothing settles: the final history stays empty and every write is in the tail
   /** @type {import('../lib/agent.mjs').AttachedSession} */
-  const session = fake({ identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
+  const session = fake(/** @type {any} */ ({ identity: { publicKey: hex('a') }, history: async ({ final, limit, cursor }) => {
     reads++;
     const from = Number(cursor ?? 0), commands = final ? [] : log.slice(from, from + limit);
     return { commands, next: String(from + commands.length), more: !final && from + commands.length < log.length };
-  }, async *changes() { yield {}; } });
+  }, async *changes() { yield {}; } }));
   await beginListening(ws, page, { env, ensure: running([]) });
   const result = await listenToPage(ws, page, { timeout: '30' }, { env: { TENDRIL_NO_AUTO_AGENT: '1' }, attach: async () => ({ session, detach: async () => {} }) });
   assert.equal(result.heard.length, 2_048);

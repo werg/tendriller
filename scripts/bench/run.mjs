@@ -107,7 +107,7 @@ setGlobalDispatcher(dispatcher);
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 /** The settlement windows of the bench host's page logs (see prepareWorld below). */
-const BENCH_PAGE_SETTLEMENT = Object.freeze({ slackMs: 10_000, intervalMs: 5_000 });
+const BENCH_PAGE_SETTLEMENT = Object.freeze({ quietMs: 10_000, intervalMs: 5_000 });
 
 /**
  * Where a device's checkpoint start stands (held, taken, or why not), Chronolog's work counters on

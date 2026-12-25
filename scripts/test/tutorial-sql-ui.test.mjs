@@ -65,6 +65,6 @@ test('a fresh Inventory accepts an administrator grant', { timeout: 60_000 }, as
   const view = await session.readView();
   try {
     const result = await view.query('inventory', { query: 'sql', arguments: { sql: 'SELECT grantee, granted_by FROM bin_grants' } });
-    assert.deepEqual(result.rows, [[admin, admin]]);
+    assert.deepEqual(result.rows, [[admin, session.identity.id]]);
   } finally { view.release(); }
 });

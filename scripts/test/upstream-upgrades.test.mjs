@@ -31,8 +31,9 @@ import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, deviceSubjectOf, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
+import { principalOfSubject } from '@chronolog/peer-session';
 import { connectPageOwner } from '../../session/native.mjs';
 import { branchExtensions, logReleaseHistory } from '../../session/publication.mjs';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.mjs';
@@ -138,27 +139,31 @@ test('a pinned official manifest permits fast-forward and rejects asset tamperin
 test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and NEVER touches host hints when Paranoid', async () => {
   const seenUrls = [];
   const bundleHash = '9'.repeat(64);
+  const htmlBytes = enc('<!doctype html><p>v3</p>');
+  const htmlHash = await publicationFileHash(htmlBytes);
+  const manifestText = JSON.stringify({
+    format: 'tendriller-home-bundle/v1',
+    version: '0.3.0-rc.18',
+    bundleHash,
+    revision: 3,
+    entry: 'index.html',
+    files: [{ path: 'index.html', type: 'text/html; charset=utf-8', size: htmlBytes.byteLength, sha256: htmlHash }],
+    definition: 'definition.json',
+  });
+  const manifestHash = await publicationFileHash(enc(manifestText));
   const fetcher = async url => {
     seenUrls.push(String(url));
     if (String(url).includes('_tendril/upstream/hints')) {
       return jsonRes({ paranoid: false, hints: [{ sourceId: 'upstream', latestRev: 3, bundleHash }] });
     }
-    return jsonRes({
-      format: 'tendriller-home-bundle/v1',
-      version: '0.3.0-rc.18',
-      bundleHash,
-      revision: 3,
-      entry: 'index.html',
-      files: [],
-      definition: 'definition.json',
-    });
+    return new Response(manifestText, { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 
   // Paranoid watcher MUST stay in poll mode and NEVER request _tendril/upstream/hints
   const paranoidWatcher = createUpstreamWatcher(fake({}), {
     paranoid: true,
     pageBaseUrl: 'https://home-test.tendriller.site/',
-    upstream: { kind: /** @type {const} */ ('home-bundle'), url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64) },
+    upstream: { kind: /** @type {const} */ ('home-bundle'), url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64), manifestHash },
     fetcher,
   });
   assert.equal(paranoidWatcher.mode, 'poll');
@@ -171,7 +176,7 @@ test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and 
   const stdWatcher = createUpstreamWatcher(fake({}), {
     paranoid: false,
     pageBaseUrl: 'https://home-test.tendriller.site/',
-    upstream: { kind: 'home-bundle', url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64) },
+    upstream: { kind: 'home-bundle', url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json', bundleHash: '0'.repeat(64), manifestHash },
     fetcher,
   });
   assert.equal(stdWatcher.mode, 'hint-driven');
@@ -374,7 +379,7 @@ test('rollback targets on the page log are the earlier releases of the branch, n
 
   const history = logReleaseHistory(app, 'main');
   assert.deepEqual(history.map(r => [r.revision, r.treeRoot]), [1, 2, 3].map(n => [n, release(n).treeRoot]));
-  assert.equal(history[0].author, app.publicKeyHex);
+  assert.equal(history[0].author, principalOfSubject(deviceSubjectOf(app.publicKeyHex)));
   // Through the served session (the browser's) and the owned one (an agent's) alike
   for (const s of [session, app]) {
     const targets = await listRollbackTargets(s);
@@ -402,7 +407,7 @@ test("rollback targets on a private page are the group's earlier private release
   const html = value => [{ path: 'app.html', bytes: new TextEncoder().encode(value), type: 'text/html' }];
   const first = /** @type {import('../../session/private-publication.mjs').PublishedPrivateRelease} */ (await session.extensions.call('privatePub.publish', [{ files: html('<title>First</title>'), entry: 'app.html' }]));
   const second = /** @type {import('../../session/private-publication.mjs').PublishedPrivateRelease} */ (await session.extensions.call('privatePub.publish', [{ files: html('<title>Second</title>'), entry: 'app.html' }]));
-  assert.deepEqual(privateReleaseHistory(app).map(r => [r.revision, r.treeRoot]), [[1, first.treeRoot], [2, second.treeRoot]]);
+  assert.deepEqual((await privateReleaseHistory(app)).map(r => [r.revision, r.treeRoot]), [[1, first.treeRoot], [2, second.treeRoot]]);
 
   const targets = await listRollbackTargets(session, { encrypted: true });
   assert.deepEqual(targets.map(t => [t.version, t.treeRoot]), [['v1', first.treeRoot]]);

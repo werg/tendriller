@@ -99,12 +99,12 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
     const attested = await attest(who, identity, link), own = await device(attested.identity);
     await own.sync();
     await own.join(attested.attestation);
-    await app.sync(); await own.sync();
+    await app.sync(); await app.sync(); await own.sync();
     return { app: own, identity: attested.identity, cookie: attested.cookie };
   };
   const role = (principalHex: string) => inDO(h.id, async t => {
     const service = logServiceHost(t).service;
-    return pageRoleOf(await service.genesisOf(genesis.logId), await service.authorityRegisters(genesis.logId), principalHex);
+    return pageRoleOf(await service.heldGenesis(genesis.logId), await service.authorityRegisters(genesis.logId), principalHex);
   });
   const departures = async () => {
     const res = await req(`${logBase(h)}/departures`);
@@ -123,7 +123,7 @@ export async function can(device: LogApplicationSession, from: LogApplicationSes
   const note = `note ${++written}`, mine = `note ${++written}`;
   await from.write('notes', 'add', note); await from.sync();
   await device.sync().catch(() => {});
-  const read = (await notes(device)).includes(note);
+  const read = await notes(device).then(list => list.includes(note), () => false);
   await device.write('notes', 'add', mine).catch(() => {});
   await device.sync().catch(() => {});
   await from.sync();

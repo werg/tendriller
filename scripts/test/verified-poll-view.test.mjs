@@ -3,7 +3,7 @@
 // "No question yet" for an asked question (owner and visitors alike) when it read the envelope.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, decodeLogValue } from '@chronolog/peer-session/log-service';
 import { bindApplicationSession } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
@@ -13,14 +13,14 @@ import { fake } from './helpers/fake.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
   const identity = createLogIdentity();
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity, origins: ['https://poll.test'], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     if (url.pathname === '/_tendril/log/page') return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: 'acct:owner', role: 'owner' });
     const res = await handler(new Request(url, init));
-    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } } | null} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const opened = await openLogPage({ base: 'https://poll.test/', store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups,

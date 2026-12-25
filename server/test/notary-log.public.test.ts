@@ -56,7 +56,7 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
   expect((await host.genesisOf(logId)).trustedIssuers).toEqual([info.issuerPublicKeyHex]);
   expect((await host.genesisOf(logId)).logId).toBe(logId);
   expect((await host.boot({ logId })).genesis.logId).toBe(logId);
-  const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({
     logId,
     host,
@@ -167,10 +167,11 @@ it('stages immutable R2 writes concurrently and drains them before publishing or
   const entries = Array.from({ length: STAGE_WRITE_PARALLEL + 1 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(INLINE_BYTES + 1).fill(n) }));
   await expect(write.putMany!(entries)).rejects.toThrow('injected immutable write failure');
   expect(peak).toBe(STAGE_WRITE_PARALLEL);
-  expect((await env.FILES.list({ prefix: `t/${tid}/` })).objects).toEqual([]);
+  // Failed staging never publishes a manifest; staged objects are reused on retry or swept after grace
+  expect(await env.FILES.get(manifest)).toBeNull();
 
   fail = false;
-  await write.putMany!(entries);
+  await createPureR2LogStore({ ...env, FILES: files } as Env, tid).putMany!(entries);
   const cold = createPureR2LogStore(env, tid);
   expect(await cold.getMany!(entries.map(entry => entry.key))).toEqual(entries.map(entry => entry.value));
 });
@@ -193,8 +194,8 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
       }),
     );
   const ready = frame();
-  ws.send(encodeLogWire(signHostRequest({ logId, to: new URL('/_tendril/log', h.page_url).href, signer: owner, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
-  await ready;
+  ws.send(encodeLogWire(signHostRequest({ logId, to: new URL(h.page_url).origin, signer: owner, action: 'signal_poll', issuedAtMs: Date.now(), body: { ring: null, after: 0 } })));
+  expect((await ready as { error?: string }).error).toBeUndefined();
   try {
     await inDO(h.id, (t) => {
       for (const op of ['INSERT', 'UPDATE', 'DELETE'])
@@ -249,17 +250,17 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
       { relation: 'domain_guest_limits', domain: 'feed', limits: { windowMs: 3600_000, perKey: 2, perDomain: 10, perAccount: 2 } },
     ],
   });
-  const proof = signHostRequest({
+  const lockboxesReq = signHostRequest({
     logId,
     to: host.address,
     signer: owner,
-    action: 'list_lockboxes',
+    action: 'store_lockboxes',
     issuedAtMs: Date.now(),
-    body: { recipientHex: owner.id },
+    body: { lockboxes: [] },
   });
-  expect(await host.listLockboxes(logId, proof)).toEqual([]);
-  await expect(host.listLockboxes(logId, proof)).rejects.toThrow(/REQUEST_REPLAYED/u);
-  const prog = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  expect((await host.storeLockboxes(logId, lockboxesReq)).ok).toBe(true);
+  expect(await host.storeLockboxes(logId, lockboxesReq)).toMatchObject({ ok: false, reason: 'REQUEST_REPLAYED' });
+  const prog = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({
     logId,
     identity: guest,
@@ -284,11 +285,11 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
       }),
     );
   expect(await upload()).toMatchObject({ stored: 1 });
-  // A guest's entries count against its budget (two per key here); an upload counts against the same
-  // budget with its entries
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 3 } });
-  expect((await session.syncWithHost()).pushedCount).toBe(1);
+  expect(await upload()).toMatchObject({ stored: 1 });
+  // A guest's entries count against its budget (2 * perKey = 4 taken by the service per batch, 2 counted by replicas);
+  // uploads count durably on the page object against perKey (2 here)
+  for (const n of [2, 3, 4, 5, 6]) await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } });
+  expect((await session.syncWithHost()).pushedCount).toBe(4);
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
 
@@ -368,13 +369,13 @@ async function signalSocket(pageUrl: string, logId: string, signer: ReturnType<t
   ws.addEventListener('message', ev => { frames.push(decodeLogWire(String(ev.data)) as never); for (const w of waiters.splice(0)) w(); });
   ws.accept();
   const nth = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]!; };
-  ws.send(encodeLogWire(signHostRequest({ logId, to: `${pageUrl}_tendril/log`, signer, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
-  await nth(1);
+  ws.send(encodeLogWire(signHostRequest({ logId, to: new URL(pageUrl).origin, signer, action: 'signal_poll', issuedAtMs: Date.now(), body: { ring: null, after: 0 } })));
+  expect((await nth(1)).error).toBeUndefined();
   let relays = 0;
   return {
     async send(frame: Uint8Array) {
       const relay = ++relays;
-      ws.send(encodeLogWire({ relay, args: [logId, frame, null] }));
+      ws.send(encodeLogWire({ relay, args: [logId, frame, null, [['ml-dsa-65', signer.publicKey]]] }));
       for (let n = 1; ; n++) { const f = await nth(n); if (f.relayed === relay) return f; }
     },
     close: () => ws.close(),
@@ -388,7 +389,7 @@ it('relays a signed signal frame through the page object to its listeners, once'
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner, creatorAccountId: h.account!,
-    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'reader', target: 'page' }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.id }, { relation: 'grant', subject: deviceSubjectOf(member.id), role: 'reader', target: 'page' }],
   });
   const answer = await req(`${h.page_url}_tendril/log/signals`, {
     headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL },
@@ -400,8 +401,8 @@ it('relays a signed signal frame through the page object to its listeners, once'
       ws.addEventListener('message', (ev) => resolve(decodeLogWire(String(ev.data)) as never), { once: true }),
     );
   const ready = next();
-  ws.send(encodeLogWire(signHostRequest({ logId, to: host.address, signer: member, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
-  await ready;
+  ws.send(encodeLogWire(signHostRequest({ logId, to: host.address, signer: member, action: 'signal_poll', issuedAtMs: Date.now(), body: { ring: null, after: 0 } })));
+  expect((await ready as { error?: string }).error).toBeUndefined();
   try {
     const issuedAtMs = Date.now();
     const frame = signLogSignalFrame(owner.signingSeed, {
@@ -438,7 +439,7 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const { logId } = await createLog(host, {
     creator: owner, creatorAccountId: h.account!,
     domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
-    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'writer', target: 'page' }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.id }, { relation: 'grant', subject: deviceSubjectOf(member.id), role: 'writer', target: 'page' }],
   });
   const frame = (seq: number) => {
     const issuedAtMs = Date.now();
@@ -578,7 +579,7 @@ it('settles application writes on the page object\'s own alarm: a statement list
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const quietMs = 1_500;
   const { logId, domains: made } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
-  const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
   // Writes as a page's devices send them: one at a time, then a batch, a moment apart
   await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
@@ -735,7 +736,8 @@ it('loads a bounded page of external records concurrently in key order and drain
       for await (const row of store.iteratePrefix!('row/', { after: 'row/0', limit: 5 })) rows.push(row);
       expect(rows).toEqual(entries.slice(1, 6));
       expect(count).toBe(5);
-      expect(peak).toBe(Math.min(5, PAGE_READ_PARALLEL));
+      // Chronolog 0.4 ObjectLog reads large external values (> INLINE_BYTES) one at a time so early-stopping readers do not fetch unused bodies
+      expect(peak).toBe(1);
     } finally { expect(active).toBe(0); }
   }
   await expect(scan(true)).rejects.toThrow('body read interrupted');

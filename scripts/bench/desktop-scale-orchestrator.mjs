@@ -20,7 +20,6 @@ import {
   LogService,
   LogSession,
   MemoryBytesStore,
-  QuickJsSandbox,
   admitPrincipal,
   createLog,
   createLogIdentity,
@@ -29,6 +28,7 @@ import {
   resetPerfCounters,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { imports as desktopImports } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { DESKTOP_ALWAYS_TOPICS, createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.mjs';
 
@@ -208,8 +208,8 @@ async function runSelfContainedScale() {
   const ownerId = createLogIdentity();
   const clock = { offsetMs: 0 };
   const now = () => 1_700_000_000_000 + clock.offsetMs;
-  const host = new LogService({ identity: notaryId, store: new MemoryBytesStore(), now, autoAnchor: false });
-  const settlement = notaryPolicy(notaryId.publicKeyHex, { slackMs: SLACK, intervalMs: 0 });
+  const host = new LogService({ identity: notaryId, store: new MemoryBytesStore(), now, autoVote: false });
+  const settlement = notaryPolicy(notaryId.publicKeyHex, { quietMs: SLACK, intervalMs: 0 });
 
   const coldTopics = Array.from({ length: COLD_TOPIC_COUNT }, (_, i) => `proc-tree/hist-${String(i).padStart(3, '0')}`);
   const allOsTopics = [...DESKTOP_ALWAYS_TOPICS, ...coldTopics];
@@ -274,9 +274,9 @@ async function runSelfContainedScale() {
 
   const settleAndCheckpoint = async tag => {
     await admin.app.caughtUp();
-    await host.anchor();
+    await host.vote();
     clock.offsetMs += SLACK + 5_000;
-    await host.anchor();
+    await host.vote();
     await admin.app.caughtUp();
     await admin.app.caughtUp();
     const t0 = performance.now();

@@ -57,7 +57,7 @@ function network() {
       async put(bytes, { mediaType }) {
         const id = (++counter).toString(16).padStart(64, '0');
         content.set(id, bytes.slice());
-        return { profile: 'authored-content-v1', applicationId, id, epoch: 0, bytes: bytes.length, mediaType };
+        return { profile: 'authored-content-v1', applicationId, id, epoch: '0'.repeat(64), bytes: bytes.length, mediaType };
       },
       // The one read path: verified bytes, or null when no source holds the content.
       async get(reference, /** @type {{ signal?: AbortSignal }} */ { signal } = {}) {
@@ -307,7 +307,7 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   const evidence = { id: crypto.randomUUID(), blob, type: blob.type, sha256: await sha256(bytes), context: { text: '' } };
   const expectedRequest = { workerFingerprint: await deviceFingerprint(workerSession.identity.publicKey), requestId: '0'.repeat(36),
     candidateId: evidence.id, sha256: evidence.sha256, reference: { profile: 'authored-content-v1', applicationId: pageSession.applicationId,
-      id: '0'.repeat(64), epoch: 0, bytes: bytes.length, mediaType: 'audio/webm' }, context: evidence.context, prompt };
+      id: '0'.repeat(64), epoch: '0'.repeat(64), bytes: bytes.length, mediaType: 'audio/webm' }, context: evidence.context, prompt };
   evidence.context.text = 'x'.repeat(INFERENCE_LIMITS.wireBytes - jsonBytes(expectedRequest));
   assert.equal(jsonBytes(expectedRequest), INFERENCE_LIMITS.wireBytes);
   assert(jsonBytes(evidence.context) <= INFERENCE_LIMITS.contextBytes);

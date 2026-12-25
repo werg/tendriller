@@ -81,7 +81,7 @@ test('on a page log, a write is an event as soon as it is folded, and a refused 
   const builtins = createBuiltinRuntime();
   const host = pageHost();
   // A window far longer than the test: nothing it sees is final unless it was before the writes
-  const settlement = { slackMs: 600_000, intervalMs: 20 };
+  const settlement = { quietMs: 600_000, intervalMs: 20 };
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, settlement });
   const admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');

@@ -26,7 +26,7 @@ async function room(t) {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+  const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
     domains: fake(pageLogDomains(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
     const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true },

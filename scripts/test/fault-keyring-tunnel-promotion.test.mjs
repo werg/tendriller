@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
-import { createLogIdentity, createLogServiceHandler, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { createLogIdentity, createLogServiceHandler, decodeLogValue, encodeLogWire, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, setAccess } from '../../session/log-admission.mjs';
 import { createTunnelClient, serveLocalTunnel, watchTunnels } from '../../session/tunnel.mjs';
@@ -67,33 +67,33 @@ async function startEchoServer() {
 /** In-process signal-relaying LogService host supporting live guest->member promotion and tunnel signals. */
 function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
   const seqIdentity = createLogIdentity();
-  const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity: seqIdentity, origins: [new URL(PAGE_BASE).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   const signalSockets = memorySignalSockets(service);
   let logId = null;
-  let httpFaultsRemaining = 0;
+  let storeLockbox500 = false;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
     const url = new URL(request.url);
-    if (httpFaultsRemaining > 0 && url.pathname.endsWith('/storeLockboxes')) {
-      httpFaultsRemaining -= 1;
+    if (storeLockbox500 && url.pathname.endsWith('/storeLockboxes')) {
       return new Response(JSON.stringify({ error: 'HOST_UNAVAILABLE: injected 500' }), { status: 500, headers: { 'content-type': 'application/json' } });
     }
     const res = await handler(request);
-    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } } | null} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const opened = [];
   return {
     service,
     get logId() { return logId; },
-    injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
+    setStoreLockbox500(failing) { storeLockbox500 = failing; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: /** @type {any} any: the in-memory socket is a deliberately partial WebSocket */ (signalSockets.Socket), syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { quietMs: 3_000, intervalMs: 20 }, fetch, signals: /** @type {any} any: the in-memory socket is a deliberately partial WebSocket */ (signalSockets.Socket), syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,
+          genesisWire: logId ? await service.heldGenesis(logId).then(encodeLogWire, () => undefined) : undefined,
           issuerPublicKeyHex: seqIdentity.publicKeyHex, anchorKeyHex: seqIdentity.publicKeyHex, finality: 'host',
           accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null,
@@ -220,7 +220,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   const parsed = JSON.parse(new TextDecoder().decode(res.body));
   assert.equal(parsed.url, '/api/ping?ok=1');
   assert.equal(parsed.body, 'hello-tunnel');
-  assert.equal(parsed.authorHeader, guest.app.publicKeyHex, 'tunnel overwrites spoofed author header with authenticated key');
+  assert.equal(parsed.authorHeader, guest.app.id, 'tunnel overwrites spoofed author header with authenticated key');
 
   // Open a tunneled WebSocket and verify authorHeader injection + bidirectional echo
   let resolveOpen, rejectOpen, resolveMsg;
@@ -234,7 +234,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   });
   await Promise.race([openedPromise, new Promise((_, rej) => setTimeout(() => rej(new Error('WS_OPEN_TIMEOUT')), 10_000))]);
   assert.equal(wsInstances.length, 1);
-  assert.equal(wsInstances[0].headers['x-tendril-author'], guest.app.publicKeyHex);
+  assert.equal(wsInstances[0].headers['x-tendril-author'], guest.app.id);
 
   await ws.send('ping-over-e2ee');
   const echoed = await Promise.race([msgPromise, new Promise((_, rej) => setTimeout(() => rej(new Error('WS_MSG_TIMEOUT')), 5_000))]);
@@ -243,7 +243,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   // Revoke Alice's device live -> owner's tunnel server immediately terminates the upstream WS with
   // 4403 ('Revoked') on the next message, AND the page log service cuts off Alice's signal access
   // so no subsequent tunnel HTTP request can succeed.
-  await owner.app.removeMember(guest.app.publicKeyHex);
+  await owner.app.removeDevice(guest.app.id);
   await host.syncAll();
 
   // Trigger a server->client message on the upstream WS to force live authorization re-check
@@ -266,9 +266,9 @@ test('injected HTTP 500 lockbox faults mid-enrollment repair in the same session
   const admission = admissionExtensions(owner.app);
   const secret = 'cd'.repeat(32);
 
-  // Inject two consecutive real HTTP 500s on /_tendril/log/storeLockboxes
-  host.injectStoreLockbox500s(2);
-  await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }));
+  // Inject real HTTP 500s on /_tendril/log/storeLockboxes during enrollment
+  host.setStoreLockbox500(true);
+  await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { code: 'MEMBER_KEYS_NOT_STORED' });
   assert.equal((await admission.methods['admission.state']()).keyrings[0]?.settingUp, true);
 
   // Second try still hits HTTP 500 -> MEMBER_KEYS_NOT_STORED, still settingUp
@@ -276,6 +276,7 @@ test('injected HTTP 500 lockbox faults mid-enrollment repair in the same session
   assert.equal((await admission.methods['admission.state']()).keyrings[0]?.settingUp, true);
 
   // Host recovers: third try in the SAME session repairs the missing lockboxes cleanly
+  host.setStoreLockbox500(false);
   const repaired = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.deepEqual({ created: repaired.created, repaired: repaired.repaired }, { created: false, repaired: true });
   assert.equal((await admission.methods['admission.state']()).keyrings[0]?.settingUp, undefined);

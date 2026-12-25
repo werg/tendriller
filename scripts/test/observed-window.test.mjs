@@ -121,7 +121,7 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
   try {
     const signed = [{ factId: 'p1', ref: 'cas:sha256-' + '1'.repeat(64), bytes: 900, mediaType: 'image/webp', authorHex: 'ada', topic: 'wm' }];
     const reads = [];
-    const previews = { list: async () => signed, read: async p => { reads.push(p.factId); return new Uint8Array(p.bytes); } };
+    const previews = /** @type {any} */ ({ list: async () => signed, read: async (/** @type {any} */ p) => { reads.push(p.factId); return new Uint8Array(p.bytes); } });
     const body = doc.createElement('div');
     // A point names the fact that saved it; its own id is the client's
     const first = { ...record, points: [{ ...record.points[0], id: 'point-1', factId: 'p1' }] };

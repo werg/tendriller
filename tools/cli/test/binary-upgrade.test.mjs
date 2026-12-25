@@ -185,8 +185,9 @@ test('the standalone CLI uses a configured release log end to end', async t => {
       if (request.url === '/binary.tgz') { response.end(asset); return; }
       const body = [];
       for await (const chunk of request) body.push(chunk);
-      const rpc = await log.fetch('http://127.0.0.1' + request.url, {
-        method: request.method, headers: /** @type {Record<string, string>} */ (request.headers), body: Buffer.concat(body),
+      const rpc = await log.fetch(`http://127.0.0.1:${server.address().port}` + request.url, {
+        method: request.method, headers: /** @type {Record<string, string>} */ (request.headers),
+        ...(request.method === 'GET' || request.method === 'HEAD' ? {} : { body: Buffer.concat(body) }),
       });
       response.writeHead(rpc.status, Object.fromEntries(rpc.headers));
       response.end(Buffer.from(await rpc.arrayBuffer()));

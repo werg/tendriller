@@ -91,7 +91,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
       getEngine: () => ({}),
     },
   };
-  const captured = await captureForkSeed(/** @type {typeof fake<Parameters<typeof captureForkSeed>[0]>} */ (fake)(fakeParent), {
+  const captured = await captureForkSeed(/** @type {typeof fake<Parameters<typeof captureForkSeed>[0]>} */ (fake)(/** @type {any} */ (fakeParent)), {
     starter: 'state',
     parentUrl: 'https://chronolog-os.tendriller.site/',
   });

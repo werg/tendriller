@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LOG_WIRE_TYPE,
   LogApplicationSession,
   MemoryBytesStore,
   connectLogService,
   createLog,
   createLogIdentity,
-  decodeLogWire,
+  decodeLogValue,
+  encodeLogValue,
   generateEpochKey,
   groupEpoch,
   notaryPolicy,
   type LogServiceApi,
   type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
+import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
@@ -112,6 +115,12 @@ describe('central access (the host as a key courier on a private page log)', () 
         await owner.sync();
         return owner.session.getGroupKey(group);
       }, k => k !== null);
+      // Confirm `owner` via the creator device (Chronolog 0.4 §2.15) before revoking the host's keyring
+      const creatorBack = await open(genesis, app.identity, h);
+      devices.push(creatorBack);
+      await creatorBack.sync();
+      await creatorBack.confirmDevice(owner.id);
+      await owner.sync();
       await owner.removeDevice(offer.keyring);
       const off = await eventually(async () => (await getJson(h, 'central-access')).body, s => s.state === 'off');
       expect(off).toMatchObject({ state: 'off', onLog: false, keyring: null });
@@ -148,7 +157,7 @@ describe('central access (the host as a key courier on a private page log)', () 
         const method = new URL(String(input)).pathname.split('/').pop()!;
         calls.push(method);
         const res = await req(input, init);
-        if (method === 'selfAdmit') answered = (decodeLogWire(await res.clone().text()) as { result: { lockboxes: typeof answered } }).result.lockboxes;
+        if (method === 'selfAdmit') answered = (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())) as { result: { lockboxes: typeof answered } }).result.lockboxes;
         return res;
       } });
       const identity = createLogIdentity();
@@ -191,7 +200,7 @@ describe('central access (the host as a key courier on a private page log)', () 
         return visitor.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
-      expect(visitor.finality('authority').policy?.keys).toEqual([(await getJson(h, 'page')).body.anchorKeyHex]);
+      expect(visitor.finality('authority').policy?.keys).toEqual([principalOfSubject(deviceSubjectOf((await getJson(h, 'page')).body.anchorKeyHex))]);
     } finally {
       for (const d of devices) await d.close().catch(() => {});
       await app.close().catch(() => {});
@@ -220,7 +229,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect(keyed).not.toBeNull();
       const f = device.finality('authority');
       expect(f.finalThroughMs ?? 0).toBeLessThan(device.session.authority!.latestTimeMs);
-      expect(f.waitingOn).toEqual([app.publicKeyHex]);
+      expect(f.waitingOn).toEqual([app.id]);
     } finally {
       for (const d of devices) await d.close().catch(() => {});
       await app.close().catch(() => {});
@@ -248,11 +257,11 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect(access.status).toBe(200);
       const summary = JSON.parse(access.body);
       expect(summary).toMatchObject({ logId: app.logId, private: true, admissionMode: 'attested', homeLinked: false, central: { state: 'on' } });
-      expect(summary.members).toEqual([expect.objectContaining({ publicKey: app.publicKeyHex, role: 'owner', creator: true })]);
+      expect(summary.members).toEqual([expect.objectContaining({ publicKey: app.id, role: 'owner', creator: true })]);
       expect((await home('access', {}, crypto.randomUUID())).status).not.toBe(200);
       expect((await home('openLog', { method: 'POST', body: '[]' })).status).toBe(404);
       expect((await home('deleteLog', { method: 'POST', body: '[]' })).status).toBe(404);
-      expect((await home('info', { method: 'POST', body: '[]' })).status).toBe(200);
+      expect((await home(`info?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'Content-Type': LOG_WIRE_TYPE }, body: encodeLogValue([]) as BodyInit })).status).toBe(200);
     } finally { await app.close(); }
   });
 

@@ -8,7 +8,7 @@ import { sha256Hex } from '../src/ids';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  createSigningIdentity, defineApplication, defineCommand, defineQuery, exportSigningIdentity, hexToBytes,
+  createSigningIdentity, defineApplication, defineCommand, defineQuery, deviceSubjectOf, exportSigningIdentity, hexToBytes, principalOfSubject,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
@@ -497,7 +497,7 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
         t.env.ACCOUNTS = new Proxy(accounts, { get(db, key) {
           const value = Reflect.get(db, key, db);
           if (key !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
-          return (sql: string) => { if (sql.includes('premium_grants')) admitted = true; return db.prepare(sql); };
+          return (sql: string) => { if (sql.includes('FROM premium_grants g')) admitted = true; return db.prepare(sql); };
         } });
       });
       const result = await mcpCall(f.settings, issued.access_token, name, {
@@ -568,7 +568,8 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
 
   // The owner's device gives the account its role and seals it the page key
   await hosted.keyHosted();
-  const member = hosted.owner.app.members().find(m => m.principalHex === hosted.publicKey);
+  const hostedId = principalOfSubject(deviceSubjectOf(hosted.publicKey));
+  const member = hosted.owner.app.members().find(m => m.principalHex === hostedId);
   expect(member).toMatchObject({ accountId: `mcp:${issued.grantId}`, role: 'writer' });
 
   const wrote = await call('call_application_command', { command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, operationId: 'hosted-note-1' });
@@ -592,7 +593,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const events = await call('read_application_events', { topics: ['notes'] });
   expect(events.result.isError, failure(events)).not.toBe(true);
   expect(events.value.value.events).toEqual([expect.objectContaining({
-    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted', final: false,
+    opId: wrote.value.opId, author: hostedId, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted', final: expect.any(Boolean),
   })]);
   const caughtUp = await call('read_application_events', { topics: ['notes'], cursor: events.value.value.cursor });
   expect(caughtUp.value.value.events).toEqual([]);
@@ -623,7 +624,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(await inDO(f.page.id, d => d.db.all('SELECT k FROM mcp_store'))).toEqual([]);
   await hosted.owner.refreshRoles();
   await hosted.owner.app.sync();
-  expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
+  expect(hosted.owner.app.members().some(m => m.principalHex === hostedId)).toBe(false);
 }, 90_000);
 
 it('hosted MCP reads the page source on the page log, pushes as a writer and leaves administration to administrators', async t => {

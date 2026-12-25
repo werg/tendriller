@@ -8,7 +8,8 @@ import { inDO, req } from './helpers';
 import { teamExists } from '../src/team-releases';
 import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
-import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
+import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { readVerifiedReleaseChannel } from '../../session/release-channel.mjs';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
@@ -64,11 +65,13 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
   });
   const genesis = await log.genesisOf(pins.chronolog!);
   expect(genesis).toBeTruthy();
-  const readStream = (logId: string, viewName: string) =>
-    readVerifiedReleaseChannel(
+  const readStream = async (logId: string, viewName: string) => {
+    const clock = await inDO(id, t => t.now());
+    return readVerifiedReleaseChannel(
       { logId, logUrl: base + '/_tendril/log', viewName },
-      { keys: ['*'], fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init) },
+      { keys: ['*'], fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init), sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }), now: () => clock },
     );
+  };
   // Simulate process loss after the signed catalog, before the state update.
   await inDO(id, async (t) => {
     const logs = new TeamLogs(t);

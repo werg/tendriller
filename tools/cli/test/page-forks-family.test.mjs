@@ -1,10 +1,10 @@
 // `tendril page follow` and `tendril page merge` over real page logs: a copy follows its parent with
 // the authors' signed commands and merges back, each page deciding by its own rules
 // (session/log-forks.mjs `forks.familyFacts` / `forks.importFamily`).
-import { carrying } from '../../../scripts/test/helpers/present.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, familyRootOf, notaryPolicy } from '@chronolog/peer-session/log-service';
+import { decodeEntry, readEntry } from '@chronolog/peer-session';
 import { forkExtensions } from '@tendriller/core/log-forks';
 import { followWorkspacePage, mergeWorkspacePages } from '../lib/page-forks.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
@@ -18,7 +18,7 @@ const DOMAINS = [{ domain: 'app', privacy: { content: /** @type {const} */ ('pub
 async function page(host, owner, origin) {
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
   // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
-  const finality = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
+  const finality = notaryPolicy(host.identity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 });
   const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
@@ -89,7 +89,10 @@ test('page follow and page merge carry signed commands between a copy and its pa
   await (await copy.write('board', 'post', { text: 'copy B' })).finalized();
   const offered = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, dryRun: true });
   assert.equal(offered.operations.length, 3, 'the followed post and both of the copy\'s');
-  const chosen = copy.familyFacts().facts.find(f => /** @type {{ text: string }} */ (carrying(f.fact.parts[0], 'input').input).text === 'copy B').factId;
+  const chosen = copy.familyFacts().facts.find(f => {
+    const first = /** @type {{ readonly input?: { readonly text?: string } } | undefined} */ (readEntry(decodeEntry(f.entry.entry)).commands[0]);
+    return first?.input?.text === 'copy B';
+  }).factId;
   const one = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: chosen });
   assert.deepEqual([one.imported, one.operations], [1, [chosen]]);
   await notes.sync();

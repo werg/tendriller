@@ -56,7 +56,7 @@ test('parent CAS traversal counts unique reachable nodes before following more l
 });
 
 test('parent CAS traversal enforces its combined cached and fetched byte budget before retaining an oversized response', async () => {
-  const { encodeLogWire } = await import('@chronolog/peer-session/log-service');
+  const { encodeLogValue, LOG_WIRE_TYPE } = await import('@chronolog/peer-session/log-service');
   const { FORK_MAX_CAS_BYTES, pullPublicCasFromParent } = await import('../../../session/log-forks.mjs');
   const root = 'b'.repeat(64), remote = 'c'.repeat(64);
   let imports = 0;
@@ -74,9 +74,9 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
       assert.equal(init.credentials, 'omit');
       assert.equal(url.searchParams.get('l'), 'a'.repeat(64));
       assert.equal(url.searchParams.get('h'), Buffer.from(remote, 'hex').toString('base64url'));
-      return new Response(encodeLogWire({ result: { absent: [], nodes: [
+      return new Response(/** @type {BodyInit} */ (encodeLogValue({ result: { absent: [], nodes: [
         { hash: remote, encoded: new Uint8Array(remoteSize), partition: 'public' },
-      ] } }));
+      ] } })), { headers: { 'content-type': LOG_WIRE_TYPE } });
     },
   };
   await pullPublicCasFromParent(fake(app), options);

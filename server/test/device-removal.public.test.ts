@@ -70,7 +70,7 @@ describe('removing one of a person’s devices, at the host', () => {
     try {
       const access = `${kept.home.origin}/_tendril/account/t/${h.id}/log/access`;
       const named = async () => new Map((await kept.home.fetcher(access).then(jsonOf)).body.members.map((m: any) => [m.publicKey, m.browser]));
-      expect(await named()).toEqual(new Map([[onPage.made.publicKeyHex, onPhone.id], [onPage.other.publicKeyHex, onLaptop.id]]));
+      expect(await named()).toEqual(new Map([[onPage.made.id, onPhone.id], [onPage.other.id, onLaptop.id]]));
 
       // Not one's own browser; a key that is on no list of Home's is refused as a key
       expect((await post(kept.home, 'account/devices/sign-out', { device: onHome.made.publicKeyHex })).body.error.code).toBe('this_browser');
@@ -86,13 +86,17 @@ describe('removing one of a person’s devices, at the host', () => {
       expect((await kept.home.fetcher(`${kept.home.origin}/_tendril/account/overview`)).status).toBe(200);
 
       // Its keys need no sign-in: Home's is held already, the page's from the moment Home says so
+      await onHome.made.confirmDevice(onHome.other.id);
+      await onHome.other.sync();
       await expect(onHome.other.removeDevice(onHome.made.id)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
       const held = await post(kept.home, `account/t/${h.id}/log/hold-devices`, { browser: onLaptop.id, keys: [] });
-      expect(held).toMatchObject({ status: 200, body: { held: [onPage.other.publicKeyHex] } });
+      expect(held).toMatchObject({ status: 200, body: { held: [onPage.other.id] } });
+      await onPage.made.confirmDevice(onPage.other.id);
+      await onPage.other.sync();
       await expect(onPage.other.removeDevice(onPage.made.id)).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);
       // The phone acts on, and once the log has removed the key the log answers for itself
       await onPage.made.removeDevice(onPage.other.id);
-      expect(await named()).toEqual(new Map([[onPage.made.publicKeyHex, onPhone.id]]));
+      expect(await named()).toEqual(new Map([[onPage.made.id, onPhone.id]]));
       await expect(onPage.other.removeDevice(onPage.made.id)).rejects.not.toThrow(/PRINCIPAL_SUSPENDED/u);
     } finally { for (const { made, other } of [onHome, onPage]) { await other.close(); await made.close(); } }
   });

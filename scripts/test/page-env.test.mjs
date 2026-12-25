@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { admitPrincipal, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy } from '@chronolog/peer-session';
+import { contentInStore } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { bindOsServices, claimOsAccount, createOs, runOnOs } from '@chronolog/wasm-os';
 import { putNixCatalogueMount } from '@chronolog/wasm-os/nix-catalogue';
@@ -28,9 +29,9 @@ async function openPage(t) {
   const { catalogue } = await loadNixCatalogue();
   const held = new Set(catalogue.packages.flatMap(p => p.commands.map(c => c.ref.slice('cas:sha256-'.length))));
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(),
-    sharedContent: { store: new MemoryBytesStore(), holdsWhole: async hash => held.has(hash) } });
+    content: [contentInStore({ store: new MemoryBytesStore(), whole: async hashes => hashes.map(h => held.has(h)) })] });
   const creator = createLogIdentity(), other = createLogIdentity();
-  const genesis = await createLog(host, { finality: notaryPolicy(host.info().anchorKeyHex, { slackMs: 60_000, intervalMs: 0 }), creator,
+  const genesis = await createLog(host, { finality: notaryPolicy(host.info().issuerPublicKeyHex, { quietMs: 60_000, intervalMs: 0 }), creator,
     domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'sudo'] }] });
   await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: other.publicKeyHex, role: 'writer' });
   const open = async (/** @type {typeof creator} */ identity) => {

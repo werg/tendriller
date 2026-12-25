@@ -175,7 +175,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     } });
 
   try {
-    app.session.setGroupKey(groupId, 1, epochKey);
+    app.session.setGroupKey(groupId, epochKey);
     await app.sync();
     const std = await seedStandardModules(app.cas);
     await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std });
@@ -223,7 +223,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.deepEqual(verified.mismatches, []);
 
     // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.mjs)
-    const { next: beforeCheck } = app.history({ tail: true, limit: 1 });
+    const { next: beforeCheck } = await app.history({ tail: true, limit: 1 });
     const checkOk = /** @type {Awaited<ReturnType<typeof import('../../contract/sandbox-tools.mjs').runSourceCheck>>} */ (await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',
       cmd: 'echo check-passed',
@@ -232,7 +232,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal(checkOk.ok, true, JSON.stringify(checkOk));
     assert.equal(checkOk.commitSha, seedCommit.commitSha);
     assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
-    assert.deepEqual(app.history({ cursor: beforeCheck }).commands, [], 'source_check must commit zero facts');
+    assert.deepEqual((await app.history({ cursor: beforeCheck })).commands, [], 'source_check must commit zero facts');
 
     const checkFail = /** @type {Awaited<ReturnType<typeof import('../../contract/sandbox-tools.mjs').runSourceCheck>>} */ (await dispatchSandboxMcpTool(app, 'source_check', {
       ref: 'refs/heads/main',

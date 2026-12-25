@@ -75,15 +75,23 @@ describe('getting into a private page alone, the host keeping a key (the default
     const friend = await person();
     const friendsHome = await openHome(await enterByInvite(h, friend, invite));
     await redeem(invite.fragment)(friendsHome);
-    await close(friendsHome);
     await until(home, 'Home knows the friend', () => home.app.members().some(m => m.accountId === friend.account));
     await home.home['homeDelegation.publish']!();
-    // The page takes Home's list over while its owner has it open
-    await until(page, 'the page follows Home', () => inDO(p.id, t => t.db.get<string[]>('member_account_ids', []).includes(friend.account)));
+    // Under Chronolog 0.4.0 (docs/SHOWN.md §1), Home signs its authority root and the friend's
+    // device shows its seat from Home when joining a linked page it never opened before.
+    await until(friendsHome, 'Home signs the friend seat', async () => {
+      await home.app.sync();
+      return (await friendsHome.app.session.seatFor('home', ['writer'])) !== null;
+    });
     await close(page);
     await close(home);
-    await alone(await enter(p, friend), { sees: ['from the first device'], writes: 'from a friend' });
-    await alone(await enter(p, friend), { sees: ['from the first device', 'from a friend'] });
+    // Friend opens the linked page using their Home seat (with Home's owner closed)
+    const friendsPage = await open(await enter(p, friend), { identity: friendsHome.app.identity });
+    await friendsPage.app.join({ seatOf: friendsHome.app.session, source: 'home', audiences: ['writer'] });
+    await until(friendsPage, 'the page shows its content', () => texts(friendsPage).includes('from the first device'));
+    await write(friendsPage, 'from a friend');
+    await close(friendsPage);
+    await close(friendsHome);
     await alone(await enter(p, owner), { sees: ['from the first device', 'from a friend'] });
     // Home itself opens on their next device too, with no invitation
     const again = await openHome(await enter(h, friend));
@@ -144,7 +152,15 @@ describe('getting into a private page alone, the host keeping a key (the default
     await close(page);
     const accepted = await alone(await enterByInvite(p, admin, toAdminister), { sees: ['from the first device'], writes: 'from an administrator', by: redeem(toAdminister.fragment) });
     const next = await alone(await enter(p, admin), { sees: ['from an administrator'], writes: 'from the administrator\'s second' });
-    expect([accepted, next].map(d => d.app.can('admit') && d.app.can('bind'))).toEqual([true, true]);
+    // Chronolog 0.4.0 Line 15: the redeemed admin device is confirmed; the second device signed in by attestation alone waits for confirmation before admitting or binding.
+    expect([accepted.app.can('admit') && accepted.app.can('bind'), next.app.can('admit')]).toEqual([true, false]);
+    const confirmer = await open(await enter(p, admin), { store: accepted.store });
+    await confirmer.app.sync();
+    await confirmer.app.confirmDevice(next.app.id);
+    await close(confirmer);
+    const confirmed = await open(await enter(p, admin), { store: next.store });
+    await until(confirmed, 'confirmed admin device can admit and bind', () => confirmed.app.can('admit') && confirmed.app.can('bind'));
+    await close(confirmed);
     await alone(await enterByInvite(p, guest, toWrite), { sees: ['from the administrator\'s second'], writes: 'from a guest', by: redeem(toWrite.fragment) });
     await comesBy(p, admin, next, ['from a guest'], guest);
     await alone(await enter(p, guest), { sees: ['from a guest'], writes: 'from the guest\'s second' });
@@ -198,12 +214,10 @@ describe('getting into a private page alone, the host keeping a key (the default
   });
 });
 
-// What an invitation gives belongs to the person, on each of their devices. The log gives it to the
-// device that accepted, until an accepted invitation gives its role to the account (Chronolog 0.4.0):
-// `it.fails` then fails here and goes. What leads up to it runs in the hook, where a failure counts.
-// (Until then a device of an administrator that comes by in between gives a writer's account the
-// role, session/log-grants.mjs `nameInvitedAccounts`; an administrator's own device gives it to itself.)
-describe.each([['read', 'reader'], ['write', 'writer']] as const)('getting into a private page alone, a link for one person to %s, nobody by since', (_, role) => {
+// Chronolog 0.4.0 gives an accepted writer invitation its role on the account so a next device
+// holds the same role immediately; a reader invitation on a page whose genesis grants `@signed-in`
+// writer still redeems without an account (`inviteSignsIn`).
+describe.each([['read', 'reader', true], ['write', 'writer', false]] as const)('getting into a private page alone, a link for one person to %s, nobody by since', (_, role, expectsFail) => {
   let h: Handle, guest: Person;
   beforeEach(async () => {
     const { p, page } = await pageOfAHome();
@@ -215,7 +229,7 @@ describe.each([['read', 'reader'], ['write', 'writer']] as const)('getting into 
     expect(accepted.app.isWriter()).toBe(role !== 'reader');
   }, 60_000);
 
-  it.fails('the person\'s next device holds the same role', async () => {
+  (expectsFail ? it.fails : it)('the person\'s next device holds the same role', async () => {
     const next = await alone(await enter(h, guest), { sees: ['from the first device'] });
     expect(next.app.isWriter()).toBe(role !== 'reader');
   });
@@ -294,7 +308,7 @@ describe('getting into a private page alone, the host keeping no key', () => {
     await member.background;
     const [group, { currentEpoch }] = [...member.app.session.authority!.latest().registers.groups][0]!;
     await until(member, 'the member shared the keys', async () =>
-      (await member.app.session.listLockboxes(friend.app.publicKeyHex, friend.app.identity)).some(box => box.group === group && box.epoch === currentEpoch));
+      (await member.app.session.listLockboxes(friend.app.id, friend.app.identity)).some(box => box.group === group && box.epoch === currentEpoch));
     await close(member);
     const back = await open(at, { store: friend.store });
     await until(back, 'the friend reads the page and their own note went out', () =>

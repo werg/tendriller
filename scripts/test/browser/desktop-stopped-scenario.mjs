@@ -17,7 +17,7 @@ export async function installStopping(w, agent) {
   await agent.stop();
 }
 /** No browser of this context loads the proof verifier. */
-export const withoutVerifier = ctx => ctx.route(/\/_tendril\/(sequence-verifier|receipt-verifier(-metered)?)\.wasm$/, route => route.abort());
+export const withoutVerifier = ctx => ctx.route(/\/_tendril\/.*(sequence-verifier|receipt-verifier(-metered|-wasm)?)\.(wasm|js)$/, route => route.abort());
 
 const openNotice = async tab => {
   await expect(tab.locator('#sb-stopped')).toBeVisible({ timeout: 60_000 });

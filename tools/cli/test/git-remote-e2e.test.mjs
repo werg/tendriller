@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createLogServiceHandler, encodeLogWire, openLogServiceHost, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createLogServiceHandler, encodeLogValue, openLogServiceHost, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
@@ -236,9 +236,9 @@ test('a page URL outside every workspace is read anonymously: an unreachable ser
 });
 
 test('a pinned public source reads its log by ID and refuses a substituted genesis', async () => {
-  const host = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const host = openLogServiceHost({ identity: createLogIdentity(), origins: ['https://release.example'], store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }] });
+  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }], grants: [{ subject: '@anyone', role: 'reader', target: 'page' }] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   let reader;
   try {
@@ -261,7 +261,7 @@ test('a pinned public source reads its log by ID and refuses a substituted genes
     await assert.rejects(() => reader.session.content.put(new Uint8Array()), { code: 'PUBLIC_SOURCE_READ_ONLY' });
     const wrongLogId = '0'.repeat(64);
     const wrongFetch = async (/** @type {Parameters<typeof fetch>[0]} */ input, /** @type {RequestInit=} */ init) => new URL(/** @type {string | URL} */ (input)).pathname.endsWith('/genesisOf')
-      ? new Response(encodeLogWire({ result: genesis }), { headers: { 'Content-Type': 'application/json' } })
+      ? fetch(input, { ...init, body: encodeLogValue([genesis.logId]) })
       : fetch(input, init);
     await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: wrongFetch }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
   } finally {

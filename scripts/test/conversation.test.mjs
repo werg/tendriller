@@ -27,7 +27,7 @@ async function fixture(t) {
 
 test('an agent asks, a person decides once, and the answer is a reply addressed to the asker', { timeout: 60_000 }, async t => {
   const f = await fixture(t);
-  const agentKey = f.agent.identity.publicKey;
+  const agentKey = f.agent.id;
   assert.equal((await f.run(f.agent, 'agentMessage', { channel: 'chat', to: [], fromHandle: 'helper', text: 'Adds one column to users.',
     ask: { kind: 'approval', id: 'migrate-1', title: 'Run the migration?' } }, 'ask-1')).outcome, 'accepted');
   let feed = await f.feed(f.person);
@@ -46,7 +46,7 @@ test('an agent asks, a person decides once, and the answer is a reply addressed 
   feed = await f.feed(f.agent);
   assert.equal(openAsks(feed).length, 0);
   assert.equal(feed.asks[0].decision.decision, 'approve');
-  assert.equal(feed.asks[0].decision.author, f.person.identity.publicKey);
+  assert.equal(feed.asks[0].decision.author, f.person.id);
   const reply = feed.messages.find(m => m.inReplyTo?.operationId === ask.operationId);
   assert.equal(reply.text, 'Approved “Run the migration?” — go ahead');
   assert.deepEqual(reply.to, [agentKey]);
@@ -60,7 +60,7 @@ test('a question takes a free answer; an unknown message cannot be decided', { t
   const f = await fixture(t);
   await f.run(f.agent, 'agentMessage', { channel: 'chat', to: [], text: 'Which port?', ask: { kind: 'question', options: ['8080', '3000'] } }, 'q-1');
   const ask = openAsks(await f.feed(f.person))[0];
-  const ref = { messageAuthor: f.agent.identity.publicKey, messageOperationId: ask.operationId };
+  const ref = { messageAuthor: f.agent.id, messageOperationId: ask.operationId };
   assert.equal((await f.run(f.person, 'agentDecide', { ...ref, decision: 'Use 5173' }, 'answer')).outcome, 'accepted');
   const feed = await f.feed(f.person);
   assert.equal(feed.asks[0].decision.decision, 'Use 5173');
@@ -109,7 +109,7 @@ test('reactions are one per signer and emoji; relays are a person\'s copy; files
   assert.equal((await f.run(f.agent, 'agentMessage', relay, 'relay-agent')).rejectionCode, 'AGENT_RELAY_PEOPLE_ONLY');
   assert.equal((await f.run(f.person, 'agentMessage', relay, 'relay-person')).outcome, 'accepted');
   feed = await f.feed(f.agent);
-  assert.deepEqual(feed.messages[0].reactions, [{ emoji: '🎉', count: 1, authors: [f.person.identity.publicKey] }]);
+  assert.deepEqual(feed.messages[0].reactions, [{ emoji: '🎉', count: 1, authors: [f.person.id] }]);
   assert.deepEqual(feed.messages[1].relay, { handle: 'cloud', label: 'Workers AI' });
   assert.equal(feed.messages[1].file.name, 'haiku.txt');
 });

@@ -110,11 +110,12 @@ async function homePublish(n) {
   let grants = ids(n).map((accountId, i) => ({ accountId, role: i % 7 === 0 ? 'admin' : 'writer' }));
   const watch = watchHomeDelegation(homeApp, () => grants, { delayMs: 3_600_000 });
   await watch.flush();
-  // A page that follows Home (imports its view, delegates to it)
+  // A page that follows Home (declares Home as an authority source and grants `from:home/*`)
   const page = countedService();
   const { app: pageApp } = await ownedLog(page.api, { domain: 'notes' });
-  await pageApp.importView({ alias: 'home', sourceHost: home.api, sourceLogId: homeApp.logId, viewName: 'delegation' });
-  await pageApp.setDelegation('home', 'admin');
+  await pageApp.setSource('home', { logId: homeApp.logId });
+  await pageApp.grant({ subject: 'from:home/admin', role: 'admin', target: 'page' });
+  await pageApp.grant({ subject: 'from:home/writer', role: 'writer', target: 'page' });
 
   grants = [...grants.slice(1), { accountId: 'acct:newcomer', role: 'writer' }].sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
   home.reset();
@@ -131,14 +132,14 @@ async function homePublish(n) {
   home.reset();
   const current = await followHomeDelegation(pageApp, home.api);
   const idle = structuredClone(home.calls);
-  const imported = pageApp.delegations().find(d => d.alias === 'home');
+  const imported = pageApp.sources().find(s => s.name === 'home');
   watch.stop();
   await homeApp.close();
   await pageApp.close();
   return {
     n,
     publish: { calls: publish, bytesSent: total(publish, 'sent'), bytesReceived: total(publish, 'received'), ms: Math.round(publishMs) },
-    follow: { moved: moved?.moved === true, grants: imported?.grants.length ?? 0, bytesRead: total(follow.source, 'received'), factBytes: follow.page.submitAuthorityFact?.sent ?? 0, facts: follow.page.submitAuthorityFact?.n ?? 0, ms: Math.round(followMs) },
+    follow: { moved: moved?.moved === true, grants: imported ? grants.length : 0, bytesRead: total(follow.source, 'received'), factBytes: follow.page.submitAuthorityFact?.sent ?? 0, facts: follow.page.submitAuthorityFact?.n ?? 0, ms: Math.round(followMs) },
     current: { moved: current?.moved === true, bytesRead: total(idle, 'received'), calls: Object.values(idle).reduce((a, c) => a + c.n, 0) },
   };
 }
@@ -177,12 +178,11 @@ async function pageOpen() {
   // Home's log and the team's roster log, on Home's service
   const home = countedService();
   const { app: homeApp } = await ownedLog(home.api);
-  await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
   const rosterKeyring = createLogIdentity();
   const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, creatorAccountId: 'host:team-roster', domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
   const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
   await roster.bootFromHost();
-  await roster.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'roster', domain: 'roster' });
+  await roster.submitAuthority(ids(50).map(accountId => ({ relation: 'grant', subject: `acct:${accountId}`, role: 'writer', target: 'page' })));
 
   // The page's host: its log service, its answers for the owner, and its routes to Home's logs
   const owner = 'acct:owner';
@@ -223,7 +223,7 @@ async function pageOpen() {
   // `background` resolves once that is done, with the steps that failed
   const first = await open();
   const firstFailures = (await first.background).failures;
-  const following = first.app.delegations().map(d => d.alias).sort();
+  const following = first.app.sources().map(s => s.name).sort();
   await first.app.close();
   for (const k of Object.keys(requests)) delete requests[k];
   const t0 = performance.now();

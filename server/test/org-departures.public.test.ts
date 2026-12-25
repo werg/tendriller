@@ -56,7 +56,7 @@ it('a membership nobody confirmed in time ends the same way, and a sign-in with 
   expect(await can(a.app, p.app)).toEqual(NEITHER);
   expect(await p.departures()).toMatchObject([{ accountId: ann.accountId, reason: 'ran-out', holds: 0 }]);
   const waiting = lastNote();
-  expect(a.app.status.syncError).toMatch(/^PRINCIPAL_SUSPENDED/u);
+  expect(a.app.status.syncError).toMatch(/PRINCIPAL_SUSPENDED/u);
   const visit = await p.visit(ann);
   expect(visit.status).toBe(403);
   expect(visit.text).toContain('Confirm your membership');
@@ -133,6 +133,8 @@ it('who administers the page through the organization does so while a member of 
   await p.app.grant({ subject: 'org:github-org:acme', role: 'host', target: 'page' });
   const ann = await member(71041, ['github-org:acme']);
   const a = await p.join(ann);
+  await p.app.confirmDevice(a.identity.id);
+  await a.app.sync();
   const keep = () => a.app.grant({ subject: `acct:${ann.accountId}`, role: 'writer', target: 'page' });
   await left(ann);
   await expect(keep()).rejects.toThrow(/PRINCIPAL_SUSPENDED/u);

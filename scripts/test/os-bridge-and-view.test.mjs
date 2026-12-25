@@ -205,11 +205,12 @@ for (const writeTarget of /** @type {const} */ (['log', 'family'])) {
     assert.equal(executions, 1);
     assert.equal((await operation.materialized()).outcome, 'accepted');
     assert.equal(await os.file('/once').readText(), 'once\n');
+    const { decodeEntry, readEntry } = await import('@chronolog/peer-session');
     const history = await app.exportHistory({ factIds: [operation.id] });
     assert.equal(history.facts.length, 1);
-    const command = history.facts[0].fact;
-    assert.equal(command.target.kind, writeTarget);
-    const assertions = fact => fact.parts.filter(part => part.kind === 'assertion' && part.relation === 'claim');
+    const command = readEntry(decodeEntry(history.facts[0].entry));
+    assert.equal(command.family !== null ? 'family' : 'log', writeTarget);
+    const assertions = (/** @type {any} */ entry) => (entry.says ?? []).filter((/** @type {any} */ part) => part.kind === 'assertion' && part.relation === 'claim');
     if (writeTarget === 'log') {
       assert.equal(assertions(command).length, 1);
       assert.equal(assertions(command)[0].tuple[4], 'wasi-proc-v3');
@@ -217,9 +218,9 @@ for (const writeTarget of /** @type {const} */ (['log', 'family'])) {
       assert.equal(assertions(command).length, 0, 'authority assertions must never be family-targeted');
       await app.sync();
       const pulled = await host.pullAfter(genesis.logId, 'os', '');
-      const claims = pulled.entries.map(entry => entry.publicFact).filter(fact => fact && assertions(fact).length);
+      const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter(fact => fact && assertions(fact).length);
       assert.equal(claims.length, 1);
-      assert.equal(claims[0].target.kind, 'log');
+      assert.equal(claims[0].family, null);
       assert.equal(assertions(claims[0])[0].tuple[4], 'wasi-proc-v3');
     }
 
@@ -928,7 +929,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
     creator: identity, creatorAccountId: 'builder-test',
-    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
   });
   const {nativeJets}=await import('../../docs/tutorial/shared/helpers/native-jets.mjs');
@@ -1035,7 +1036,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     const { executeWasiProcV3 } = await import('@chronolog/peer-session/kernel');
     const program='cas:sha256-'+await app.cas.put(linkStep(inspected.module, inspected.length), [], 'public');
     const { output: result }=await executeWasiProcV3({cas:app.cas,partition:'public',context:null,inputs:{stdinBase64:'AAAA'},
-      descriptor:{format:'chronolog-wasi-process-descriptor/v3',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
+      descriptor:{format:'chronolog-wasi-process-descriptor/v4',profile:'wasi-proc-v3',maxMemoryBytes:196608,maxFuel:100000000,program}});
     const output=/** @type {{ exitCode: number, rejected?: string, stdout: string }} */ (result);
     assert.equal(output.exitCode,0,output.rejected);
     assert.deepEqual(Buffer.from(output.stdout,'base64'),Buffer.from(mem.buffer,0,inspected.length));

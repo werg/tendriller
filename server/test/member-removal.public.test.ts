@@ -33,6 +33,8 @@ it('someone removed stays out with every browser, whatever let them in, until an
   const boss = await member(72000, ['github-org:acme']);
   await p.app.grant({ subject: `acct:${boss.accountId}`, role: 'admin', target: 'page' });
   const admin = await p.join(boss);
+  await p.app.confirmDevice(admin.identity.id);
+  await admin.app.sync();
   const { methods } = admissionExtensions(admin.app);
   const removed = async () => (await methods['admission.refresh']()).removed.map(r => r.accountId);
   const check = async (who: Person, link?: string) => {
@@ -76,7 +78,10 @@ it('a removal holds for every sign-in and device, at once and later', { timeout:
   const p = await page({ 'github-org:acme': 'writer' });
   const boss = await member(72020, ['github-org:acme']);
   await p.app.grant({ subject: `acct:${boss.accountId}`, role: 'admin', target: 'page' });
-  const admin = await p.join(boss), { methods } = admissionExtensions(admin.app);
+  const admin = await p.join(boss);
+  await p.app.confirmDevice(admin.identity.id);
+  await admin.app.sync();
+  const { methods } = admissionExtensions(admin.app);
   const ann = await member(72021, ['github-org:acme']);
   const laptop = await p.join(ann);
   const [now, later, asGuest] = [await p.attest(ann), await p.attest(ann), await p.attest(ann)];
@@ -115,11 +120,14 @@ it('only an owner lets back in whom an owner removed, and only an owner removes 
   const owner = admissionExtensions(p.app).methods;
   const boss = await member(72030, ['github-org:acme']);
   await p.app.grant({ subject: `acct:${boss.accountId}`, role: 'admin', target: 'page' });
-  const admin = await p.join(boss), { methods } = admissionExtensions(admin.app);
+  const admin = await p.join(boss);
+  await p.app.confirmDevice(admin.identity.id);
+  await admin.app.sync();
+  const { methods } = admissionExtensions(admin.app);
   const ann = await member(72031, ['github-org:acme']);
   await p.join(ann);
   await owner['admission.removeAccount'](ann.accountId);
-  expect(p.app.banned()).toContain(`account:${ann.accountId}`);
+  expect(p.app.banned()).toContain(`acct:${ann.accountId}`);
   await admin.app.sync();
   expect((await methods['admission.refresh']()).removed).toMatchObject([{ accountId: ann.accountId, needsOwner: true }]);
   await expect(methods['admission.letBackIn'](ann.accountId, 'writer')).rejects.toMatchObject({ code: 'LET_BACK_IN_NEEDS_OWNER' });
@@ -131,10 +139,12 @@ it('only an owner lets back in whom an owner removed, and only an owner removes 
   const mod = await member(72032, ['github-org:acme']), co = await member(72033, ['github-org:acme']);
   await p.app.grant({ subject: `acct:${mod.accountId}`, role: 'moderator', target: 'page' });
   const moderator = await p.join(mod), coOwner = await p.join(co);
+  await p.app.confirmDevice(moderator.identity.id);
+  await p.app.confirmDevice(coOwner.identity.id);
   await p.app.grant({ subject: deviceSubjectOf(coOwner.identity.publicKeyHex), role: 'owner', target: 'page' });
   await moderator.app.sync();
   const mods = admissionExtensions(moderator.app).methods;
-  for (const attempt of [() => mods['admission.ban'](`account:${co.accountId}`), () => mods['admission.ban'](coOwner.identity.publicKeyHex), () => mods['admission.removeAccount'](co.accountId)])
+  for (const attempt of [() => mods['admission.ban'](`acct:${co.accountId}`), () => mods['admission.ban'](coOwner.identity.publicKeyHex), () => mods['admission.removeAccount'](co.accountId)])
     await expect(attempt()).rejects.toMatchObject({ code: 'OUTRANKED', message: 'Only an owner can remove an owner.' });
   expect(await can(coOwner.app, p.app)).toEqual(BOTH);
 });

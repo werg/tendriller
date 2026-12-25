@@ -275,12 +275,12 @@ describe('the store as a page log service reads it', () => {
     await admitSharedRoot(env, img.root.hash, T0);
     await putSharedNodes(env, img.root.hash, [img.root, img.a]);
     expect((await source.whole([img.root.hash]))[0]).toBe(false);
-    expect((await source.read([img.a.hash], 'none'))[0]).toMatchObject({ ok: true, encoded: img.a.bytes });
+    expect((await source.read([img.a.hash], 'none'))[0]).toMatchObject({ ok: true, value: { body: img.a.bytes } });
     await putSharedNodes(env, img.root.hash, img.all.filter(n => n !== img.root && n !== img.a));
     expect((await advanceSharedRoot(env, img.root.hash, T0)).state).toBe('complete');
     expect(await source.whole([img.root.hash, img.a1.hash])).toEqual([true, true]);
-    expect((await source.read([img.a1.hash], 'none'))[0]).toMatchObject({ ok: true, encoded: img.a1.bytes });
-    expect((await source.read([node(random(8)).hash], 'none'))[0]).toMatchObject({ ok: false });
+    expect((await source.read([img.a1.hash], 'none'))[0]).toMatchObject({ ok: true, value: { body: img.a1.bytes } });
+    expect((await source.read([node(random(8)).hash], 'none'))[0]).toMatchObject({ ok: true, value: null });
   });
 
   it('a page naming a held root in its OS binding keeps it hot, and releases it when it stops', async () => {

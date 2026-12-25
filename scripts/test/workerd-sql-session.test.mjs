@@ -24,7 +24,8 @@ const ENTRY = `
 import './server/src/mldsa65.ts';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { LogService, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, decodeLogValue, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from './session/log-page.mjs';
 
 const REDUCER = \`
@@ -56,13 +57,13 @@ export default {
     try {
       // A page log service in this Worker, as a page's Durable Object serves it
       const sequencer = createLogIdentity();
-      const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
+      const service = new LogService({ identity: sequencer, origins: ['https://page.test'], store: new MemoryBytesStore() });
       const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
       let logId = null;
       const fetch = async (input, init = {}) => {
         const request = new Request(typeof input === 'string' ? input : input.url ?? input.href, init);
         const res = await handler(request);
-        if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+        if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = decodeLogValue(new Uint8Array(await res.clone().arrayBuffer()))?.result?.logId ?? logId;
         return res;
       };
       // As hosted sessions do: SQLite-CAS from the statically injected module, loaded on first use

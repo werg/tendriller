@@ -1,6 +1,7 @@
 // Several pages at addresses of their own, each on the in-process host (log-page-host.mjs), and the
 // network an anonymous visitor reaches them by.
-import { MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createSourceRepo } from '../../../contract/source.mjs';
 import { admissionExtensions } from '../../../session/log-admission.mjs';
 import { sourceExtensions } from '../../../session/log-source.mjs';

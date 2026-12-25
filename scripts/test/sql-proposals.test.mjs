@@ -36,6 +36,8 @@ async function fixture(t, requiredApprovals = 1) {
   const open = async () => topicSession(pageClient(await host.open({ imports: review.imports, topics: review.topics, privateLog: false })));
   const first = await open(), second = await open();
   await host.syncAll();
+  await first.confirmDevice(second.id);
+  await host.syncAll();
   const migration = await first.command('db:migrate', {
     statements: ['CREATE TABLE stock (id TEXT PRIMARY KEY, qty INTEGER NOT NULL, _last_op_id TEXT)'],
     stampTables: ['stock'],

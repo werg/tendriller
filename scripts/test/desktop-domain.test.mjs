@@ -109,7 +109,7 @@ const newFixture = async (t, options = {}) => {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }))) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }), domains: (pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }))) });
     /** @param {any} [policy] @returns {Promise<any>} any: a partial session view, read as these tests read query answers */
     async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
@@ -538,7 +538,7 @@ test('derivation deciders: writers by default; guests decide only by the page\'s
   const owner = createLogIdentity();
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: owner, creatorAccountId: 'acct:owner', finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    creator: owner, creatorAccountId: 'acct:owner', finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({
@@ -552,8 +552,8 @@ test('derivation deciders: writers by default; guests decide only by the page\'s
   t.after(() => app.close());
   await app.sync();
   // As Chronolog's authorityGenesisOf
-  const authGenesis = { logId: genesis.logId, creatorPublicKeyHex: genesis.creatorPublicKeyHex, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
-    roles: genesis.roles, grants: genesis.grants, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains };
+  const authGenesis = { logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
+    roles: genesis.roles, grants: genesis.grants, signers: genesis.signers, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains };
   const decides = hex => canDecideDerivation(authGenesis, app.session.authority.latest().registers, hex);
 
   // Guests writing (`writer` on the domain for @anyone) do not decide

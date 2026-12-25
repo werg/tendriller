@@ -51,7 +51,7 @@ async function agentMadePage() {
   };
   const agent = await open(/** @type {Partial<Parameters<typeof openLogPage>[0]>} */ ({ fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('anchor') }));
   const openOwner = () => open({ fetch: host.fetchAs('acct:owner') });
-  const settle = async (/** @type {TestPage[]} */ ...pages) => { for (const page of pages) await handKeys(page); for (const page of pages) await page.app.sync(); };
+  const settle = async (/** @type {TestPage[]} */ ...pages) => { for (const page of pages) await handKeys(page); for (const page of pages) await page.app.caughtUp(); };
   return { host, builtins, agent, open, openOwner, settle };
 }
 
@@ -161,7 +161,7 @@ test('Home lets an agent that was refused into the group that names it; the agen
   // The agent has no key to `private` to pass on; Home does
   assert.deepEqual(texts(phone, 'private'), []);
   await homeMethods['homePages.asks'](PAGE_ID);
-  await phone.app.sync();
+  await phone.app.caughtUp();
   assert.deepEqual(texts(phone, 'private'), ['dear diary']);
 });
 

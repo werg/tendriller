@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { env, exports } from 'cloudflare:workers';
-import { connectLogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { LOG_WIRE_TYPE, connectLogService, createLog, createLogIdentity, decodeLogValue, encodeLogValue, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAgentClient } from '../../contract/client.mjs';
@@ -43,7 +44,7 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
     creator: owner, creatorAccountId: `agent:${h.agent.id}`,
     domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
-  const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains, programs: [topic],
     initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
   await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
@@ -58,8 +59,8 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
 });
 
 it('tells a granted agent what a private page stores, as its keyed page address does, and nobody without the grant', async () => {
-  const h = await create(), asked = encodeLogWire(['c'.repeat(64)]) as BodyInit;
-  const ask = (url: string, headers: HeadersInit = {}) => raw(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: asked });
+  const h = await create(), asked = encodeLogValue([null, ['c'.repeat(64)]]) as BodyInit;
+  const ask = (url: string, headers: HeadersInit = {}) => raw(`${url}?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE, ...headers }, body: asked });
   const keyed = await ask(`${h.page_url}_tendril/log/holdsContent`);
   expect(keyed.status).toBe(200);
   const answer = await keyed.text();
@@ -78,7 +79,7 @@ it('answers only a live credential with a grant on that page', async () => {
   const stranger = await createAgent(`stranger-${crypto.randomUUID()}@example.com`, 'stranger');
   for (const origin of [APEX, SERVICE]) {
     const at = (page: Handle, headers: HeadersInit = {}, method = 'info') =>
-      raw(origin + logPath(page, method), { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '[]' });
+      raw(`${origin}${logPath(page, method)}?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE, ...headers }, body: encodeLogValue([]) as BodyInit });
     expect((await at(h)).status).toBe(401);
     expect((await at(h, { Authorization: `Bearer ta_${'a'.repeat(32)}` })).status).toBe(401);
     expect((await at(h, { Authorization: `Bearer ${stranger.token}` })).status).toBe(404);
@@ -88,10 +89,10 @@ it('answers only a live credential with a grant on that page', async () => {
   // A grant that may only read the host's facts gets no log
   const helper = await joinAccountAgent(h, 'reader');
   const reader = await grantAgent(h, helper, ['host:read']);
-  expect((await raw(APEX + logPath(h, 'info'), { method: 'POST', headers: { Authorization: `Bearer ${reader.token}`, 'content-type': 'application/json' }, body: '[]' })).status).toBe(403);
+  expect((await raw(`${APEX}${logPath(h, 'info')}?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { Authorization: `Bearer ${reader.token}`, 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([]) as BodyInit })).status).toBe(403);
   // A revoked grant ends the route at once
   const revoked = await grantAgent(h, helper, ['host:read', 'participants:connect']);
-  const info = () => raw(APEX + logPath(h, 'info'), { method: 'POST', headers: { Authorization: `Bearer ${revoked.token}`, 'content-type': 'application/json' }, body: '[]' });
+  const info = () => raw(`${APEX}${logPath(h, 'info')}?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { Authorization: `Bearer ${revoked.token}`, 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([]) as BodyInit });
   expect((await info()).status).toBe(200);
   await revokeGrant(h, helper.agent.id);
   expect((await info()).status).toBe(404);
@@ -153,8 +154,8 @@ it('an agent opens a private page and hears a person on it while its network ref
     attest: (deviceHex: string) => page.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: (body: unknown) => page.request('/log/definition', { method: 'PUT', body }),
     openLog: async (param: unknown) => {
-      const answer = await page.fetch(`${page.base}/log/openLog`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]) });
-      return (decodeLogWire(await answer.text()) as { result: unknown }).result;
+      const answer = await page.fetch(`${page.base}/log/openLog?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([param]) as BodyInit });
+      return (decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result: unknown }).result;
     } } as any);
   let person: Awaited<ReturnType<typeof openLogPage>> | undefined;
   try {
@@ -205,8 +206,8 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     pageInfo: () => page.request('/log/page'),
     attest: (deviceHex: string) => page.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     openLog: async (param: unknown) => {
-      const answer = await page.fetch(`${page.base}/log/openLog`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]) });
-      return (decodeLogWire(await answer.text()) as { result: unknown }).result;
+      const answer = await page.fetch(`${page.base}/log/openLog?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([param]) as BodyInit });
+      return (decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result: unknown }).result;
     } } as any);
   let owner: Awaited<ReturnType<typeof openLogPage>> | undefined;
   try {
@@ -216,7 +217,7 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     expect([accountRoleOf(regs, h.account!), accountRoleOf(regs, `agent:${h.agent.id}`)]).toEqual(['owner', 'admin']);
     expect(agent.app.keyrings({ scope: 'central' })).toHaveLength(1);
     const { seal } = await (await req(`${base}_tendril/log/home-seal`)).json() as { seal: { keyring: string; inbox: string } };
-    expect([seal.keyring, seal.inbox]).toEqual([agent.app.keyrings({ scope: 'home' })[0]!.principalHex, await homeInboxId(inbox)]);
+    expect([principalOfSubject(deviceSubjectOf(seal.keyring)), seal.inbox]).toEqual([agent.app.keyrings({ scope: 'home' })[0]!.principalHex, await homeInboxId(inbox)]);
     await agent.background;
     // Its owner makes that area's key, and writes there
     owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(), sandbox: sandbox(),

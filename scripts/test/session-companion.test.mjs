@@ -112,7 +112,7 @@ test('people answer asks in one operation that also reaches the agent inbox; an 
   assert.equal(second.rejectionCode, 'AGENT_DECIDE_ALREADY_DECIDED');
   // The answer is a reply addressed to the asker. Seen from the asker (here the reply is re-signed
   // by another key, as when a person answers an agent), it is in its inbox; the ask is for people
-  const asker = person.session.identity.publicKey;
+  const asker = person.session.id;
   const answers = feed.messages.filter(message => message.inReplyTo).map(message => ({ ...message, author: 'e'.repeat(64) }));
   assert.deepEqual(answers[0].to, [asker]);
   const inbox = pendingMessages({ ...feed, messages: [...feed.messages.filter(message => message.ask), ...answers] }, { selfPublicKey: asker });
@@ -138,7 +138,7 @@ test('quick actions are chat messages with structured data; a reply clears them 
   let inbox = pendingMessages(feed, { selfPublicKey: other });
   assert.deepEqual(inbox.map(item => [item.kind, item.action ?? null]), [['control', 'pause'], ['chat', null]]);
   // The device's own messages are not its inbox.
-  assert.deepEqual(pendingMessages(feed, { selfPublicKey: session.identity.publicKey }), []);
+  assert.deepEqual(pendingMessages(feed, { selfPublicKey: session.id }), []);
   // A reply from the agent (simulated by marking with `inReplyTo` from the "agent" key) answers it.
   const answered = { ...feed, messages: [...feed.messages, { author: other, operationId: 'r1', to: [], text: 'Paused', inReplyTo: { author: inbox[0].author, operationId: inbox[0].operationId } }] };
   inbox = pendingMessages(answered, { selfPublicKey: other });

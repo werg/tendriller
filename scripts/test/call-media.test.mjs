@@ -706,9 +706,9 @@ test('call commands and read projections execute in one pinned topic', { timeout
   const state = (await session.query('callState', { callId: 'planning' })).value;
   assert.equal(state.utterances[0].text, 'The plan is ready.');
   // Entries keep their author's key and no name: renderers label them from members().
-  assert.equal(state.utterances[0].author, device.identity.publicKey);
+  assert.equal(state.utterances[0].author, device.identity.id);
   assert.equal(state.utterances[0].displayName, undefined);
-  assert.equal(state.notes[0].author, device.identity.publicKey);
+  assert.equal(state.notes[0].author, device.identity.id);
   assert.equal(state.notes[0].displayName, undefined);
   assert.equal(state.utterances[0].startedAtMs, 0);
   assert.equal(state.utterances[0].endedAtMs, 0);

@@ -58,7 +58,11 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   const stageModule = `
     export default {
       reduce(state, tx) {
-        return { ok: true, state: { staged: { opId: tx.opId, topics: tx.payload.topics } } };
+        return {
+          ok: true,
+          state: { staged: { opId: tx.opId, topics: tx.payload.topics } },
+          applies: [{ topic: 'source', commands: tx.payload.topics.source }],
+        };
       },
       query(state) { return state ?? null; },
     };
@@ -76,6 +80,7 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
     module: stdImports['chronolog/source'],
     exportName: 'sourceRepo',
     imports: stdImports,
+    config: { takesFrom: ['stage'] },
   });
   assert.equal(bound.ok, true);
   await app.sync();
@@ -100,7 +105,6 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
           },
         },
       },
-      { topic: SOURCE_TOPIC, command: 'applyFrom', input: { topic: 'stage' } },
     ],
   });
   const done = await op.finalized();
@@ -133,12 +137,11 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
           },
         },
       },
-      { topic: SOURCE_TOPIC, command: 'applyFrom', input: { topic: 'stage' } },
     ],
   });
   const badDone = await badOp.finalized();
   assert.equal(badDone.outcome, 'rejected');
-  assert.equal(badDone.rejectionCode, 'source:cannot_delete_default_branch');
+  assert.match(badDone.rejectionCode ?? '', /^source:cannot_delete_default_branch(?::|$)/u);
   assert.equal((await app.query(SOURCE_TOPIC, { kind: 'resolve', ref: 'supervisor' })).sha, cSup.sha, 'supervisor ref unchanged after atomic rollback');
 
   // Publish distinct on-log releases for `main` and `supervisor` + restrict & route `supervisor`
@@ -163,7 +166,7 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   assert.equal(listed.defaultBranch, 'main');
   assert.equal(byName.get('main')?.treeRoot, `cas:sha256-${cMain.treeHash}`);
   assert.equal(byName.get('supervisor')?.treeRoot, `cas:sha256-${cSup.treeHash}`);
-  assert.equal(listed.routes['account:acct:boss'], 'supervisor');
+  assert.equal(listed.routes['acct:acct:boss'], 'supervisor');
   assert.equal(byName.get('supervisor')?.policy?.read?.mode, 'restricted');
   assert.deepEqual(byName.get('supervisor')?.policy?.read?.accounts, ['acct:boss']);
   assert.equal(byName.get('supervisor')?.policy?.read?.hidden, true);

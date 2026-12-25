@@ -50,7 +50,6 @@ import { freePort } from '../../lib/free-port.mjs';
 import { staleDist } from './dist-provenance.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, within } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
-import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';

@@ -40,8 +40,8 @@ export const DEFAULT_FIXTURE_PORT = 8790;
  * after later ones, an offline save): a write that reaches the host after its window closed is
  * refused as late.
  */
-export const FIRST_APP_PAGE_SETTLEMENT = Object.freeze({ slackMs: 30_000, intervalMs: 1_000 });
-export const FIRST_APP_SETTLE_WAIT_MS = 3 * FIRST_APP_PAGE_SETTLEMENT.slackMs;
+export const FIRST_APP_PAGE_SETTLEMENT = Object.freeze({ quietMs: 30_000, intervalMs: 1_000 });
+export const FIRST_APP_SETTLE_WAIT_MS = 3 * FIRST_APP_PAGE_SETTLEMENT.quietMs;
 export const serviceOrigin = (port = DEFAULT_FIXTURE_PORT) => `https://service.localhost:${port}`;
 export const FIXTURE_OWNER = Object.freeze({ account: 'e2e-owner', email: 'owner@example.test', token: 'tendriller-local-e2e-session' });
 
@@ -162,13 +162,13 @@ export async function seedDesktopAssets(host, { root, directory }) {
  * account migrations run and a synthetic owner session plus an MCP OAuth grant
  * are seeded. `restart()` disposes and reopens the same storage (same OAuth key).
  */
-export async function startPackedHost(/** @type {{ root: string, engine: string, directory: string, kit?: Kit, port?: number, seed?: boolean, proxyScript?: string, oauthScopes?: string[], pageSettlement?: { slackMs?: number, intervalMs?: number }, certificate?: { key: string, cert: string } }} */ { root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
+export async function startPackedHost(/** @type {{ root: string, engine: string, directory: string, kit?: Kit, port?: number, seed?: boolean, proxyScript?: string, oauthScopes?: string[], pageSettlement?: { quietMs?: number, intervalMs?: number }, certificate?: { key: string, cert: string } }} */ { root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
   // Callers may supply their own proxy (the bench counts frames, chaos tracks sockets); the
   // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
   // Scopes the synthetic OAuth client may hold (chaos adds applications:read/write for hosted MCP).
   oauthScopes = ['tendrils:create', 'tendrils:list'],
-  // Windows `{ slackMs, intervalMs }` for page logs created on this host (TEST_PAGE_SETTLEMENT_JSON):
+  // Windows `{ quietMs, intervalMs }` for page logs created on this host (TEST_PAGE_SETTLEMENT_JSON):
   // a run that checks the host settles a write passes them; others keep the default.
   pageSettlement,
   // `fixtureCertificate()` to serve instead of Miniflare's built-in one (which names only localhost).

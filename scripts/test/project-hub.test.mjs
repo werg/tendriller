@@ -78,7 +78,7 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   const fullPlan = await hub.plans.get('auth-rfc');
   assert.match(fullPlan.contentMd, /Per-Page Agent Handles/);
   assert.equal(view.widgets[0].id, 'soak-latency');
-  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(session.identity.publicKey).digest('hex'), 'activity summaries hash the complete authenticated ML-DSA identity');
+  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(session.id).digest('hex'), 'activity summaries hash the complete authenticated ML-DSA identity');
   assert.equal(Object.hasOwn(view.events[0], 'author'), false, 'a display fingerprint is never presented as an authentication key');
   const audit = await hub.audit();
   assert.equal(audit.ftsCount, audit.ftsMapCount);
@@ -127,8 +127,9 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
 
 test('signed hub snapshots intern complete identities and preserve paginated agent attribution', { timeout: 60_000 }, async t => {
   const { session, settle } = await fixture(t, { agentMember: true });
-  const hub = createProjectHub(session), publicKey = session.identity.publicKey;
-  assert.equal(publicKey.length, 3904);
+  const hub = createProjectHub(session), publicKey = session.id;
+  assert.equal(session.identity.publicKey.length, 3904);
+  assert.equal(publicKey.length, 64);
   await settle(await hub.project({ name: 'Compact identities' }));
   for (let i = 0; i < 4; i++) await settle(await hub.sessions.upsert(`session-${i}`, {
     handle: `worker-${i}`, state: i < 2 ? 'active' : 'ended', title: `Work ${i}`,

@@ -104,7 +104,7 @@ test('encrypted private invite branch routing: invitee auto-lands on prepared UI
   const joined = await admissionExtensions(invitee.app, { onJoined: invitee.bindTopics }).methods['admission.redeem'](invite.fragment);
   assert.equal(joined.phase, 'admitted');
   assert.equal(joined.waitingForKeys, false);
-  await invitee.app.sync();
+  await invitee.app.caughtUp();
 
   const inviteeExt = privateReleaseExtensions(invitee.app).methods;
   const inviteeListed = inviteeExt['privatePub.list']();
@@ -125,13 +125,13 @@ test('encrypted private invite branch routing: invitee auto-lands on prepared UI
   owner = await open('acct:owner', ownerStore);
   const ownerExt2 = privateReleaseExtensions(owner.app).methods;
   await ownerExt2['privatePub.route']({ target: `invite:${invite.inviteId}`, branch: null });
-  await invitee.app.sync();
+  await invitee.app.caughtUp();
   assert.equal(resolveEncryptedBranch(inviteeExt['privatePub.list']())?.branch, 'main');
 
   await ownerExt2['privatePub.defaultBranch']({ branch: 'supervisor' });
   assert.deepEqual(owner.app.routes(), {});
   assert.equal(await host.serviceStore.holds('supervisor'), false);
-  await invitee.app.sync();
+  await invitee.app.caughtUp();
   assert.equal(resolveEncryptedBranch(inviteeExt['privatePub.list']())?.branch, 'supervisor');
 
   for (const s of [invitee, owner]) await s.app.close();

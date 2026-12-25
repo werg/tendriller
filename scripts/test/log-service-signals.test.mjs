@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as log from '@chronolog/peer-session/log-service';
-import { MemoryBytesStore, createAuthorityFact, signLogSignalFrame } from '@chronolog/peer-session';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, createAuthorityEntry, signLogSignalFrame } from '@chronolog/peer-session';
 import { createTestLogServiceServer } from '../../test/log-service.mjs';
 
 const poll = async (read, expected, timeoutMs = 10_000) => {
@@ -19,10 +20,10 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
     // The service anchors the log on its own timers, as a page's host does (docs/TIME_AND_FINALITY.md)
-    const { anchorKeyHex } = await host.info();
-    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    const { issuerPublicKeyHex: anchorKeyHex } = await host.info();
+    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { quietMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
-    const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
     await setup.bootFromHost();
     const module = `cas:sha256-${await cas.put(new TextEncoder().encode('export default { reduce(s, tx) { return { ok: true, state: [...(s ?? []), tx.payload] } } }'), [], 'public')}`;
     assert.equal((await setup.bindTopic({ domain: 'notes', topic: 'notes', module, initialState: [] })).ok, true);
@@ -42,7 +43,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
         delivered = await Promise.race([heard, sleep(200).then(() => null)]);
       }
       assert.equal(delivered?.payload, 'up');
-      assert.equal(delivered.authorId, owner.publicKeyHex, 'The service names the authenticated sender');
+      assert.equal(delivered.authorId, owner.id, 'The service names the authenticated sender');
       const settledAtB = n => poll(() => /** @type {unknown[]} */ (b.topic('notes')).length, n);
       const write = async text => {
         const op = await a.write('notes', 'add', { text });
@@ -102,7 +103,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
       assert.ok(Date.now() - dropped <= 3_000, 'both sessions reconnect within three seconds');
       // A presence frame set after the reconnect arrives over the new sockets
       await a.presence.set({ status: 'back' });
-      await poll(() => /** @type {{ status?: string } | undefined} */ (b.presence.get(owner.publicKeyHex)?.state)?.status ?? null, 'back', 10_000);
+      await poll(() => /** @type {{ status?: string } | undefined} */ (b.presence.get(owner.id)?.state)?.status ?? null, 'back', 10_000);
       assert.deepEqual(signalPosts, [], 'no signal goes by request');
     } finally { await a.close(); await b.close(); }
   } finally { await server.close(); }
@@ -143,7 +144,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
   try {
     await a.sync();
     for(const peer of [bob,observer]) await a.admitMember({principalHex:peer.publicKeyHex,role:'writer'});
-    await a.signals.send('setup','catch-up',{to:bob.publicKeyHex});
+    await a.signals.send('setup','catch-up',{to:bob.id});
     const receivers=await Promise.all([bob,observer].map(open));
     try {
       const stop=new AbortController();
@@ -155,7 +156,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
       try {
         await a.signals.send('barrier','ready');
         for(const c of captures)await poll(()=>c.wire.includes('barrier'),true);
-        await a.signals.send('setup','live',{to:bob.publicKeyHex});
+        await a.signals.send('setup','live',{to:bob.id});
         await a.signals.send('done','done');
         for(const c of captures)await poll(()=>c.wire.includes('done'),true);
         assert.equal(captures[0].wire.filter(t=>t==='setup').length,2);
@@ -181,14 +182,14 @@ test('the Node signal socket answers relayed frames on it and closes a removed l
     ws.addEventListener('close', event => { closed = { code: event.code, reason: event.reason }; });
     ws.addEventListener('error', () => {});
     await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
-    ws.send(log.encodeLogWire(log.signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+    ws.send(log.encodeLogWire(log.signHostRequest({ action: 'signal_poll', to: new URL(server.url).origin, logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
     await poll(() => frames.length > 0 && Array.isArray(frames[0].signals), true);
     return { ws, frames, closed: () => closed };
   };
   let seq = 0;
   const frame = () => {
     const issuedAtMs = Date.now();
-    return signLogSignalFrame(owner.signingSeed, { logId: genesis.logId, author: owner.publicKeyHex, session: 'ab'.repeat(16), seq: ++seq, issuedAtMs,
+    return signLogSignalFrame(owner.signingSeed, { logId: genesis.logId, author: owner.id, session: 'ab'.repeat(16), seq: ++seq, issuedAtMs,
       expiresAtMs: issuedAtMs + 30_000, topic: 'ping', to: null, body: { kind: 'clear', text: '{"hi":1}' } }).bytes;
   };
   const listener = await watch(member), sender = await watch(owner);
@@ -197,8 +198,8 @@ test('the Node signal socket answers relayed frames on it and closes a removed l
   await poll(() => sender.frames.some(f => f.relayed === 1 && f.result?.seq > 0), true);
   await poll(() => pings().length, 1);
   // Removed: the next push for it re-checks and closes its socket instead
-  const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
-  assert.equal((await host.submitAuthorityFact(genesis.logId, removal)).ok, true);
+  const removal = createAuthorityEntry({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.id }] });
+  assert.equal((await host.submitEntries(genesis.logId, { domain: 'authority', items: [removal] }))[0]?.ok, true);
   sender.ws.send(log.encodeLogWire({ relay: 2, args: [genesis.logId, frame(), null] }));
   await poll(() => sender.frames.some(f => f.relayed === 2 && f.result?.seq > 0), true);
   await poll(() => listener.closed()?.code, 4003);

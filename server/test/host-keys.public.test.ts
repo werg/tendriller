@@ -5,6 +5,7 @@
 // other members of a page.
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { HOME_INBOX_ENTRY } from '../../session/log-home.mjs';
 import { keyringPublicKeys, pageAccessSummary, pageLogId } from '../src/log-service';
 import { centralAccessOffer } from '../src/central-access';
@@ -39,7 +40,7 @@ async function opens(h: Handle, secrets: Iterable<string>): Promise<string[]> {
   });
   const found = [];
   for (const secretHex of new Set(secrets)) for (const saltHex of new Set([logId, ...salts])) {
-    if (members.has((await keyringPublicKeys({ secretHex, saltHex })).publicKeyHex)) { found.push(secretHex); break; }
+    if (members.has(principalOfSubject(deviceSubjectOf((await keyringPublicKeys({ secretHex, saltHex })).publicKeyHex)))) { found.push(secretHex); break; }
   }
   return found;
 }
@@ -148,10 +149,14 @@ describe('"Only I hold the key"', () => {
     const came = await open(await enter(loose, owner));
     await until(came, 'a new device reads the page', () => texts(came).includes('without a link to Home'));
     await write(came, 'from a new device');
-    await until(came, 'and links it to Home again', () => came.app.keyrings({ scope: 'home' }).length === 1);
-    // From then on the service keeps no key to it, like to every other page
-    await until(came, 'the key at the service goes', () => came.app.keyrings({ scope: 'central' }).length === 0);
     await close(came);
+    // Under Chronolog 0.4.0 Line 15 an unconfirmed sign-in device cannot enroll keyrings: once a confirmed
+    // device visits, it links the page to Home again and drops the service's key
+    const back = await open(await enter(loose, owner), { store: device.store });
+    await until(back, 'and links it to Home again', () => back.app.keyrings({ scope: 'home' }).length === 1);
+    // From then on the service keeps no key to it, like to every other page
+    await until(back, 'the key at the service goes', () => back.app.keyrings({ scope: 'central' }).length === 0);
+    await close(back);
     expect(await opens(loose, await storedSecrets(loose))).toEqual([]);
     expect(await opens(p, await storedSecrets(p))).toEqual([]);
   });

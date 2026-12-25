@@ -123,7 +123,7 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
     creator: identity,
-    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 50 }),
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
     domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
   });
   const app = await LogApplicationSession.open({
@@ -184,7 +184,7 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
     creator: identity,
-    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 50 }),
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
     domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
   });
   const app = await LogApplicationSession.open({

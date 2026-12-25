@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
-import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler, decodeLogValue } from '@chronolog/peer-session/log-service';
 import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 
@@ -19,13 +19,13 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 /** The page host: `claim(account)` sets the owner its `log/page` answers name from then on. */
 function pageHost() {
   const identity = createLogIdentity();
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity, origins: [new URL(BASE).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, owner = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
     const res = await handler(request);
-    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = (/** @type {{ result?: { logId?: string } }} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))).result?.logId ?? logId;
     return res;
   };
   const builtins = createBuiltinRuntime();
@@ -69,7 +69,7 @@ test('the owner of a public page claimed while its agent runs joins and gets the
   // and the agent, seeing no member without a role, never asked the host who owns the page.
   assert.equal(owner.app.isMember(), true, 'the owner joins');
   await until(async () => { await agent.app.sync(); return accountRoleOf(registersOf(agent.app), OWNER) === 'owner'; }, 'the owner role on the log');
-  await until(async () => { await owner.app.sync(); return owner.app.can('admin'); }, 'the owner device administers the page');
+  await until(async () => { await owner.app.sync(); return accountRoleOf(registersOf(owner.app), OWNER) === 'owner' && owner.app.can('write'); }, 'the owner device holds its owner account role and writes as a member');
   await owner.app.write('book', 'add', { text: 'from the owner' });
 
   // A signed-in visitor the page names nowhere still writes as a guest and never joins
@@ -78,7 +78,7 @@ test('the owner of a public page claimed while its agent runs joins and gets the
   await visitor.app.write('book', 'add', { text: 'from a visitor' });
   await until(async () => { await agent.app.sync(); return /** @type {unknown[]} */ (await agent.app.query('book', null)).length === 2; }, 'both notes on the log');
   assert.deepEqual(await agent.app.query('book', null), [{ text: 'from the owner', by: 'member' }, { text: 'from a visitor', by: VISITOR }]);
-  assert.equal((await agent.app.members()).some(m => m.principalHex === visitor.app.publicKeyHex), false);
+  assert.equal((await agent.app.members()).some(m => m.principalHex === visitor.app.id), false);
   stopRoles();
   await Promise.all([visitor.app.close(), owner.app.close(), agent.app.close()]);
 });

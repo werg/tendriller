@@ -210,7 +210,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
   };
 
   const { port1, port2 } = new MessageChannel();
-  const stopServe = serveLogApplication(fake(ownerApp), port1, { access: 'admin' });
+  const stopServe = serveLogApplication(fake(/** @type {any} */ (ownerApp)), port1, { access: 'admin' });
   t.after(() => {
     stopServe();
     port1.close();
@@ -221,7 +221,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     await Promise.resolve(remote.close?.()).catch(() => {});
   });
 
-  const ownerSession = pageSession(/** @type {import('../../../session/page-session.mjs').LogSession} */ (fake(ownerApp)), { applicationId: pageId });
+  const ownerSession = pageSession(/** @type {import('../../../session/page-session.mjs').LogSession} */ (fake(/** @type {any} */ (ownerApp))), { applicationId: pageId });
   const attachedSession = pageSession(remote, { applicationId: pageId });
 
   // Owner sets its `who` section first; attached consumer announces its `agent` card over real IPC.

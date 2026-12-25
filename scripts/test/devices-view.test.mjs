@@ -351,3 +351,59 @@ test('the view is there before the recovery code is used: the lost device comes 
   await settled();
   assert.match(root.text(), /Remove the lost device.*Old laptop/s);
 });
+
+test('a device takeover shows Take page back and Confirm device in the devices view', async t => {
+  const intruder = 'e'.repeat(64);
+  /** @type {unknown[][]} */
+  const calls = [];
+  const state = {
+    phase: 'admitted', publicKey: 'b'.repeat(64), subject: 'device', administrator: true, canAdmit: true,
+    members: [member({ publicKey: 'b'.repeat(64), self: true }), member({ publicKey: intruder, label: 'Unknown phone' })],
+    invites: [], pending: [], notices: [], keyrings: [], access: 'private',
+    takenOver: [{ device: intruder, atMs: Date.UTC(2026, 11, 20), out: ['b'.repeat(64)], canTakeBack: true }],
+  };
+  const root = await mounted(t, state, (name, args) => { calls.push([name, ...args]); });
+  assert.match(root.text(), /Unknown phone took this page over by signing in alone/);
+  assert.ok(root.click('take-over-back'));
+  assert.deepEqual(calls.at(-1), ['admission.takeOverBack']);
+  assert.ok(root.click('confirm-takeover'));
+  assert.deepEqual(calls.at(-1), ['admission.confirmDevice', intruder]);
+});
+
+test('noticeReleaseEvents and noticeTakeover surface release notices and takeover recovery as page notices', async t => {
+  const { noticeReleaseEvents, noticeTakeover } = await import('../../session/refused-writes.mjs');
+  const { pageNotices, removePageNotice } = await import('../../session/page-notices.mjs');
+  /** @type {Set<(msg: unknown) => void>} */
+  const listeners = new Set();
+  const pendingReleases = [
+    { topics: ['notes'], domain: 'app', line: { logId: 'a'.repeat(64), name: 'notes', seq: 3 }, withdrawn: 'security issue', refused: null, waits: null },
+    { topics: ['tasks'], domain: 'app', line: { logId: 'a'.repeat(64), name: 'tasks', seq: 4 }, withdrawn: null, refused: null, waits: { seq: 5, needs: ['net'] } },
+  ];
+  let takenBack = 0;
+  /** @type {Parameters<typeof noticeReleaseEvents>[0]} */
+  const session = fake({
+    extensions: {
+      call: async (/** @type {string} */ name) => {
+        if (name === 'releases.notices') return pendingReleases.splice(0);
+        if (name === 'admission.state') return { takenOver: [{ device: 'c'.repeat(64), atMs: 1_700_000_000_000, out: [], canTakeBack: true }] };
+        if (name === 'admission.takeOverBack') { takenBack += 1; return { takenOver: [] }; }
+        return null;
+      },
+      subscribe: (/** @type {(msg: unknown) => void} */ fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    },
+  });
+  const stopRel = noticeReleaseEvents(session);
+  const stopTake = noticeTakeover(session);
+  t.after(() => { stopRel(); stopTake(); for (const n of pageNotices()) removePageNotice(n.id); });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const ids = pageNotices().map(n => n.id);
+  assert.ok(ids.includes('release:notes:3:withdrawn'));
+  assert.ok(ids.includes('release:tasks:5:waits'));
+  const takeover = pageNotices().find(n => n.id === 'taken-over');
+  assert.ok(takeover);
+  assert.equal(takeover.actions?.[0]?.label, 'Take page back');
+  await takeover.actions?.[0]?.run();
+  assert.equal(takenBack, 1);
+  for (const fn of listeners) fn({ topic: 'admission', state: { takenOver: [] } });
+  assert.equal(pageNotices().some(n => n.id === 'taken-over'), false);
+});

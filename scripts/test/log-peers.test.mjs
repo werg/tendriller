@@ -43,12 +43,12 @@ test('two members link by themselves and carry a fact over the link while the se
   const gate = { paused: false };
   const { owner, agent } = await twoMembers(t, { gate });
   // Presence names the other member online; the mesh dials it as a ring neighbour
-  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex && info.reasons.includes('neighbour')), 'the owner links the agent', 60_000);
-  await until(() => agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the agent links the owner', 60_000);
+  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.id && info.reasons.includes('neighbour')), 'the owner links the agent', 60_000);
+  await until(() => agent.app.peers.list().some(info => info.peer === owner.app.id), 'the agent links the owner', 60_000);
   assert.equal(owner.app.peers.enabled, true);
 
   gate.paused = true;
-  const receivedBefore = agent.app.peers.list().find(info => info.peer === owner.app.publicKeyHex).facts.factsReceived;
+  const receivedBefore = agent.app.peers.list().find(info => info.peer === owner.app.id).facts.factsReceived;
   const op = await owner.app.submit({ updates: [{ topic: 'notes', input: { text: 'over the link' } }] });
   await op.materialized();
   const notes = await until(async () => {
@@ -56,7 +56,7 @@ test('two members link by themselves and carry a fact over the link while the se
     return Array.isArray(state) && state.some(note => note?.text === 'over the link') ? state : null;
   }, 'the fact reaches the agent over the link', 30_000);
   // Every pull the agent tried meanwhile was refused: the fact came over its link
-  const link = agent.app.peers.list().find(info => info.peer === owner.app.publicKeyHex);
+  const link = agent.app.peers.list().find(info => info.peer === owner.app.id);
   assert.ok(link.facts.factsReceived > receivedBefore, 'the link counts the fact the owner pushed');
   assert.equal(link.facts.rejected, 0);
   assert.equal(notes.filter(note => note?.text === 'over the link').length, 1);
@@ -73,7 +73,7 @@ test('a role another member gives over a link reaches this device\'s status at o
   const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate, requests });
   await host.syncAll();
   await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
-  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex) && agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the members link', 60_000);
+  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.id) && agent.app.peers.list().some(info => info.peer === owner.app.id), 'the members link', 60_000);
   await until(() => agent.app.status.canAuthor === true, 'the agent writes');
   const heard = [];
   const stop = agent.app.onStatus(status => heard.push(status.canAuthor));
@@ -102,27 +102,27 @@ test('a held link is to members only, never this device; native handles carry me
   const ownerPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
   t.after(() => { ownerPeers.close(); agentPeers.close(); });
   const agentSession = agent.app.signals.session, ownerSession = owner.app.signals.session;
-  await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex, 'a'.repeat(32)), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
-  await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex, ownerSession), /LOG_RTC_SELF|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect(createLogIdentity().id, 'a'.repeat(32)), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect(owner.app.id, ownerSession), /LOG_RTC_SELF|LOG_PEERS?_/);
   await assert.rejects(ownerPeers.connect('not-a-key', agentSession), /Expected a peer device key/);
-  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, 'not-a-session'), /Expected a peer session id/);
+  await assert.rejects(ownerPeers.connect(agent.app.id, 'not-a-session'), /Expected a peer session id/);
   // A link is to one session of a device: a call that names none is refused
-  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, /** @type {any} any: deliberately no session */ (undefined)), /Expected a peer session id/);
+  await assert.rejects(ownerPeers.connect(agent.app.id, /** @type {any} any: deliberately no session */ (undefined)), /Expected a peer session id/);
 
-  await Promise.all([ownerPeers.connect(agent.app.publicKeyHex, agentSession), agentPeers.connect(owner.app.publicKeyHex, ownerSession)]);
-  const mine = ownerPeers.getPeer(agent.app.publicKeyHex, agentSession), theirs = agentPeers.getPeer(owner.app.publicKeyHex, ownerSession);
+  await Promise.all([ownerPeers.connect(agent.app.id, agentSession), agentPeers.connect(owner.app.id, ownerSession)]);
+  const mine = ownerPeers.getPeer(agent.app.id, agentSession), theirs = agentPeers.getPeer(owner.app.id, ownerSession);
   assert.equal(mine.transportKind, 'direct');
   assert.equal(mine.media.available, true);
   assert.equal(theirs.streams.available, true);
-  assert.ok(owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex).reasons.includes('requested'));
+  assert.ok(owner.app.peers.list().find(info => info.peer === agent.app.id).reasons.includes('requested'));
   // A handle names the session it links (a device's tabs and processes each link on their own)
   assert.equal(mine.peerSession, agentSession);
-  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, 'f'.repeat(32)), undefined);
-  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, /** @type {any} any: deliberately no session */ (undefined)), undefined, 'a handle is found by its session only');
+  assert.equal(ownerPeers.getPeer(agent.app.id, 'f'.repeat(32)), undefined);
+  assert.equal(ownerPeers.getPeer(agent.app.id, /** @type {any} any: deliberately no session */ (undefined)), undefined, 'a handle is found by its session only');
   // Asking again while linked is a no-op
-  await ownerPeers.connect(agent.app.publicKeyHex, agentSession);
+  await ownerPeers.connect(agent.app.id, agentSession);
   assert.equal(ownerPeers.peers().length, 1);
-  ownerPeers.release(agent.app.publicKeyHex, agentSession);
+  ownerPeers.release(agent.app.id, agentSession);
 });
 
 test('two members with a shared window open are each other\'s viewers, linked by its group, and its drafts cross', { timeout: 120_000 }, async t => {
@@ -131,28 +131,28 @@ test('two members with a shared window open are each other\'s viewers, linked by
   t.after(() => { mine.close(); theirs.close(); });
   mine.open(); theirs.open();
   // The page presence lists each in the window's group, and the mesh links them for it
-  await until(() => mine.viewers().some(viewer => viewer.device === agent.app.publicKeyHex), 'the owner sees the agent viewing the window', 60_000);
-  await until(() => theirs.viewers().some(viewer => viewer.device === owner.app.publicKeyHex), 'the agent sees the owner viewing the window', 60_000);
-  await until(() => owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex)?.reasons.includes(`group:${mine.topic}`), 'a link for the window group', 60_000);
+  await until(() => mine.viewers().some(viewer => viewer.device === agent.app.id), 'the owner sees the agent viewing the window', 60_000);
+  await until(() => theirs.viewers().some(viewer => viewer.device === owner.app.id), 'the agent sees the owner viewing the window', 60_000);
+  await until(() => owner.app.peers.list().find(info => info.peer === agent.app.id)?.reasons.includes(`group:${mine.topic}`), 'a link for the window group', 60_000);
 
   const stop = new AbortController();
   t.after(() => stop.abort());
   const drafts = [];
   void (async () => { for await (const item of theirs.signals.subscribe({ topics: ['draft'], signal: stop.signal })) drafts.push(item); })();
   await until(async () => { await mine.signals.send('draft', { text: 'typing…' }); return drafts.length > 0; }, 'the draft reaches the agent', 30_000);
-  assert.equal(drafts[0].authorId, owner.app.publicKeyHex);
+  assert.equal(drafts[0].authorId, owner.app.id);
   assert.deepEqual(drafts[0].payload, { text: 'typing…' });
 
   // Hiding the window leaves its group: the other side no longer lists this device
   theirs.hide();
-  await until(() => !mine.viewers().some(viewer => viewer.device === agent.app.publicKeyHex), 'the agent left the window group', 60_000);
+  await until(() => !mine.viewers().some(viewer => viewer.device === agent.app.id), 'the agent left the window group', 60_000);
 });
 
 test('a native call agent in audio mode receives a person\'s audio over its link and opens a data stream to them', { timeout: 120_000 }, async t => {
   const { owner, agent } = await twoMembers(t);
   const personPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
   t.after(() => { personPeers.close(); agentPeers.close(); });
-  const person = owner.app.publicKeyHex;
+  const person = owner.app.id;
 
   const tracks = [];
   const call = followCall(pageClient(agent), {
@@ -165,11 +165,11 @@ test('a native call agent in audio mode receives a person\'s audio over its link
   const personSession = pageClient(owner);
   await personSession.presence.set('call', { id: 'main', mode: 'av' });
   await until(() => call.participants().some(p => p.peerId === person), 'the agent sees the person in the call');
-  await personPeers.connect(agent.app.publicKeyHex, agent.app.signals.session);
+  await personPeers.connect(agent.app.id, agent.app.signals.session);
   await until(() => call.directPeers().includes(person), 'the agent holds a link to the person', 60_000);
 
   // The person sends audio: the agent gets a receiver attributed to them, with RTP flowing
-  const peer = personPeers.getPeer(agent.app.publicKeyHex, agent.app.signals.session);
+  const peer = personPeers.getPeer(agent.app.id, agent.app.signals.session);
   const audio = createNativeAudioTrack();
   peer.media.addTrack(audio.raw);
   // 20 ms frames of a stand-in codec (the receiver hands RTP payloads on as they come)

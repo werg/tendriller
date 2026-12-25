@@ -14,7 +14,6 @@ import {
 } from '../../first-app-fixture.mjs';
 import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
-import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // Passkey self-admission end to end: the packed host under Miniflare, the downloaded first-app
@@ -170,7 +169,7 @@ test('a new device opens the page with the account passkey while no member is on
   await unlock.waitFor({ timeout: 90_000 }).catch(async error => {
     await phoneTab.screenshot({ path: join(shots, 'phone-unlock-failure.png'), fullPage: true }).catch(() => {});
     const seen = await phoneTab.evaluate(async () => {
-      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (window.tendril?.application?.backend);
+      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (/** @type {unknown} */ (window.tendril?.application?.backend));
       const a = /** @type {Partial<import('../../../session/log-admission.mjs').AdmissionState> | undefined} */ (await s?.extensions?.call('admission.state', []).catch(e => String(e)));
       return { status: s?.status, phase: a?.phase, member: a?.members?.some(m => m.self), waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys,
         epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyUnlock: a?.passkeyUnlock, keyringUnlock: a?.keyringUnlock,
@@ -198,7 +197,7 @@ test('a new device opens the page with the account passkey while no member is on
   await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 }).catch(async error => {
     await phoneTab.screenshot({ path: join(shots, 'phone-notes-failure.png'), fullPage: true });
     const seen = await phoneTab.evaluate(async () => {
-      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (window.tendril?.application?.backend);
+      const s = /** @type {import('../../../session/browser.mjs').BrowserPageSession | undefined} */ (/** @type {unknown} */ (window.tendril?.application?.backend));
       const a = /** @type {Partial<import('../../../session/log-admission.mjs').AdmissionState> | undefined} */ (await s?.extensions?.call('admission.state', []).catch(e => String(e)));
       return { status: s?.status, notes: document.querySelector('#notes')?.innerText, waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys, epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyNote: document.querySelector('.passkey-status')?.textContent };
     }).catch(e => String(e));

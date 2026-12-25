@@ -1,20 +1,17 @@
 // Writes on a private page that bring content in: each is accepted (the sealed fact declares the
 // content it brings, Chronolog's `content`), readers read it back, and the host holds ciphertext
 // only, no plaintext, path or identity node of it.
-import { join } from 'node:path';
-import { recoveryKey } from '../recovery-key.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
-import { signMLDSA65Sync } from '@chronolog/peer-session/signing';
 import {
   LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
+import { approvedBy } from '@chronolog/peer-session/testing';
 import { connectPageOwner } from '../../session/native.mjs';
 import { sourceExtensions } from '../../session/log-source.mjs';
 import { PAGE_SOURCE_TOPIC } from '../../session/log-page.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
-import { tempDir } from './helpers/temp-dir.mjs';
 
 /** The log service's store, keeping its keys so a test can read everything the host holds. */
 class RecordingStore extends MemoryBytesStore {
@@ -41,12 +38,16 @@ class RecordingStore extends MemoryBytesStore {
   }
 }
 
-async function privatePage(t) {
+async function privatePage(t, { passkey = null } = {}) {
   const store = new RecordingStore();
   const host = new LogService({ identity: createLogIdentity(), store });
   const owner = createLogIdentity();
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }] });
+  const genesis = await createLog(host, {
+    creator: owner,
+    ...(passkey ? { signers: { proofs: { [passkey.id]: 'passkey' } } } : {}),
+    domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }],
+  });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
@@ -100,37 +101,43 @@ test('an attachment on a private page is the group\'s content: the write naming 
   assert.match(refused.rejectionCode ?? '', /^content:undeclared/u);
 });
 
-test('private repositories bind separately and an approval cannot move another repository', async t => {
-  const { session } = await privatePage(t);
+test('private repositories bind separately and an approval guards only its named repository', async t => {
+  const passkey = createLogIdentity();
+  const origin = 'https://home.example';
+  const { app, session } = await privatePage(t, { passkey });
   const primary = createSourceRepo(session);
   const admin = createSourceRepo(session, { topic: 'repo.admin' });
   assert.equal((await admin.init()).topic, 'repo.admin');
   assert.equal(await primary.isInitialized(), false);
   await assert.rejects(createSourceRepo(session, { topic: 'notes' }).init(), { code: 'source_topic_invalid' });
-  const signer = createLogIdentity();
-  const dir = tempDir(t, 'offline-');
-  const offline = recoveryKey(join(dir, 'key'), true);
-  await admin.protectMain({ mode: 'dual', server: signer.publicKeyHex, recovery: offline.publicKey });
-  await assert.rejects(admin.sealProgram('bad'), { code: 'source_seal_refused' });
-  assert.equal(await admin.sealProgram(signer.publicKeyHex), true);
-  assert.equal((await primary.repositoryInfo()).sealed, false);
-  await admin.commit({ ref: 'review', files: { 'README.md': 'first' }, message: 'Propose' });
-  const review = await admin.mergeReview('review');
-  assert.equal(review.body.topic, 'repo.admin');
+
+  // Chronolog 0.4 log-level approval guards repo.admin's default branch without affecting primary
+  await app.setApproval({ origin, on: ['topic:repo.admin'] }, { approved: approvedBy(passkey, origin) });
+  const proposed = await admin.commit({ ref: 'review', files: { 'README.md': 'first' }, message: 'Propose' });
+  assert.equal(proposed.outcome, 'updated');
   assert.equal(await admin.resolve('main'), null);
-  const issued = Date.now();
-  const signature = Buffer.from(signMLDSA65Sync(signer.signingSeed, new TextEncoder().encode(review.message + ':' + issued))).toString('hex');
-  await assert.rejects(primary.mergeMain(review, { issued, signature }), { code: 'source_review_invalid' });
-  await admin.mergeMain(review, { issued, signature });
-  assert.equal(await admin.resolve('main'), review.head);
-  const next = { server: createLogIdentity().publicKeyHex, recovery: createLogIdentity().publicKeyHex };
-  const request = await admin.recoveryReview(next);
-  assert.throws(() => offline.authorize(request, 'wrong'), /confirm/);
-  const proof = { ...next, signature: offline.authorize(request, request.message) };
-  await admin.recoverMain(proof);
-  assert.equal((await admin.mainApproval()).server, next.server);
-  assert.equal((await admin.repositoryInfo()).sealed, true);
-  assert.equal(await admin.resolve('main'), review.head);
-  await assert.rejects(admin.recoverMain(proof), { code: 'source:invalid_recovery' });
+  const pushMain = {
+    action: 'push',
+    ref: 'refs/heads/main',
+    expectedOldSha: null,
+    expectedRevision: null,
+    newSha: proposed.commitSha,
+    commits: [],
+  };
+  // Without passkey approval, pushing to repo.admin's default branch is refused
+  const unapproved = await (await app.submit({ updates: [{ topic: 'repo.admin', command: 'push', input: pushMain }] })).materialized();
+  assert.equal(unapproved.outcome, 'rejected');
+  assert.equal(unapproved.rejectionCode, 'source:approval_required');
+  assert.equal(await admin.resolve('main'), null);
+
+  // With passkey approval for the matching origin, pushing to repo.admin's main succeeds
+  const approvedOp = await (await app.submit({
+    updates: [{ topic: 'repo.admin', command: 'push', input: pushMain }],
+    approved: approvedBy(passkey, origin),
+  })).materialized();
+  assert.equal(approvedOp.outcome, 'accepted', approvedOp.rejectionCode);
+  assert.equal(await admin.resolve('main'), proposed.commitSha);
+  // Primary repository remains untouched and unsealed
   assert.equal(await primary.resolve('main'), null);
+  assert.equal((await primary.repositoryInfo()).sealed, false);
 });

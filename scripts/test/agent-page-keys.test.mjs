@@ -42,9 +42,10 @@ test('an agent the owner admits holds the page key before the owner leaves; rest
   assert.equal(agent.joined, true);
   assert.equal(agent.app.status.canAuthor, true, 'the attested join lets the agent author at once');
   assert.equal(pageStatus(agent.app).keyState, 'missing-keys', 'joined, but no member sealed it the page key yet');
-  // The owner's device folds the join, gives the agent its role and seals it the key; then it leaves
+  // The owner's device folds the join, gives the agent its role, confirms its device (Line 15) and seals it the key; then it leaves
   await owner.app.sync();
   await owner.refreshRoles();
+  await owner.app.confirmDevice(agent.app.id);
   await owner.app.close();
   await agent.app.sync();
   assert.ok(agent.app.can('deliver_keys'), 'the agent keys new devices');
@@ -111,7 +112,7 @@ test('waiting for keys counts only the groups a device is entitled to: an agent 
   await agent.app.sync();
   const journal = agent.app.groupOfTopic('journal');
   assert.equal(owner.app.holdsGroup(journal), true);
-  assert.ok(owner.app.session.authority.latest().registers.groups.get(journal).currentEpoch > 0, 'the owner keyed the journal');
+  assert.ok(owner.app.session.authority.latest().registers.groups.get(journal)?.currentEpoch, 'the owner keyed the journal');
   assert.equal(agent.app.holdsGroup(journal), false);
   assert.equal(await waiting(agent), false, 'the agent holds the page key; the journal is not its to wait for');
   // A new device of the owner's account is entitled to the journal: it waits until a member keys it

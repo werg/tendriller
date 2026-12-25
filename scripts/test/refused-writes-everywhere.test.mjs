@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, QuickJsSandbox, admitPrincipal, connectLogApplication,
+  ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, admitPrincipal, connectLogApplication,
   createLog, createLogIdentity, notaryPolicy, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { backgroundWrite, refusalReport } from '../../contract/refused-writes.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { notedWrites } from '../../session/log-refusals.mjs';
@@ -30,11 +31,11 @@ const until = async (/** @type {() => unknown} */ done, what = 'condition') => {
 };
 const pause = (/** @type {number} */ ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** A page log that closes its past after `slackMs`, and one device's store. */
-async function world(/** @type {import('node:test').TestContext} */ t, slackMs = 1_500) {
+/** A page log that closes its past after `quietMs`, and one device's store. */
+async function world(/** @type {import('node:test').TestContext} */ t, quietMs = 1_500) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity(), somebody = createLogIdentity(), store = new MemoryBytesStore();
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(host.info().anchorKeyHex, { slackMs, intervalMs: 0 }), domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(host.info().voterId, { quietMs, intervalMs: 0 }), domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   await admitPrincipal(host, genesis.logId, { admitter: identity, principalHex: somebody.publicKeyHex, role: 'writer' });
   const cas = new ContentAddressedStore({ store });
   const setup = new LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });

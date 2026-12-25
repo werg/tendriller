@@ -17,7 +17,9 @@ import { pageSession } from '../../session/page-session.mjs';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 import { mountStoppedNotice, sentTime } from '../../docs/tutorial/templates/desktop/stopped-notice.mjs';
 import { miniDocument } from './helpers/mini-dom.mjs';
-import { failingProofs, STOPPING_WASM } from './helpers/stopping-program.mjs';
+import { blockReceiptVerifier, failingProofs, STOPPING_WASM } from './helpers/stopping-program.mjs';
+
+blockReceiptVerifier();
 
 /** @import { TestContext } from 'node:test' */
 const STOPS = 'check > /mnt/checked';
@@ -26,9 +28,9 @@ const STOPS = 'check > /mnt/checked';
 async function openPage(t) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const ann = createLogIdentity(), bob = createLogIdentity();
-  const genesis = await createLog(host, { finality: notaryPolicy(host.info().anchorKeyHex, { slackMs: 60_000, intervalMs: 0 }), creator: ann,
+  const genesis = await createLog(host, { finality: notaryPolicy(host.info().voterId, { quietMs: 60_000, intervalMs: 0 }), creator: ann,
     domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/dev'] }] });
-  await admitPrincipal(host, genesis.logId, { admitter: ann, principalHex: bob.publicKeyHex, role: 'writer' });
+  await admitPrincipal(host, genesis.logId, { admitter: ann, principalHex: bob.id, role: 'writer' });
   const open = async (/** @type {typeof ann} */ identity) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: failingProofs });
     t.after(() => app.close());

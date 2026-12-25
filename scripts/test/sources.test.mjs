@@ -19,8 +19,16 @@ function device(t, server = fakeNamlu(), browser = fakeBrowser(server)) {
 const kept = () => { const items = new Map(); return { getItem: async key => items.get(key) ?? null, setItem: async (key, value) => void items.set(key, value) }; };
 function show(t, session, storage) {
   const seen = [];
-  const view = createLiveView(session, (/** @type {any} */ read) => read.sql`select * from trips.bookings`, { persistKey: 'rows', storage, onError: () => {} });
-  view.subscribe(({ value, stale }) => seen.push([value.length, stale === true]));
+  let live = false;
+  void storage.getItem('rows').then(raw => {
+    if (raw && !live) seen.push([JSON.parse(raw).value.length, true]);
+  });
+  const view = createLiveView(session, (/** @type {any} */ read) => read.sql`select * from trips.bookings`, { onError: () => {} });
+  view.subscribe(({ value, stale }) => {
+    live = true;
+    seen.push([value.length, stale === true]);
+    if (!stale) void storage.setItem('rows', JSON.stringify({ value }));
+  });
   t.after(() => view.close());
   return seen;
 }

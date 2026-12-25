@@ -90,9 +90,10 @@ it('an account that is a member on the log opens the page by its plain URL on a 
   // Not a member: the page's plain URL belongs to another account.
   expect((await openPlainUrl()).status).toBe(403);
 
-  // An administrator admits Bob's first device (as an invite would), naming his account.
+  // An administrator admits Bob's first device, naming his account (role on this device alone).
   const device = createLogIdentity();
-  await app.admitMember({ principalHex: device.publicKeyHex, role: 'reader', accountId: bob.accountId });
+  await app.admitMember({ principalHex: device.publicKeyHex, role: null, accountId: bob.accountId });
+  await app.grant({ subject: `pid:${device.id}`, role: 'reader', target: 'page' });
   // Plain-URL sign-in reads the latest projection on demand, without notifying the DO on admission.
 
   // A new device of Bob's account (only his sign-in, no invite link) opens the plain URL as a guest.
@@ -101,8 +102,8 @@ it('an account that is a member on the log opens the page by its plain URL on a 
   const html = await (await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! } })).text();
   expect(html).toContain('"viewerRole":"guest"');
 
-  // Removing his last device ends the account's access by the plain URL.
-  await app.removeDevice(device.id);
+  // Removing the person (all their devices and grants) ends the account's access by the plain URL.
+  await app.removePerson(bob.accountId);
   await app.close();
   expect((await openPlainUrl()).status).toBe(403);
   const after = await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! }, redirect: 'manual' });

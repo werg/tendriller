@@ -321,7 +321,7 @@ test('generated replies fit a page log\'s relayed signals and arrive whole', { t
     // Relayed through the log service: each device polls it
     for (const deadline = Date.now() + 15_000; received.length < replies.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(received.map(signal => signal.payload), replies.map(reply => reply.payload), 'every piece arrives whole and in order');
-    assert.ok(received.every(signal => signal.authorId === worker.identity.publicKey));
+    assert.ok(received.every(signal => signal.authorId === worker.identity.id));
   } finally { stop.abort(); await service; listening.abort(); await reading; }
 });
 

@@ -7,9 +7,10 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, QuickJsSandbox,
+  ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore,
   createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-session';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
@@ -46,7 +47,7 @@ const definition = defineApplication({
 async function page(t) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', 'counter'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', 'counter'] }] });
   const store = new MemoryBytesStore();
   const cas = new ContentAddressedStore({ store });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
@@ -139,7 +140,7 @@ test('reducers inspect and publish bind topics on the log; members read the auth
   assert.ok(Array.isArray(inspected.sealed));
 
   const members = await run('admission', ['members']);
-  assert.deepEqual(members.members.map(m => m.principalHex), [owner.publicKeyHex]);
+  assert.deepEqual(members.members.map(m => m.principalHex), [owner.id]);
   // A member names itself for the others
   assert.deepEqual(await run('admission', ['name', 'Ada', 'Lovelace']), { displayName: 'Ada Lovelace' });
   assert.equal((await run('admission', ['members'])).members[0].displayName, 'Ada Lovelace');
@@ -155,7 +156,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   const run = (command, args = []) => /** @type {Promise<Answer>} */ (runSessionCommand(owned, command, args, {}));
   const none = await run('admission', ['recovery-status']);
   assert.equal(none.guardians, null);
-  assert.match(none.self.matchCode, /^\d{6}$/u);
+  assert.match(/** @type {{ publicKey?: string }} */ (none.self).publicKey ?? '', /^[0-9a-f]{64}$/u);
   const contacts = [createLogIdentity(), createLogIdentity()];
   const setup = JSON.stringify({ guardians: contacts.map((c, i) => ({ publicKey: c.publicKeyHex, wrapKey: bytesToHex(c.wrapPublicKey), label: `contact ${i}` })), threshold: 2 });
   const set = await run('admission', ['recovery-setup', setup]);
@@ -171,7 +172,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   const { admissionState } = await import('@tendriller/core/log-admission');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity(), guest = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   const admin = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => admin.close());
   await admin.sync();
@@ -181,7 +182,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   await device.sync();
   assert.equal((await admissionState(device)).phase, 'admitted');
   assert.equal((await admissionState(device)).selfRemoved, undefined);
-  await admin.removeMember(guest.publicKeyHex);
+  await admin.removeDevice(guest.id);
   await device.sync().catch(() => {});
   const removed = await admissionState(device);
   assert.equal(removed.phase, 'removed');

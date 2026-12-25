@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogWire,
+  LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogValue, LOG_WIRE_TYPE,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex, createAuthorityEntry } from '@chronolog/peer-session';
@@ -111,7 +111,7 @@ describe('trusted contacts between Personal Homes', () => {
 
     const route = (who: typeof ana, homeId = owner.home.id) => `${who.origin}/_tendril/account/guarding/${homeId}/log`;
     const call = async (who: typeof ana, method: string, args: unknown[], homeId?: string) => {
-      const res = await who.fetcher(`${route(who, homeId)}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeLogWire(args) });
+      const res = await who.fetcher(`${route(who, homeId)}/${method}`, { method: 'POST', headers: { 'Content-Type': LOG_WIRE_TYPE }, body: encodeLogValue(args) as BodyInit });
       return { status: res.status, text: await res.text() };
     };
     // Eve is no contact of the owner's Home; Ana is, but the log does not name her yet

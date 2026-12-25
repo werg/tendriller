@@ -10,6 +10,8 @@ import {
   createLogIdentity,
   createLogServiceHandler,
   createBuiltinRuntime,
+  decodeLogValue,
+  encodeLogWire,
 } from '@chronolog/peer-session/log-service';
 import { giveAwayAgentCreation, openLogPage, syncOwnerRole, readPageBuilderPolicy } from '../../session/log-page.mjs';
 import { setGuestDeciders } from '../../session/log-grants.mjs';
@@ -36,7 +38,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
  */
 function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
   const identity = createLogIdentity();
-  let service = new LogService({ identity, store: new MemoryBytesStore() });
+  let service = new LogService({ identity, origins: [new URL(BASE).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler(({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }), { prefix: '/_tendril/log' });
   let logId = null, restoreLogId = null, deletedLogId = null, gone = false;
   const calls = [];
@@ -47,7 +49,9 @@ function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
     calls.push(method);
     if (gone) return Response.json({ error: 'LOG_GONE: this page was deleted' }, { status: 410 });
     if (method === 'page') {
-      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), ...(pageOwner ? { owner: pageOwner } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
+      let genesisWire;
+      if (logId) try { genesisWire = encodeLogWire(await service.heldGenesis(logId)); } catch { /* lost */ }
+      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), ...(pageOwner ? { owner: pageOwner } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
     }
     if (method === 'attest') {
@@ -55,10 +59,14 @@ function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
     }
     if (method === 'openLog' && (account !== owner || restoreLogId)) return Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+    const rawReqBytes = method === 'giveCopy' ? new Uint8Array(await request.clone().arrayBuffer()) : null;
     const res = await handler(request);
-    if (method === 'openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
-    // The page's log is its own again once a restore completes
-    if (method === 'completeRestore' && res.ok) { logId = restoreLogId ?? logId; restoreLogId = null; }
+    if (method === 'openLog' && res.ok) logId = (/** @type {{ result?: { logId?: string } }} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))).result?.logId ?? logId;
+    // The page's log is its own again once a restore completes (`giveCopy` final step has `end: 'log'`)
+    if (method === 'giveCopy' && res.ok && rawReqBytes) {
+      const args = /** @type {readonly unknown[]} */ (decodeLogValue(rawReqBytes));
+      if (/** @type {{ body?: { end?: string } } | undefined} */ (args[2])?.body?.end === 'log') { logId = restoreLogId ?? logId; restoreLogId = null; }
+    }
     return res;
   };
   return {
@@ -68,7 +76,7 @@ function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
     get logId() { return logId; },
     get service() { return service; },
     loseLog({ forget = false } = {}) {
-      service = new LogService({ identity, store: new MemoryBytesStore() });
+      service = new LogService({ identity, origins: [new URL(BASE).origin], store: new MemoryBytesStore() });
       if (forget) { restoreLogId = logId; logId = null; }
     },
     /** The owner starts the page over (server/src/log-service.ts `abandonLostLog`): the lost log is set aside for good. */
@@ -85,7 +93,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const open = async (account, store) => {
-    const page = await openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+    const page = await openLogPage({ settlement: { quietMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
     t.after(() => page.app.close());
     return page;
   };
@@ -123,7 +131,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   // The owner's device that kept the whole history gives the host the log back as it opens
   const restored = await open('acct:owner', ownerStore);
   assert.equal(restored.created, false);
-  assert.ok(restored.restored?.restored, 'the host got the log back');
+  assert.equal(restored.restored, true, 'the host got the log back');
   assert.equal(restored.page.logId, logId);
   assert.equal(host.logId, logId);
   assert.equal(host.calls.filter(m => m === 'openLog').length, 1, 'no new log');
@@ -142,19 +150,20 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   assert.equal(fresh.joined, true);
   await handKeys(restored);
   await fresh.app.sync();
+  await fresh.app.caughtUp();
   assert.deepEqual(notesOf(fresh.app), ['kept', 'by guest', 'after restore', 'guest again']);
   // The host that got the log back goes on anchoring it: its statements continue the chain the
   // devices hold, so the restored log's writes become final. (Fails on Chronolog 2207779f: the
   // restored service signs its chain again from seq 0, an equivocation, and finality stalls.)
   await restored.app.sync();
-  assert.deepEqual(restored.app.session.finality('app').equivocations.map(e => e.seq), [], 'the restored host continues its anchor chain');
+  assert.deepEqual(restored.app.session.finality('app').forks.map(e => e.by), [], 'the restored host continues its anchor chain');
   for (const s of [restored, back, fresh]) await s.app.close();
 });
 
 test('a host whose store lost the page log while its record kept the log id is restored the same way', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ settlement: { quietMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } })).finalized();
@@ -164,9 +173,9 @@ test('a host whose store lost the page log while its record kept the log id is r
   host.loseLog();
   await assert.rejects(open('acct:owner', new MemoryBytesStore()), (/** @type {import('./helpers/present.mjs').Thrown} */ error) => error.code === 'PAGE_LOG_AWAITING_RESTORE');
   const again = await open('acct:owner', ownerStore);
-  assert.ok(again.restored?.restored);
+  assert.equal(again.restored, true);
   assert.equal(host.logId, logId);
-  assert.equal((await host.service.genesisOf(logId)).logId, logId);
+  assert.equal((await host.service.heldGenesis(logId)).logId, logId);
   await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'two' } })).materialized();
   await again.app.sync();
   assert.deepEqual(notesOf(again.app), ['one', 'two']);
@@ -176,7 +185,7 @@ test('a host whose store lost the page log while its record kept the log id is r
 test('with no device holding the lost log, the owner starts the page over: a new log, and the old one is not brought back', { timeout: 180_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ settlement: { quietMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   const lost = host.logId;
@@ -212,9 +221,9 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   const { importSigningPrivateKey } = await import('@chronolog/peer-session');
   const { claimId, createDerivationChallenge, signClaim } = await import('@chronolog/peer-session/kernel');
   const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
-  const keys = identities.map(id => id.publicKeyHex);
+  const keys = identities.map(id => id.id);
   const builders = { builders: keys, threshold: 2 };
-  const opts = { base: BASE, settlement: { slackMs: 3_000, intervalMs: 20 }, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  const opts = { base: BASE, settlement: { quietMs: 3_000, intervalMs: 20 }, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   await assert.rejects(openLogPage({ ...opts, builders }), { code: 'PAGE_COMPUTE_PRIVATE' });
   await assert.rejects(openLogPage({ ...opts, builders: { ...builders, builders: [keys[0], keys[0]] } }), { code: 'PAGE_BUILDERS_INVALID' });
   await assert.rejects(openLogPage({ ...opts, compute: 'worker', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
@@ -234,7 +243,7 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
     const submit = async input => (await app.submit({ updates: [{ topic: '$builders', input }] })).finalized();
     assert.equal((await submit({ action: 'prove', verified: { status: 'step-invalid' } })).outcome, 'rejected');
     const [lie, a, b] = await Promise.all(identities.map((id, i) => vote(id, i ? 1 : 2)));
-    const challenge = createDerivationChallenge(lie, a.payload.outputRef, app.publicKeyHex);
+    const challenge = { ...createDerivationChallenge(lie, a.payload.outputRef, app.publicKeyHex), challenger: app.id };
     assert.equal((await submit(challenge)).outcome, 'accepted');
     const attest = claims => submit({ action: 'attest', challenge: claimId(lie), claims });
     assert.equal((await attest([a])).outcome, 'accepted');
@@ -263,10 +272,10 @@ test('governed publication checks bytes, independent audits and the latest sanct
   const host = pageHost(), store = new MemoryBytesStore();
   const [one, two, audit] = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const { app } = await openLogPage({
-    settlement: { slackMs: 3_000, intervalMs: 20 },
+    settlement: { quietMs: 3_000, intervalMs: 20 },
     base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(),
-    syncIntervalMs: 0, privateLog: false, builders: { builders: [one.publicKeyHex, two.publicKeyHex],
-      auditors: [audit.publicKeyHex], threshold: 2, requireAudit: true },
+    syncIntervalMs: 0, privateLog: false, builders: { builders: [one.id, two.id],
+      auditors: [audit.id], threshold: 2, requireAudit: true },
   });
   t.after(() => app.close());
   const pub = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode('hello') }]);
@@ -288,7 +297,7 @@ test('governed publication checks bytes, independent audits and the latest sanct
   // The host signs its closing anchor once the window after the last entry has passed
   const buildersDomain = app.session.domainOfTopic('$builders'), deadline = Date.now() + 30_000;
   for (;;) {
-    await host.service.anchor();
+    await host.service.vote();
     await app.sync();
     if ((await app.session.queryFinal(buildersDomain, '$builders', {})).kind === 'final') break;
     assert.ok(Date.now() < deadline, 'the builder policy becomes final');
@@ -339,7 +348,7 @@ test('after handing the page to a person the creating agent keeps its copy and w
   const agent = 'agent:maker';
   const host = pageHost({ owner: agent });
   const options = { base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(agent),
-    settlement: { slackMs: 3_000, intervalMs: 20 },
+    settlement: { quietMs: 3_000, intervalMs: 20 },
     builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   const first = await openLogPage(options);
   t.after(() => first.app.close());
@@ -348,6 +357,8 @@ test('after handing the page to a person the creating agent keeps its copy and w
   const theirs = { ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') };
   const owner = await openLogPage(theirs);
   t.after(() => owner.app.close());
+  await first.app.sync();
+  await first.app.confirmDevice(owner.app.id);
   await giveAwayAgentCreation(first.app, 'acct:owner');
   assert.equal(first.app.isAdministrator(), false);
   assert.equal(first.app.can('administrator'), true);
@@ -366,7 +377,7 @@ test('after handing the page to a person the creating agent keeps its copy and w
   assert.deepEqual(notesOf(waiting.app), ['after handover']);
   const back = await openLogPage(theirs);
   t.after(() => back.app.close());
-  assert.equal(back.restored?.restored, true, 'their device restored the whole log');
+  assert.equal(back.restored, true, 'their device restored the whole log');
   assert.equal(host.logId, id);
   assert.deepEqual(notesOf(back.app), ['after handover']);
 });
@@ -376,7 +387,7 @@ test('deferHandover keeps creator governance across background housekeeping unti
   const host = pageHost({ owner: agent, pageOwner: 'acct:owner' });
   const opened = await openLogPage({
     base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(agent),
-    settlement: { slackMs: 3_000, intervalMs: 20 }, builtins: createBuiltinRuntime(), syncIntervalMs: 0,
+    settlement: { quietMs: 3_000, intervalMs: 20 }, builtins: createBuiltinRuntime(), syncIntervalMs: 0,
     deferHandover: true,
   });
   t.after(() => opened.app.close());
@@ -393,7 +404,7 @@ test('an open page stops asking once its host says it was deleted, and keeps ask
   const builtins = createBuiltinRuntime();
   const opened = async () => {
     const host = pageHost();
-    const page = await openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 20 });
+    const page = await openLogPage({ settlement: { quietMs: 3_000, intervalMs: 20 }, base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 20 });
     t.after(() => page.app.close());
     await page.background;
     await (await page.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).materialized();

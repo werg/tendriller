@@ -127,9 +127,7 @@ function ownerFixture(t) {
       return { host: { async request(path, { signal }) { return host(path, signal); } },
         page: { id, applicationId: 'app', slug: ref } };
     },
-    async pageModule() {
-      return { async openPage() { opens++; return { session, async close() { closes++; } }; } };
-    },
+    pageModule: /** @type {any} */ (async () => ({ async openPage() { opens++; return { session, async close() { closes++; } }; } })),
   });
   return {
     checkpoint, workspace, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode,

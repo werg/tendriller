@@ -337,7 +337,8 @@ test('write-topic inference, /src edits and searches, and preview stylesheets', 
     },
   };
   let ran = { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' };
-  const session = /** @type {typeof fake<Parameters<typeof pageFsOp>[0]>} */ (fake)(fakeSession);
+  /** @type {Parameters<typeof pageFsOp>[0]} */
+  const session = /** @type {any} */ (fakeSession);
   await assert.rejects(
     pageFsOp(session, { op: 'edit', path: '/src/a.mjs', oldText: '', newText: 'x', topic: 'os/desktop' }),
     { code: 'invalid_edit' },
@@ -392,7 +393,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     derive: { policy: { mode: 'execute' }, attest: false },
   });
   t.after(() => app.close());
-  app.session.setGroupKey(groupId, 1, epochKey);
+  app.session.setGroupKey(groupId, epochKey);
   await app.sync();
 
   const std = await seedStandardModules(app.cas);
@@ -458,7 +459,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   assert.match(new TextDecoder().decode(repoRead.files.get('page.mjs').bytes), /encrypted-src-v2/u);
 
   // 3. Build directly from encrypted `/src` (`pageDir: 'auto'`, ephemeral `preview: true`) & publish sealed encrypted release!
-  const { next: beforeBuild } = app.history({ tail: true, limit: 1 });
+  const { next: beforeBuild } = await app.history({ tail: true, limit: 1 });
   const built = await buildPageOnSandbox(app, {
     topic: 'os/dev',
     domain: 'app',
@@ -468,7 +469,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   });
   assert.equal(built.ok, true, JSON.stringify(built));
   assert.equal(built.pageDir, '/src');
-  assert.deepEqual(app.history({ cursor: beforeBuild }).commands, [], 'ephemeral preview build from encrypted /src commits zero facts');
+  assert.deepEqual((await app.history({ cursor: beforeBuild })).commands, [], 'ephemeral preview build from encrypted /src commits zero facts');
 
   const pub = await publishSandboxBuild({
     request: async () => ({ ok: true }),

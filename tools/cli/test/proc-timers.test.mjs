@@ -35,7 +35,7 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = /** @
       return { materialized: async () => ({ outcome }) };
     },
   };
-  const watcher = createProcessTimers(fake({ pageId: 'page', config, app, report: r => reports.push(r),
+  const watcher = createProcessTimers(fake({ pageId: 'page', config, app: /** @type {any} */ (app), report: r => reports.push(r),
     request: async (path, { method, body }) => calls.push([path, method, body]) }));
   return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
@@ -152,7 +152,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
+  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.id] }, quorum: 1, quietMs: 180_000, intervalMs: 5_000 }, domains: [
     { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,

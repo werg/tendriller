@@ -36,9 +36,7 @@ const workspace = /** @type {typeof fake<Parameters<typeof readOwnerInbox>[0]['w
       },
     } };
   },
-  async pageModule() {
-    return { async openPage() { return { session, async close() {} }; } };
-  },
+  pageModule: /** @type {any} */ (async () => ({ async openPage() { return { session, async close() {} }; } })),
 });
 try {
   if (mode === 'ack') acknowledge(checkpoint, arg);

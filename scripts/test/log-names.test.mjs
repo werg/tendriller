@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accountSubject } from '../../session/log-grants.mjs';
-import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler, decodeLogValue } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { nameExtensions } from '../../session/log-names.mjs';
@@ -29,7 +29,7 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 /** A page host with accounts' names: `names.set(account, { confirmed, suggested })`. */
 function namesHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity, origins: [new URL(BASE).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const accounts = new Map();
@@ -55,7 +55,7 @@ function namesHost({ owner = 'acct:owner' } = {}) {
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
     const res = await handler(request);
-    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } } | null} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const builtins = createBuiltinRuntime();
@@ -88,14 +88,14 @@ test('a join carries the name its person confirmed; a changed name reaches the l
   host.accounts.set('acct:owner', { confirmed: 'Olive Owner' });
   host.accounts.set('acct:ada', { confirmed: 'Ada Lovelace' });
   const owner = await host.open('acct:owner');
-  assert.equal(await nameOf(owner.app, owner.app.publicKeyHex), 'Olive Owner');
+  assert.equal(await nameOf(owner.app, owner.app.id), 'Olive Owner');
   const adaStore = new MemoryBytesStore();
   const ada = await host.open('acct:ada', { store: adaStore });
   assert.equal(ada.joined, true);
   // On the log from the join fact itself: no second fact names her
-  assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), 'Ada Lovelace');
+  assert.equal(await nameOf(ada.app, ada.app.id), 'Ada Lovelace');
   await owner.app.sync();
-  assert.equal(await nameOf(owner.app, ada.app.publicKeyHex), 'Ada Lovelace');
+  assert.equal(await nameOf(owner.app, ada.app.id), 'Ada Lovelace');
   // A member device answers the line: the first-connect notice shows until then, never after
   const adaNames = nameExtensions(ada.names).methods;
   assert.deepEqual(await adaNames['name.state']().then(s => [s.mode, s.name, s.acknowledged]), ['member', 'Ada Lovelace', false]);
@@ -104,19 +104,19 @@ test('a join carries the name its person confirmed; a changed name reaches the l
   // She renames herself elsewhere (Home, another page): this device puts it on the log when it opens
   host.accounts.set('acct:ada', { confirmed: 'Ada King' });
   const again = await host.open('acct:ada', { store: adaStore });
-  assert.equal(await nameOf(again.app, again.app.publicKeyHex), 'Ada King');
+  assert.equal(await nameOf(again.app, again.app.id), 'Ada King');
   // A name set on the log another way (the CLI) stands until the choice changes again
   await again.app.setDisplayName('Countess');
   await again.app.close();
   const third = await host.open('acct:ada', { store: adaStore });
-  assert.equal(await nameOf(third.app, third.app.publicKeyHex), 'Countess');
+  assert.equal(await nameOf(third.app, third.app.id), 'Countess');
   // Editing in place, this page only: the account's name elsewhere stays
   const state = await nameExtensions(third.names).methods['name.choose']({ choice: 'page', name: 'Lady Ada' });
   assert.deepEqual([state.name, state.choice, state.acknowledged], ['Lady Ada', 'page', true]);
-  assert.equal(await nameOf(third.app, third.app.publicKeyHex), 'Lady Ada');
+  assert.equal(await nameOf(third.app, third.app.id), 'Lady Ada');
   assert.equal(host.accounts.get('acct:ada').confirmed, 'Ada King');
   await owner.app.sync();
-  assert.equal(await nameOf(owner.app, third.app.publicKeyHex), 'Lady Ada');
+  assert.equal(await nameOf(owner.app, third.app.id), 'Lady Ada');
   await Promise.all([third.app.close(), owner.app.close()]);
 });
 
@@ -127,23 +127,23 @@ test('a signed-in person joins anonymously in one choice, and can take a name la
   host.choices.set('acct:ada', { choice: 'anonymous' });
   const ada = await host.open('acct:ada');
   assert.equal(ada.joined, true);
-  assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), undefined);
+  assert.equal(await nameOf(ada.app, ada.app.id), undefined);
   const names = nameExtensions(ada.names).methods;
   assert.deepEqual(await names['name.state']().then(s => [s.mode, s.name, s.choice, s.acknowledged, s.alias]),
-    ['member', null, 'anonymous', true, ada.app.publicKeyHex.slice(0, 4)]);
+    ['member', null, 'anonymous', true, ada.app.id.slice(0, 4)]);
   // The members list names nobody it was not told: the account never becomes the label
   await owner.app.sync();
-  const listed = (await (admissionExtensions(owner.app).methods)['admission.state']()).members.find(m => m.publicKey === ada.app.publicKeyHex);
+  const listed = (await (admissionExtensions(owner.app).methods)['admission.state']()).members.find(m => m.publicKey === ada.app.id);
   assert.equal(listed.displayName ?? null, null);
-  assert.equal(listed.label, `Anonymous · ${ada.app.publicKeyHex.slice(0, 4)}`);
+  assert.equal(listed.label, `Anonymous · ${ada.app.id.slice(0, 4)}`);
   assert.doesNotMatch(listed.label, /acct:ada/u);
   // Later she shows her name everywhere: on the log at once
   await names['name.choose']({ choice: 'account', name: 'Ada Lovelace' });
-  assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), 'Ada Lovelace');
+  assert.equal(await nameOf(ada.app, ada.app.id), 'Ada Lovelace');
   assert.equal(host.accounts.get('acct:ada').confirmed, 'Ada Lovelace');
   // And anonymous again: the name leaves the log
   await names['name.choose']({ choice: 'anonymous' });
-  assert.equal(await nameOf(ada.app, ada.app.publicKeyHex), undefined);
+  assert.equal(await nameOf(ada.app, ada.app.id), undefined);
   await assert.rejects(names['name.choose']({ choice: /** @type {any} any: a deliberately unknown choice */ ('everyone') }), { code: 'PAGE_NAME_CHOICE' });
   await assert.rejects(names['name.choose']({ choice: 'page', name: ' ' }), { code: 'PAGE_NAME_INVALID' });
   await Promise.all([ada.app.close(), owner.app.close()]);
@@ -171,7 +171,7 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
     { text: 'anonymous again', by: 'acct:guest' },
   ]);
   // A guest never joins: no member record names it
-  assert.equal((await owner.app.members()).some(m => m.principalHex === guest.app.publicKeyHex), false);
+  assert.equal((await owner.app.members()).some(m => m.principalHex === guest.app.id), false);
   await Promise.all([guest.app.close(), owner.app.close()]);
 });
 
@@ -220,6 +220,6 @@ test('a visitor without an account reads a read page and writes on a write-anony
   await (await visitor.app.write('book', 'sign', { text: 'hi from nobody' })).finalized();
   await owner.app.sync();
   assert.deepEqual((await bookEntries(owner.app)).at(-1), { text: 'hi from nobody', by: 'anyone' });
-  assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.app.publicKeyHex), false);
+  assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.app.id), false);
   await Promise.all([visitor.app.close(), owner.app.close()]);
 });

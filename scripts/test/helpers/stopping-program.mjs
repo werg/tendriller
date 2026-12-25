@@ -1,3 +1,5 @@
+import { registerHooks } from 'node:module';
+
 // A program whose run no device can finish while its proof verifier does not load: it asks for one
 // check (`chronolog_proc.zk_verify`) and ends. A device given `failingProofs` stops at it, which is
 // how the tests bring a page to a halt whatever a run may record by itself.
@@ -6,8 +8,20 @@
 //     (func (export "_start") (drop (call $verify (i32.const 0) (i32.const 8) (i32.const 0) (i32.const 8) (i32.const 64)))))
 export const STOPPING_WASM = new Uint8Array(Buffer.from('AGFzbQEAAAABDQJgBX9/f39/AX9gAAACHAEOY2hyb25vbG9nX3Byb2MJemtfdmVyaWZ5AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKEgEQAEEAQQhBAEEIQcAAEAAaCw==', 'base64'));
 
-/** `derive` of a session whose proof verifier does not load. */
+let hooked = false;
+/** Keep Chronolog's lazy receipt verifier chunk from loading in this Node process so `zk_verify` faults. */
+export function blockReceiptVerifier() {
+  if (hooked) return;
+  hooked = true;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.includes('receipt-verifier-wasm')) throw new Error('INJECTED_FAILURE');
+      return nextResolve(specifier, context);
+    },
+  });
+}
+
+/** `derive` of a session that executes commands locally so `STOPPING_WASM` hits the blocked proof verifier. */
 export const failingProofs = Object.freeze({
   policy: Object.freeze({ mode: /** @type {const} */ ('execute') }),
-  processProofs: Object.freeze({ loadVerifier: async () => { throw new Error('INJECTED_FAILURE'); } }),
 });

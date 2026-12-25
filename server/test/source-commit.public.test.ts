@@ -4,7 +4,7 @@ import { createAuthorityEntry } from '@chronolog/peer-session';
 import { bytesToBase64, gitObjectSha } from '../../contract/source.mjs';
 import { create, req, type Handle } from './helpers';
 
-const source = { hash: 's'.repeat(64), reduce: (state: unknown) => ({ state: state ?? {} }) };
+const source = { hash: 'a'.repeat(64), reduce: (state: unknown) => ({ state: state ?? {} }) };
 const base = (h: Handle) => `${h.page_url.replace(/\/*$/u, '')}/_tendril/log`;
 const client = (h: Handle) => connectLogService(base(h), { fetch: (input, init) => req(input, init) });
 const commit = (message: string) => {

@@ -138,7 +138,7 @@ test('a deployment by hand names its release logs or says it has none', async ()
     [async () => new Response('', { status: 503 }), /answered 503/],
     [async () => new Response('<p>Not JSON</p>'), /JSON/],
     [async () => Response.json({ pins: { tendriller: 'short' } }), /Invalid RELEASE_CHANNELS/],
-  ])) await assert.rejects(deploymentChannel({ channelBase: base }, { env: {}, fetcher }), error => error.message.includes(base + '/status') && reason.test(error.message));
+  ])) await assert.rejects(deploymentChannel({ channelBase: base }, { env: {}, fetcher }), error => error instanceof Error && error.message.includes(base + '/status') && reason.test(error.message));
 });
 
 test('a deployment follows the release logs of its own service', t => {

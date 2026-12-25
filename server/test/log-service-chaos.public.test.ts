@@ -21,7 +21,7 @@ import {
 import { create, inDO, req, type Handle } from './helpers';
 
 const notes = {
-  hash: 'n'.repeat(64),
+  hash: 'a'.repeat(64),
   reduce: (state: unknown, _command: string, input: unknown) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
 };
 

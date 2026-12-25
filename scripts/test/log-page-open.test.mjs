@@ -3,7 +3,8 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogApplicationSession, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { onTimeline } from '../../session/timeline.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 

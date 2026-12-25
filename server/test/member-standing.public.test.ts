@@ -106,10 +106,17 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const account = home.h.account!;
   await env.ACCOUNTS.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at) VALUES ('account', ?, ?, ?, ?)").bind(account, home.h.id, account, Date.now()).run();
   const ann = await member(72041, ACME), ben = await member(72042, ACME);
-  await home.join(ann); await home.join(ben);
+  const annHome = await home.join(ann), benHome = await home.join(ben);
   await home.app.grant({ subject: `acct:${ben.accountId}`, role: 'writer', target: 'page' });
-  // A list from earlier has both
+  // Mark Home as followed and let its signers sign the authority state so members can show seats
   await publishHomeDelegation(home.app, [{ accountId: account, role: 'admin' }, { accountId: ann.accountId, role: 'writer' }, { accountId: ben.accountId, role: 'writer' }]);
+  await vi.waitFor(async () => {
+    await home.app.sync();
+    await annHome.app.sync();
+    await benHome.app.sync();
+    expect(await annHome.app.session.seatFor('home', ['writer'])).not.toBeNull();
+    expect(await benHome.app.session.seatFor('home', ['writer'])).not.toBeNull();
+  }, { timeout: 30_000, interval: 200 });
 
   // A page of the same account that follows Home, and gives no role of its own
   const h = await createPage({ token: home.h.token, agent: home.h.agent }), base = `${h.page_url.replace(/\/?$/u, '/')}_tendril/log`, now = Date.now(), raw = crypto.randomUUID();
@@ -134,16 +141,13 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   await app.grant({ subject: 'from:home/admin', role: 'admin', target: 'page' });
   await app.grant({ subject: 'from:home/writer', role: 'writer', target: 'page' });
   await app.grant({ subject: 'from:home/reader', role: 'reader', target: 'page' });
-  const joined = async (who: Person) => {
-    const device = createLogIdentity();
-    const attestation = await inDO(h.id, t => logServiceHost(t).service.issueJoinAttestation(genesis.logId, { deviceHex: device.publicKeyHex, accountId: who.accountId, issuedAtMs: Date.now() }));
-    const own = await open(device);
-    await own.join({ accountId: who.accountId, attestation });
+  const joined = async (memberHome: typeof annHome) => {
+    const own = await open(memberHome.identity);
+    await own.join({ seatOf: memberHome.app.session, source: 'home', audiences: ['writer'] });
     await own.close();
-    return device.publicKeyHex;
+    return memberHome.identity.publicKeyHex;
   };
-  const devices = [await joined(ann), await joined(ben)];
-  await app.close();
+  const devices = [await joined(annHome), await joined(benHome)];
   const roles = () => inDO(h.id, async t => {
     const service = logServiceHost(t).service, regs = await service.authorityRegisters(genesis.logId);
     return devices.map(key => pageRoleOf(genesis, regs, key));
@@ -151,12 +155,23 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   expect(await roles()).toEqual(['writer', 'writer']);
 
   await left(ann);
-  // An owner's device opens Home, which brings the list up to date
+  // Ann's org membership ended: Home removes Ann, and the page hears the newer authority root
   await home.app.sync();
   const grants = homeDelegationGrants(homeRoster(home.app));
   expect(grants.map(g => [g.accountId, g.role]).sort()).toEqual([[account, 'admin'], [ben.accountId, 'writer']].sort());
+  await home.app.removePerson(ann.accountId);
   await publishHomeDelegation(home.app, grants);
-  await vi.waitFor(async () => expect(await roles()).toEqual([null, 'writer']), { timeout: 20_000, interval: 100 });
+  const stopHearing = app.hearFrom(home.app);
+  try {
+    await vi.waitFor(async () => {
+      await home.app.sync();
+      await app.sync();
+      expect(await roles()).toEqual([null, 'writer']);
+    }, { timeout: 20_000, interval: 200 });
+  } finally {
+    stopHearing();
+    await app.close();
+  }
 });
 
 it('a new device alone signs in, gets the page\'s keys with its join and reads', { timeout: 120_000 }, async () => {

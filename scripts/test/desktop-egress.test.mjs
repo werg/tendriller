@@ -117,7 +117,7 @@ test('a real gateway releases this owner’s approved request once, never anothe
   const fetched = [];
   const asked = [];
   const egress = mountEgress({
-    session: fake(session), storage: memoryStorage(), createEgressGateway,
+    session: fake(/** @type {any} */ (session)), storage: memoryStorage(), createEgressGateway,
     simulate: async () => fake({ states: {} }),
     ask: async request => { asked.push(request); return 'always'; },
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } }); } },
@@ -145,7 +145,7 @@ test('Retry network (nudge) releases a request that no change announced', async 
   const session = fakeSession(procs);
   const fetched = [];
   const egress = mountEgress({
-    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
+    session: fake(/** @type {any} */ (session)), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
     ask: async () => 'once',
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
   });
@@ -163,7 +163,7 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
   const session = fakeSession({ mine: waiting('mine', 'acct-me', 'https://example.org/data.json') });
   const fetched = [];
   const egress = mountEgress({
-    session: fake(session), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
+    session: fake(/** @type {any} */ (session)), storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
     ask: async () => 'deny',
     gatewayOptions: { fetchFn: async url => { fetched.push(url); return new Response('x'); } },
   });
@@ -243,7 +243,7 @@ for (const isPrivate of [true, false]) {
       domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: isPrivate ? { group } : 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }] });
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true } });
     t.after(() => app.close());
-    if (isPrivate) app.session.setGroupKey(group, 1, key);
+    if (isPrivate) app.session.setGroupKey(group, key);
     await app.sync();
     await createOs(app, { name: 'desktop', domain: 'app', packages: {} });
 

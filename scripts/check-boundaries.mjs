@@ -31,10 +31,10 @@ const contractCodecImports = new Map([
   ['contract/source-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/private-publication.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   // Reducer dry runs load a module as the page log runs programs
-  ['contract/source-tools.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
+  ['contract/source-tools.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // Fetching a pinned upstream: its page log's host client, content store and (for updates) session
-  ['contract/source-upstreams.mjs', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
-  ['contract/source-upstreams-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
+  ['contract/source-upstreams.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  ['contract/source-upstreams-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // CAS-backed VFS write planner loads putBlobDag/readBlobDag lazily from the portable kernel codec
   ['contract/vfs-write-tree.mjs', new Set(['@chronolog/peer-session/kernel'])],
   // An own program is held to the runtime's admission check before it is installed
@@ -47,6 +47,10 @@ const contractCodecImports = new Map([
   // A source directory is stored as a content list; the session is named for its type only
   ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  // Public v2 CBOR entries are decoded with Chronolog's entry codec
+  ['contract/source-commits.mjs', new Set(['@chronolog/peer-session'])],
+  // Portable release-channel reader shared by the host and participant owners
+  ['contract/release-channel-read.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
 ]);
 // Layering: `contract/` is the lowest layer, then the host (`server/`), and `session/` (participant
 // owners) sits above both. A lower layer never imports a higher one; code both need moves down
@@ -77,12 +81,12 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
 // workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
-const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/mldsa65.wasm']);
+const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/log-service', '@chronolog/peer-session/mldsa65.wasm', '@chronolog/peer-session/state-tree.wasm']);
 // Hosted `page_env`: Chronolog OS's portable planner and its catalogue format, never its Node modules
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = input => /^node_modules\/@chronolog\/wasm-os\/src\/[^/]+\.mjs$/.test(input);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);

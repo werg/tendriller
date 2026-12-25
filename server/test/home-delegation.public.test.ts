@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { CHRONOLOG_PROTOCOL } from '@chronolog/peer-session';
 import {
+  LOG_WIRE_TYPE,
   LogApplicationSession,
   MemoryBytesStore,
   connectLogService,
   createLog,
   createLogIdentity,
+  encodeLogValue,
   generateEpochKey,
   groupEpoch,
   type LogServiceApi,
@@ -246,7 +249,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const rosterAccounts = () => inDO(homeHandle.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         const regs = await logServiceHost(t).service.authorityRegisters(rosterLogId);
-        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:')).map(g => g.subject).sort();
+        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:') && g.role !== 'owner').map(g => g.subject).sort();
       });
       expect(await rosterAccounts()).toEqual([account, lead, member].map(id => `acct:${id}`).sort());
 
@@ -256,7 +259,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect((await rosterRead(`${logBase(homeHandle)}/roster`, { anonymous: true })).status).toBe(401);
       const outsider = as(homeHandle, await ownerCookie(other, other.account!));
       expect([401, 403]).toContain((await outsider.fetcher(`${logBase(homeHandle)}/roster/genesisOf`, { method: 'POST', body: JSON.stringify([rosterLogId]) })).status);
-      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getLatestCheckpoint`, { method: 'POST', body: JSON.stringify([rosterLogId, 'authority']) })).status).toBe(403);
+      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getLatestCheckpoint?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([rosterLogId, 'authority']) as BodyInit })).status).toBe(403);
       // A managing agent reads it through the team page's API; a personal page has no roster
       const agentRoster = connectLogService(`${BASE}/api/agent/pages/${p.id}/log/roster`, {
         fetch: (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -359,7 +362,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const roster = () => inDO(homeHandle.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         const regs = await logServiceHost(t).service.authorityRegisters(record.logId);
-        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:')).map(g => [g.subject.slice('acct:'.length), g.role]);
+        return [...regs.grants.values()].filter(g => g.target === 'page' && g.subject.startsWith('acct:') && g.role !== 'owner').map(g => [g.subject.slice('acct:'.length), g.role]);
       });
 
       // Home's object refuses: the removal is recorded as pending, with a retry set back

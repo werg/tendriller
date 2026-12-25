@@ -7,7 +7,7 @@
 // member's offline writes are rejected (`MEMBER_REMOVED_NO_KEY`) and never appear on honest peers.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLogIdentity, createLogServiceHandler, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { createLogIdentity, createLogServiceHandler, decodeLogValue, encodeLogWire, LogService, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
 
@@ -28,7 +28,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 function partitionableHost() {
   const seqIdentity = createLogIdentity();
-  const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity: seqIdentity, origins: [new URL(PAGE_BASE).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const offline = new Set();
@@ -36,7 +36,7 @@ function partitionableHost() {
     if (offline.has(tag)) throw Object.assign(new TypeError(`fetch failed (${tag} offline)`), { code: 'ECONNREFUSED' });
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
     const res = await handler(request);
-    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } } | null} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const opened = [];
@@ -45,9 +45,9 @@ function partitionableHost() {
     setOffline(tag, isOff) { if (isOff) offline.add(tag); else offline.delete(tag); },
     async open({ tag, account, role = 'guest', store = new MemoryBytesStore() }) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), signals: false, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50,
+        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), signals: false, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50,
         builtins: testBuiltins(),
-        pageInfo: async () => ({ logId, issuerPublicKeyHex: seqIdentity.publicKeyHex, anchorKeyHex: seqIdentity.publicKeyHex, finality: 'host', accountId: account, role }),
+        pageInfo: async () => ({ logId, genesisWire: logId ? await service.heldGenesis(logId).then(encodeLogWire, () => undefined) : undefined, issuerPublicKeyHex: seqIdentity.publicKeyHex, anchorKeyHex: seqIdentity.publicKeyHex, finality: 'host', accountId: account, role }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,
         inviteEmail: async () => null,
@@ -114,7 +114,7 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   assert.ok(notes(eve.app).some(n => n.id === 'eve-off-1'));
 
   // 3. While they are offline, laptop removes eve -> rotates the page key group to epoch 2 and bumps minWriteEpoch!
-  await laptop.app.removeMember(eve.app.publicKeyHex);
+  await laptop.app.removeDevice(eve.app.id);
   // (applied, not awaited to finality: the offline devices' writes stay inside the log's window)
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'laptop-e2', text: 'written after rotation' } })).materialized();
   await host.syncOnline();

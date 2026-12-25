@@ -3,8 +3,8 @@
 // devices keep the host's central-access keyring in step (session/log-central-access.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { bytesToHex, membersOf, pageRoleOf } from '@chronolog/peer-session';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, decodeLogValue, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { bytesToHex, deviceSubjectOf, membersOf, pageRoleOf, principalOfSubject } from '@chronolog/peer-session';
 import { accountSubject, addOwnerAccount, ownerGrantOf, registersOf } from '../../session/log-grants.mjs';
 import { openLogPage as openPageLog } from '../../session/log-page.mjs';
 // Each open keeps the page's central access and Home link in step once the device is open: wait for it
@@ -26,7 +26,7 @@ const PAGE_ID = 'abcdefghijkl';
 /** A page host: the log service under `_tendril/log/*`, the host's page routes, and Home's route to the page. */
 function pageHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity, origins: [new URL(PAGE).origin, new URL(HOME).origin], store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null, central = null, centralOff = false;
   const homeSeal = homeSealSlot();
@@ -35,13 +35,13 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const owned = async (sub, request) => {
     if (sub === 'access') {
       // As the host's page access summary (server/src/log-service.ts pageAccessSummary)
-      const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.genesisOf(logId)]);
+      const [regs, genesis] = await Promise.all([service.authorityRegisters(logId), service.heldGenesis(logId)]);
       const keys = [...membersOf(genesis, regs)];
       const members = keys.filter(pk => pageRoleOf(genesis, regs, pk) !== null)
         .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? null,
           keyring: regs.keyringScopes.get(publicKey)?.replace(/^invite:.*/u, 'invite') ?? null,
-          ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
-      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && keys.includes(homeSeal.seal.keyring)), members });
+          ...(publicKey === genesis.creator ? { creator: true } : {}) }));
+      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && keys.includes(principalOfSubject(deviceSubjectOf(homeSeal.seal.keyring)))), members });
     }
     if (sub === 'home-seal') return request.method === 'PUT' ? homeSeal.respond(request) : Response.json({ seal: homeSeal.seal });
     if (sub === 'invite-email') {
@@ -60,7 +60,9 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+      let genesisWire;
+      if (logId) try { genesisWire = encodeLogWire(await service.heldGenesis(logId)); } catch { /* lost */ }
+      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
         ...(account === owner ? { homeInbox, centralAccess: offer() } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
@@ -69,7 +71,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
     }
     const res = await handler(await homeSeal.request(request));
-    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = (/** @type {{ result?: { logId?: string } }} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))).result?.logId ?? logId;
     return res;
   };
   // Home's origin: `_tendril/account/t/<page>/log/<sub>` reaches this page as its owner's Home
@@ -101,7 +103,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   // The owner's Home, with its inbox key published
   const homeHost = pageHost();
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
+    definition: home.definition, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
   const host = pageHost();
   let published = null;
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})),
@@ -110,7 +112,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
 
   // The owner's laptop creates the private page; it links itself to Home with an owner keyring
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
   assert.equal(laptop.app.members().find(m => m.keyringScope === 'home')?.role, 'owner');
   // A partner's account writes on the page and on Home (each of its devices has its own key per log)
@@ -119,10 +121,10 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   const partnerWrites = [{ relation: 'grant', subject: accountSubject('acct:partner'), role: 'writer', target: 'page' }];
   assert.equal((await laptop.app.session.submitAuthority(partnerWrites)).ok, true);
   assert.equal((await homeDevice.app.session.submitAuthority(partnerWrites)).ok, true);
-  const partnerPage = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:partner') });
+  const partnerPage = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:partner') });
   const partnerHome = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:partner') });
-  assert.equal(partnerPage.app.isMember(partnerPage.app.publicKeyHex), true);
+    definition: home.definition, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:partner') });
+  assert.equal(partnerPage.app.isMember(partnerPage.app.id), true);
   await partnerPage.app.sync();
   await partnerPage.app.close();
   await laptop.app.close();
@@ -140,21 +142,21 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.match(bound.link, new RegExp(`/invite/${PAGE_ID}/${bound.inviteId}#invite=[0-9a-f]{64}$`, 'u'));
 
   // The invitee's device opens the page with nobody else online
-  const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(null) });
+  const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(null) });
   const redeemed = (await admissionExtensions(visitor.app, { onJoined: visitor.bindTopics }).methods['admission.redeem'](invite.fragment));
   assert.equal(redeemed.waitingForKeys, false);
   assert.deepEqual(/** @type {{ text: string }[]} */ (visitor.app.topic('notes')).map(n => n.text), ['private']);
 
   // Home removes the device; the page keys rotate past it
-  await homeMethods['homePages.remove'](PAGE_ID, visitor.app.publicKeyHex);
+  await homeMethods['homePages.remove'](PAGE_ID, visitor.app.id);
   const after = await homeMethods['homePages.access'](PAGE_ID);
-  assert.equal(after.members.some(m => m.publicKey === visitor.app.publicKeyHex), false);
+  assert.equal(after.members.some(m => m.publicKey === visitor.app.id), false);
   await visitor.app.close();
 
   // Central access from Home: the host's keyring joins as a key courier, and leaves again
   await homeMethods['homePages.central'](PAGE_ID, true);
   const withCentral = await homeMethods['homePages.access'](PAGE_ID);
-  assert.deepEqual(withCentral.members.filter(m => m.keyring === 'central').map(m => [m.publicKey, m.role]), [[host.central.publicKeyHex, 'courier']]);
+  assert.deepEqual(withCentral.members.filter(m => m.keyring === 'central').map(m => [m.publicKey, m.role]), [[host.central.id, 'courier']]);
   await homeMethods['homePages.central'](PAGE_ID, false);
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.keyring === 'central'), false);
 
@@ -166,7 +168,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.equal(roster.rosterLogId, undefined);
   // Removing the partner's device in Home removes the account from a page that does not follow
   // Home's list (its last Home device) by hand (scripts/test/home-delegation.test.mjs: pages that follow)
-  const removed = await homeMethods['admission.removeHomeDevice'](partnerHome.app.publicKeyHex);
+  const removed = await homeMethods['admission.removeHomeDevice'](partnerHome.app.id);
   assert.deepEqual(removed, { removed: true, removedFrom: [PAGE_ID], pendingAccess: [], followingHome: [] });
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'acct:partner'), false);
   await partnerHome.app.close();
@@ -178,18 +180,18 @@ test('a page\'s administrator device keeps the host\'s central-access keyring in
   const host = pageHost();
   // The host offers its keyring from the start: the owner's device admits it as it opens the page
   host.putCentral();
-  const first = host.central.publicKeyHex;
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const firstKey = host.central.publicKeyHex, first = host.central.id;
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   const central = () => laptop.app.members().filter(m => m.keyringScope === 'central').map(m => m.principalHex);
   assert.deepEqual(central(), [first]);
   assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
-  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: first, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: firstKey, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
   // Members seal it the page keys: a device that later holds its secret could open them
   assert.equal(laptop.app.members().find(m => m.principalHex === first)?.role, 'courier');
   // A replaced keyring retires the old one
   host.putCentral();
-  const second = host.central.publicKeyHex;
-  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: second, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
+  const secondKey = host.central.publicKeyHex, second = host.central.id;
+  assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: secondKey, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
   // Turned off at the host: the keyring leaves the log
   assert.deepEqual(await syncCentralAccess(laptop.app, null), { admitted: false, removed: [second] });
   assert.deepEqual(central(), []);
@@ -204,12 +206,12 @@ for (const several of [false, true]) {
   test(`an administrator's device follows the host's central access${several ? ' where two approve' : ''}: a new keyring takes the old one's place, and off takes it away`, { timeout: 120_000 }, async t => {
     const builtins = createBuiltinRuntime(), host = pageHost();
     const open = async (/** @type {string} */ account) => {
-      const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(account) });
+      const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(account) });
       t.after(() => opened.app.close());
       return opened;
     };
     host.putCentral();
-    const first = host.central.publicKeyHex, owner = await open('acct:owner');
+    const first = host.central.id, owner = await open('acct:owner');
     /** @type {import('@chronolog/peer-session/log-service').AuthorityAssertion[]} */
     const administers = [{ relation: 'grant', subject: accountSubject('acct:helper'), role: 'admin', target: 'page' }];
     assert.equal((await owner.app.session.submitAuthority(administers)).ok, true);
@@ -217,17 +219,21 @@ for (const several of [false, true]) {
       await addOwnerAccount(owner.app, 'acct:partner');
       const partner = await open('acct:partner');
       await owner.app.sync();
+      await owner.app.confirmDevice(partner.app.id);
       const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
       await pageOwnerExtensions(owner.app).methods['governance.setQuorum']({ threshold: 2, roles: [], accounts: ['acct:owner', 'acct:partner'] });
       await partner.app.close();
     }
     const helper = await open('acct:helper');
-    assert.equal(helper.app.members().find(m => m.principalHex === helper.app.publicKeyHex)?.role, 'admin');
+    await owner.app.sync();
+    await owner.app.confirmDevice(helper.app.id);
+    await helper.app.sync();
+    assert.equal(helper.app.members().find(m => m.principalHex === helper.app.id)?.role, 'admin');
     const central = () => helper.app.members().filter(m => m.keyringScope === 'central').map(m => m.principalHex);
     assert.deepEqual(central(), [first]);
     host.putCentral();
-    const second = host.central.publicKeyHex;
-    assert.deepEqual(await syncCentralAccess(helper.app, { keyring: second, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
+    const secondKey = host.central.publicKeyHex, second = host.central.id;
+    assert.deepEqual(await syncCentralAccess(helper.app, { keyring: secondKey, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: true, removed: [first] });
     assert.deepEqual(central(), [second]);
     host.offCentral();
     assert.deepEqual(await syncCentralAccess(helper.app, null), { admitted: false, removed: [second] });
@@ -239,12 +245,15 @@ for (const several of [false, true]) {
 test('governance by roles, or by an M-of-N quorum: a gated change becomes a proposal another approver endorses', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const open = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(account) });
+  const open = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs(account) });
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
   const owner = await open('acct:owner');
   // A second owner account (as the host's owner sync names one: a member of `grp:owners`)
   await addOwnerAccount(owner.app, 'acct:partner');
   const partner = await open('acct:partner');
+  await owner.app.sync();
+  await owner.app.confirmDevice(partner.app.id);
+  await partner.app.sync();
   assert.equal(partner.app.isAdministrator(), true);
   const mine = (pageOwnerExtensions(owner.app).methods), theirs = (pageOwnerExtensions(partner.app).methods);
   // Roles by default: an owner's device changes the owner grant alone
@@ -255,7 +264,7 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
   await mine['governance.setQuorum']({ threshold: 2, roles: [], accounts: ['acct:owner', 'acct:partner'] });
   await partner.app.sync();
   const state = await theirs['governance.state']();
-  assert.equal(state.quorum.threshold, 2);
+  assert.equal(state.quorum.need, 2);
   assert.equal(state.approver, true);
   const changed = await mine['admission.ownerGrant']('writer');
   assert.ok(changed.proposed?.proposalId, 'the change waits for a second approver');
@@ -269,15 +278,15 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
 
   // Administrators are covered too: making somebody one waits, a writer is let in by one administrator
   const { syncAgentRoles } = await import('../../session/log-page.mjs');
-  const writer = createLogIdentity().publicKeyHex, administrator = createLogIdentity().publicKeyHex;
+  const writer = createLogIdentity().publicKeyHex, administratorIdentity = createLogIdentity(), administrator = administratorIdentity.publicKeyHex;
   const approve = async (/** @type {string} */ key, /** @type {string} */ role) => /** @type {{ proposed?: { proposalId: string } }} */ (await mine['admission.approve'](key, role)).proposed;
   assert.equal(await approve(writer, 'writer'), undefined);
   const promoted = present(await approve(administrator, 'administrator'));
-  assert.equal(owner.app.members().some(m => m.principalHex === administrator), false);
+  assert.equal(owner.app.members().some(m => m.principalHex === administratorIdentity.id), false);
   await partner.app.sync();
   assert.equal((await theirs['governance.endorse'](promoted.proposalId)).result.applied, true);
   await owner.app.sync();
-  assert.equal(owner.app.members().find(m => m.principalHex === administrator)?.role, 'admin');
+  assert.equal(owner.app.members().find(m => m.principalHex === administratorIdentity.id)?.role, 'admin');
   await assert.rejects(mine['admission.invite']({ role: 'administrator' }), { code: 'ADMISSION_INVITE_QUORUM' });
   assert.equal((await mine['admission.invite']({ role: 'writer' })).role, 'writer');
 
@@ -293,10 +302,10 @@ test('governance by roles, or by an M-of-N quorum: a gated change becomes a prop
 
 test('a quorum for owners is extended to administrators by setting it again', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const owner = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const owner = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
   const mine = pageOwnerExtensions(owner.app).methods;
-  assert.equal((await owner.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], threshold: 1, approvers: 'holders:govern' } }])).ok, true);
+  assert.equal((await owner.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok, true);
   const before = await mine['governance.state']();
   assert.equal(before.coversAdministrators, false);
   assert.deepEqual(before.settings, { threshold: 1, roles: ['owner'], accounts: [] });
@@ -313,7 +322,7 @@ for (const keptInHome of [false, true]) test(`"Only I hold the key": nothing the
   const homeHost = pageHost(), host = pageHost();
   homeHost.putCentral();
   const openHome = () => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
+    definition: home.definition, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: homeHost.fetchAs('acct:owner') });
   const homeDevice = await openHome();
   let published = null, earlier = null, choice = 'kept', enrollment = null, hosted = false, stopAt = null;
   const steps = [];
@@ -347,11 +356,11 @@ for (const keptInHome of [false, true]) test(`"Only I hold the key": nothing the
   const methods = extensions(homeDevice);
   host.setHomeInbox((await methods['homeInbox.ensure']()).inbox);
   host.putCentral();
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'before' } })).finalized();
   const seal = host.homeSeal;
   if (keptInHome) await methods['homeLink.secret']({ logId: laptop.app.logId, origin: new URL(PAGE).origin, pageId: PAGE_ID, seal });
-  const held = { home: homeHost.central.publicKeyHex, page: host.central.publicKeyHex, link: seal.keyring };
+  const held = { home: homeHost.central.id, page: host.central.id, link: principalOfSubject(deviceSubjectOf(seal.keyring)) };
   assert.ok(homeDevice.app.isMember(held.home) && laptop.app.isMember(held.page) && laptop.app.isMember(held.link), 'the host held a key to each');
   await laptop.app.close();
 
@@ -376,10 +385,10 @@ for (const keptInHome of [false, true]) test(`"Only I hold the key": nothing the
   await homeDevice.app.sync();
   assert.equal(homeDevice.app.isMember(held.home), false);
   assert.notEqual(published, earlier);
-  const again = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+  const again = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   assert.equal(again.app.isMember(held.page), false);
   assert.equal(again.app.isMember(held.link), false);
-  assert.deepEqual(again.app.keyrings({ scope: 'home' }).map(m => m.principalHex), [host.homeSeal.keyring]);
+  assert.deepEqual(again.app.keyrings({ scope: 'home' }).map(m => m.principalHex), [principalOfSubject(deviceSubjectOf(host.homeSeal.keyring))]);
   // Home still opens the page with nobody else online, what was written before included
   const { secret } = await methods['homeLink.secret']({ logId: again.app.logId, origin: new URL(PAGE).origin, pageId: PAGE_ID, seal: host.homeSeal });
   assert.equal((await admissionExtensions(again.app, { onJoined: again.bindTopics }).methods['admission.keyring.unlock'](secret)).unlocked, true);
@@ -402,7 +411,7 @@ test('a device names the devices of its own account that joined while it was awa
   const device = async () => {
     const store = new MemoryBytesStore();
     const opened = await openLogPage({ base: HOME, store, imports: home.imports, topics: home.topics, groups: home.groups, definition: home.definition, builtins,
-      settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
+      settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
     // Each call is a new opening on this device: only its store remembers
     const opening = (/** @type {Pick<MemoryBytesStore, 'get' | 'put'>} */ kept = store) => admissionExtensions(opened.app, { store: kept, home: true, ownDevicesAfterMs: 0 }).methods;
     /** What an opening says once it is through with this device's store: the first state does not wait for that. */
@@ -420,7 +429,7 @@ test('a device names the devices of its own account that joined while it was awa
     const confirm = (/** @type {string[]} */ keys) => opening()['admission.confirmDevices'](keys);
     const until = async (/** @type {() => boolean} */ met) => { for (let i = 0; !met(); i += 1) { assert.ok(i < 400, 'in time'); await opened.app.sync(); await new Promise(resolve => setTimeout(resolve, 25)); } };
     const holdsKeys = () => until(() => opened.app.holdsGroup(opened.app.groupOfTopic('homeAccess')));
-    return { ...opened, key: opened.app.publicKeyHex, opening, found, notices, confirm, until, holdsKeys };
+    return { ...opened, key: opened.app.id, opening, found, notices, confirm, until, holdsKeys };
   };
   const phone = await device();
   assert.deepEqual(await phone.notices(), [], 'nothing to compare with, and nobody else');
@@ -468,7 +477,7 @@ async function approvalPage() {
   const host = pageHost(), builtins = createBuiltinRuntime();
   const open = async (/** @type {string | null} */ account) => {
     const fetch = host.fetchAs(account);
-    const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { slackMs: 1_000, intervalMs: 20 }, syncIntervalMs: 50, fetch });
+    const opened = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, settlement: { quietMs: 1_000, intervalMs: 20 }, syncIntervalMs: 50, fetch });
     const signIn = async () => (await fetch(new URL('_tendril/log/attest', PAGE), { method: 'POST', body: JSON.stringify({ deviceHex: opened.app.publicKeyHex }) })).json();
     const read = () => (/** @type {{ text: string }[]} */ (opened.app.topic('notes') ?? [])).map(note => note.text);
     const write = async (/** @type {string} */ text) => { await (await opened.app.write('notes', 'add', { command: 'add', arguments: { text } })).finalized(); };
@@ -548,10 +557,16 @@ test('a page where two people confirm each device: its code and the other approv
   await back.app.sync();
   await partner.until('the device asks', () => partner.app.joinRequests().length === 1);
   // The other approver confirms after this device looked for a proposal and before its own is on the log
-  const submit = back.app.session.submitAuthorityAs.bind(back.app.session);
-  back.app.session.submitAuthorityAs = async (keyring, assertions) => {
-    if (assertions[0].relation === 'propose') await partner.methods['admission.approve'](back.app.publicKeyHex);
-    return submit(keyring, assertions);
+  const hostApi = /** @type {any} */ (back.app.session.host);
+  const selfAdmit = hostApi.selfAdmit.bind(hostApi);
+  let raced = false;
+  hostApi.selfAdmit = async (logId, given) => {
+    const res = await selfAdmit(logId, given);
+    if (!raced && res.ok === false && res.code === 'AUTHORITY_QUORUM_REQUIRED') {
+      raced = true;
+      await partner.methods['admission.approve'](back.app.publicKeyHex);
+    }
+    return res;
   };
   await back.methods['admission.recoveryCode.open'](code);
   await back.until('the content opens', () => back.read().length === 1);
@@ -572,9 +587,9 @@ for (const order of ['before', 'after']) test(`a page that asks for approval of 
   await owner.app.sync(); await owner.app.close();
 
   const back = await open('acct:owner');
-  await back.methods['recovery.request']({ label: 'New laptop' });
+  const asked = await back.methods['recovery.request']({ label: 'New laptop' });
   await new Promise(resolve => setTimeout(resolve, 2_500));
-  for (const contact of contacts) { await contact.app.sync(); await contact.methods['recovery.approve'](back.app.publicKeyHex); }
+  for (const contact of contacts) { await contact.app.sync(); await contact.methods['recovery.approve'](back.app.publicKeyHex, asked.code); }
   await back.app.sync();
   await back.methods['recovery.complete']();
   await back.until('the content opens', () => back.read().length === 1);

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
@@ -239,7 +240,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   assert.ok(kit, 'this checkout has the kit\'s tools and apps');
   const kitNodes = await graph(shared, kit.ref.slice('cas:sha256-'.length));
   const held = new Set([...await graph(shared, image), ...kitNodes]);
-  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: { store, holdsWhole: async hash => held.has(hash) } });
+  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), content: [contentInStore({ store, whole: async hashes => hashes.map(h => held.has(h)) })] });
   const sent = [];
   const putContent = service.putContent.bind(service);
   service.putContent = async request => { sent.push(...request.body.nodes); return putContent(request); };
@@ -250,7 +251,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
   try {
-    if (encrypted) app.session.setGroupKey(group, 1, key);
+    if (encrypted) app.session.setGroupKey(group, key);
     await app.sync();
     const groups = [], kitProbes = [], initialBindings = [];
     const holds = service.holdsContent.bind(service);

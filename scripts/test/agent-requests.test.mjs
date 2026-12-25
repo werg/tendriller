@@ -49,7 +49,7 @@ async function fixture(t) {
 
 test('multi-agent bus retains chat messages, backchannel activity and receipts across reopen', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
-  const author = f.session.identity.publicKey;
+  const author = f.session.id;
   const opId = 'msg-' + 'x'.repeat(100);
   const invalid = await f.session.command('agentMessage', { channel: 'chat', to: ['invalid-key'], text: 'Bad' }, { operationId: 'bad-1' });
   const rejected = await invalid.materialized();
@@ -231,7 +231,7 @@ async function pair(t) {
     const message = sent.get(operationId);
     if (!message) return operationId;
     const value = (await message.session.query('agentFeed', null)).value;
-    return [...value.messages, ...value.activity].find(item => item.author === message.session.identity.publicKey && item.text === message.text)?.operationId ?? operationId;
+    return [...value.messages, ...value.activity].find(item => item.author === message.session.id && item.text === message.text)?.operationId ?? operationId;
   };
   const submit = async (session, name, input, operationId) => {
     const operation = await session.command(name, input, { operationId });
@@ -243,11 +243,11 @@ async function pair(t) {
     user, agent, feed, idOf,
     send: (session, input, operationId) => submit(session, 'agentMessage', input, operationId),
     /** The user asks the agent directly (`@handle` resolves to its signing key). */
-    ask: (text, operationId) => submit(user, 'agentMessage', { channel: 'chat', to: [agent.identity.publicKey], text }, operationId),
+    ask: (text, operationId) => submit(user, 'agentMessage', { channel: 'chat', to: [agent.id], text }, operationId),
     reply: (input, operationId) => submit(agent, 'agentMessage', input, operationId),
     async message(callerId, session = agent) {
       const value = await feed(session), operationId = await idOf(callerId);
-      const message = value.messages.find(item => item.author === user.identity.publicKey && item.operationId === operationId);
+      const message = value.messages.find(item => item.author === user.id && item.operationId === operationId);
       return message && { message, delivery: messageDelivery(message, value),
         receipts: value.receipts[`${message.author}:${message.operationId}`] ?? [],
         replies: value.messages.filter(item => item.inReplyTo?.author === message.author && item.inReplyTo?.operationId === operationId) };
@@ -279,8 +279,8 @@ test('runnable worker answers a second message after restart while the same nati
     const { receipts, replies } = await f.message(id);
     assert.equal(receipts.length, 1);
     assert.equal(replies.length, 1);
-    assert.equal(replies[0].author, f.agent.identity.publicKey);
-    assert.deepEqual(replies[0].to, [f.user.identity.publicKey]);
+    assert.equal(replies[0].author, f.agent.id);
+    assert.deepEqual(replies[0].to, [f.user.id]);
     // The reply reaches the user's replica as an ordinary authored message.
     await eventually(async () => (await f.message(id, f.user))?.delivery === 'answered');
   }
@@ -288,9 +288,9 @@ test('runnable worker answers a second message after restart while the same nati
 });
 
 test('a worker ignores its own messages, unaddressed chat while not primary, and other channels', { timeout: 25000 }, async t => {
-  const f = await pair(t), checkpointPath = await workerFiles(t), self = f.agent.identity.publicKey;
+  const f = await pair(t), checkpointPath = await workerFiles(t), self = f.agent.id;
   let calls = 0;
-  await f.reply({ channel: 'chat', to: [f.user.identity.publicKey], text: 'Agent note' }, 'own-message');
+  await f.reply({ channel: 'chat', to: [f.user.id], text: 'Agent note' }, 'own-message');
   await f.send(f.user, { channel: 'chat', to: [], text: 'General' }, 'general');
   await f.send(f.user, { channel: 'agents', to: [self], text: 'Backchannel' }, 'backchannel');
   await f.arrived('general'); const backchannel = await f.idOf('backchannel'); await eventually(async () => (await f.feed()).activity.some(item => item.operationId === backchannel));
@@ -375,7 +375,7 @@ test('private checkpoints reject concurrent writers and a different scope, prese
 });
 
 test('a fresh worker checkpoint does not repeat a message this agent already answered', { timeout: 20000 }, async t => {
-  const f = await pair(t), checkpointPath = await workerFiles(t), user = f.user.identity.publicKey;
+  const f = await pair(t), checkpointPath = await workerFiles(t), user = f.user.id;
   await f.ask('Already handled', 'historical-request');
   await f.arrived('historical-request');
   await f.reply({ channel: 'chat', to: [user], text: 'Previous durable result',
@@ -402,7 +402,7 @@ test('worker presence rides the page\'s presence: the watcher sees the card, its
   t.after(() => presence.close());
   const roster = watchAgentsPresence(pageSession);
   t.after(() => roster.close());
-  const agent = () => roster.snapshot()[workerSession.identity.publicKey];
+  const agent = () => roster.snapshot()[workerSession.id];
   const assistant = () => agent()?.consumers.find(c => c.consumerId === 'assistant' && c.topics.includes('chat'));
   // Chronolog's signed presence over the page log service: full ML-DSA keys, no signal of the helper's own
   await eventually(() => agent()?.state === 'online' && assistant()?.state === 'listening');
@@ -410,7 +410,7 @@ test('worker presence rides the page\'s presence: the watcher sees the card, its
   assert.equal(agent().handle, 'assistant');
   assert.equal(agent().chatReceiverActive, true);
   // The worker sees its own card too (for its own delivery check)
-  assert.equal(watchAgentsPresence(workerSession).snapshot()[workerSession.identity.publicKey].state, 'online');
+  assert.equal(watchAgentsPresence(workerSession).snapshot()[workerSession.id].state, 'online');
   await presence.close();
   await eventually(() => assistant()?.state === 'stopped');
   assert.equal(agent().state, 'stopped');
@@ -421,7 +421,7 @@ test('worker presence rides the page\'s presence: the watcher sees the card, its
 });
 
 test('a stale cursor rescans the snapshot, skips answered messages and keeps the full original message reference', { timeout: 25000 }, async t => {
-  const f = await pair(t), checkpointPath = await workerFiles(t), user = f.user.identity.publicKey;
+  const f = await pair(t), checkpointPath = await workerFiles(t), user = f.user.id;
   const longId = 'namespaced-' + 'y'.repeat(110), handled = [];
   const options = { consumerId: 'assistant', topics: ['chat'], checkpointPath, scope: 'same-page', roster: noRoster,
     async handleRequest(request) { handled.push(request); return 'Answer: ' + request.text; } };
@@ -513,9 +513,9 @@ test('host base64url ML-DSA-65 roster keys normalize to complete hex keys for pr
 
 test('agentMessage accepts multi-recipient ML-DSA-65 payloads exceeding 16 KiB end-to-end', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
-  const author = f.session.identity.publicKey;
+  const author = f.session.id;
   const recipients = [
-    author,
+    f.session.identity.publicKey,
     '22'.repeat(1951) + '01',
     '22'.repeat(1951) + '02',
     '22'.repeat(1951) + '03',
@@ -525,7 +525,7 @@ test('agentMessage accepts multi-recipient ML-DSA-65 payloads exceeding 16 KiB e
     to: recipients,
     toHandles: ['alpha', 'beta', 'gamma', 'delta'],
     text: 'Review the full rollout checklist: ' + 'z'.repeat(2000),
-    data: JSON.stringify({ summary: 'd'.repeat(6000) }),
+    data: JSON.stringify({ summary: 'd'.repeat(10000) }),
     inReplyTo: { author, operationId: 'root-op-1' },
     hopCount: 1,
     expectReply: true,

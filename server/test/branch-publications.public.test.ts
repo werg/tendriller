@@ -74,7 +74,7 @@ describe('published branches from the page log', () => {
       await app.setBranchPolicy('alice', { kind: 'personal', owner: { accountId: alice.account }, read: { mode: 'restricted', accounts: [alice.account], hidden: true } });
       // The boss's link opens on `supervisor`, Alice's account on `alice`
       await app.setRoute(`link:${boss.linkId}`, 'supervisor');
-      await app.setRoute(`account:${alice.account}`, 'alice');
+      await app.setRoute(`acct:${alice.account}`, 'alice');
 
       // The owner reads every branch
       for (const [branch, text] of [['', 'Main View'], ['~supervisor/', 'Executive Summary'], ['~alice/', 'Alice Workspace']] as const) {
@@ -188,6 +188,7 @@ describe('published branches from the page log', () => {
       const ada = await joined('ada@other.test', []);
       await app.sync();
       await settle([{ relation: 'grant', subject: `acct:${ada.account}`, role: 'admin', target: 'page' }]);
+      await app.confirmDevice(ada.device.id);
       await app.setBranchPolicy('core', { kind: 'shared', read: { mode: 'restricted', groups: ['google-domain:acme.com'] } });
 
       // A member of the group reads the branch; another group's member is refused; an administrator reads every branch

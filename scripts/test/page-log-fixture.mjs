@@ -5,7 +5,7 @@
 // the log's default role, writer). `pageClient()` is the session a page's code sees: the page
 // session with the app's definition bound, so `command(name, input)` and `query(name, input)`
 // follow its routes.
-import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler, decodeLogValue, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
@@ -16,7 +16,7 @@ delete process.env.TENDRIL_WORKSPACE;
 
 export const PAGE_BASE = 'https://page.test/';
 /** Windows short enough that the in-memory host makes facts final within a test, long enough that a write pushed after its local fold is not late. */
-export const FAST_SETTLEMENT = Object.freeze({ slackMs: 3_000, intervalMs: 20 });
+export const FAST_SETTLEMENT = Object.freeze({ quietMs: 3_000, intervalMs: 20 });
 /** Log service calls that pull facts (Chronolog's mesh tests pause the same ones). */
 const FACT_PULLS = new Set(['pullAfter', 'getEntriesByFactIds', 'reconcileUnsequenced', 'boot']);
 
@@ -72,8 +72,9 @@ export function memorySignalSockets(service) {
       const message = /** @type {Parameters<typeof service.authorizeSignalWatch>[0] & { logId: string, relay?: number, args?: unknown[] }} */ (decodeLogWire(String(text)));
       if (this.#state === null) {
         service.authorizeSignalWatch(message).then(answer => {
-          this.#state = { logId: message.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
-          this.#deliver({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerId)) });
+          const signerId = answer.signerId ?? answer.signerHex;
+          this.#state = { logId: message.logId, signerHex: answer.signerHex, signerId, ring: answer.ring };
+          this.#deliver({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, signerId)) });
         }, err => {
           this.#deliver({ error: err instanceof Error ? err.message : String(err) });
           queueMicrotask(() => this.close(1008, 'Signal watch refused'));
@@ -100,14 +101,14 @@ export function memorySignalSockets(service) {
 
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity();
-  const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const service = new LogService({ identity, origins: [new URL(PAGE_BASE).origin], store: new MemoryBytesStore() });
   const signalSockets = memorySignalSockets(service);
   const handler = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
     const res = await handler(request);
-    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } }} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const opened = [];
@@ -151,7 +152,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         pageInfo: async () => {
           const role = account === owner ? 'owner' : account?.startsWith('agent:') ? 'agent' : account ? 'guest' : null;
           // The production page response includes the signed genesis when the host still has it.
-          const genesisWire = logId ? await service.genesisOf(logId).then(encodeLogWire, () => undefined) : undefined;
+          const genesisWire = logId ? await service.heldGenesis(logId).then(encodeLogWire, () => undefined) : undefined;
           return { logId, genesisWire, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
         },
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),

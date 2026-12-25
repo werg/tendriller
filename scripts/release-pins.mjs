@@ -38,7 +38,7 @@ export async function deploymentChannel({ noChannel = false, channelBase }, { en
       const { pins } = await response.json();
       return releasePins(JSON.stringify({ base, pins })).sources.host;
     } catch (error) {
-      throw Error(`Could not read the release logs at ${base}/status: ${error.message}`, { cause: error });
+      throw Error(`Could not read the release logs at ${base}/status: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
   if (env.RELEASE_CHANNELS) return releasePins(env.RELEASE_CHANNELS).sources.host;

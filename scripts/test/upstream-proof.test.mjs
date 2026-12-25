@@ -18,16 +18,16 @@ test('HTTP claims and caller-created inspection objects cannot authorize publish
 
 test('template inspection uses the pinned release log before accepting a new Home manifest', async () => {
   const { LogApplicationSession, LogService, ContentAddressedStore, MemoryBytesStore, createLog, createLogIdentity, createLogServiceHandler } = await import('@chronolog/peer-session/log-service');
-  const { signExportedViewCutQuorum, signHostRequest } = await import('@chronolog/peer-session');
+  const { casRef } = await import('@chronolog/peer-session');
   const { publicationFileHash, preparePublication } = await import('../../session/publication.mjs');
   const { prepareTendrillerSdkPackage } = await import('../../session/sandbox-build.mjs');
-  const owner = createLogIdentity();
-  const signer = createLogIdentity();
-  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity(), svcId = createLogIdentity();
+  const service = new LogService({ identity: svcId, origins: () => true, store: new MemoryBytesStore() });
   const genesis = await createLog(service, {
     creator: owner,
-    finality: { signers: { keys: [owner.publicKeyHex, signer.publicKeyHex] }, quorum: 2, intervalMs: 0 },
+    finality: { signers: { keys: [svcId.id] }, quorum: 1, intervalMs: 0 },
     domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
+    grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
   });
   const asset = new TextEncoder().encode('<p>Home</p>');
   const { treeRoot } = await preparePublication([{ path: 'index.html', bytes: asset, type: 'text/html' }]);
@@ -36,24 +36,43 @@ test('template inspection uses the pinned release log before accepting a new Hom
   const sdk = await prepareTendrillerSdkPackage(publisher.cas, {
     baseUrl, imports: { example: baseUrl + '/example.mjs' }, extraFiles: { 'example.mjs': 'export default 42;' },
   });
-  await publisher.session.publishContent([sdk.ref.slice('cas:sha256-'.length)]);
-  await publisher.close();
+  const sdkHash = sdk.ref.slice('cas:sha256-'.length);
+  await publisher.session.publishContent([sdkHash]);
+  const modHash = await publisher.cas.put(new TextEncoder().encode(`export const releaseChannel = {
+    reduce(s, tx) {
+      const cur = s && typeof s === 'object' ? s : { streams: {} };
+      const stream = tx.payload.stream || 'channel/production';
+      const map = { ...(cur.streams[stream] || {}) };
+      for (const e of JSON.parse(tx.payload.entriesJson)) map[e.key] = e;
+      return { ok: true, state: { streams: { ...cur.streams, [stream]: map } } };
+    },
+    query(s, req) {
+      const map = (s && s.streams && s.streams[req && req.stream]) || {};
+      const restore = v => JSON.parse(JSON.stringify(v).replaceAll('__cas_ref__:', 'cas:sha256-'));
+      return { stream: req && req.stream, entries: Object.keys(map).sort().map(k => [k, restore(map[k])]) };
+    },
+  };`), [], 'public');
+  await publisher.session.publishContent([modHash]);
+  const bound = await publisher.session.bindTopic({ domain: 'release', topic: 'releases', module: casRef(modHash), exportName: 'releaseChannel' });
+  assert.equal(bound.ok, true);
   const manifest = JSON.stringify({ format: 'tendriller-home-bundle/v1', entry: 'index.html', files: [
     { path: 'index.html', sha256: await publicationFileHash(asset), type: 'text/html', size: asset.length },
   ] });
   const manifestHash = await publicationFileHash(new TextEncoder().encode(manifest));
   const now = Date.now();
-  const body = { domain: 'release', viewName: 'channel/production', keyMode: /** @type {const} */ ('order-keyed'), entries: /** @type {[string, Uint8Array][]} */ ([
-    ['template/home', new TextEncoder().encode(JSON.stringify({ version: '2.0.0', seq: 2, manifestHash, treeRoot, publishedAtMs: now, security: 'normal', revoked: false }))],
-    ['pkg/tendriller-sdk', new TextEncoder().encode(JSON.stringify({
-      version: '2.0.0', seq: 2, pkgRef: sdk.ref, libRoot: sdk.libRoot, publishedAtMs: now, security: 'normal', revoked: false,
-    }))],
-  ]) };
-  const draftRequest = signHostRequest({ logId: genesis.logId, action: 'publish_export', body, signer: owner, issuedAtMs: now });
-  const draft = await service.draftExportedView(genesis.logId, draftRequest);
-  const cut = signExportedViewCutQuorum([owner, signer], { logId: genesis.logId, domain: body.domain, viewName: body.viewName, viewRoot: draft.viewRoot, cutTimeMs: now, authoritySeq: 0 });
-  await service.publishExportedView(genesis.logId, (signHostRequest({ logId: genesis.logId, action: 'publish_export', body: { ...body, cut }, signer: owner, issuedAtMs: now })));
-  const handle = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) });
+  const entries = [
+    { key: 'template/home', version: '2.0.0', seq: 2, manifestHash, treeRoot, publishedAtMs: now, security: 'normal', revoked: false },
+    { key: 'pkg/tendriller-sdk', version: '2.0.0', seq: 2, pkgRef: sdk.ref, libRoot: sdk.libRoot, publishedAtMs: now, security: 'normal', revoked: false },
+  ];
+  const op = await publisher.submit({
+    updates: [{ topic: 'releases', command: 'stage', input: { action: 'stage', stream: 'channel/production', entriesJson: JSON.stringify(entries).replaceAll('cas:sha256-', '__cas_ref__:') } }],
+    content: [],
+  });
+  await op.materialized();
+  await publisher.sync();
+  await service.vote(genesis.logId);
+  await publisher.close();
+  const handle = createLogServiceHandler({ call: async (method, args) => Reflect.apply(Reflect.get(service, method), service, args) }, { prefix: '/log' });
   const url = 'https://service.example/_tendril/home-bundle/manifest.json';
   const upstream = { kind: 'home-bundle', url, releaseChannel: { logId: genesis.logId, logUrl: 'https://channel.example/log' } };
   let manifestReads = 0;
@@ -109,7 +128,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
   // A Home that names no release log takes its service's with the first update its owner accepts
   changed = false; hostServes = null;
   const { releaseChannel, ...unnamed } = upstream;
-  const home = { params: { upstream: unnamed } };
+  const home = { params: { upstream: /** @type {{ kind: string, url: string, releaseChannel?: typeof releaseChannel }} */ (unnamed) } };
   let asked = 0, answer = async () => json({ releaseChannel: null });
   const origin = async (input, init) => {
     if (String(input) !== 'https://service.example/api/release-channel') return fetcher(input, init);
@@ -129,7 +148,10 @@ test('template inspection uses the pinned release log before accepting a new Hom
   answer = async () => json({ releaseChannel });
   assert.equal(await offered(), 'update-available', 'the next check asks again');
   const written = [];
-  const publishPublicRelease = async ({ prepared }) => {
+  /** @type {import('../../session/upstream-types.d.mts').PublishPublicRelease} */
+  const publishPublicRelease = async arg => {
+    if (!('prepared' in arg)) throw new Error('expected prepared release');
+    const { prepared } = arg;
     const { hash } = prepared.files.find(file => file.path === 'configuration.json');
     written.push(JSON.parse(atob(prepared.assets.find(asset => asset.hash === hash).bytes)));
     return { revision: 4 };

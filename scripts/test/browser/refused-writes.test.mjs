@@ -18,7 +18,6 @@ import {
 } from '../../first-app-fixture.mjs';
 import { freePort } from '../../lib/free-port.mjs';
 import { chronologArchives } from '../../lib/chronolog-archives.mjs';
-import { freePort } from '../../lib/free-port.mjs';
 import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -60,7 +59,7 @@ test.before(async () => {
   await mkdir(app, { recursive: true }); await mkdir(engine, { recursive: true });
   const run = async (/** @type {string} */ command, /** @type {string[]} */ args) => (await execute(command, args, { cwd: app, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
   await run('tar', ['-xzf', archive('engine'), '-C', engine]);
-  host = await startPackedHost({ root, engine, directory, port: PORT, pageSettlement: { slackMs: 3_000, intervalMs: 500 } });
+  host = await startPackedHost({ root, engine, directory, port: PORT, pageSettlement: { quietMs: 3_000, intervalMs: 500 } });
   const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
   await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
   await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);

@@ -1,4 +1,4 @@
-import { decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { decodeLogValue, encodeLogValue } from '@chronolog/peer-session/log-service';
 
 // The page's Home seal as the host keeps it (server/src/log-service.ts `storeHomeSeal`): a write
 // replaces it only while it still names the keyring the writer saw (`replaces`), and answers
@@ -21,7 +21,8 @@ export function homeSealSlot() {
     /** The same for a request to the host's log service. @param {Request} request */
     async request(request) {
       if (!new URL(request.url).pathname.endsWith('/_tendril/log/openLog')) return request;
-      return new Request(request.url, { method: 'POST', headers: request.headers, body: encodeLogWire([this.opened(decodeLogWire(await request.text())[0])]) });
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      return new Request(request.url, { method: 'POST', headers: request.headers, body: /** @type {BodyInit} */ (encodeLogValue([this.opened(/** @type {any[]} */ (decodeLogValue(bytes))[0])])) });
     },
     /** `openLogPage`'s `homeSeal` route. */
     route: async body => body === undefined ? seal : put(body),

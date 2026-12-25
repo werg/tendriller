@@ -67,7 +67,7 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
   });
 
   try {
-    app.session.setGroupKey(groupId, 1, epochKey);
+    app.session.setGroupKey(groupId, epochKey);
     await app.sync();
     const std = await seedStandardModules(app.cas);
     await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
@@ -207,7 +207,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
   });
 
   try {
-    app.session.setGroupKey(groupId, 1, epochKey);
+    app.session.setGroupKey(groupId, epochKey);
     await app.sync();
     const std = await seedStandardModules(app.cas);
     await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std });

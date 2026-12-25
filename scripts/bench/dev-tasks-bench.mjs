@@ -112,7 +112,7 @@ async function bootSandbox() {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
     creator: identity,
-    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 50 }),
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev', 'procs'] }],
   });
   const app = await LogApplicationSession.open({

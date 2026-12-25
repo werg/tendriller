@@ -52,9 +52,9 @@ test('the same browser’s entries on several pages are one question', async t =
 });
 
 test('back with a recovery code, removing the lost device comes first; Later leaves a note until it is settled', async t => {
-  const state = { removals: [], cameBack: true }, member = (/** @type {object} */ more) => ({ subject: 'device', accountId: 'acct:me', label: 'Me', self: false, publicKey: 'e'.repeat(64), ...more });
+  const state = { removals: [], cameBack: true }, member = (/** @type {object} */ more) => ({ subject: 'device', accountId: 'acct:me', label: 'Me', self: false, publicKey: /** @type {import('@chronolog/peer-session/log-service').LogApplicationSession['id']} */ ('e'.repeat(64)), ...more });
   const { view, text, press, calls, root } = await mounted(t, state, name => { if (name === 'homeRemoval.settled') state.cameBack = false; });
-  view.update(fake({ members: [member({ self: true, publicKey: 'a'.repeat(64) }), member({}), member({ accountId: 'acct:partner', publicKey: 'f'.repeat(64) })] }));
+  view.update(fake({ members: [member({ self: true, publicKey: /** @type {import('@chronolog/peer-session/log-service').LogApplicationSession['id']} */ ('a'.repeat(64)) }), member({}), member({ accountId: 'acct:partner', publicKey: /** @type {import('@chronolog/peer-session/log-service').LogApplicationSession['id']} */ ('f'.repeat(64)) })] }));
   assert.match(text(), /Remove the lost device.*before anything else/su);
   assert.equal(root.querySelectorAll('[data-action="lost-remove"]').length, 1, 'the person’s own other device, nobody else’s');
   await press('lost-later');
@@ -65,8 +65,9 @@ test('back with a recovery code, removing the lost device comes first; Later lea
 });
 
 test('before a removal: could somebody else have the device, or the code? Yes stops the code and asks for a new one', async t => {
-  const device = 'd'.repeat(64), stranger = '5'.repeat(64), me = { subject: 'device', self: true, accountId: 'acct:me', label: 'Phone', publicKey: 'a'.repeat(64) };
-  const members = [me, { ...me, self: false, label: 'Old laptop', publicKey: device }, { ...me, self: false, label: 'Unknown', publicKey: stranger }, { subject: 'keyring', self: false, publicKey: 'c'.repeat(64), scopes: ['keyring:recovery'] }];
+  const pid = (/** @type {string} */ s) => /** @type {import('@chronolog/peer-session/log-service').LogApplicationSession['id']} */ (s);
+  const device = pid('d'.repeat(64)), stranger = pid('5'.repeat(64)), me = { subject: 'device', self: true, accountId: 'acct:me', label: 'Phone', publicKey: pid('a'.repeat(64)) };
+  const members = [me, { ...me, self: false, label: 'Old laptop', publicKey: device }, { ...me, self: false, label: 'Unknown', publicKey: stranger }, { subject: 'keyring', self: false, publicKey: pid('c'.repeat(64)), scopes: ['keyring:recovery'] }];
   let made = 0, through = [{ publicKey: stranger, label: 'Unknown', atMs: 5 }];
   const { view, root, press, calls, text } = await mounted(t, { removals: [], cameBack: false }, name => (name === 'homeRemoval.code' ? { code: true, through } : removal({ done: true })), () => { made += 1; });
   view.update(fake({ phase: 'admitted', administrator: true, recovery: null, keyrings: [{ scope: 'recovery', publicKey: 'c'.repeat(64) }], members }));
