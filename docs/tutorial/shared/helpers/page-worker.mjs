@@ -203,7 +203,7 @@ function defaultOsSettlement(info, overrides = {}) {
 const codeOf = error => /** @type {{ code?: string } | null | undefined} */ (error)?.code;
 
 /**
- * Load an optional helper (`local-sandbox`, `wasm-os/browser`, `wasm-os/zk-verifier`)
+ * Load an optional helper (`local-sandbox`, `wasm-os/browser`)
  * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
  * @template M The module's type.
  * @param {string} sdkFile
@@ -374,7 +374,7 @@ export function servePageWorker({
   osTools = null,
   home = false,
   prefetch, idlePrefetch, residentTopics, topicAffinity,
-  // `true` (built-in host sequence verifier) or `{ loadVerifier }` (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
+  // `true` (built-in host sequence verifier) or `{ loadVerifier }`; loaded on first use.
   processProofs,
 } = {}) {
   return serveBrowserOwner({

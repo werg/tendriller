@@ -176,7 +176,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['wasm-os-step-refusals', '@chronolog/wasm-os/step-refusals', 'wasm-os', 'step-refusals'],
   ['wasm-os-timeline', '@chronolog/wasm-os/timeline', 'wasm-os', 'timeline'],
   ['wasm-os-typed-input', '@chronolog/wasm-os/typed-input', 'wasm-os', 'typed-input'],
-  ['wasm-os-zk-verifier', '@chronolog/wasm-os/zk-verifier', 'wasm-os', 'zk-verifier'],
 ]);
 
 /** Static synthetic modules generated alongside the bundled SDK chunks. @type {Readonly<Record<string, string>>} */
