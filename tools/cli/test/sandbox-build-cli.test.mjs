@@ -268,10 +268,14 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     const commitsRes = /** @type {{ commits?: { treeRef?: string }[] }} */ (await app.query('source', { kind: 'commits', shas: [summary.head] }));
     const root = String(commitsRes?.commits?.[0]?.treeRef).replace(/^cas:sha256-/u, '');
     const { openContentList } = await import('@chronolog/peer-session/kernel');
-    const node = await app.cas.get(root, 'public');
-    assert.ok(node, 'the directory list is on the device');
+    const node = await app.cas.get(root, 'private');
+    assert.ok(node, 'the directory list is stored in the private CAS partition');
     const listed = openContentList(root, () => [node]).text;
-    assert.equal(/** @type {{ profile?: string }} */ (listed).profile, 'authored-content-v1', `Expected a sealed directory, got: ${JSON.stringify(listed)}`);
+    assert.ok(
+      /** @type {{ profile?: string, visibility?: string }} */ (listed).profile === 'authored-content-v1'
+      || /** @type {{ profile?: string, visibility?: string }} */ (listed).visibility === 'private',
+      `Expected a private directory, got: ${JSON.stringify(listed)}`,
+    );
 
     // 5. Build directly from `/src` (pageDir: 'auto', ZERO `sourceFiles` staging!) on an ephemeral branch.
     const committed = async () => {

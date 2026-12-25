@@ -12,7 +12,7 @@ const FIXTURE_RELEASE_REDUCER = `export const releaseChannel = {
     const s = prevState && typeof prevState === 'object' ? prevState : { streams: {}, seqCounters: {} };
     const p = tx.payload && typeof tx.payload === 'object' ? tx.payload : null;
     if (!p) return { ok: false, code: 'release:invalid_payload' };
-    const action = typeof tx.command === 'string' && tx.command ? tx.command : (typeof p.action === 'string' ? p.action : tx.intent);
+    const action = typeof tx.intent === 'string' && tx.intent ? tx.intent : (typeof p.action === 'string' ? p.action : tx.command);
     const stream = typeof p.stream === 'string' ? p.stream : 'channel/production';
     const nextStreams = { ...s.streams };
     const streamMap = { ...(nextStreams[stream] || {}) };

@@ -170,9 +170,9 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
     ...sec(3, [1, 1]),
     ...sec(5, [1, 0x01, 1, 4]),
     ...sec(7, [2, ...enc('memory'), 0x02, 0, ...enc('_start'), 0x00, 1]),
-    ...sec(10, [1, 11, 0, 0x03, 0x40, 0x41, 1, 0x10, 0, 0x45, 0x0d, 0, 0x0b, 0x0b]),
+    ...sec(10, [1, 12, 0, 0x03, 0x40, 0x41, 1, 0x10, 0, 0x45, 0x0d, 0, 0x0b, 0x0b]),
   ]);
-  const program = await compileWasmContinuation(awaitWasm, { maxMemoryBytes: 262144, stackMemoryBytes: 65536 });
+  const program = await compileWasmContinuation(awaitWasm, { maxMemoryBytes: 262144, stackMemoryBytes: 65536, allowWasi: true });
   const ref = await putWasiProcV3Descriptor(app.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE,
     program: await putWasmContinuationProgram(app.cas, program), maxMemoryBytes: 262144, maxFuel: 100000,

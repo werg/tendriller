@@ -462,7 +462,7 @@ const gathering = new WeakMap();
  */
 async function fetchTogether(app, hashes) {
   const absent = [];
-  for (const hash of hashes) if (!(await app.cas.get(hash, 'public'))) absent.push(hash);
+  for (const hash of hashes) if (!(await app.cas.get(hash))) absent.push(hash);
   if (!absent.length) return;
   let next = gathering.get(app);
   if (!next) {
@@ -490,7 +490,7 @@ export async function readSourceTreeText(app, ref) {
     nodes: async hashes => {
       await fetchTogether(app, hashes);
       return Promise.all(hashes.map(async hash => {
-        const node = await app.cas.get(hash, 'public');
+        const node = await app.cas.get(hash);
         if (!node) throw missing(hash);
         return node;
       }));
