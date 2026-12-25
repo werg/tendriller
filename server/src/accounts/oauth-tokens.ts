@@ -4,6 +4,7 @@ import { safeEqual, sha256Hex } from '../ids';
 import { sealTokenWrapKey, unbase64url, unsealTokenWrapKey } from '../mcp-crypto';
 import { activeGrant, cleanup, postOnly, registeredGrant, revokeGrant, type OAuthGrant } from './oauth-data';
 import { requestedScopes } from './oauth-authorization';
+import { redirectRegistered } from './oauth-known-clients';
 import { checkVerifier, form, oauthJson, randomToken, reject, signAccessToken, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 async function clientIdentity(req: Request, params: URLSearchParams, config: OAuthConfig): Promise<OAuthClient> {
@@ -82,7 +83,7 @@ export async function tokenEndpoint(req: Request, env: Env, config: OAuthConfig)
   const type = params.get('grant_type');
   if (type === 'authorization_code') {
     const raw = text(params.get('code'), 'authorization code', 128), hash = await sha256Hex(raw), uri = params.get('redirect_uri');
-    if (!uri || !client.redirectUris.includes(uri)) reject('invalid_grant', 'Invalid authorization code or redirect URI');
+    if (!uri || !redirectRegistered(client, uri)) reject('invalid_grant', 'Invalid authorization code or redirect URI');
     const code = await env.ACCOUNTS.prepare('SELECT grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at,used_at FROM integration_oauth_codes WHERE hash=?')
       .bind(hash).first<{ grant_id: string; redirect_uri: string; challenge: string; sealed_wrap_key: string | null; expires_at: number; used_at: number | null }>();
     const grant = code && await activeGrant(env, config, code.grant_id);

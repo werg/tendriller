@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-25-claude-can-connect"></a>
+
+### 2026-12-25 · [Feature] Claude can connect to Tendriller
+
+Core `0.3.0-rc.17` · Slug `2026-12-25-claude-can-connect` · Changelog only
+
+Add https://tendriller.dev/mcp as a custom connector in Claude, or with claude mcp add in Claude Code, and sign in. Until now the sign-in refused both.
+
+Tendriller only lets in assistants it knows, and Claude was not among them, so adding the connector ended in an error. Claude (web, desktop, mobile and Cowork) and Claude Code are now known to every host that offers hosted MCP, with nothing to configure.
+
+The page where you allow an assistant now also says where you return to, and warns when that is a program on your own computer.
+
+If you run your own host and want Claude left out, set `"claudeClients": false` in `OAUTH_CONFIG_JSON`.
+
+Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_OAUTH.md)
+
 <a id="2026-12-24-teams-and-the-key-to-your-pages"></a>
 
 ### 2026-12-24 · [Security] Pages that move into a team or back follow the right choice about keys

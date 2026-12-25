@@ -1,4 +1,5 @@
 import { validateClientMetadata } from './oauth-client-metadata';
+import { loopbackHost, redirectRegistered } from './oauth-known-clients';
 import type { Env } from '../env';
 import { sha256Hex } from '../ids';
 import { generateWrapKeyPair, sealTokenWrapKey } from '../mcp-crypto';
@@ -30,7 +31,7 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     const params = checkedParameters(url.searchParams), clientId = text(params.get('client_id'), 'client ID', 256);
     const client = config.clients.find(value => value.id === clientId), uri = params.get('redirect_uri');
     // Never redirect an error to a URI that has not matched an explicit registration.
-    if (!client || !uri || !client.redirectUris.includes(uri)) reject('invalid_request', 'Unregistered OAuth client or redirect URI');
+    if (!client || !uri || !redirectRegistered(client, uri)) reject('invalid_request', 'Unregistered OAuth client or redirect URI');
     const state = text(params.get('state'), 'state', 2048);
     let scope: string, challenge: string;
     try {
@@ -51,11 +52,13 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
       if (!(error instanceof OAuthFailure)) throw error;
       return authorizationRedirect(config, uri!, state, { error: error.code, error_description: error.message });
     }
+    const local = loopbackHost(uri!);
     const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
       <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name])}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
       <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
+      <p class="muted" style="font-size:.88rem">${local ? `This gives access to a program on this computer (<code>${escapeHtml(local)}</code>). Allow it only if you just started connecting ${escapeHtml(client!.name)} here.` : `You return to <code>${escapeHtml(new URL(uri!).host)}</code>.`}</p>
       ${decisionForm(token, 'Allow access')}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
   }
   sameOrigin(req, config);
@@ -65,7 +68,7 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
   if ([...params.keys()].some(key => !['intent', 'decision'].includes(key)) || !['allow', 'deny'].includes(params.get('decision') ?? '')) reject('invalid_request', 'Choose allow or deny');
   const value = await consumeIntent(env, browser!, 'authorize', text(params.get('intent'), 'authorization form', 128));
   const client = config.clients.find(item => item.id === value.clientId);
-  if (!client || !client.redirectUris.includes(value.uri as string) || value.resource !== config.resource || value.policy !== await policy(config, client))
+  if (!client || !redirectRegistered(client, value.uri as string) || value.resource !== config.resource || value.policy !== await policy(config, client))
     reject('access_denied', 'Client configuration changed; review a new authorization request', 403);
   if (params.get('decision') === 'deny') return authorizationRedirect(config, value.uri as string, value.state as string, { error: 'access_denied' });
   const now = Date.now(), grantId = 'og_' + randomToken(), code = randomToken(), codeHash = await sha256Hex(code);

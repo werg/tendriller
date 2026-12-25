@@ -3,7 +3,7 @@ import { reject, type OAuthClient } from './oauth-support';
 
 /** Only fetch an exact, operator-approved CIMD URL. Client input cannot supply a destination. */
 export async function validateClientMetadata(client: OAuthClient, redirectUri: string) {
-  if (!client.metadataDocument) return;
+  if (!client.metadataDocument || client.pinned) return;
   try {
     const signal = AbortSignal.timeout(3500);
     const response = await fetch(client.id, { redirect: 'manual', signal, headers: { Accept: 'application/json' } });
