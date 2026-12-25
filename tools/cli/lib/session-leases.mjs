@@ -265,6 +265,15 @@ export async function readDaemonState(workspace) {
 }
 
 /**
+ * Whether the agent program that serves now started within the last `ms`. It records its endpoint anew each
+ * time, before anyone can reach it; `daemon.json` comes later, and until then holds a program that has ended.
+ */
+export async function agentStartedWithin(/** @type {Workspace} */ workspace, /** @type {number} */ ms) {
+  const info = await lstat(join(workspace.paths.owner, 'endpoint.json')).catch(() => null);
+  return Boolean(info) && Date.now() - /** @type {import('node:fs').Stats} */ (info).mtimeMs < ms;
+}
+
+/**
  * Fast non-destructive probe: is the workspace's `tendril agent run` attach endpoint listening?
  * It connects where the agent program recorded it (`endpoint.json`, as an attach does): a socket
  * path past 100 bytes lives in the runtime directory instead of `owner/owner.sock`, and a

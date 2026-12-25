@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
 import { listenLocalIpc } from '@tendriller/core/ipc';
 import {
-  acquireLease, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState,
+  acquireLease, agentStartedWithin, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState,
 } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
@@ -167,4 +167,16 @@ test('a standing agent run stops an on-demand agent first, and leaves a standing
   assert.equal(await takeOverOnDemandAgent(workspace, { timeoutMs: 5_000 }), child.pid);
   assert.equal((await readDaemonState(workspace)).alive, false);
   assert.equal(await takeOverOnDemandAgent(workspace), null, 'nothing left to stop');
+});
+
+test('an agent program that has just opened its socket counts as started, whatever the ended one before it left behind', async t => {
+  const ws = await fakeWorkspace(t), endpoint = join(ws.paths.owner, 'endpoint.json');
+  assert.equal(await agentStartedWithin(ws, 15_000), false);
+  await mkdir(ws.paths.owner, { recursive: true });
+  await writeDaemonState(ws, { pid: 2 ** 30, mode: 'on-demand', startedAt: '2020-01-01T00:00:00.000Z' });
+  await writeFile(endpoint, '{}');
+  assert.equal(await agentStartedWithin(ws, 15_000), true);
+  const before = new Date(Date.now() - 60_000);
+  await utimes(endpoint, before, before);
+  assert.equal(await agentStartedWithin(ws, 15_000), false);
 });

@@ -10,7 +10,7 @@ import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/co
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
-import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, readDaemonState, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState } from './session-leases.mjs';
+import { agentStartedWithin, clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState } from './session-leases.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
@@ -884,12 +884,6 @@ export async function runAgent(workspace, {
  * @typedef {import('@tendriller/core/native-owner').NativeAttachedSession & import('@tendriller/core/native-owner').NativeOperationScope
  *   & Omit<import('@tendriller/core/native-owner').PageOwnerSession, 'query' | 'extensions'> & AttachedAnswers} AttachedSession
  */
-/** Whether the on-demand agent program started within the last `ms`. */
-async function startedWithin(/** @type {Workspace} */ workspace, /** @type {number} */ ms) {
-  const state = /** @type {{ alive?: boolean, startedAt?: string } | null} */ (await readDaemonState(workspace));
-  return Boolean(state?.alive) && Date.now() - Date.parse(state?.startedAt ?? '') < ms;
-}
-
 /**
  * The CLI attach path: authenticate to the local owner daemon and name one page.
  * If no daemon is running yet (or the page profile has not materialized yet), transparently
@@ -944,7 +938,7 @@ export async function attachPage(workspace, ref, { signal, context, waitMs = 15_
     catch (error) {
       // The profile on disk is from the program's last run: one that has just started opens its pages after its
       // socket, so give it the same time as a page it never opened before
-      if (safeCode(error) !== 'SUPERVISOR_PAGE_UNAVAILABLE' || !autoStart || Date.now() >= deadline || !await startedWithin(workspace, waitMs)) throw error;
+      if (safeCode(error) !== 'SUPERVISOR_PAGE_UNAVAILABLE' || !autoStart || Date.now() >= deadline || !await agentStartedWithin(workspace, waitMs)) throw error;
       await new Promise(resolve => setTimeout(resolve, 150));
       signal?.throwIfAborted();
     }
