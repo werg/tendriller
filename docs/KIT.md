@@ -110,7 +110,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/namlu`** Shared Postgres databases ("Spaces") on Namlu, from a page.
   `NamluError`, `openSpaces`, `statement`
 - **`@tendriller/kit/helpers/namlu-money`** The tab's half of money on a ledger, as Namlu builds it (../vendor/namlu-money).
-  `MONEY_ACCESS`, `MoneyError`, `forgetMoney`, `holdReference`, `money`, `pageMoney`
+  `MONEY_ACCESS`, `MoneyError`, `STANDING_ORDER_DAILY_LIMIT_WARN_RATIO`, `forgetMoney`, `holdReference`, `money`, `pageMoney`, `standingOrderLimitWarning`
 - **`@tendriller/kit/helpers/namlu-money-worker`** The Worker's half.
   `keyIn`, `moneyWorker`
 - **`@tendriller/kit/helpers/namlu-space`** A Space on Namlu as a session a live view can follow (`createLiveView`, like a page's own log), and the change stream behind it.
@@ -133,8 +133,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `servePageWorker`
 - **`@tendriller/kit/helpers/passkey`** Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).
   `passkeyButton`, `passkeyScope`, `passkeySupported`
-- **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint for `createLiveView(session, derive, { persistKey, storage.
-  `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `syncState`, `zeroRecordState`
+- **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint for `createLiveView` using Chronolog pictures (`openPagePictures`).
+  `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `openPagePictures`, `persistedSnapshot`, `syncState`, `zeroRecordState`
 - **`@tendriller/kit/helpers/pinned-interface`** A declared command or query (`defineCommand`, `defineQuery`).
   `pinApplicationInterface`
 - **`@tendriller/kit/helpers/pkg-registry`** Zero-dependency browser & Node multi-ecosystem package installer for Chronolog OS (`npm` and `cargo` / crates.io) following Nix Fixed-Output Derivation (FOD) semantics.

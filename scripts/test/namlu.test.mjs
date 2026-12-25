@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createLiveView } from '@chronolog/peer-session';
 import { syncState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 import { NamluError, openSpaces } from '../../docs/tutorial/shared/helpers/namlu.mjs';
+import { STANDING_ORDER_DAILY_LIMIT_WARN_RATIO, standingOrderLimitWarning } from '../../docs/tutorial/shared/helpers/namlu-money.mjs';
 import { GATEWAY, HOME, SERVICE, TRIPS, fakeBrowser, fakeNamlu, until, OWNER } from './helpers/fake-namlu.mjs';
 
 const SOURCES = /** @type {const} */ ({ trips: { space: 'trips', rights: 'write', why: 'Who has booked what' }, home: { space: HOME, why: 'Who is in' } });
@@ -771,4 +772,42 @@ test('disconnect tells Namlu and forgets the tokens', async t => {
   assert.equal(server.log.at(-1).method, 'DELETE');
   assert.equal(stored(browser), null);
   assert.equal(connection.connected, false);
+});
+
+test('standingOrderLimitWarning warns at >= 25% of device daily limit and offers passkey + recovery code', () => {
+  assert.equal(STANDING_ORDER_DAILY_LIMIT_WARN_RATIO, 0.25);
+  assert.equal(standingOrderLimitWarning({ deviceDailyLimit: 200, perDay: 49 }), null, 'below 25% returns null');
+  assert.equal(standingOrderLimitWarning({ deviceDailyLimit: 0, perDay: 50 }), null, 'invalid limit returns null');
+
+  const atThreshold = standingOrderLimitWarning({ deviceDailyLimit: 200, perDay: 50, unit: 'ku' });
+  assert.ok(atThreshold);
+  assert.equal(atThreshold.kind, 'device-daily-limit');
+  assert.equal(atThreshold.exceedsDeviceLimit, false);
+  assert.equal(atThreshold.share, 0.25);
+  assert.equal(atThreshold.sharePct, 25);
+  assert.deepEqual(atThreshold.recommendedAuth, ['passkey', 'recovery-code']);
+  assert.match(atThreshold.title, /25%/);
+  assert.match(atThreshold.message, /passkey and recovery code/i);
+  assert.match(atThreshold.message, /50 ku\/day/);
+  assert.match(atThreshold.actionLabel, /passkey \+ recovery code/i);
+
+  const weekly = standingOrderLimitWarning({
+    deviceDailyLimit: 100,
+    perPeriod: { amount: 210, length: 7 * 86_400_000 },
+    deviceLabel: 'your phone',
+  });
+  assert.ok(weekly);
+  assert.equal(weekly.requestedPerDay, 30);
+  assert.equal(weekly.sharePct, 30);
+  assert.match(weekly.title, /your phone/);
+
+  const combined = standingOrderLimitWarning({ deviceDailyLimit: 100, perDay: 10, existingDailyUsed: 20 });
+  assert.ok(combined, 'combined existing + requested daily usage at >= 25% triggers warning');
+  assert.equal(combined.projectedPerDay, 30);
+  assert.equal(combined.projectedShare, 0.3);
+
+  const over = standingOrderLimitWarning({ deviceDailyLimit: 100, perDay: 150 });
+  assert.ok(over);
+  assert.equal(over.exceedsDeviceLimit, true);
+  assert.match(over.title, /Exceeds/);
 });

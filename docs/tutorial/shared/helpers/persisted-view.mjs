@@ -1,16 +1,13 @@
-// Stale-while-revalidate first paint for
-// `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })`.
+// Stale-while-revalidate first paint for `createLiveView` using Chronolog pictures (`openPagePictures`).
 //
-// The live view writes every coherent snapshot it derives to this profile's IndexedDB
-// database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
-// marked stale, before its Worker, WASM and local database are open; the live view then
-// replaces it with a current snapshot. Staleness window: from page start until the first
-// current read. Reloads may also paint this device's own previously derived view while its
-// owner opens. `syncState(status)` marks history synchronization. The copy is device-local
-// derived data, keyed by publication (a new release never renders an older release's value
-// shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
-// removed or signs out and removes its data; from then on (`tendril.local.closed`)
-// `liveViewStorage` neither reads nor writes, so nothing recreates the database. See
+// `createLiveView(session, derive, { pictures: await openPagePictures({ profileId, logId, account }) })`
+// draws from this profile's IndexedDB database `chronolog-views:<profileId>` (and any published
+// pictures beside checkpoints), keyed by `[logId, account]` and verified against the page's program
+// bindings. `openPagePictures` wraps Chronolog 0.4's `openPictures` with Tendriller's
+// `tendril.local.closed` guard so once this device is removed or signs out and removes its data,
+// reads return null and writes do nothing without recreating the database. `liveViewKey`,
+// `liveViewStorage` and `persistedSnapshot` remain for legacy pages reading pre-0.4 snapshots.
+// `syncState(status)` and `zeroRecordState(history)` mark history synchronization. See
 // docs/LOCAL_FIRST.md.
 import { localDataClosed } from './page-storage.mjs';
 
@@ -28,18 +25,107 @@ export function liveViewKey(name) {
 /** @typedef {import('./page-storage.mjs').StorageRuntime} StorageRuntime */
 /** @typedef {Readonly<{ getItem(key: string): Promise<string | null>, setItem(key: string, value: string): Promise<void> }>} SnapshotStorage */
 /** A snapshot kept from an earlier visit. @typedef {{ revision: { digest: string }, value: unknown, stale: true }} PersistedSnapshot */
+/** Where a device keeps its own pictures between visits (`openPictures`). @typedef {{ get(key: string): Promise<string | null>, put(key: string, value: string): Promise<void> }} PictureStore */
+/**
+ * `PagePictures` returned by Chronolog 0.4's `openPictures` and consumed by `createLiveView({ pictures })`.
+ * @typedef {NonNullable<NonNullable<Parameters<typeof import('@chronolog/peer-session/browser').createLiveView>[2]> extends { readonly pictures?: infer P } ? P : unknown>} PagePictures
+ */
+/**
+ * Options for `openPagePictures`, mirroring Chronolog 0.4's `openPictures` plus `runtime` for the
+ * `tendril.local.closed` guard.
+ * @typedef {{
+ *   readonly profileId: string,
+ *   readonly logId: string,
+ *   readonly account: string,
+ *   readonly programs?: ReadonlyMap<string, string>,
+ *   readonly published?: unknown,
+ *   readonly store?: PictureStore,
+ *   readonly runtime?: StorageRuntime | null,
+ *   readonly openPictures?: (options: {
+ *     readonly profileId: string,
+ *     readonly logId: string,
+ *     readonly account: string,
+ *     readonly programs?: ReadonlyMap<string, string>,
+ *     readonly published?: unknown,
+ *     readonly store?: PictureStore,
+ *   }) => PagePictures,
+ *   readonly profilePictures?: (profileId: string) => PictureStore,
+ * }} OpenPagePicturesOptions
+ */
+
+/**
+ * Guard a `PictureStore` against `tendril.local.closed` so once local data closes, reads return
+ * null and writes do nothing without opening or recreating `chronolog-views:<profileId>`.
+ * @param {() => PictureStore | null} resolveStore
+ * @param {StorageRuntime | null | undefined} runtime
+ * @returns {PictureStore}
+ */
+function guardedPictureStore(resolveStore, runtime) {
+  /** @type {PictureStore | null | undefined} */
+  let inner;
+  const active = () => {
+    if (localDataClosed(runtime)) return null;
+    if (inner === undefined) inner = resolveStore();
+    return localDataClosed(runtime) ? null : inner;
+  };
+  return Object.freeze({
+    async get(key) {
+      const store = active();
+      if (!store) return null;
+      try { return await store.get(key); } catch { return null; }
+    },
+    async put(key, value) {
+      const store = active();
+      if (!store) return;
+      try { await store.put(key, value); } catch { /* best-effort device picture cache */ }
+    },
+  });
+}
+
+/**
+ * Open this page's Chronolog 0.4 pictures (`openPictures`) for `createLiveView(session, derive, { pictures })`,
+ * guarded against `tendril.local.closed` so wiped or removed profiles never recreate `chronolog-views:<profileId>`.
+ * Loaded dynamically from `@chronolog/peer-session/browser` to keep the `@tendriller/kit` startup bundle small.
+ *
+ * @param {OpenPagePicturesOptions} options
+ * @returns {Promise<PagePictures | undefined>}
+ */
+export async function openPagePictures(options) {
+  const runtime = options.runtime === undefined
+    ? /** @type {{ tendril?: StorageRuntime }} */ (/** @type {unknown} */ (globalThis)).tendril
+    : options.runtime;
+  let open = options.openPictures;
+  let fromProfile = options.profilePictures;
+  if (!open || (!options.store && !fromProfile)) {
+    const browser = /** @type {{ openPictures?: OpenPagePicturesOptions['openPictures'], profilePictures?: OpenPagePicturesOptions['profilePictures'] }} */ (
+      /** @type {unknown} */ (await import('@chronolog/peer-session/browser'))
+    );
+    open ??= browser.openPictures;
+    fromProfile ??= browser.profilePictures;
+  }
+  if (typeof open !== 'function') return undefined;
+  const store = guardedPictureStore(() => {
+    if (options.store) return options.store;
+    if (typeof indexedDB === 'undefined' || typeof fromProfile !== 'function') return null;
+    return fromProfile(options.profileId);
+  }, runtime);
+  return open({
+    profileId: options.profileId,
+    logId: options.logId,
+    account: options.account,
+    ...(options.programs !== undefined ? { programs: options.programs } : {}),
+    ...(options.published !== undefined && !localDataClosed(runtime) ? { published: options.published } : {}),
+    store,
+  });
+}
 
 const snapshotStores = /** @type {Map<string, SnapshotStorage>} */ (new Map());
 
 /**
- * This profile's live-view snapshot storage (one IndexedDB connection per profile), for
- * `createLiveView`'s `storage` option and `persistedSnapshot`. Once this page's local data is
- * closed (`tendril.local.closed`), reads return null and writes do nothing without opening the
- * database.
- *
- * @param {string} profileId
- * @param {{ runtime?: StorageRuntime | null }} [options]
- * @returns {SnapshotStorage}
+ * Legacy IndexedDB snapshot storage (`chronolog-views:<profileId>`) for pre-0.4 pages using
+ * `persistedSnapshot`; new pages use `openPagePictures` with `createLiveView({ pictures })`.
+ * Once this page's local data is closed (`tendril.local.closed`), reads return null and writes do
+ * nothing without opening the database.
  */
 /** Open this profile's IndexedDB snapshot database (`chronolog-views:<profileId>`). */
 function openViewsDb(/** @type {string} */ profileId) {

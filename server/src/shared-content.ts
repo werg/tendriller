@@ -135,10 +135,36 @@ const rootCache = new Map<string, { readonly record: SharedRootRecord | null; re
 let rootListCache: { readonly roots: readonly string[]; readonly at: number } | null = null;
 interface RootMap { readonly entries: Map<string, Entry>; readonly batches: Set<string>; complete: boolean; at: number }
 const mapCache = new Map<string, RootMap>();
+interface DonorCandidate { readonly root: string; readonly entry: Entry }
+/** Reverse lookup across loaded complete root indexes: hash -> candidates sorted by donor root. */
+let donorHashIndex: Map<string, DonorCandidate[]> | null = null;
+const indexedDonorRoots = new Set<string>();
 const servedCache = new Map<string, string>();
 /** `<root>/<tid>` references this isolate wrote: each is written once. */
 const referencedCache = new Set<string>();
 const referenceInFlight = new Map<string, Promise<void>>();
+
+function indexCompleteDonor(root: string, map: RootMap): void {
+  if (donorHashIndex === null || !map.complete || indexedDonorRoots.has(root)) return;
+  indexedDonorRoots.add(root);
+  for (const entry of map.entries.values()) {
+    const hash = entry[0];
+    const list = donorHashIndex.get(hash);
+    if (list === undefined) {
+      donorHashIndex.set(hash, [{ root, entry }]);
+    } else {
+      // Preserve lexicographical donor root order (matches R2 listKeys(INDEX) order).
+      let at = list.length;
+      while (at > 0 && list[at - 1]!.root > root) at--;
+      list.splice(at, 0, { root, entry });
+    }
+  }
+}
+
+function resetDonorHashIndex(): void {
+  donorHashIndex = null;
+  indexedDonorRoots.clear();
+}
 
 interface SharedSnapshot {
   readonly v: 2;
@@ -159,7 +185,7 @@ let rootsLoading: Promise<void> | null = null;
 
 /** Tests: forget what this isolate cached. */
 export function clearSharedContentCaches(): void {
-  rootCache.clear(); mapCache.clear(); servedCache.clear(); rootListCache = null; snapshotCache = null; rootsLoading = null;
+  rootCache.clear(); mapCache.clear(); resetDonorHashIndex(); servedCache.clear(); rootListCache = null; snapshotCache = null; rootsLoading = null;
 }
 
 async function readJson<T>(env: Env, key: string): Promise<T | null> {
@@ -724,29 +750,45 @@ export async function putSharedNodes(
     if (links === null) refused.push(node.hash);
     else waiting.push({ hash: node.hash, bytes: node.bytes, links });
   }
-  // What the root waits for: its root, and every link of a node it holds or takes now
+  // What the root waits for: its root, and every link of a node it holds or takes now (O(N), preserving input order)
   const wanted = new Set([root]);
   for (const entry of map.entries.values()) for (const link of entry[4]) wanted.add(link);
-  const taken: typeof waiting = [];
-  for (let progress = true; progress && waiting.length > 0;) {
-    progress = false;
-    const later: typeof waiting = [];
-    for (const node of waiting) {
-      if (!wanted.has(node.hash)) { later.push(node); continue; }
-      taken.push(node);
-      for (const link of node.links) wanted.add(link);
-      progress = true;
-    }
-    waiting = later;
+  const waitingByHash = new Map<string, (typeof waiting)[number]>();
+  for (const node of waiting) waitingByHash.set(node.hash, node);
+  const accepted = new Set<string>();
+  const queue: (typeof waiting)[number][] = [];
+  for (const node of waiting) {
+    if (!wanted.has(node.hash)) continue;
+    accepted.add(node.hash);
+    waitingByHash.delete(node.hash);
+    queue.push(node);
   }
-  refused.push(...waiting.map(node => node.hash));
+  for (let at = 0; at < queue.length; at++) {
+    const node = queue[at]!;
+    for (const link of node.links) {
+      wanted.add(link);
+      const child = waitingByHash.get(link);
+      if (child !== undefined) {
+        accepted.add(link);
+        waitingByHash.delete(link);
+        queue.push(child);
+      }
+    }
+  }
+  const taken: typeof waiting = [];
+  for (const node of waiting) {
+    if (accepted.has(node.hash)) taken.push(node);
+    else refused.push(node.hash);
+  }
   // A node another complete image holds is taken from there, not stored again
-  const fromDonor = donorsOf(env, root, now);
   const borrowed: Entry[] = [], fresh: typeof taken = [];
-  for (const node of taken) {
-    const entry = await fromDonor(node.hash);
-    if (entry === undefined) fresh.push(node);
-    else borrowed.push(entry);
+  if (taken.length > 0) {
+    const donorEntries = await donorsOf(env, root, now)(taken.map(node => node.hash));
+    for (const node of taken) {
+      const entry = donorEntries.get(node.hash);
+      if (entry === undefined) fresh.push(node);
+      else borrowed.push(entry);
+    }
   }
   if (fresh.length > 0) {
     const placed: [string, number, number, readonly string[]][] = [];
@@ -768,41 +810,74 @@ export async function putSharedNodes(
     await env.FILES.put(PACKS + pack, body);
     await writeBatch(env, map, root, pack, entries);
   }
-  await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  if (borrowed.length > 0) {
+    await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  }
   return { stored: fresh.length, refused: refused.sort() };
 }
 
 /**
- * List immutable indexes once per walk. Read a root's live state only if its index contains
- * a requested hash. An index can outlive the transition to collecting, so its presence alone
- * never authorizes borrowing. SHARED_COLLECT_DELAY_MS covers a sweep after the state check.
+ * List immutable indexes once per walk and resolve batches of hashes in O(1) per hash via the
+ * isolate's reverse donor index. Read a root's live state only if its index contains a requested
+ * hash, verifying newly matched donors in parallel. An index can outlive the transition to
+ * collecting, so its presence alone never authorizes borrowing. SHARED_COLLECT_DELAY_MS covers a
+ * sweep after the state check.
  */
-function donorsOf(env: Env, root: string, now: number): (hash: string) => Promise<Entry | undefined> {
+function donorsOf(env: Env, root: string, now: number): (hashes: readonly string[]) => Promise<Map<string, Entry>> {
   const checked = new Map<string, boolean>();
   async function load() {
     const roots = (await listKeys(env, INDEX)).map(nameOf).filter(other => other !== root);
-    const donors: { root: string; map: RootMap }[] = [];
-    // Bound cold index reads and preserve the listing order when multiple donors match.
+    const listed = new Set(roots);
+    // Bound cold index reads and populate the isolate's reverse index once per complete root.
     for (let at = 0; at < roots.length; at += SHARED_ROOT_LOAD_PARALLEL) {
       const group = roots.slice(at, at + SHARED_ROOT_LOAD_PARALLEL);
       const maps = await Promise.all(group.map(other => rootMap(env, other, now)));
-      group.forEach((other, i) => donors.push({ root: other, map: maps[i]! }));
+      if (donorHashIndex === null && group.length > 0) donorHashIndex = new Map();
+      group.forEach((other, i) => indexCompleteDonor(other, maps[i]!));
     }
-    return donors;
+    return { listed, index: donorHashIndex };
   }
-  let donors: ReturnType<typeof load> | undefined;
-  return async hash => {
-    donors ??= load();
-    for (const donor of await donors) {
-      const entry = donor.map.entries.get(hash);
-      if (entry === undefined) continue;
-      if (!checked.has(donor.root)) {
-        const record = await readJson<SharedRootRecord>(env, ROOTS + donor.root);
-        checked.set(donor.root, record?.state === 'complete');
-      }
-      if (checked.get(donor.root)) return entry;
+  let loaded: ReturnType<typeof load> | undefined;
+  return async hashes => {
+    const resolved = new Map<string, Entry>();
+    if (hashes.length === 0) return resolved;
+    loaded ??= load();
+    const { listed, index } = await loaded;
+    if (index === null || listed.size === 0) return resolved;
+
+    const pending: { readonly hash: string; readonly candidates: readonly DonorCandidate[]; cursor: number }[] = [];
+    for (const hash of new Set(hashes)) {
+      const all = index.get(hash);
+      if (all === undefined) continue;
+      const candidates = all.filter(c => c.root !== root && listed.has(c.root));
+      if (candidates.length > 0) pending.push({ hash, candidates, cursor: 0 });
     }
-    return undefined;
+
+    while (pending.length > 0) {
+      const toVerify = new Set<string>();
+      let write = 0;
+      for (let i = 0; i < pending.length; i++) {
+        const item = pending[i]!;
+        while (item.cursor < item.candidates.length) {
+          const cand = item.candidates[item.cursor]!;
+          const state = checked.get(cand.root);
+          if (state === false) { item.cursor++; continue; }
+          if (state === true) { resolved.set(item.hash, cand.entry); break; }
+          toVerify.add(cand.root);
+          pending[write++] = item;
+          break;
+        }
+      }
+      pending.length = write;
+      if (toVerify.size === 0) break;
+      const rootsToCheck = [...toVerify];
+      for (let at = 0; at < rootsToCheck.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+        const group = rootsToCheck.slice(at, at + SHARED_ROOT_LOAD_PARALLEL);
+        const records = await Promise.all(group.map(donorRoot => readJson<SharedRootRecord>(env, ROOTS + donorRoot)));
+        group.forEach((donorRoot, i) => checked.set(donorRoot, records[i]?.state === 'complete'));
+      }
+    }
+    return resolved;
   };
 }
 
@@ -832,22 +907,38 @@ export async function advanceSharedRoot(env: Env, root: string, now = Date.now()
   if (record === null) throw new Error('SHARED_ROOT_NOT_ADMITTED');
   if (record.state !== 'filling') return { state: record.state, missing: [] };
   const map = await rootMap(env, root, now, { fresh: true });
-  const fromDonor = donorsOf(env, root, now);
+  const resolveDonors = donorsOf(env, root, now);
   const reached: Entry[] = [], borrowed: Entry[] = [], missing: string[] = [];
   const seen = new Set([root]);
-  for (const stack = [root]; stack.length > 0;) {
-    const hash = stack.pop()!;
-    let entry = map.entries.get(hash);
-    if (entry === undefined && (entry = await fromDonor(hash)) !== undefined) borrowed.push(entry);
-    if (entry === undefined) { missing.push(hash); continue; }
-    reached.push(entry);
-    for (const link of entry[4]) if (!seen.has(link)) { seen.add(link); stack.push(link); }
+  const stack = [root];
+  while (stack.length > 0) {
+    const absent: string[] = [];
+    while (stack.length > 0) {
+      const hash = stack.pop()!;
+      const entry = map.entries.get(hash);
+      if (entry === undefined) { absent.push(hash); continue; }
+      reached.push(entry);
+      for (const link of entry[4]) if (!seen.has(link)) { seen.add(link); stack.push(link); }
+    }
+    if (absent.length === 0) break;
+    const resolved = await resolveDonors(absent);
+    for (const hash of absent) {
+      const entry = resolved.get(hash);
+      if (entry === undefined) { missing.push(hash); continue; }
+      borrowed.push(entry);
+      reached.push(entry);
+      for (const link of entry[4]) if (!seen.has(link)) { seen.add(link); stack.push(link); }
+    }
   }
-  await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  if (borrowed.length > 0) {
+    await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  }
   if (missing.length > 0) return { state: 'filling', missing: missing.slice(0, limit) };
   // Whole: the index is the graph reached from the root, each node hash-checked when it was taken
   await env.FILES.put(INDEX + root, JSON.stringify({ entries: reached }));
-  mapCache.set(root, { entries: new Map(reached.map(entry => [entry[0], entry])), batches: map.batches, complete: true, at: now });
+  const completed: RootMap = { entries: new Map(reached.map(entry => [entry[0], entry])), batches: map.batches, complete: true, at: now };
+  mapCache.set(root, completed);
+  indexCompleteDonor(root, completed);
   await writeRoot(env, { ...record, state: 'complete' }, now);
   return { state: 'complete', missing: [] };
 }
@@ -983,6 +1074,7 @@ async function collect(env: Env, root: string, budget: number, now: number, { fo
   await env.FILES.delete(ROOTS + root);
   rootCache.set(root, { record: null, at: now });
   mapCache.delete(root);
+  resetDonorHashIndex();
   snapshotCache = null;
   if (rootListCache !== null) rootListCache = { ...rootListCache, roots: rootListCache.roots.filter(r => r !== root) };
   return { finished: true, deleted: deleting.length, visited: deleting.length + batches.length };

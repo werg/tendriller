@@ -10,6 +10,7 @@ import { followRefusedWrites } from './refused-writes.mjs';
 /** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.mjs). */
 const PAGE_DOMAIN = 'app';
 
+/** @typedef {import('./log-primitives.mjs').KeyHex} KeyHex */
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('@chronolog/peer-session/log-service').RemoteLogApplication} RemoteLogApplication */
 /** @typedef {import('@chronolog/peer-session/log-service').LogApplicationStatus} LogApplicationStatus */
@@ -82,7 +83,8 @@ const PAGE_DOMAIN = 'app';
  * @property {(listener: (status: PageStatus) => void) => () => void} onStatus Hears the current status first, then every change.
  * @property {PagePresence} presence The page's one presence (this device's state in sections): not Chronolog's own `presence`.
  * @property {string} applicationId
- * @property {{ readonly publicKey: string }} identity
+ * @property {KeyHex} publicKeyHex
+ * @property {{ readonly publicKey: KeyHex }} identity
  * @property {() => Promise<DefinitionDescription>} describe
  * @property {(options?: { signal?: AbortSignal }) => AsyncIterable<LogChange>} changes
  * @property {RemoteLogApplication['operations']} operations
@@ -235,7 +237,7 @@ export function pageSession(log, { applicationId = log.applicationId, definition
   // No write of the page waits for ever behind a command it stopped at
   const session = withStops(log);
   const sessionId = /** @type {{ readonly id?: unknown }} */ (session).id;
-  const identity = Object.freeze({ publicKey: session.publicKeyHex, ...(typeof sessionId === 'string' ? { id: sessionId } : {}) });
+  const identity = Object.freeze({ publicKey: /** @type {KeyHex} */ (session.publicKeyHex), ...(typeof sessionId === 'string' ? { id: sessionId } : {}) });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
     return describeDefinition(definition);

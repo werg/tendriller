@@ -1,8 +1,10 @@
 // The compiler's log is separate from the page. Its throwaway identity has no page credentials.
 // Each build gets a fresh in-memory fork of the warm OS, including an empty VFS.
 import { createHash } from 'node:crypto';
-import { isBuiltin } from 'node:module';
-import { posix } from 'node:path';
+import { existsSync } from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
+import { dirname, join, posix, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
 export const WASM_PAGE_PROTOCOL = 'tendriller-page-build/v3-wasm';
@@ -21,6 +23,58 @@ const dec = new TextDecoder('utf-8', { fatal: true });
  * @typedef {{ exitCode: number, stdout: string, stderr?: string }} CompilerResult
  * @typedef {{ command: string, arguments: { path: string, base64?: unknown, casRef?: unknown, tree?: unknown } }} CompilerWrite */
 
+/**
+ * Locate `@tendriller/kit/helpers/native-jets` without requiring a local `dist/` build:
+ * workspace `shared/`, workspace/SEA/CLI `@tendriller/kit`, then the sibling repo source checkout.
+ * @param {{ workspaceRoot?: string | null, seaDir?: string | null, fromUrl?: string }} [options]
+ * @returns {string | null}
+ */
+export function resolveNativeJetsModule({
+  workspaceRoot = null,
+  seaDir = process.env.TENDRIL_SEA_RUNTIME_DIR ?? null,
+  fromUrl = import.meta.url,
+} = {}) {
+  const spec = '@tendriller/kit/helpers/native-jets';
+  if (workspaceRoot) {
+    const local = join(workspaceRoot, 'shared', 'helpers', 'native-jets.mjs');
+    if (existsSync(local)) return local;
+  }
+  const anchors = [
+    ...(workspaceRoot ? [join(workspaceRoot, 'package.json')] : []),
+    ...(seaDir ? [join(seaDir, 'package.json')] : []),
+    fromUrl,
+  ];
+  for (const anchor of anchors) {
+    try { return createRequire(anchor).resolve(spec); } catch { /* try next candidate */ }
+  }
+  const repoSource = resolve(dirname(fileURLToPath(fromUrl)), '../../../docs/tutorial/shared/helpers/native-jets.mjs');
+  if (existsSync(repoSource)) return repoSource;
+  return null;
+}
+
+/**
+ * Load optional native WASI jets when enabled and available. Never throws when `@tendriller/kit`
+ * or the optional native addon is absent (for example in an unbuilt source checkout).
+ * @param {{ workspaceRoot?: string | null, seaDir?: string | null, fromUrl?: string, env?: NodeJS.ProcessEnv, resolve?: typeof resolveNativeJetsModule }} [options]
+ */
+export async function loadNativeJets({
+  workspaceRoot = null,
+  seaDir = process.env.TENDRIL_SEA_RUNTIME_DIR ?? null,
+  fromUrl = import.meta.url,
+  env = process.env,
+  resolve: resolveModule = resolveNativeJetsModule,
+} = {}) {
+  if (env.CHRONOLOG_WASI_JET === '0' || env.CHRONOLOG_WASI_JET === 'false' || env.CHRONOLOG_JETS === '0') return undefined;
+  const target = resolveModule({ workspaceRoot, seaDir, fromUrl });
+  if (!target) return undefined;
+  try {
+    const mod = await import(pathToFileURL(target).href);
+    return typeof mod?.nativeJets === 'function' ? await mod.nativeJets(env) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function startBuilder(/** @type {string | undefined} */ root, /** @type {string | undefined} */ workspaceRoot) {
   const os = (/** @type {string} */ file) => importWasmOsModule(file, { root, workspaceRoot });
   const [
@@ -34,9 +88,9 @@ async function startBuilder(/** @type {string | undefined} */ root, /** @type {s
   ] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
     // The kit's jets are typed against the Chronolog OS checkout's own install of peer-session
-    jetRegistry: /** @type {Parameters<typeof import('@chronolog/peer-session').LogApplicationSession.open>[0]['jetRegistry']} */ (/** @type {unknown} */ ((process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
-      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
-      : undefined)),
+    jetRegistry: /** @type {Parameters<typeof import('@chronolog/peer-session').LogApplicationSession.open>[0]['jetRegistry']} */ (/** @type {unknown} */ (
+      await loadNativeJets({ workspaceRoot })
+    )),
     syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
   try {
     await app.sync();

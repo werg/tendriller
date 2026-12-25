@@ -133,6 +133,61 @@ describe('shared OS image store', () => {
     expect(await advanceSharedRoot(env, next.hash, later)).toEqual({ state: 'filling', missing: [donor.common.hash] });
   });
 
+  it('borrows across multiple donors in parallel, falls back past a collecting donor, and skips unrelated roots', async () => {
+    const shared = node(random(80));
+    const pair = [image(shared), image(shared)].sort((a, b) => a.root.hash.localeCompare(b.root.hash));
+    const [firstDonor, secondDonor] = pair as [ReturnType<typeof image>, ReturnType<typeof image>];
+    const extraDonor = image();
+    const unrelated = Array.from({ length: 6 }, () => image());
+    for (const img of [firstDonor, secondDonor, extraDonor, ...unrelated]) await fill(img);
+
+    // Put the lexicographically first donor into collection while keeping secondDonor & extraDonor live.
+    const later = T0 + (SHARED_GRACE_DAYS + 1) * DAY;
+    const next = node(random(100), [shared, extraDonor.a1]);
+    await admitSharedRoot(env, next.hash, later);
+    await putSharedNodes(env, next.hash, [next], later);
+    expect((await sweepSharedRoots(env, {
+      current: new Set([next.hash, secondDonor.root.hash, extraDonor.root.hash, ...unrelated.map(u => u.root.hash)]),
+      now: later,
+    })).collecting).toEqual([firstDonor.root.hash]);
+
+    const readRoots: string[] = [];
+    const files = new Proxy(env.FILES, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (typeof value !== 'function') return value;
+        if (prop !== 'get') return (value as (...a: unknown[]) => unknown).bind(target);
+        return (...args: unknown[]) => {
+          const key = String(args[0]);
+          if (key.startsWith('shared/roots/v3/')) readRoots.push(key.slice('shared/roots/v3/'.length));
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const watched = { ...env, FILES: files } as Env;
+    expect(await advanceSharedRoot(watched, next.hash, later)).toEqual({ state: 'complete', missing: [] });
+    // Target + firstDonor (rejected) + secondDonor (fallback) + extraDonor; zero unrelated roots read.
+    expect(new Set(readRoots)).toEqual(new Set([next.hash, firstDonor.root.hash, secondDonor.root.hash, extraDonor.root.hash]));
+    for (const u of unrelated) expect(readRoots).not.toContain(u.root.hash);
+    clearSharedContentCaches();
+    expect(await readSharedNode(env, shared.hash, later)).toEqual(shared.bytes);
+    expect(await readSharedNode(env, extraDonor.a1.hash, later)).toEqual(extraDonor.a1.bytes);
+  });
+
+  it('accepts a deep reverse-ordered chain in one upload call in linear time', async () => {
+    let cur = node(random(32));
+    const chain = [cur];
+    for (let i = 0; i < 127; i++) {
+      cur = node(random(32), [cur]);
+      chain.push(cur);
+    }
+    const root = chain.at(-1)!;
+    await admitSharedRoot(env, root.hash, T0);
+    // Leaves first, root last: all 128 nodes must be accepted cleanly in one call.
+    expect(await putSharedNodes(env, root.hash, chain, T0)).toEqual({ stored: chain.length, refused: [] });
+    expect(await advanceSharedRoot(env, root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+  });
+
   it('fills an admitted image once, parent before child, and then holds it whole: another upload stores nothing', async () => {
     const img = image();
     release.osImages = [img.root.hash];

@@ -2,6 +2,7 @@
 // injected fixture inference provider. No claim about physical camera/mic,
 // native picker dialogs, model quality or real external inference is made.
 import assert from 'node:assert/strict';
+import { dismissNameNotice } from './first-app-fixture.mjs';
 export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicKey,sha256}) {
   const rows=async()=>(await peer.request('query')).value;
   // The page was just reloaded: wait until it may write, as a person waits for Save
@@ -29,7 +30,7 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   await expect(page.locator('#media-result')).toContainText('Saved.',{timeout:30000});
   // The saved photo note carries its operation on its receipt, like any other note.
   const closeDialog=async()=>{await page.keyboard.press('Escape');await expect(page.locator('dialog[open]')).toHaveCount(0);};
-  await closeDialog();await page.locator('#notes a.ds-item').filter({hasText:'Human-reviewed fixture observation'}).first().click();
+  await closeDialog();await dismissNameNotice(page, { timeout: 0 });await page.locator('#notes a.ds-item').filter({hasText:'Human-reviewed fixture observation'}).first().click();
   await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({timeout:30000});
   const operationId=await page.locator('#receipt').getAttribute('data-operation-id');
   await closeDialog();

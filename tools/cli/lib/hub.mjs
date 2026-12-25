@@ -53,7 +53,7 @@ import { agentBio, agentHandle } from './workspace.mjs';
 /**
  * One checkout as the runner reports it.
  * @typedef {{ id?: string, path: string, branch?: string | null, headSha?: string | null, dirty?: boolean, ahead?: number, behind?: number,
- *   ownerSessionId?: string, ownerHandle?: string, orphaned?: boolean }} WorktreeReport
+ *   ownerSessionId?: string, ownerHandle?: string, orphaned?: boolean, note?: string | null }} WorktreeReport
  */
 /** @typedef {{ id: string, handle: string, worktreePath?: string, gitBranch?: string | null }} WorktreeOwner */
 /** @typedef {ReturnType<typeof collectMachineMetrics>} MachineMetrics */
@@ -259,6 +259,100 @@ export function scanRepoWorktrees(repoDir, { activeSessions = [], repoId = null,
   return out;
 }
 
+/** Conservative cap on serialized `worktreesJson` (well under the 16 KB Hub schema and older 4 KB hubs). */
+export const WORKTREES_SYNC_MAX_CHARS = 3500;
+/** Conservative cap on worktree entries sent in one `syncWorktrees` call (well under the 128-entry Hub cap). */
+export const WORKTREES_SYNC_MAX_COUNT = 64;
+
+const serializedSize = (/** @type {unknown} */ value) => {
+  const json = JSON.stringify(value);
+  return Math.max(json.length, Buffer.byteLength(json, 'utf8'));
+};
+
+/**
+ * Prioritize and cap scanned worktrees so `syncWorktrees` (`worktreesJson`) stays well below the
+ * application schema limit even in repositories with 50+ worktrees.
+ * Always keeps `currentPath` first, then owned worktrees, then dirty/orphaned/ahead worktrees,
+ * then remaining worktrees sorted deterministically by path. When entries are omitted, attaches a
+ * concise truncation note to the first entry while keeping the serialized JSON within `maxChars`.
+ *
+ * @param {readonly WorktreeReport[]} worktrees
+ * @param {{ currentPath?: string | null, maxChars?: number, maxCount?: number }} [options]
+ * @returns {{ worktrees: WorktreeReport[], truncated: boolean, total: number, omitted: number }}
+ */
+export function capWorktreesForSync(
+  worktrees,
+  { currentPath = null, maxChars = WORKTREES_SYNC_MAX_CHARS, maxCount = WORKTREES_SYNC_MAX_COUNT } = {},
+) {
+  const total = worktrees.length;
+  if (total === 0) return { worktrees: [], truncated: false, total: 0, omitted: 0 };
+  const budget = Math.max(2, Math.trunc(maxChars));
+  const limit = Math.max(0, Math.trunc(maxCount));
+  if (limit === 0) return { worktrees: [], truncated: true, total, omitted: total };
+  const resolvedCurrent = currentPath ? resolve(currentPath) : null;
+  const rank = (/** @type {WorktreeReport} */ wt) => {
+    if (resolvedCurrent && resolve(wt.path) === resolvedCurrent) return 0;
+    if (wt.ownerSessionId || wt.ownerHandle) return 1;
+    if (wt.orphaned || wt.dirty || (wt.ahead ?? 0) > 0) return 2;
+    return 3;
+  };
+  const sorted = [...worktrees].sort((a, b) => {
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  });
+
+  if (sorted.length <= limit && serializedSize(sorted) <= budget) {
+    return { worktrees: sorted, truncated: false, total, omitted: 0 };
+  }
+
+  /** @type {WorktreeReport[]} */
+  const selected = [];
+  for (const wt of sorted) {
+    if (selected.length >= limit) break;
+    const candidate = [...selected, wt];
+    if (serializedSize(candidate) > budget) break;
+    selected.push(wt);
+  }
+  if (selected.length === 0) {
+    // Even the single highest-priority entry exceeded budget: try its minimal required shape.
+    const first = sorted[0];
+    /** @type {WorktreeReport} */
+    const minimal = {
+      path: first.path.slice(0, 500),
+      branch: first.branch ? first.branch.slice(0, 160) : null,
+      headSha: first.headSha ? first.headSha.slice(0, 64) : null,
+      dirty: Boolean(first.dirty),
+      ahead: first.ahead ?? 0,
+      behind: first.behind ?? 0,
+      orphaned: Boolean(first.orphaned),
+    };
+    if (serializedSize([minimal]) <= budget) selected.push(minimal);
+  }
+
+  if (selected.length < total && selected.length > 0) {
+    const withNote = (/** @type {WorktreeReport[]} */ list) => {
+      const omitted = total - list.length;
+      const summary = `+${omitted} additional worktree${omitted === 1 ? '' : 's'} omitted (showing ${list.length} of ${total})`;
+      const baseNote = typeof list[0].note === 'string' && list[0].note.trim() ? `${list[0].note.trim()}; ` : '';
+      const note = `${baseNote}${summary}`.slice(0, 500);
+      return [{ ...list[0], note }, ...list.slice(1)];
+    };
+    let annotated = withNote(selected);
+    while (serializedSize(annotated) > budget && selected.length > 1) {
+      selected.pop();
+      annotated = withNote(selected);
+    }
+    if (serializedSize(annotated) <= budget) {
+      const omitted = total - annotated.length;
+      return { worktrees: annotated, truncated: omitted > 0, total, omitted };
+    }
+  }
+
+  const omitted = total - selected.length;
+  return { worktrees: selected, truncated: omitted > 0, total, omitted };
+}
+
 /** Collect live host machine telemetry (CPU, RAM, loadavg, installed harnesses, top processes). */
 export function collectMachineMetrics(/** @type {string=} */ runnerId = undefined) {
   const host = osHostname();
@@ -435,7 +529,8 @@ async function seedHubBootstrap(workspace, hub, session, /** @type {{ repoDir: s
     const abs = resolve(repoDir, r.path);
     if (!existsSync(abs)) continue;
     const wts = scanRepoWorktrees(abs, { activeSessions: view.activeSessions, repoId: r.id, machineId: machine.id });
-    if (wts.length) await hub.worktrees.sync(r.id, wts, { machineId: machine.id, prune: true });
+    const capped = capWorktreesForSync(wts, { currentPath: abs });
+    if (capped.worktrees.length) await hub.worktrees.sync(r.id, capped.worktrees, { machineId: machine.id, prune: !capped.truncated });
   }
   /** @type {{ id: string }[]} */
   let syncedTools = [];
@@ -764,7 +859,8 @@ async function joinHub(workspace, flags, signal) {
     await requireAccepted(operation, 'Could not join the Project Hub', signal);
     if (git.root) {
       const wts = scanRepoWorktrees(git.root, { activeSessions: [{ id: sid, handle: cleanHandle, worktreePath: git.root, gitBranch: git.branch }], repoId, machineId: machine.id });
-      if (wts.length) await hub.worktrees.sync(repoId, wts, { machineId: machine.id });
+      const capped = capWorktreesForSync(wts, { currentPath: git.root });
+      if (capped.worktrees.length) await hub.worktrees.sync(repoId, capped.worktrees, { machineId: machine.id });
     }
     await hub.event(`@${cleanHandle} (${harness} on ${machine.hostname}) joined #${channel}`, { kind: 'session', repoId, sessionId: sid, handle: cleanHandle });
   }, { signal });
@@ -921,14 +1017,15 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
     const registered = new Set(view.repos.map(repo => repo.id));
     for (const [repoId, repoPath] of repoPaths) {
       const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: m.id });
-      if (wts.length && !registered.has(repoId)) {
+      const capped = capWorktreesForSync(wts, { currentPath: repoPath });
+      if (capped.worktrees.length && !registered.has(repoId)) {
         await hub.repos.upsert(repoId, describeHubRepo(repoPath, { ...findLocalRepo(found, repoPath), id: repoId }));
         durableOps++;
       }
-      const digest = worktreesDigest(wts);
+      const digest = worktreesDigest(capped.worktrees);
       if (forceWorktrees || requestedScan || lastWorktreeDigest.get(repoId) !== digest) {
-        if (wts.length || lastWorktreeDigest.has(repoId)) {
-          await hub.worktrees.sync(repoId, wts, { machineId: m.id, prune: true });
+        if (capped.worktrees.length || lastWorktreeDigest.has(repoId)) {
+          await hub.worktrees.sync(repoId, capped.worktrees, { machineId: m.id, prune: !capped.truncated });
           durableOps++;
         }
         lastWorktreeDigest.set(repoId, digest);
@@ -1142,12 +1239,17 @@ export async function hubCommand(workspace, args, flags, /** @type {{ signal?: A
             for (const r of view.repos) if (r.path && existsSync(r.path)) targets.set(r.id, r.path);
             if (!targets.size) targets.set(basename(baseDir), baseDir);
           }
-          /** @type {Record<string, { count: number, orphaned: number }>} */
+          /** @type {Record<string, { count: number, orphaned: number, total?: number, omitted?: number }>} */
           const synced = {};
           for (const [repoId, repoPath] of targets) {
             const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: machine.id });
-            await hub.worktrees.sync(repoId, wts, { machineId: machine.id, prune: true });
-            synced[repoId] = { count: wts.length, orphaned: wts.filter(w => w.orphaned).length };
+            const capped = capWorktreesForSync(wts, { currentPath: repoPath });
+            await hub.worktrees.sync(repoId, capped.worktrees, { machineId: machine.id, prune: !capped.truncated });
+            synced[repoId] = {
+              count: capped.worktrees.length,
+              orphaned: capped.worktrees.filter(w => w.orphaned).length,
+              ...(capped.truncated ? { total: capped.total, omitted: capped.omitted } : {}),
+            };
           }
           return { machine: machine.id, synced };
         });

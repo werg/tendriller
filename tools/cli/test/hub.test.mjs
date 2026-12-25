@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
+import { WORKTREES_SYNC_MAX_CHARS, capWorktreesForSync, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.mjs';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
@@ -201,4 +201,75 @@ test('worktreeIdFor avoids 128-char prefix collisions with 104-char runner IDs',
   assert.notEqual(id1, id2, 'distinct paths sharing prefix must not collide');
   assert.ok(id1.length <= 128 && id2.length <= 128);
   assert.equal(id1, worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller'), 'deterministic');
+});
+
+test('capWorktreesForSync keeps current worktree first and caps 60+ worktrees under the schema byte limit', () => {
+  const runnerId = `runner-${'a'.repeat(64)}-${'b'.repeat(32)}`;
+  const currentPath = '/home/werg/.cache/chronolog-release/wt-current-session';
+  const worktrees = [
+    ...Array.from({ length: 55 }, (_, i) => ({
+      id: worktreeIdFor('chronolog', runnerId, `/home/werg/.cache/chronolog-release/clean-${String(i).padStart(2, '0')}`),
+      path: `/home/werg/.cache/chronolog-release/clean-${String(i).padStart(2, '0')}`,
+      branch: `feat/release-check-${String(i).padStart(2, '0')}`,
+      headSha: `abc${String(i).padStart(4, '0')}99`,
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      orphaned: false,
+    })),
+    {
+      id: worktreeIdFor('chronolog', runnerId, '/home/werg/.cache/chronolog-release/dirty-orphan'),
+      path: '/home/werg/.cache/chronolog-release/dirty-orphan',
+      branch: 'fix/orphan',
+      headSha: 'def000111',
+      dirty: true,
+      ahead: 2,
+      behind: 0,
+      orphaned: true,
+    },
+    {
+      id: worktreeIdFor('chronolog', runnerId, '/home/werg/.cache/chronolog-release/owned-peer'),
+      path: '/home/werg/.cache/chronolog-release/owned-peer',
+      branch: 'feat/peer-session',
+      headSha: 'feed00222',
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      ownerSessionId: 'hub-peer01',
+      ownerHandle: 'peer-agent',
+      orphaned: false,
+    },
+    {
+      id: worktreeIdFor('chronolog', runnerId, currentPath),
+      path: currentPath,
+      branch: 'feat/tendriller-followup',
+      headSha: '04deb7c01234',
+      dirty: true,
+      ahead: 1,
+      behind: 0,
+      ownerSessionId: 'hub-self01',
+      ownerHandle: 'self-agent',
+      orphaned: false,
+    },
+  ];
+
+  const capped = capWorktreesForSync(worktrees, { currentPath });
+  const json = JSON.stringify(capped.worktrees);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.total, worktrees.length);
+  assert.equal(capped.omitted, worktrees.length - capped.worktrees.length);
+  assert.ok(capped.worktrees.length >= 3, 'keeps current, owned, and dirty worktrees');
+  assert.ok(json.length <= WORKTREES_SYNC_MAX_CHARS, `serialized length ${json.length} exceeds ${WORKTREES_SYNC_MAX_CHARS}`);
+  assert.ok(Buffer.byteLength(json, 'utf8') <= WORKTREES_SYNC_MAX_CHARS);
+  assert.equal(capped.worktrees[0].path, currentPath, 'current worktree is always first');
+  assert.equal(capped.worktrees[1].path, '/home/werg/.cache/chronolog-release/owned-peer', 'owned worktree prioritized before unowned');
+  assert.equal(capped.worktrees[2].path, '/home/werg/.cache/chronolog-release/dirty-orphan', 'dirty/orphaned worktree prioritized before clean');
+  assert.match(capped.worktrees[0].note ?? '', /\+\d+ additional worktrees? omitted \(showing \d+ of 58\)/u);
+
+  const small = capWorktreesForSync(worktrees.slice(-3), { currentPath });
+  assert.equal(small.truncated, false);
+  assert.equal(small.omitted, 0);
+  assert.equal(small.worktrees.length, 3);
+  assert.equal(small.worktrees[0].path, currentPath);
+  assert.equal(small.worktrees[0].note, undefined);
 });

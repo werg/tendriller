@@ -995,7 +995,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     // Whether this seat writes the shared snapshots and tapes: the lowest seat whose holder is here
     const writer = () => {
       if (seat < 0) return false;
-      const here = new Set([session.identity.publicKey, ...(group?.viewers().map(v => v.device) ?? [])]);
+      const here = new Set(/** @type {string[]} */ ([session.identity.publicKey, ...(group?.viewers().map(v => v.device) ?? [])]));
       return current.seats.findIndex(s => s && here.has(s.author)) === seat;
     };
     let inFlightCommits = 0;

@@ -388,6 +388,21 @@ export async function chooseSeparateAccess(page) {
   await separate.click();
 }
 
+/**
+ * Answer the first-connect name notice ("Your name on this page" -> Keep) when shown, so the
+ * fixed bottom bar does not intercept clicks on list rows below it.
+ */
+export async function dismissNameNotice(page, { timeout = 3_000 } = {}) {
+  const notice = page.getByRole('region', { name: 'Your name on this page' });
+  const shown = timeout > 0
+    ? await notice.waitFor({ state: 'visible', timeout }).then(() => true, () => false)
+    : await notice.isVisible().catch(() => false);
+  if (!shown) return false;
+  await notice.getByRole('button', { name: 'Keep', exact: true }).click();
+  await notice.waitFor({ state: 'detached', timeout: 30_000 });
+  return true;
+}
+
 /** Traverse the actual owner claim flow with the synthetic owner session cookie. */
 export async function claimOwnerThroughPage({ pageUrl, ownerToken = FIXTURE_OWNER.token, port = DEFAULT_FIXTURE_PORT }) {
   const localPage = new URL(pageUrl); localPage.port = String(port);

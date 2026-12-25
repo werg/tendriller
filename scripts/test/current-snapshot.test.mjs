@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createLiveView } from '@chronolog/peer-session';
-import { currentSnapshotReads, zeroRecordState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
+import { currentSnapshotReads, openPagePictures, zeroRecordState } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 
 // The real public live view, with Worker-like read replies held at a deterministic boundary.
 // Each read captures its coherent revision/value before waiting; transport status and later
@@ -148,4 +148,73 @@ test('a first nonempty reply remains visible until an unchanged revision certifi
   assert.equal(f.barrier.historyFor(current), 'current');
   assert.deepEqual(/** @type {{ value?: unknown }} */ (current).value, ['kept']);
   assert.equal(f.reads.length, 2);
+});
+
+test('openPagePictures delegates to openPictures and guards storage after tendril.local.closed', async () => {
+  const memory = new Map();
+  let storeCreated = 0;
+  /** @type {Parameters<NonNullable<import('../../docs/tutorial/shared/helpers/persisted-view.mjs').OpenPagePicturesOptions['openPictures']>>[0][]} */
+  const calls = [];
+  const runtime = { local: { closed: false } };
+  /** @type {NonNullable<import('../../docs/tutorial/shared/helpers/persisted-view.mjs').OpenPagePicturesOptions['openPictures']>} */
+  const fakeOpen = options => {
+    calls.push(options);
+    return /** @type {import('../../docs/tutorial/shared/helpers/persisted-view.mjs').PagePictures} */ (/** @type {unknown} */ ({
+      sets: Promise.resolve([]),
+      store: options.store,
+    }));
+  };
+  const fakeStore = {
+    async get(key) { return memory.get(key) ?? null; },
+    async put(key, value) { memory.set(key, value); },
+  };
+  const programs = new Map([['notes', 'hash-1']]);
+  const published = { by: 'service', pictures: [] };
+
+  const pics = await openPagePictures({
+    profileId: 'prof-1',
+    logId: 'log-1',
+    account: 'acct-1',
+    programs,
+    published,
+    store: fakeStore,
+    runtime,
+    openPictures: fakeOpen,
+  });
+  assert.ok(pics);
+  const first = calls.at(-1);
+  assert.ok(first);
+  assert.equal(first.profileId, 'prof-1');
+  assert.equal(first.logId, 'log-1');
+  assert.equal(first.account, 'acct-1');
+  assert.equal(first.programs, programs);
+  assert.equal(first.published, published);
+  assert.ok(first.store);
+
+  await first.store.put('k1', 'v1');
+  assert.equal(await first.store.get('k1'), 'v1');
+
+  // Once local data closes (removal or sign-out-and-remove), reads return null and writes are no-ops.
+  runtime.local.closed = true;
+  assert.equal(await first.store.get('k1'), null);
+  await first.store.put('k2', 'v2');
+  assert.equal(memory.has('k2'), false);
+
+  // Opening while already closed neither opens profilePictures nor passes published pictures.
+  await openPagePictures({
+    profileId: 'prof-1',
+    logId: 'log-1',
+    account: 'acct-1',
+    published,
+    runtime,
+    openPictures: fakeOpen,
+    profilePictures: () => { storeCreated++; return fakeStore; },
+  });
+  const second = calls.at(-1);
+  assert.ok(second);
+  assert.equal(second.published, undefined);
+  assert.ok(second.store);
+  assert.equal(await second.store.get('k1'), null);
+  await second.store.put('k3', 'v3');
+  assert.equal(storeCreated, 0, 'must not open IndexedDB after tendril.local.closed');
 });

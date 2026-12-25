@@ -4,6 +4,7 @@
 
 /** @typedef {import('@chronolog/peer-session/log-service').DomainLogGenesis} DomainLogGenesis */
 /** @typedef {import('@chronolog/peer-session/log-service').LogApplicationSession} LogApplicationSession */
+/** A device's 3,904-hex ML-DSA-65 public key (`KeyHex` in Chronolog 0.4). @typedef {LogApplicationSession['publicKeyHex']} KeyHex */
 /** @typedef {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} LogPrincipalIdentity */
 /** @typedef {Readonly<Record<string, import('@chronolog/peer-session/log-service').LogOwnerAccess>>} OwnerAccess Which attachments may call each owner method. */
 /** @typedef {Parameters<LogApplicationSession['importFamilyFacts']>[0][number]} SignedFact */

@@ -20,10 +20,12 @@ import { classifyLimitError, goneInAnswer, reportPageGone, reportPlatformLimit }
 /** @typedef {import('./browser-rtc.mjs').TabLogPeers} TabLogPeers */
 /** @typedef {import('./page-session.mjs').ApplicationDefinition} ApplicationDefinition */
 /** @typedef {import('./page-session.mjs').PageStatus} BrowserPageStatus */
+/** @typedef {import('./log-primitives.mjs').KeyHex} KeyHex */
 /** @typedef {import('@chronolog/peer-session/log-service').RemoteLogOperation} RemoteLogOperation */
 /**
  * The page's log application session as page code sees it (`session/page-session.mjs`), with its definition bound.
  * @typedef {import('./page-session.mjs').PageSession & {
+ *   readonly publicKeyHex: KeyHex,
  *   command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<RemoteLogOperation>,
  * }} BrowserPageSession
  */

@@ -13,7 +13,7 @@ import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
-import { chooseSeparateAccess, createLocalDispatcher, fixtureCertificate, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+import { chooseSeparateAccess, createLocalDispatcher, dismissNameNotice, fixtureCertificate, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
@@ -360,6 +360,7 @@ try {
   // The device key shows once the admission state reaches the page, which may follow the save button.
   await expect(page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue();
+  await dismissNameNotice(page);
   // A write may not be dated before the log's creation (AUTHOR_TIME_BEFORE_GENESIS). The late, earlier
   // writes below are dated from this moment: the page is open (its log created, this device admitted)
   // and nothing is written yet, so they precede every ordinary write that follows.
@@ -370,6 +371,7 @@ try {
   await screenshot(page, 'desktop-before');
   // A note's operation is read where a person finds it: open the note, read its receipt, go back.
   async function noteOperation(target, text, step = 'stored') {
+    await dismissNameNotice(target, { timeout: 0 });
     const listUrl = target.url();
     await target.locator('#notes a.ds-item').filter({ hasText: text }).first().click();
     await expect(target.locator(`#receipt [data-step="${step}"][data-done="true"]`)).toBeVisible({ timeout: 30_000 });
@@ -505,6 +507,7 @@ try {
   // Answered, as somebody who has the page open does: unanswered, the next opening brings it forward over the page
   await arrival.getByRole('button', { name: 'That was me', includeHidden: true }).dispatchEvent('click');
   await expect(arrival).toHaveCount(0, { timeout: 30_000 });
+  await dismissNameNotice(second.page, { timeout: 0 });
   // Both replicas list both devices from the signed membership; the phone marks itself.
   for (const target of [page, second.page]) for (const key of [firstKey, secondKey]) await expect(target.locator('#devices .admission-members')).toContainText(`key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });
   await expect(second.page.locator('#devices .admission-members')).toContainText('this device');
