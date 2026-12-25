@@ -61,7 +61,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/page-storage': 'guardStorage localDataClosed openPageStorage',
   '@tendriller/kit/helpers/page-worker': 'servePageWorker',
   '@tendriller/kit/helpers/passkey': 'passkeyButton passkeyScope passkeySupported',
-  '@tendriller/kit/helpers/persisted-view': 'currentSnapshotReads liveViewKey liveViewStorage persistedSnapshot syncState zeroRecordState',
+  '@tendriller/kit/helpers/persisted-view': 'currentSnapshotReads liveViewKey liveViewStorage persistedSnapshot savePersistedSnapshot syncState zeroRecordState',
   '@tendriller/kit/helpers/pinned-interface': 'pinApplicationInterface',
   '@tendriller/kit/helpers/pkg-registry': 'cargoAddLines cargoCheckText cratesIndexPath installCargoCrate installCargoFromManifest installNpmFromManifest installNpmPackage parseTar parseZip',
   '@tendriller/kit/helpers/presence': 'agentCardOf callParticipants presenceAgents presenceOf presencePeople presenceViewers',

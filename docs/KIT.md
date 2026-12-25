@@ -134,7 +134,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/passkey`** Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).
   `passkeyButton`, `passkeyScope`, `passkeySupported`
 - **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint for `createLiveView(session, derive, { persistKey, storage.
-  `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `syncState`, `zeroRecordState`
+  `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `savePersistedSnapshot`, `syncState`, `zeroRecordState`
 - **`@tendriller/kit/helpers/pinned-interface`** A declared command or query (`defineCommand`, `defineQuery`).
   `pinApplicationInterface`
 - **`@tendriller/kit/helpers/pkg-registry`** Zero-dependency browser & Node multi-ecosystem package installer for Chronolog OS (`npm` and `cargo` / crates.io) following Nix Fixed-Output Derivation (FOD) semantics.
