@@ -9,7 +9,7 @@ import { route } from '../src/router';
 
 const ISSUER = 'https://tendriller.dev', CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata', CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 const CHATGPT = 'https://chatgpt.com/oauth/client.json';
-type Tool = { name: string; title: string; description: string; annotations: Record<string, unknown>; inputSchema: { properties: Record<string, any> } };
+type Tool = { name: string; title: string; description: string; annotations: Record<string, unknown>; inputSchema: { properties: Record<string, any>; required?: string[] } };
 let settings: Env;
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
@@ -39,6 +39,13 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     const byName = new Map(tools.map(tool => [tool.name, tool]));
     expect(byName.get('page_fs_read')?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(byName.get('page_fs_write')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+  });
+
+  it('a tool is called repeatable only when a retry cannot be a second write', () => {
+    const tools = hostedMcpTools as unknown as Tool[], hint = (name: string) => tools.find(tool => tool.name === name)!.annotations.idempotentHint;
+    for (const tool of tools) if ('operationId' in tool.inputSchema.properties && !tool.inputSchema.required?.includes('operationId')) expect(tool.annotations.idempotentHint, tool.name).toBe(false);
+    for (const name of ['page_fs_write', 'page_vfs_write', 'page_proc_deliver', 'agent_message', 'page_fork_and_test']) expect(hint(name), name).toBe(false);
+    for (const name of ['source_commit', 'call_application_command', 'archive_page', 'page_fs_read']) expect(hint(name), name).toBe(true);
   });
 
   it('no tool both reads and writes, takes an HTTP method, or reaches another company’s service', async () => {

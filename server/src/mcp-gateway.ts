@@ -71,7 +71,7 @@ const tool = (name: string, description: string, scope: string | null, propertie
   description,
   inputSchema: { type: 'object', properties, required, additionalProperties: false },
   securitySchemes: [{ type: 'oauth2', scopes: scope ? [scope] : [] }],
-  annotations: { title: toolTitle(name), readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: repeatable(name), openWorldHint: !readOnlyHint },
+  annotations: { title: toolTitle(name), readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: repeatable(name, properties, required), openWorldHint: !readOnlyHint },
   scope,
 });
 
