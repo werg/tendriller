@@ -11,11 +11,15 @@
 // Several sessions may keep the same agent in one folder. Each remembers what it last read or wrote
 // there (`.tendriller/agent/kept.json`), so a change made by one side only goes to the other, page
 // registrations are joined, and a source file changed on both sides is left alone and reported.
+//
+// A lock in the folder may be seen late by the other machines (`withSharedLock`). So each page's
+// registration is a file of its own in the copy, and two sessions that register pages at the same moment
+// write different files. Its `tendriller.json` only repeats them; the next save puts right what a race left out.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { KEPT_FILE, WORKSPACE_FILE, withWorkspaceConfigLock, workspacePaths } from './workspace.mjs';
+import { KEPT_FILE, SLUG, WORKSPACE_FILE, withWorkspaceConfigLock, workspacePaths } from './workspace.mjs';
 
 /** What a session last read from or wrote to the kept copy: file hashes, and the page registrations.
  * @typedef {{ sha256: string, size?: number, mtimeMs?: number }} SeenFile
@@ -34,6 +38,8 @@ const KEYS = new Set(['.tendriller/agent/signing-key.json', '.tendriller/agent/w
 // with this machine's paths, and tokens of other services, which `tendril connection pull` fetches again
 const MACHINE = [
   /(?:^|\/)(?:node_modules|\.git)(?:\/|$)/u, /\.tmp$/u, /^\.kept-copy\.lock$/u,
+  // The copy's own list of pages (`readRegistrations`)
+  /^\.tendriller\/registrations(?:\/|$)/u,
   /^\.tendriller\/(?:bin|connections|sessions\/leases|agent\/owner)(?:\/|$)/u,
   /^\.tendriller\/agent\/(?:attach|daemon|health|kept)\.json$/u, /^\.tendriller\/agent\/spawn\.lock$/u,
   /^\.tendriller\/.*\.(?:log|jsonl|sqlite(?:-[a-z]+)?)$/u,
@@ -124,15 +130,36 @@ export async function readKeptLink(root) {
 /** Whether this workspace has a kept copy, without reading it. @param {string} root */
 export const hasKeptLink = root => existsSync(join(root, ...LINK));
 
-/** The workspace kept in `folder`, or null. @param {string} folder @returns {Promise<WorkspaceConfig | null>} */
+const REGISTRATIONS = '.tendriller/registrations';
+const sorted = (/** @type {Record<string, PageEntry>} */ pages) => Object.fromEntries(Object.entries(pages).sort(([a], [b]) => a < b ? -1 : 1));
+/** The pages registered in the copy, one file each. @param {string} folder @returns {Promise<Record<string, PageEntry>>} */
+async function readRegistrations(folder) {
+  /** @type {Record<string, PageEntry>} */
+  const pages = {};
+  for (const name of await readdir(at(folder, REGISTRATIONS)).catch(error => { if (missing(error)) return []; throw error; })) {
+    const slug = name.replace(/\.json$/u, '');
+    if (slug === name || !SLUG.test(slug)) continue;
+    const entry = await readJson(at(folder, `${REGISTRATIONS}/${name}`));
+    if (typeof entry?.id === 'string') pages[slug] = entry;
+  }
+  return pages;
+}
+/**
+ * The workspace kept in `folder`, or null. Its pages are the registrations; a copy made by hand, which this
+ * module has not finished saving to yet, may have them only in `tendriller.json`.
+ * @param {string} folder @returns {Promise<WorkspaceConfig | null>}
+ */
 export async function readKeptConfig(folder) {
   const config = await readJson(join(folder, WORKSPACE_FILE));
-  return config?.schemaVersion === 1 && typeof config.agent?.id === 'string' ? config : null;
+  if (config?.schemaVersion !== 1 || typeof config.agent?.id !== 'string') return null;
+  const listed = existsSync(join(folder, KEPT_FILE)) && existsSync(at(folder, REGISTRATIONS));
+  return { ...config, pages: sorted({ ...(listed ? {} : config.pages), ...await readRegistrations(folder) }) };
 }
 
 /**
  * Serialize writes against the shared copy folder across containers and network mounts using an atomic
- * lock file (`wx` create, which stays atomic on NFS/FUSE/9p mounts where SQLite locks do not).
+ * lock file (`wx` create). A mount that caches writes shows the file to other machines late, so this narrows
+ * a race rather than closing it: page registrations stay safe without it (`readRegistrations`).
  * @template T
  * @param {string} kept @param {() => Promise<T>} fn @returns {Promise<T>}
  */
@@ -260,7 +287,16 @@ async function exchange(root, folder, { read, write }) {
         const { pages, clashes } = latest ? joinConfigs(now, latest, link.pages) : { pages: now.pages ?? {}, clashes: [] };
         const clashSet = new Set(clashes);
         for (const slug of clashes) conflict(`${WORKSPACE_FILE} (${slug})`);
-        if (!latest || !same({ ...now, pages }, latest)) { await place(kept, WORKSPACE_FILE, text({ ...now, pages })); result.written++; }
+        const registered = await readRegistrations(kept), config = text({ ...now, pages: sorted(pages) });
+        let changed = await readFile(join(kept, WORKSPACE_FILE), 'utf8').catch(() => null) !== config;
+        // One that is in neither appeared since `latest` was read: another session has just registered it
+        for (const slug of new Set([...Object.keys(pages), ...Object.keys(latest?.pages ?? {})])) {
+          const file = `${REGISTRATIONS}/${slug}.json`;
+          if (same(pages[slug], registered[slug])) continue;
+          if (pages[slug]) await place(kept, file, text(pages[slug])); else await rm(at(kept, file), { force: true });
+          changed = true;
+        }
+        if (changed) { await place(kept, WORKSPACE_FILE, config); result.written++; }
         // Only record pages this workspace actually holds; pages only in `latest` must not look locally deleted on the next write
         link.pages = Object.fromEntries(Object.entries(pages).filter(([slug]) => Object.hasOwn(now.pages ?? {}, slug) && !clashSet.has(slug)));
         if (result.written || !existsSync(join(kept, KEPT_FILE))) await place(kept, KEPT_FILE, text({ schemaVersion: 1, agent: now.agent.id, savedAt: new Date().toISOString(),

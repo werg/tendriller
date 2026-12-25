@@ -131,5 +131,5 @@ test('one command sets up a page in a cloud session, and takes it up again in th
 
   // Without a page: every page of the agent, and what is new on each
   const all = await ok(second, 'duet');
-  assert.deepEqual(all.pages.map(item => [item.slug, item.listening.state, item.heard.length]), [['notes', 'open', 0], ['list', 'open', 0]]);
+  assert.deepEqual(all.pages.map(item => [item.slug, item.listening.state, item.heard.length]), [['list', 'open', 0], ['notes', 'open', 0]]);
 });
