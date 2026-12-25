@@ -291,9 +291,11 @@ export function selfAdmissionContext(app) {
       const redeemers = Array.isArray(inv?.redeemers) ? inv.redeemers : [];
       if (redeemers.length === 0) continue;
       const exp = Number(inv?.expiresAtMs ?? 0);
-      if (selfPublicKey && redeemers.includes(selfPublicKey)) {
+      const selfPid = selfPublicKey ? `pid:${selfPublicKey}` : null;
+      const selfAcct = selfAccountId ? `acct:${selfAccountId}` : null;
+      if (selfPublicKey && (redeemers.includes(selfPublicKey) || (selfPid && redeemers.includes(selfPid)))) {
         (inv?.revoked ? directRevoked : directActive).push({ inviteId, exp });
-      } else if (selfAccountId && redeemers.some(pk => registers.accounts?.get?.(pk) === selfAccountId)) {
+      } else if (selfAccountId && ((selfAcct && redeemers.includes(selfAcct)) || redeemers.some(pk => registers.accounts?.get?.(pk.replace(/^pid:/u, '')) === selfAccountId))) {
         (inv?.revoked ? accountRevoked : accountActive).push({ inviteId, exp });
       }
     }

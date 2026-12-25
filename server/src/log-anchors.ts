@@ -17,6 +17,7 @@
 // inside its debounce. The deadline is the object's stored alarm, so a restart or deploy loses none.
 // Once nothing is owed the log costs nothing until the next write.
 
+import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { cachedGenesis } from './log-authority';
 import type { DomainLogGenesis, SettlementPolicy } from './notary-log';
 import type { Env } from './env';
@@ -79,9 +80,15 @@ function policyKeys(p: Finality | undefined): readonly string[] {
 const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'authorityFinality' | 'domains'>>): (Finality | undefined)[] =>
   [genesis.authorityFinality?.policy, ...(genesis.domains ?? []).map(d => d.finality?.policy)];
 
+const matchesKey = (keys: readonly string[], keyHex: string): boolean => {
+  if (keys.includes(keyHex)) return true;
+  if (/^[0-9a-f]{3904}$/u.test(keyHex)) return keys.includes(principalOfSubject(deviceSubjectOf(keyHex)));
+  return false;
+};
+
 /** The policies of a genesis that name `keyHex` as a signer (the authority domain's, and each domain's). */
 function hostPolicies(genesis: DomainLogGenesis, keyHex: string): Policy[] {
-  return genesisPolicies(genesis).filter((p): p is Policy => policyKeys(p).includes(keyHex));
+  return genesisPolicies(genesis).filter((p): p is Policy => matchesKey(policyKeys(p), keyHex));
 }
 
 /** Whether the log's finality names the page's service key: the host then anchors it. */
@@ -96,7 +103,7 @@ export function hostAnchorsLog(genesis: DomainLogGenesis, keyHex: string): boole
  * `recordLogFinality` keeps the page's setting equal to it.
  */
 export function refuseSettlement(genesis: Partial<DomainLogGenesis>, keyHex: string, finality: PageFinality): string | null {
-  if (finality === 'owners' && genesisPolicies(genesis).some(p => policyKeys(p).includes(keyHex))) return "this page keeps its host out of finality (owners): its log's finality must not name the page's service key";
+  if (finality === 'owners' && genesisPolicies(genesis).some(p => matchesKey(policyKeys(p), keyHex))) return "this page keeps its host out of finality (owners): its log's finality must not name the page's service key";
   return null;
 }
 

@@ -7,16 +7,42 @@ import {
   LogApplicationSession,
   MemoryBytesStore,
   openLogServiceHost,
-  seedStandardModules,
   signHostRequest,
   createLogServiceHandler,
   type LogServiceMethod,
   type TransferredCasNode,
   type LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
-import { publicNames } from '@chronolog/peer-session';
+import { publicNames } from './log-authority';
+import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { products, initial, type State, type Candidate } from '../../contract/release-plan.mjs';
 import type { Tendril } from './tendril';
+
+const TEAM_RELEASE_REDUCER = `export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('administrator', tx.author)) return { ok: false, code: 'release:admin_required' };
+    const s = state && typeof state === 'object' ? state : { streams: {} };
+    const p = tx.payload && typeof tx.payload === 'object' ? tx.payload : null;
+    if (!p || typeof p.stream !== 'string' || !Array.isArray(p.entries)) return { ok: false, code: 'release:invalid_payload' };
+    const streamMap = {};
+    for (const item of p.entries) {
+      if (!item || typeof item !== 'object' || typeof item.key !== 'string') continue;
+      const rec = { ...item };
+      delete rec.key;
+      streamMap[item.key] = rec;
+    }
+    return { ok: true, state: { streams: { ...(s.streams || {}), [p.stream]: streamMap } } };
+  },
+  query(state, input) {
+    const s = state && typeof state === 'object' ? state : { streams: {} };
+    if (input && input.kind === 'stream' && typeof input.stream === 'string') {
+      const m = (s.streams && s.streams[input.stream]) || {};
+      return { entries: Object.keys(m).sort().map(k => [k, m[k]]) };
+    }
+    return { entries: [] };
+  },
+};`;
 
 const DAY = 86400000;
 export const readMethods: readonly LogServiceMethod[] = [
@@ -29,6 +55,7 @@ export const readMethods: readonly LogServiceMethod[] = [
   'getContent',
   'holdsContent',
 ];
+import { logServiceOriginRule } from './urls';
 const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const key = (n: string) => 'releases:' + n;
 const bodyView = (value: Uint8Array) => Uint8Array.from(value).buffer;
@@ -49,10 +76,11 @@ export class TeamLogs {
       },
       transaction: (fn) => t.transaction(fn),
     });
-    this.host = openLogServiceHost({ identity: this.identity('host'), store, now: () => t.now() });
+    this.host = openLogServiceHost({ identity: this.identity('host'), origins: logServiceOriginRule(t.env), store, now: () => t.now() });
   }
   identity(label: string): LogPrincipalIdentity {
-    return deriveLogPrincipal(this.root, 'team-release/v1/' + label);
+    const n = this.t.db.get<number>(key('epoch/' + label), 0);
+    return deriveLogPrincipal(this.root, 'team-release/v1/' + label + (n ? '/' + n : ''));
   }
   get pins() {
     return this.t.db.get<Pins>(key('pins'), {});
@@ -76,6 +104,7 @@ export class TeamLogs {
           quietMs: 5000,
         },
         domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
+        grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
       });
       const app = await LogApplicationSession.open({
         genesis,
@@ -83,16 +112,15 @@ export class TeamLogs {
         host: this.host,
         store: new MemoryBytesStore(),
         syncIntervalMs: 0,
+        sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
         now: () => this.t.now(),
       });
       try {
-        const std = await seedStandardModules(app.cas);
+        const modHash = await app.cas.put(new TextEncoder().encode(TEAM_RELEASE_REDUCER), [], 'public');
         const bound = await app.session.bindTopic({
           domain: 'release',
           topic: 'releases',
-          module: std['chronolog/release-channel']!,
-          exportName: 'releaseChannel',
-          imports: std,
+          module: `cas:sha256-${modHash}`,
         });
         if (bound.ok === false) throw Error(`RELEASE_BIND_FAILED:${bound.code}`);
         await app.sync();
@@ -102,11 +130,35 @@ export class TeamLogs {
       this.t.db.set(key('pins'), { ...this.pins, [product]: genesis.logId });
     }
   }
-  rotate() {
-    // Signer rotation in Chronolog 0.4.0 is tracked via authority entries; keep method for caller compatibility.
+  async rotate() {
     for (const product of products) {
+      const logId = this.pins[product];
       const n = this.t.db.get<number>(key('epoch/' + product), 0);
-      this.t.db.set(key('epoch/' + product), n + 1);
+      if (logId) {
+        const oldSigner = this.identity(product);
+        this.t.db.set(key('epoch/' + product), n + 1);
+        const newSigner = this.identity(product);
+        const genesis = await this.host.genesisOf(logId);
+        const app = await LogApplicationSession.open({
+          genesis,
+          identity: oldSigner,
+          host: this.host,
+          store: new MemoryBytesStore(),
+          syncIntervalMs: 0,
+          sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
+          now: () => this.t.now(),
+        });
+        try {
+          await app.sync();
+          await app.admitMember({ principalHex: newSigner.publicKeyHex, role: 'owner' });
+          await app.sync();
+          await this.host.service.vote(logId);
+        } finally {
+          await app.close();
+        }
+      } else {
+        this.t.db.set(key('epoch/' + product), n + 1);
+      }
     }
   }
   async home(nodes: [string, string][], root: string) {
@@ -158,12 +210,14 @@ export class TeamLogs {
       host: this.host,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
       now: () => cutTimeMs,
     });
     try {
       await app.sync();
       const op = await app.write('releases', 'stage', { action: 'stage', stream: viewName, entries });
-      await op.materialized();
+      const mat = await op.materialized();
+      if (mat.outcome !== 'accepted') throw Error(`RELEASE_STAGE_REFUSED:${mat.rejectionCode ?? mat.outcome}`);
       await app.sync();
       await this.host.service.vote(logId);
     } finally {

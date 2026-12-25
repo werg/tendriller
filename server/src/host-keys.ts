@@ -17,7 +17,7 @@ import { keepsCentralAccess, leaveCentralAccess } from './central-access';
 import { publishedInboxKey } from './home-tendrils';
 import { HOME_RECOVERY_SLOT, type RecoveryBackup } from './home-recovery-storage';
 import { HOME_SEAL_KEY, holdsPageKeys, logServiceHost, pageLogId, type HomeSeal, type HostKeyring } from './log-service';
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 

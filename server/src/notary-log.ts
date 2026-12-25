@@ -1,4 +1,3 @@
-import { decodeAnyEntry } from '@chronolog/peer-session';
 import { sharedContentSource } from './shared-content';
 import {
   contentOfLog,
@@ -14,6 +13,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
+import { logServiceOriginRule } from './urls';
 import { HttpError } from './http';
 import { transact, createPureR2LogStore, createReadOnlyR2LogStore, type R2TransactStats } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
@@ -60,25 +60,27 @@ function readProof(method: string, args: readonly unknown[]): Proof | undefined 
   const last = args.at(-1) as { reader?: Proof; authProof?: Proof } | undefined;
   return method === 'boot'
     ? last?.authProof
-    : ['listLockboxes', 'lockboxPresence'].includes(method)
+    : ['listLockboxes', 'lockboxPresence', 'fetchLockbox'].includes(method)
       ? (args[1] as Proof)
       : method === 'authorizeSignalWatch'
         ? (args[0] as Proof)
-        : ['pullAfter', 'compareCopies', 'entriesNamed', 'fetchLockbox'].includes(method)
+        : ['pullAfter', 'compareCopies', 'entriesNamed'].includes(method)
           ? last?.reader
           : undefined;
 }
 function rememberSignedRead(method: string, args: unknown[], tid: string, clock: () => number) {
-  const proof = readProof(method, args);
   const now = clock();
   if (method === 'relaySignalFrame' && args[1] instanceof Uint8Array) {
     // A frame a signal socket relays (the object's host call) authenticates itself; the same bytes again inside its freshness are a replay
     rememberNonce(tid + ':SIGNAL_FRAME:' + btoa(String.fromCharCode(...sha256(args[1]))), now, now + 300_000, 'SIGNAL_REQUEST');
     return;
   }
+  // Chronolog 0.4 reuses fresh read proofs across pulls and lockbox reads (READS[action] === true);
+  // only single-use signal watch authorizations consume their nonce on the stateless Worker.
+  if (method !== 'authorizeSignalWatch') return;
+  const proof = readProof(method, args);
   if (!proof) return;
-  const domain =
-    method === 'boot' ? 'BOOT_AUTH_PROOF' : method.toLowerCase().includes('signal') ? 'SIGNAL_REQUEST' : 'REQUEST';
+  const domain = 'SIGNAL_REQUEST';
   const key =
     tid +
     ':' +
@@ -109,11 +111,12 @@ type Upload = Parameters<Service['putContent']>[0];
 async function guestUploadMeter(env: Env, tid: string, service: Service, id: string, now: number) {
   const regs = await service.authorityRegisters(id);
   if (!opensWrites(regs)) return null;
-  const genesis = await service.genesisOf(id),
-    limits = guestLimitsOf(regs, 'app');
+  const genesis = await service.heldGenesis(id),
+    defaultDomain = genesis.domains.find((d) => d.isDefaultDomain)?.domain ?? 'app',
+    limits = guestLimitsOf(regs, defaultDomain);
   const bucket = Math.floor(now / limits.windowMs);
   return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, signature: Uint8Array) => {
-    const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
+    const hex = principalOfSubject(deviceSubjectOf(Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('')));
     // A joined device uploads as itself; a key that has not joined, as a guest of its grants
     if (isJoined(regs, hex)) return;
     const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
@@ -153,12 +156,12 @@ async function finishSubmits(
   store: BytesStore,
   logId: string,
   domain: string,
-  results: readonly (SubmitResult & { readonly id?: string; readonly entry?: { readonly domain?: string; readonly id?: string; readonly factId?: string } })[],
+  results: readonly (SubmitResult & { readonly id?: string; readonly copy?: string; readonly entry?: { readonly domain?: string; readonly id?: string; readonly copy?: string; readonly factId?: string } })[],
 ) {
-  await service.genesisOf(logId);
+  await service.heldGenesis(logId);
   for (const r of results) {
-    const id = r.ok ? (r.id ?? r.entry?.id ?? r.entry?.factId) : undefined;
-    if (id && !(await store.get(`log/${logId}/d/${encodeURIComponent(r.entry?.domain ?? domain)}/f/${id}`)))
+    const copy = r.ok ? (r.entry?.copy ?? r.copy ?? r.id ?? r.entry?.id ?? r.entry?.factId) : undefined;
+    if (copy && !(await store.get(`log/${logId}/d/${encodeURIComponent(r.entry?.domain ?? domain)}/f/${copy}`)))
       throw Error('NOTARY_RECEIPT_NOT_STORED');
   }
 }
@@ -200,8 +203,9 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       store: createReadOnlyR2LogStore(env, parent.tid),
     })),
   ];
+  const origins = serviceOpts.origins ?? logServiceOriginRule(env);
   const open = (store: BytesStore, suspendedAccount = opts.suspendedAccount) =>
-    openLogServiceHost({ ...serviceOpts, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, autoVote: false, content, authorityCache });
+    openLogServiceHost({ ...serviceOpts, origins, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, autoVote: false, content, authorityCache });
   const front = open(createPureR2LogStore(env, tid));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[], fromHome = false): Promise<unknown> => {
@@ -238,7 +242,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
             'RESTORE_REFUSED: ' +
               (state?.lost ? 'this page lost another log' : 'this page has another log or deleted this log'),
           );
-      } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
+      } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && !(SHARED_CONTENT_METHODS.has(method as LogServiceMethod) && first === null) && (!id || state?.logId !== id))
         throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
       const proof = readProof(method, args), reader = proof?.principal ?? proof?.signer ?? null;
       if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader, noSignIn);
@@ -248,7 +252,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         if (refused) return { ...refused, notify };
       }
       // A device gets a private domain's checkpoint with its `boot`, and signs for its lockboxes
-      if (method === 'getLatestCheckpoint' && (await service.genesisOf(id!)).domains.find(d => d.domain === args[1])?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
+      if (method === 'getLatestCheckpoint' && (await service.heldGenesis(id!)).domains.find(d => d.domain === args[1])?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
       if (method === 'fetchLockbox' && !proof) throw Error('LOCKBOX_FETCH_UNAUTHORIZED: a lockbox is asked for with a signed request');
       const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
       const invoke = () => (removal ? removal.admit(apply) : apply(args));
@@ -273,11 +277,11 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       } else {
         value = await invoke();
       }
-      if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
+      if (id && WRITES.has(method) && onAnchorDue) wrote = await service.heldGenesis(id).catch(() => null);
       if (state && opts.pageRpc) {
         if (method === 'deleteLog') await writeState(store, { logId: null, deleted: id });
-        if (method === 'giveCopy' && (value as { done?: boolean } | null)?.done === true) await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
-        if ((method === 'selfAdmit' && (value as { ok?: boolean }).ok) || (method === 'submitEntries' && (args[1] as { domain?: string })?.domain === 'authority'))
+        if (method === 'giveCopy' && (args[2] as { body?: { end?: string } } | undefined)?.body?.end === 'log') await writeState(store, { logId: id!, ...(state.held ? { held: state.held } : {}), ...(state.heldHome ? { heldHome: state.heldHome } : {}) });
+        if (changed.length > 0 || (method === 'selfAdmit' && (value as { ok?: boolean }).ok) || (method === 'submitEntries' && (args[1] as { domain?: string })?.domain === 'authority'))
           await writeState(store, { ...state, authority: crypto.randomUUID() });
       }
       return { value, notify };
@@ -307,11 +311,11 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   );
 }
 
-import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { createLogServiceHandler, decodeLogValue, decodeLogWire, encodeLogValue, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 // The host may not load Chronolog's application package here (scripts/check-boundaries.mjs)
 const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
-import { type AuthorityRegisters, type Level, cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
+import { type AuthorityRegisters, type Level, cachedGenesis, decodeAnyEntry, deviceSubjectOf, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, principalOfSubject, registersParanoid } from './log-authority';
 import { refuseHeldDevice } from './held-devices';
 import { removalOf } from './removed-accounts';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
@@ -500,6 +504,14 @@ export async function handleStatelessLogRoute(
     );
     if (!valid) throw new HttpError(404, 'not_found');
   }
+  if (method === 'holdsContent' && !page.key && !granted && !index.open_readers) {
+    const checkHeaders = new Headers(headers);
+    const cookie = req.headers.get('cookie');
+    if (cookie) checkHeaders.set('cookie', cookie);
+    if (!cookie || !(await room(env, tid, 'check-session', { headers: checkHeaders })).ok) {
+      throw new HttpError(403, 'forbidden');
+    }
+  }
   await admitPageTraffic(env, tid, null);
   if (subPath === '/capabilities')
     return req.method === 'GET' ? json(logServiceCapabilities()) : json({ error: 'LOG_METHOD_NOT_ALLOWED' }, 405);
@@ -522,6 +534,7 @@ export async function handleStatelessLogRoute(
     let r2: R2TransactStats | null = null;
     let waits = false;
     const host = openStatelessLogHost(env, tid, {
+      origins: logServiceOriginRule(env, [url.origin]),
       suspendedAccount: (_logId, id) => {
         const refused = accounts?.refused(method, id) ?? false;
         waits ||= refused && accounts!.ended(id);
@@ -589,7 +602,7 @@ export async function handleStatelessLogRoute(
           if (selfEntry instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) {
             try { joiner = bytesToHex(decodeAnyEntry(selfEntry).head.by); } catch { /* ignore */ }
           }
-          if (m === 'deleteLog' || (m === 'giveCopy' && (out as { done?: boolean } | null)?.done === true)) {
+          if (m === 'deleteLog' || (m === 'giveCopy' && (args[2] as { body?: { end?: string } } | undefined)?.body?.end === 'log')) {
             await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
               .bind(m === 'deleteLog' ? null : id, tid)
               .run();
@@ -704,10 +717,10 @@ export async function mirrorObjectAuthority(env: Env, tid: string, genesis: Doma
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */
 async function withJoinKeys(res: Response, sync: Response): Promise<Response> {
-  const sealed = (decodeLogWire(await sync.text()) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
+  const sealed = (decodeLogValue(new Uint8Array(await sync.arrayBuffer())) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
   if (!sealed.length) return res;
-  const body = decodeLogWire(await res.text()) as { result: { lockboxes?: { group: string; epoch: number }[] } };
+  const body = decodeLogValue(new Uint8Array(await res.arrayBuffer())) as { result: { lockboxes?: { group: string; epoch: number }[] } };
   const held = new Set((body.result.lockboxes ?? []).map(lb => `${lb.group}@${lb.epoch}`));
   const lockboxes = [...(body.result.lockboxes ?? []), ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
-  return new Response(encodeLogWire({ ...body, result: { ...body.result, lockboxes } }), { status: res.status, headers: res.headers });
+  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers: res.headers });
 }

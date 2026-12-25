@@ -44,6 +44,7 @@ import { checkSubdomainAvailability, isSemanticPageSubdomain, setPageSubdomain, 
 import type { Tendril } from './tendril';
 import { pageOriginForHost, publicBase } from './urls';
 import { isAllowedPageHost } from './hostnames';
+import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { HOME_PROXY_MAX_BODY_BYTES } from './log-service';
 import { endBrowserSignIns } from './accounts/browsers';
 import { browserOfSession, deviceBrowsers, holdOwnerDevices } from './device-browsers';
@@ -119,12 +120,13 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/devices/sign-out' && m === 'POST') {
     requireOwnerBrowser();
     const { device } = await readJson(req, 8192);
-    if (typeof device !== 'string' || !/^[0-9a-f]{3904}$/.test(device)) throw new HttpError(400, 'bad_request', 'device must be a key on this Home');
+    if (typeof device !== 'string' || !/^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/.test(device)) throw new HttpError(400, 'bad_request', 'device must be a key on this Home');
+    const deviceId = principalOfSubject(deviceSubjectOf(device));
     const here = browserOfSession(t, (principal as Extract<Principal, { kind: 'page' }>).sessionHash);
-    const browser = deviceBrowsers(t, accountId).get(device)?.browser ?? null;
+    const browser = deviceBrowsers(t, accountId).get(deviceId)?.browser ?? null;
     if (browser !== null && browser === here) throw new HttpError(409, 'this_browser', 'This is the browser you are using. Sign out here instead.');
     await endBrowserSignIns(t.env, accountId, browser, here);
-    await holdOwnerDevices(t, accountId, browser, [device]);
+    await holdOwnerDevices(t, accountId, browser, [deviceId]);
     // Every page Home then goes through, archived ones too, and those of other people the account is on
     const pages: ListedPage[] = [];
     for (let cursor: string | null = null, more = true; more;) {

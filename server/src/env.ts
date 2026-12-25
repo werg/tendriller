@@ -64,7 +64,7 @@ export interface Env {
   LOCAL_OWNER_EMAIL?: string;
   /** Private test-account access configuration, provisioned by the operator. */
   TEST_ACCESS_JSON?: string;
-  /** Test hosts only: page-log windows `{ slackMs, intervalMs }`. Ignored on non-loopback origins (log-anchors.ts). */
+  /** Test hosts only: page-log windows `{ quietMs, intervalMs }`. Ignored on non-loopback origins (log-anchors.ts). */
   TEST_PAGE_SETTLEMENT_JSON?: string;
   /** Optional first-party integration OAuth. Register exact clients and resource. */
   OAUTH_CONFIG_JSON?: string;

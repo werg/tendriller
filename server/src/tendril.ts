@@ -50,7 +50,7 @@ import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
 import { centralDue, deliverCentralIfDue, endSignInKey, settleSignInLink } from './central-access';
 import { pageHostKey } from './host-keys';
-import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
+import { handleHomeDelegationInternal, homeAllowsAccount, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
 import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
 import { serveIconBlob } from './page-icon';
@@ -1416,7 +1416,7 @@ export class Tendril extends DurableObject<Env> {
       if (typeof b.account_id !== "string" || typeof b.hash !== "string" || !/^[a-f0-9]{64}$/.test(b.hash)) throw new HttpError(403, "forbidden");
       await reconcilePageSessionRevocation(this,b.account_id);
       const publicGuest = bare && b.role === "guest" && this.db.get<boolean>("open_readers", false);
-      const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) ||
+      const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) || await homeAllowsAccount(this, b.account_id) ||
         Boolean(this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id)));
       if (bare && b.role !== "owner" && !publicGuest && !(b.role === "guest" && orgApproved)) throw new HttpError(403, "forbidden");
       if (b.role === "owner" && (link.role !== "owner" || b.account_id !== this.db.get<string | null>("owner_account", null))) throw new HttpError(403, "forbidden");
@@ -1473,9 +1473,9 @@ export class Tendril extends DurableObject<Env> {
       requireNotRemoved(this, b.account_id);
       const ended = await endedVisit(this, b.account_id);
       if (ended) throw endedVisitError(ended);
-      // An account already a member on the log (any of its devices) opens the page by its plain URL;
-      // its new device then joins at the account's role through ordinary attested admission.
-      if (accountIsPageMember(this, b.account_id)) {
+      // An account already a member on the log (any of its devices), or a member of the Home this
+      // page follows (`from:home/*`), opens the page by its plain URL.
+      if (accountIsPageMember(this, b.account_id) || await homeAllowsAccount(this, b.account_id)) {
         await this.recordVisitorSignal("guest", b.account_id);
         if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
         return json({ approved: true, member: true });

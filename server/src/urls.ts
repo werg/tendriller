@@ -7,6 +7,25 @@ export function publicBase(env: Env): string {
   return env.PUBLIC_BASE.replace(/\/+$/, "");
 }
 
+/** Origins that legitimately reach this service's log RPC endpoints: PUBLIC_BASE, valid page subdomains, plus any verified custom-domain origin. */
+export function logServiceOriginRule(env: Env, extraOrigins: readonly string[] = []): (origin: string) => boolean {
+  const base = publicBase(env);
+  const baseUrl = new URL(base);
+  const loopback = isLoopbackOrigin(base);
+  const extras = new Set(extraOrigins);
+  return (origin: string) => {
+    if (origin === base || extras.has(origin)) return true;
+    try {
+      const u = new URL(origin);
+      if (u.origin !== origin) return false;
+      if (parsePageHostLabel(u, env) === null) return false;
+      return loopback ? u.protocol === baseUrl.protocol && u.port === baseUrl.port : u.protocol === "https:" && u.port === "";
+    } catch {
+      return false;
+    }
+  };
+}
+
 export function pageHostSuffix(env: Env): string | null {
   const suffix = env.PAGE_HOST_SUFFIX ?? "";
   // Keep previews under the existing one-level wildcard certificate. Do not let

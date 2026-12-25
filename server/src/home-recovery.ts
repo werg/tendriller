@@ -2,7 +2,7 @@
 // home-account-api. Home's recovery code is a keyring on Home's page log (a member
 // `keyring:recovery`); every account or passkey copy of it is kept under its enrollment (the
 // keyring key's hash), so a new code leaves earlier copies unusable.
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { recoveryEnrollmentId } from '../../contract/keyring.mjs';
 import { forgetCentralChoice } from './central-access';
@@ -91,7 +91,7 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     if (typeof input.seed !== 'string' || !/^[0-9a-f]{64}$/u.test(input.seed)) throw new HttpError(400, 'recovery_seed_invalid');
     const seed = seedBytes(input.seed);
     try {
-      if (await keyringPublicKey(seed, log.logId) !== active.key) throw new HttpError(409, 'recovery_code_mismatch');
+      if (principalOfSubject(deviceSubjectOf(await keyringPublicKey(seed, log.logId))) !== active.key) throw new HttpError(409, 'recovery_code_mismatch');
       const hosted = await sealHostConfigSecret(t.env, input.seed, 'home-recovery:' + context);
       t.db.set(HOME_RECOVERY_SLOT, { ...next, hosted });
       // Recovery by signing in is a key the host keeps: whoever chooses it after "Only I hold the

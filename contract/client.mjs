@@ -276,7 +276,13 @@ export function createAgentClient({ service, token }, { fetch: transport = globa
       if (target.origin !== origin || !(target.pathname === new URL(base).pathname || target.pathname.startsWith(new URL(base).pathname + '/')))
         return Promise.reject(new ApiError(400, { code: 'invalid_page_route', message: 'The page transport only reaches this page.' }));
       const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
-      return fetcher(target.href, { ...init, headers, redirect: 'error' });
+      return Promise.resolve(fetcher(target.href, { ...init, headers, redirect: 'manual' })).then(async response => {
+        if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+          await response.body?.cancel();
+          throw new TypeError('Unexpected redirect on page transport.');
+        }
+        return response;
+      });
     };
     /**
      * A fetch for the page log that keeps working when this agent's network refuses the page's own

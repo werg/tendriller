@@ -3,7 +3,7 @@
  * until the page's log has removed them. It bridges the time that takes; the log decides for good, and
  * a device it removed reads on as the log lets it, which is how it learns that.
  */
-import { decodeEntry, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { decodeEntry, deviceSubjectOf, principalOfSubject } from './log-authority';
 import type { AuthorityRegisters } from './log-authority';
 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');

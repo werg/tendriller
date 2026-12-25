@@ -11,7 +11,7 @@ import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 // hosted MCP connection (`mcp:<grant>`), a granted agent (`agent:<id>`) or a keyring never holds the
 // owner's account id, so their writes never count.
 
-import { decodeAnyEntry, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { decodeAnyEntry, deviceSubjectOf, principalOfSubject } from './log-authority';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
 import { cachedGenesis, accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
@@ -49,11 +49,9 @@ const bytesHex = (bytes: unknown): string | null => {
   return out;
 };
 
-const decoder = new TextDecoder();
-
 function decodeEntry(value: ArrayBuffer | Uint8Array): StoredEntry | null {
   try {
-    return logWire.decode(decoder.decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as StoredEntry;
+    return logWire.decodeValue(value instanceof Uint8Array ? value : new Uint8Array(value)) as StoredEntry;
   } catch {
     return null;
   }

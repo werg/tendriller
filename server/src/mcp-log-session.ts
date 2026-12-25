@@ -313,10 +313,10 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 
 /** Public, read-only release log connection for the scheduled MCP notice refresh. */
 export async function readMcpAdvisories(pin: { logId: string; logUrl: string; domain: string; viewName: string; expectedCadenceMs: number }, fetcher: typeof fetch) {
-  const { readVerifiedReleaseChannel } = await import('../../session/release-channel.mjs');
+  const { readVerifiedReleaseChannel } = await import('../../contract/release-channel-read.mjs');
   const signal = AbortSignal.timeout(20_000);
   return readVerifiedReleaseChannel(
     { logId: pin.logId, logUrl: pin.logUrl, domain: pin.domain, viewName: pin.viewName, authPolicy: 'quorum', expectedCadenceMs: pin.expectedCadenceMs },
-    { keys: ['advisory/*'], fetcher: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }), signal },
+    { keys: ['advisory/*'], fetcher: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }), signal, sandbox: hostedReducerSandbox() },
   );
 }

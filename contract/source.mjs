@@ -10,6 +10,7 @@
 // stdio MCP and the browser kit, over a page log session whose owner serves `source.meta|init`
 // and `branches.*` (session/log-source.mjs). It works in Node, browsers, Workers and hosted MCP
 // (zero `node:*`).
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { contentResourceHashes, encodeGitCommitPayload, openContentList, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
 import { upstreamLayers } from './source-layers.mjs';
 
@@ -569,11 +570,14 @@ export async function readPublicSourceTree(cas, treeHash) {
  * @returns {SourceRepo}
  */
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
-  /** This device's key as the log records an author, in hex. A page read without signing in has none. */
+  /** This device's principal id as the log records `tx.author`, in 64-char hex. A page read without signing in has none. */
   const self = () => {
+    const id = /** @type {{ readonly id?: unknown }} */ (session).id ?? /** @type {{ readonly id?: unknown }} */ (session.identity)?.id;
+    if (typeof id === 'string' && id.length === 64) return id;
     const key = session.publicKeyHex ?? session.identity?.publicKey;
     if (!key) throw failure('source_identity_required', 'This session reads the page without a device key.');
-    return typeof key === 'string' ? key : toHex(key);
+    const hex = typeof key === 'string' ? key : toHex(key);
+    return hex.length === 3904 ? principalOfSubject(deviceSubjectOf(hex)) : hex;
   };
   if (!session?.content || typeof session.query !== 'function' || typeof session.extensions?.call !== 'function') {
     throw failure('source_session_invalid', 'createSourceRepo needs a page log session with content and its owner (source.meta).');

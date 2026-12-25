@@ -1,4 +1,4 @@
-import { createAuthorityEntry, principalOfSubject } from '@chronolog/peer-session';
+import { CHRONOLOG_PROTOCOL, admitKeyringAs, assertionOf, createAuthorityEntry, decodeEntry, principalOfSubject, readEntry } from './log-authority';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
@@ -17,12 +17,15 @@ import {
   groupAdmits,
   LogSession,
   sealGroupLockbox,
+  decodeLogValue,
   decodeLogWire,
   deviceSubjectOf,
+  encodeLogValue,
   encodeLogWire,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
+  LOG_WIRE_TYPE,
   openLogServiceHost,
   type AuthorityAssertion,
   type DomainLogGenesis,
@@ -40,7 +43,7 @@ import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
-import { publicBase } from './urls';
+import { logServiceOriginRule, publicBase } from './urls';
 import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../../contract/keyring.mjs';
 import { noteEventWrite } from './mcp-events';
 import { notifyPageLogWrite, openWaits } from './mcp-wait-hold';
@@ -66,7 +69,7 @@ import { accountPrincipal } from './shared-files';
 import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysFor, forgetCentralKey, handleCentralAccess, noteCentralAuthority, type CentralOffer } from './central-access';
 import { knownPageOwner, pageOwner } from './host-keys';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush } from './home-delegation';
-import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
+import { ROSTER_PAGE_ROLE, TEAM_ROSTER_ALIAS, teamRosterLogId, type RosterRole } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
 import { AGENTS_GROUP, inviteSignsIn, LEVEL, OWNERS_GROUP, PAGE, SIGNED_IN, accountSubject, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
@@ -137,17 +140,18 @@ function refuseRestore(tendril: Tendril, logId: string): string | null {
 }
 
 /** A restore call's request, once the log it restores may come back to this page (`refuseRestore`). */
-async function checkRestoreCall(tendril: Tendril, req: Request, method: LogServiceMethod): Promise<{ request: Request; logId: string } | Response> {
-  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
-  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+async function checkRestoreCall(tendril: Tendril, req: Request, method: LogServiceMethod): Promise<{ request: Request; logId: string; lastStep: boolean } | Response> {
+  const bytes = await readBoundedBytes(req, LOG_SERVICE_MAX_BODY_BYTES);
+  if (bytes === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
   let args: unknown;
-  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  try { args = decodeLogValue(bytes); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body cannot be read' }); }
   if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
   const logId = args[0];
   if (typeof logId !== 'string' || !LOG_ID_RE.test(logId)) return wire(400, { error: 'LOG_WIRE_MALFORMED: a restore names its log' });
   const refused = refuseRestore(tendril, logId);
   if (refused !== null) return wire(409, { error: `RESTORE_REFUSED: ${refused}` });
-  return { request: new Request(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }), logId };
+  const lastStep = (args[2] as { body?: { end?: string } } | undefined)?.body?.end === 'log';
+  return { request: new Request(req.url, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: bytes as BodyInit }), logId, lastStep };
 }
 
 /** A restored log is the page's again: its releases are served once their files are stored, and its members mirrored. */
@@ -246,6 +250,7 @@ function openSignalHost(tendril: Tendril): SignalHost {
   const cache = new Map<string, Uint8Array | null>();
   const host = openLogServiceHost({
     identity: serviceIdentityForPage(tendril.env, tendril.tid),
+    origins: logServiceOriginRule(tendril.env),
     // One snapshot of the log for this host's life, so its keys cost one read of the manifest, not one each
     store: cachedHeadStore(createReadOnlyR2LogStore(tendril.env, tendril.tid), cache),
     now: () => tendril.now(),
@@ -283,11 +288,11 @@ export function evictLogServiceHost(tendril: Tendril): void {
 }
 
 function wire(status: number, body: unknown): Response {
-  return new Response(encodeLogWire(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  return new Response(encodeLogValue(body) as BodyInit, { status, headers: { 'content-type': LOG_WIRE_TYPE, 'cache-control': 'no-store' } });
 }
 
 /** The log service's wire codec and answers, for host code that relays log calls (home-delegation.ts). */
-export const logWire = { encode: encodeLogWire, decode: decodeLogWire, decodeCompactContentQuery, response: wire };
+export const logWire = { encode: encodeLogWire, decode: decodeLogWire, encodeValue: encodeLogValue, decodeValue: decodeLogValue, wireType: LOG_WIRE_TYPE, decodeCompactContentQuery, response: wire };
 export type { LogServiceMethod };
 
 /** One log service call on this page's log, among `methods` only (a trusted contact's route, home-guardians.ts). */
@@ -299,25 +304,25 @@ export async function servePageLogCall(tendril: Tendril, method: LogServiceMetho
       Array.isArray(args[1]) ? (args[1] as string[]) : [],
       args[2] as { encodings?: readonly string[]; closure?: boolean } | undefined,
     );
-    const res = await handler(new Request(`https://tendril.internal/log/getContent?${qs}`, {
+    const res = await handler(new Request(`https://tendril.internal/log/getContent?protocol=${CHRONOLOG_PROTOCOL}&${qs}`, {
       method: 'GET',
       headers: accept ? { accept } : {},
     }));
     return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
   }
-  const headers = { 'content-type': 'application/json', ...(accept ? { accept } : {}) };
-  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers, body: encodeLogWire(args) }));
+  const headers = { 'content-type': LOG_WIRE_TYPE, ...(accept ? { accept } : {}) };
+  const res = await handler(new Request(`https://tendril.internal/log/${method}?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers, body: encodeLogValue(args) as BodyInit }));
   return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
 }
 
-async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {
+async function readBoundedBytes(req: Request, maxBytes: number): Promise<Uint8Array | null> {
   const declaredHeader = req.headers.get('content-length');
   if (declaredHeader !== null) {
     const declared = Number(declaredHeader);
     if (!Number.isFinite(declared) || declared < 0 || declared > maxBytes) return null;
   }
   const body = req.body;
-  if (body === null) return '';
+  if (body === null) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -341,7 +346,7 @@ async function readBoundedText(req: Request, maxBytes: number): Promise<string |
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(merged);
+  return merged;
 }
 
 // ── Live signals: hibernating WebSockets the page pushes relayed signals to ──
@@ -697,15 +702,19 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
 // session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis, but
 // for what `FirstFactOf` names.
 const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
-const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
-const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }, besides: ReadonlySet<string>, homeKeyring?: string | null): boolean => {
+const canonicalAssertion = (a: Record<string, unknown>): string => {
+  const keys = Object.keys(a).filter(k => k !== 'kind' && a[k] !== undefined).sort();
+  return JSON.stringify(Object.fromEntries(keys.map(k => [k, a[k]])));
+};
+const agentMayState = (part: Record<string, unknown>, besides: ReadonlySet<string>, homeKeyring?: string | null): boolean => {
   const relation = String(part.relation);
-  if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(JSON.stringify([relation, part.tuple]))) return true;
+  if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(canonicalAssertion(part))) return true;
   // Only its secret, sealed to Home, tells which wrap key it has
-  if (relation === 'member_wrap_key' && homeKeyring) return Array.isArray(part.tuple) && part.tuple[0] === homeKeyring;
-  const at = AGENT_GENESIS_KEY_RELATIONS[relation];
-  const target = at === undefined || !Array.isArray(part.tuple) ? undefined : part.tuple[at];
-  return typeof target === 'string' && target.startsWith('keys:');
+  if (relation === 'member_wrap_key' && homeKeyring) return part.principalHex === principalOfSubject(deviceSubjectOf(homeKeyring));
+  if (relation === 'target_policy' || relation === 'grant') {
+    return typeof part.target === 'string' && part.target.startsWith('keys:');
+  }
+  return false;
 };
 /** What the page itself lets an agent's first facts state besides, word for word. */
 interface FirstFactOf {
@@ -718,14 +727,14 @@ interface FirstFactOf {
   /** Whether this page is a Home (starts with its creator's key on `signers.list`; other pages start with none). */
   readonly home?: boolean;
 }
-type Stated = readonly [string, readonly unknown[]];
-const admissionOf = (keyring: string, role: string, scope: string): readonly Stated[] => [['admit', [keyring, null, scope]], ['grant', [deviceSubjectOf(keyring), role, PAGE]]];
-const handoverTo = (owner: string, agent: string): readonly Stated[] => [
-  ['group_member', [OWNERS_GROUP, accountSubject(owner), 'add']],
-  ['grant', [OWNERS_GROUP, 'owner', PAGE]],
-  ['group_member', [AGENTS_GROUP, accountSubject(agent), 'add']],
-  ['grant', [accountSubject(agent), 'admin', PAGE]],
-  ['revoke_grant', [accountSubject(agent), 'owner', PAGE]],
+const admissionOf = (keyring: string, role: string, scope: string, hostHeld?: false): readonly AuthorityAssertion[] =>
+  admitKeyringAs(principalOfSubject(deviceSubjectOf(keyring)), role, scope, hostHeld);
+const handoverTo = (owner: string, agent: string): readonly AuthorityAssertion[] => [
+  { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(owner) },
+  { relation: 'grant', subject: OWNERS_GROUP, role: 'owner', target: PAGE },
+  { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(agent) },
+  { relation: 'grant', subject: accountSubject(agent), role: 'admin', target: PAGE },
+  { relation: 'revoke_grant', subject: accountSubject(agent), role: 'owner', target: PAGE },
 ];
 /** Whether the page is a Home, personal or a team's. */
 const isHome = (tendril: Tendril): boolean => tendril.db.get(HOME_SETUP_KEY, null) !== null;
@@ -740,7 +749,11 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * which a person's device is; any other page has no list.
  */
 export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, home = false }: FirstFactOf = {}): string | null {
-  const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
+  const p = param as {
+    readonly genesis?: Record<string, unknown>;
+    readonly entries?: readonly { readonly domain?: unknown; readonly entry?: unknown }[];
+    readonly facts?: readonly { readonly parts?: readonly Record<string, unknown>[] }[];
+  } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
   if (genesis.creatorAccountId !== undefined && genesis.creatorAccountId !== accountId) return 'genesis.creatorAccountId must match the account opening the log';
@@ -758,15 +771,30 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   }
   if (agent) {
     const besides = new Set([
-      ...(central ? [...admissionOf(central.keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), ['member_wrap_key', [central.keyring, central.wrapKey]]] : []),
-      ...(homeKeyring ? admissionOf(homeKeyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE) : []),
+      ...(central ? [...admissionOf(central.keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: principalOfSubject(deviceSubjectOf(central.keyring)), wrapKeyHex: central.wrapKey }] : []),
+      ...(homeKeyring ? admissionOf(homeKeyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false) : []),
       ...(owner ? handoverTo(owner, accountId) : []),
-    ].map(stated => JSON.stringify(stated)));
+    ].map(stated => canonicalAssertion(stated as Record<string, unknown>)));
+    const check = (part: Record<string, unknown>): string | null => {
+      if (!agentMayState(part, besides, homeKeyring)) {
+        return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
+      }
+      return null;
+    };
+    for (const item of p?.entries ?? []) {
+      if (item?.domain !== 'authority' || !(item.entry instanceof Uint8Array)) continue;
+      let says: readonly unknown[];
+      try { says = readEntry(decodeEntry(item.entry)).says; } catch { return 'an agent opening a page log sent an unreadable authority entry'; }
+      for (const s of says) {
+        const a = assertionOf(s as Parameters<typeof assertionOf>[0]);
+        if (!a) continue;
+        const bad = check(a as Record<string, unknown>);
+        if (bad !== null) return bad;
+      }
+    }
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
-        if (part.kind === 'assertion' && !agentMayState(part, besides, homeKeyring)) {
-          return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
-        }
+        if (part.kind === 'assertion') { const bad = check(part); if (bad !== null) return bad; }
       }
     }
   }
@@ -786,10 +814,10 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
   // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
   opening.add(tendril);
   try {
-    const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
-    if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+    const bytes = await readBoundedBytes(req, LOG_SERVICE_MAX_BODY_BYTES);
+    if (bytes === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
     let sentArgs: unknown;
-    try { sentArgs = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
+    try { sentArgs = bytes.byteLength === 0 ? [] : decodeLogValue(bytes); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(sentArgs)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     let args: readonly unknown[] = sentArgs;
     // The page's Home seal comes with the request that makes its log (session/log-home-keyring.mjs `firstHomeKeyring`)
@@ -1043,7 +1071,7 @@ export async function publishDelegationAsKeyring(
   const wanted = new Map(grants.map(g => [accountSubject(g.accountId), g]));
   const existing = new Map<string, { role: string; expiresAtMs?: number }>();
   for (const g of regs.grants.values()) {
-    if (g.target === PAGE && g.subject.startsWith('acct:')) {
+    if (g.target === PAGE && g.subject.startsWith('acct:') && g.role !== 'owner') {
       existing.set(g.subject, { role: g.role, ...(g.untilMs !== undefined ? { expiresAtMs: g.untilMs } : {}) });
     }
   }
@@ -1065,7 +1093,8 @@ export async function publishDelegationAsKeyring(
   try {
     const now = Math.max(tendril.now(), regs.timeMs + 1);
     const { entry, keys } = createAuthorityEntry({ logId: log.logId, author: identity, authorTimeMs: now, assertions });
-    await host.service.submitEntries(log.logId, { domain: 'authority', items: [{ entry, keys }] });
+    const [submitted] = await host.service.submitEntries(log.logId, { domain: 'authority', items: [{ entry, keys }] });
+    if (submitted && !submitted.ok) throw new Error(`ROSTER_PUBLISH_REJECTED: ${submitted.code}`);
     await host.service.vote(log.logId).catch(() => {});
     return { cutTimeMs: now, published: true, since };
   } finally { wipeIdentity(identity); }
@@ -1112,12 +1141,8 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   // (`read.groups`, `branchAttestedGroups`) reads them there
   const record = (key: string) => {
     const accountId = accountOfDevice(regs, key), over = ended.get(accountId ?? '')?.groups;
-    const groups = (regs.joinGroups?.get(key) ?? []).filter(group => !over?.includes(group));
-    const attested = {
-      ...(accountId ? { accountId } : {}),
-      ...(groups.length > 0 ? { attestation: { payload: { publicKey: key, groups } } } : {}),
-    };
-    return { id: key, publicKey: key, administrator: isAdministrator(key), ...(Object.keys(attested).length > 0 ? { attested } : {}) };
+    const groups = ((accountId ? regs.joinGroups?.get(accountId) : undefined) ?? regs.joinGroups?.get(key) ?? []).filter(group => !over?.includes(group));
+    return { id: key, administrator: isAdministrator(key), ...(accountId ? { accountId } : {}), ...(groups.length > 0 ? { groups } : {}) };
   };
   const members = () => [...roles.keys()];
   return {
@@ -1152,14 +1177,14 @@ function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
  * looks up (groups/org-members.ts).
  */
 function noteOrgGroupRules(tendril: Tendril, regs: AuthorityRegisters): void {
-  const next: PageGroupRule[] = [...orgGroupGrantsOf(regs)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({
+  const next: PageGroupRule[] = [...orgGroupGrantsOf(regs)].filter(([group]) => !group.startsWith('team:')).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({
     ruleId: group.replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+/u, '').slice(0, 64) || 'group',
     group,
     // The host serves each role by what it gives on the page: an owner's as an administrator's, a
     // key courier's (`read` and `courier`, no `write`) as a reader's
     role: (role === 'owner' || role === 'admin' ? 'admin' : role === 'writer' ? 'writer' : 'reader') as GroupRole,
   }));
-  const named = [...groupsNamedBy(regs)].sort();
+  const named = [...groupsNamedBy(regs)].filter(group => !group.startsWith('team:')).sort();
   if (JSON.stringify(named) !== JSON.stringify(namedOrgGroups(tendril))) tendril.db.set('onlog_org_groups', named);
   if (JSON.stringify(next) === JSON.stringify(tendril.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [])) return;
   tendril.db.set('onlog_group_rules', next);
@@ -1413,6 +1438,7 @@ export function logServiceHost(tendril: Tendril): PageLogHost {
   let host = hosts.get(tendril);
   if (host === undefined) {
     host = openStatelessLogHost(tendril.env, tendril.tid, {
+      origins: logServiceOriginRule(tendril.env, ['https://tendril.internal']),
       now: () => tendril.now(),
       // A write through the object to a log the host anchors (host finality): its duty is due
       onAnchorDue: genesis => { const { anchorKeyHex } = serviceKeys(tendril); if (hostAnchorsLog(genesis, anchorKeyHex)) noteAnchorDue(tendril, hostInterval(genesis, anchorKeyHex)); },
@@ -1570,7 +1596,7 @@ async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Respon
   const logId = pageLogId(tendril);
   if (logId === null || !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found');
   const { service } = logServiceHost(tendril);
-  const genesis = await service.genesisOf(logId);
+  const genesis = await service.heldGenesis(logId);
   const found = await findSourceCommit({
     sha,
     domains: genesis.domains.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
@@ -1600,7 +1626,17 @@ async function attestDevice(tendril: Tendril, req: Request, accountId: string, v
   // The account's verified organization groups ride along: the log's org group rules read them
   const groups = (await accountVerifiedGroups(tendril.env, accountId).catch(() => [] as string[]))
     .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
-  await noteLetIn(tendril, accountId, groups);
+  // Active team membership on a team-owned page rides along so team members can join alone
+  if (tendril.env.ACCOUNTS) {
+    const teamRow = await tendril.env.ACCOUNTS.prepare(
+      `SELECT t.owner_team_id AS team_id, tm.role AS role
+       FROM tendrils t JOIN team_members tm ON tm.team_id = t.owner_team_id AND tm.account_id = ?
+       WHERE t.id = ? AND t.owner_team_id IS NOT NULL AND (tm.expires_at IS NULL OR tm.expires_at > ?)`,
+    ).bind(accountId, tendril.tid, tendril.now()).first<{ team_id: string; role: RosterRole }>().catch(() => null);
+    const pageRole = teamRow ? ROSTER_PAGE_ROLE[teamRow.role] : null;
+    if (teamRow && pageRole && groups.length < ATTESTED_GROUPS_MAX) groups.push(`team:${teamRow.team_id}:${pageRole}`);
+  }
+  await noteLetIn(tendril, accountId, groups.filter(group => !group.startsWith('team:')));
   if (visitor) noteDeviceBrowser(tendril, visitor, deviceHex);
   return json(logServiceHost(tendril).service.issueJoinAttestation(logId, { deviceHex, accountId, issuedAtMs: tendril.now(), groups }));
 }
@@ -1650,11 +1686,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const transitory = isTransitoryRoom(tendril);
     const roomInfo = roomParticipantInfo(tendril);
     const about = owner ? knownPageOwner(tendril) : null;
-    const [name, homeInbox, home, rosterLogId, centralAccess, invite] = await Promise.all([
+    const [name, homeInbox, home, rosterLogId, ownerTeamId, centralAccess, invite] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       about?.then(known => known?.homeInbox ?? null) ?? null,
       owner ? homeOfPage(tendril).catch(() => null) : null,
       owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
+      owner && tendril.env.ACCOUNTS ? tendril.env.ACCOUNTS.prepare('SELECT owner_team_id FROM tendrils WHERE id = ?').bind(tendril.tid).first<string | null>('owner_team_id').catch(() => null) : null,
       about ? centralAccessOffer(tendril, { owner: about }) : null,
       inviteToJoinWith(tendril, principal),
     ]);
@@ -1690,7 +1727,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // owner's Personal Home, or for a team's page the team's Home
       ...(principal?.role === 'owner' ? { homeLogId: home?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts), on a team's page or its Home: followed like Home's list
-      ...(principal?.role === 'owner' ? { rosterLogId } : {}),
+      ...(principal?.role === 'owner' ? { rosterLogId, ...(ownerTeamId ? { ownerTeamId } : {}) } : {}),
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's
       // device admits: in the first fact of the log it makes, or later
       ...(principal?.role === 'owner' ? { centralAccess } : {}),
@@ -1839,18 +1876,18 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     prefix: '/log',
     methods: LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m)),
   });
-  let request = req, restoring: string | null = null;
+  let request = req, restoring: string | null = null, lastRestoreStep = false;
   if (RESTORE_METHODS.has(method)) {
     const checked = await checkRestoreCall(tendril, req, method);
     if (checked instanceof Response) return checked;
-    ({ request, logId: restoring } = checked);
+    ({ request, logId: restoring, lastStep: lastRestoreStep } = checked);
   }
   const res = await handler(request);
   if (rosterDenied !== null) return rosterDenied;
   if (res === null) throw new HttpError(404, 'not_found');
-  if (method === 'giveCopy' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);
+  if (method === 'giveCopy' && res.ok && restoring !== null && lastRestoreStep) await noteRestoredLog(tendril, restoring);
   if (method === 'deleteLog' && res.ok) {
-    const deleted = (decodeLogWire(await res.clone().text()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
+    const deleted = (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
     if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); forgetCentralKey(tendril); }
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
@@ -1931,7 +1968,7 @@ export async function pageAccessSummary(tendril: Tendril, noted: ReturnType<type
     }),
     invites: [...regs.invites].map(([inviteId, i]) => ({ inviteId, role: i.role, maxUses: i.maxUses, uses: i.uses, expiresAtMs: i.expiresAtMs, revoked: i.revoked, email: inviteEmail(tendril, inviteId) })),
     /** The page is linked to the owner's Home: Home holds its keyring (an owner) through the seal. */
-    homeLinked: seal !== null && members.some(m => m.publicKey === seal.keyring),
+    homeLinked: seal !== null && members.some(m => m.publicKey === principalOfSubject(deviceSubjectOf(seal.keyring))),
     homeSeal: seal && { keyring: seal.keyring, inbox: seal.inbox },
     /** The page follows a Home's list of people (`delegate` to its view), as of which cut. */
     homeDelegation: delegationSummary(regs, 'home'),
@@ -2121,7 +2158,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
       // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
       // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox
-      if (typeof body.keysFor === 'string' && /^[0-9a-f]{3904}$/u.test(body.keysFor))
+      if (typeof body.keysFor === 'string' && (/^[0-9a-f]{64}$/u.test(body.keysFor) || /^[0-9a-f]{3904}$/u.test(body.keysFor)))
         return wire(200, { ok: true, lockboxes: await centralKeysFor(t, body.keysFor) });
     }
   }

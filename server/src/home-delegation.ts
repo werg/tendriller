@@ -33,10 +33,12 @@ import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
 import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
+import { publicBase } from './urls';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyring } from './central-access';
 import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
+import { accountIsPageMember } from './access';
 import { PAGE, type AuthorityRegisters } from './log-authority';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
@@ -170,6 +172,20 @@ export async function homeOfPage(t: Tendril): Promise<PageHome | null> {
   return { tendrilId: homeId, logId, rosterLogId };
 }
 
+/**
+ * Whether `accountId` is allowed to enter this page through its followed Home (`from:home/*` in
+ * Chronolog 0.4.0 is seat-based, so the page does not store Home's full account list).
+ */
+export async function homeAllowsAccount(t: Tendril, accountId: string): Promise<boolean> {
+  if (!accountId) return false;
+  const regs = await pageLogRegisters(t);
+  if (!regs || delegationSummary(regs, 'home') === null) return false;
+  const home = await homeOfPage(t);
+  if (!home) return false;
+  const res = await internal<{ allowed?: boolean }>(t, home.tendrilId, 'check-member', { pageId: t.tid, accountId }).catch(() => null);
+  return res?.allowed === true;
+}
+
 /** The team roster log this page follows: its own on a team's Home (made on first ask), its team's on a team's page; else null. */
 export async function rosterLogIdOfPage(t: Tendril): Promise<string | null> {
   return (await ensureTeamRosterLog(t)) ?? (await homeOfPage(t))?.rosterLogId ?? null;
@@ -184,6 +200,7 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
     return out.result;
   };
   return {
+    address: publicBase(t.env),
     genesisOf: logId => call('genesisOf', [logId]),
     boot: request => call('boot', [request]),
     pullAfter: (logId, domain, cursor, options) => call('pullAfter', options === undefined ? [logId, domain, cursor] : [logId, domain, cursor, options]),
@@ -196,7 +213,7 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
 function localSource(t: Tendril): DelegationSource {
   const service = logServiceHost(t).service;
   return {
-    genesisOf: logId => service.genesisOf(logId),
+    genesisOf: logId => service.heldGenesis(logId),
     boot: request => service.boot(request),
     pullAfter: (logId, domain, cursor, options) => service.pullAfter(logId, domain, cursor, options),
     getLatestCheckpoint: (logId, domain, reader) => service.getLatestCheckpoint(logId, domain, reader),
@@ -205,8 +222,11 @@ function localSource(t: Tendril): DelegationSource {
 }
 
 /** Whether a call `(method, args)` reads only `logId` (and its authority domain where applicable). */
-const readsOnly = (method: string, args: unknown, logId: string | null, _view: string) =>
-  logId !== null && Array.isArray(args) && args[0] === logId && (method === 'genesisOf' || method === 'boot' || args[1] === 'authority');
+const readsOnly = (method: string, args: unknown, logId: string | null, _view: string) => {
+  if (logId === null || !Array.isArray(args)) return false;
+  const target = method === 'boot' ? (args[0] as { logId?: unknown } | null)?.logId : args[0];
+  return target === logId && (method === 'genesisOf' || method === 'boot' || args[1] === 'authority');
+};
 
 /**
  * `POST /log/home/<method>` and `/log/roster/<method>` on the page origin, for the page's devices
@@ -220,17 +240,18 @@ export async function handleDelegationSourceLog(t: Tendril, req: Request, which:
   if ((which !== 'home' && which !== 'roster') || !HOME_LOG_METHODS.has(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: ${which}/${method}` });
   if (req.method !== 'POST') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   if (!principal.accountId) throw new HttpError(401, 'unauthorized', `Sign in to reach this page's ${which === 'home' ? 'Home' : 'team roster'}`);
-  const text = await req.text();
-  if (text.length > 64 * 1024) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.byteLength > 64 * 1024) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
+  let args: unknown;
+  try { args = bytes.byteLength === 0 ? [] : logWire.decodeValue(bytes); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body cannot be read' }); }
   if (which === 'roster') {
     const own = await ensureTeamRosterLog(t);
     if (own !== null) {
       if (principal.manage !== true && !(await isTeamMember(t, principal.accountId))) throw new HttpError(403, 'forbidden', "Only the team's members read its roster");
-      let args: unknown;
-      try { args = logWire.decode(text); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
       if (!readsOnly(method, args, own, TEAM_ROSTER_VIEW)) return logWire.response(403, { error: "FORBIDDEN: this route reads only the team's roster" });
       try {
-        return logWire.response(200, { result: await logServiceHost(t).call(method as never, args as unknown[]) });
+        const result = method === 'genesisOf' ? await logServiceHost(t).service.heldGenesis((args as string[])[0]!) : await logServiceHost(t).call(method as never, args as unknown[]);
+        return logWire.response(200, { result });
       } catch (error) {
         return logWire.response(400, { error: error instanceof Error ? error.message : String(error) });
       }
@@ -245,8 +266,8 @@ export async function handleDelegationSourceLog(t: Tendril, req: Request, which:
     const follows = regs !== null && delegationSummary(regs, which)?.sourceLogId === sourceLogId;
     if (!follows) throw new HttpError(403, 'forbidden', which === 'home' ? "This page does not follow its owner's Home" : "This page does not follow its team's roster");
   }
-  const { wire } = await internal<{ wire: string }>(t, home.tendrilId, 'read', { pageId: t.tid, method, args: text });
-  return new Response(wire, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const { wire } = await internal<{ wire: string }>(t, home.tendrilId, 'read', { pageId: t.tid, method, args: logWire.encode(args) });
+  return logWire.response(200, logWire.decode(wire));
 }
 
 // --- Home's object ---
@@ -276,7 +297,8 @@ async function readDelegationSource(t: Tendril, body: { method?: unknown; args?:
     return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's delegation view and its team's roster" }) });
   }
   try {
-    return json({ wire: logWire.encode({ result: await logServiceHost(t).call(method as never, args) }) });
+    const result = method === 'genesisOf' ? await logServiceHost(t).service.heldGenesis(args[0] as string) : await logServiceHost(t).call(method as never, args);
+    return json({ wire: logWire.encode({ result }) });
   } catch (error) {
     return json({ wire: logWire.encode({ error: error instanceof Error ? error.message : String(error) }) });
   }}
@@ -296,7 +318,7 @@ async function formerTeamFollower(t: Tendril, pageId: unknown): Promise<boolean>
  */
 export async function handleHomeDelegationInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown; changes?: unknown; revocations?: unknown; revoke?: unknown };
+  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; accountId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown; changes?: unknown; revocations?: unknown; revoke?: unknown };
   const sub = url.pathname.slice('/home-delegation/'.length);
   if (sub === 'advance') {
     let changes: DelegationChanges | undefined;
@@ -327,6 +349,10 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
     followers.push({ pageId: body.pageId as string, at: now });
     t.db.set(FOLLOWERS_KEY, followers.slice(-FOLLOWERS_MAX));
     return json({ subscribed: true, logId, rosterLogId });
+  }
+  if (sub === 'check-member') {
+    const allowed = typeof body.accountId === 'string' && body.accountId.length > 0 && accountIsPageMember(t, body.accountId);
+    return json({ allowed });
   }
   if (sub === 'read') return readDelegationSource(t, body, logId, rosterLogId);
 

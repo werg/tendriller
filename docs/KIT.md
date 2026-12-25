@@ -26,7 +26,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/agent-pipe`**
   `agentPipe`
 - **`@tendriller/kit/helpers/agent-requests`**
-  `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
+  `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
 - **`@tendriller/kit/helpers/boot-fetch`** Boot downloads that must survive a flaky first visit.
   `bootRetryDelay`, `createBootNotice`, `fetchBootJson`, `fetchBootJsonOnce`, `fetchBootResponse`, `loadPublicConfiguration`, `pageRequestCache`, `pageRequestUrl`, `startPageLookup`, `transientBootError`
 - **`@tendriller/kit/helpers/branch-diff`** Interactive SQL + UI Time-Travel & Branch Diffing helper (`@tendriller/kit/helpers/branch-diff`).
@@ -214,7 +214,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/media/inference-client`**
   `createPeerInferenceClient`
 - **`@tendriller/kit/media/inference-protocol`** Authenticated session signals are visible to application readers.
-  `AUDIO_TYPES`, `IMAGE_TYPES`, `INFERENCE_LIMITS`, `INFERENCE_TOPICS`, `MEDIA_TYPES`, `abortable`, `deviceFingerprint`, `digestPattern`, `inferenceError`, `isEvidenceType`, `jsonCopy`, `normalizeEvidenceType`, `requestFingerprint`, `sha256`, `validDeviceId`, `validId`, `validRequest`
+  `AUDIO_TYPES`, `IMAGE_TYPES`, `INFERENCE_LIMITS`, `INFERENCE_TOPICS`, `MEDIA_TYPES`, `abortable`, `deviceFingerprint`, `devicePrincipalId`, `digestPattern`, `inferenceError`, `isEvidenceType`, `jsonCopy`, `normalizeEvidenceType`, `requestFingerprint`, `sha256`, `validDeviceId`, `validId`, `validRequest`
 - **`@tendriller/kit/media/inference-service`**
   `servePeerInference`
 - **`@tendriller/kit/media/native-audio`** Pure-JS / optional pure-WASM Opus <-> PCM16 + VAD utterance pipeline for native Node agents.

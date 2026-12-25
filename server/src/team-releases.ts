@@ -181,7 +181,7 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
           await t.ctx.storage.setAlarm(t.now() + DAY);
           t.db.set('releases:active', true);
         } else {
-          if (action === 'rotate') logs.rotate();
+          if (action === 'rotate') await logs.rotate();
           else if (
             action === 'revoke' &&
             digest &&

@@ -6,9 +6,8 @@
  * The log says it with the group `grp:removed` (session/log-removal.mjs, the only writer). This module
  * is the only reader on the host. From Chronolog 0.4 on a ban does this, and both go.
  */
-import { decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
 import { REMOVED_GROUP } from '../../contract/removed-group.mjs';
-import { accountOfDevice, accountPageRole, holdsPageGrant, type AuthorityRegisters } from './log-authority';
+import { accountOfDevice, accountPageRole, decodeEntry, deviceSubjectOf, holdsPageGrant, principalOfSubject, readEntry, type AuthorityRegisters } from './log-authority';
 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
@@ -36,11 +35,13 @@ function inspectEntry(raw: unknown): { readonly by: string; readonly stated: rea
   if (!(raw instanceof Uint8Array)) return null;
   try {
     const parsed = readEntry(decodeEntry(raw));
-    const stated = parsed.says
+    const stated = [...parsed.says, ...parsed.notes]
       .filter(s => s.relation === 'join' || s.relation === 'credential')
       .map(s => {
-        const v = s.value as { accountId?: unknown } | readonly unknown[] | null | undefined;
-        return Array.isArray(v) ? v[0] : (v as { accountId?: unknown } | null | undefined)?.accountId;
+        const v = s.value;
+        if (Array.isArray(v)) return v[0];
+        const obj = v as { account?: unknown; accountId?: unknown } | null | undefined;
+        return obj?.account ?? obj?.accountId;
       })
       .filter((a): a is string => typeof a === 'string');
     return { by: parsed.by, stated };

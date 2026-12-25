@@ -20,7 +20,24 @@ import type { DomainLogGenesis } from '@chronolog/peer-session/log-service';
 
 // The rest of the host takes Chronolog's grant vocabulary from here: the dev line exports it only
 // from the package root, and this module is the host's one reader of page authority.
-export { PAGE, SIGNED_IN, guestContentStanding, isJoined, type AuthorityGenesis, type AuthorityRegisters } from '@chronolog/peer-session';
+export {
+  CHRONOLOG_PROTOCOL,
+  PAGE,
+  SIGNED_IN,
+  admitKeyringAs,
+  assertionOf,
+  createAuthorityEntry,
+  decodeAnyEntry,
+  decodeEntry,
+  deviceSubjectOf,
+  guestContentStanding,
+  isJoined,
+  principalOfSubject,
+  publicNames,
+  readEntry,
+  type AuthorityGenesis,
+  type AuthorityRegisters,
+} from '@chronolog/peer-session';
 
 type Grants = Pick<AuthorityRegisters, 'grants' | 'timeMs'>;
 
@@ -208,10 +225,10 @@ export function knownGenesis(logId: string): DomainLogGenesis | undefined {
 }
 
 /** A log's genesis, kept once read: a genesis never changes. */
-export async function cachedGenesis(service: { genesisOf(logId: string): Promise<DomainLogGenesis> }, logId: string): Promise<DomainLogGenesis> {
+export async function cachedGenesis(service: { heldGenesis?(logId: string): Promise<DomainLogGenesis>; genesisOf(logId: string): Promise<DomainLogGenesis> }, logId: string): Promise<DomainLogGenesis> {
   const kept = genesisCache.get(logId);
   if (kept !== undefined) return kept;
-  const genesis = await service.genesisOf(logId);
+  const genesis = await (service.heldGenesis ? service.heldGenesis(logId) : service.genesisOf(logId));
   if (genesisCache.size >= 256) genesisCache.delete(genesisCache.keys().next().value!);
   genesisCache.set(logId, genesis);
   return genesis;
@@ -266,25 +283,25 @@ export function orgMembersOf(genesis: AuthorityGenesis, regs: AuthorityRegisters
   const out = new Map<string, OrgMember>();
   if (regs.joinGroups.size === 0) return out;
   const named = groupsNamedBy(regs), groupsOf = new Map<string, Set<string>>();
-  for (const [hex, groups] of regs.joinGroups) {
-    const account = accountOfDevice(regs, hex);
-    // Agents and hosted connections (`agent:`, `mcp:`) belong to no organization
-    if (account === undefined || account.includes(':') || regs.revoked.has(principalOfSubject(deviceSubjectOf(hex)))) continue;
+  const activeDevices = new Map<string, string[]>();
+  for (const hex of regs.accounts.keys()) {
+    if (regs.revoked.has(hex)) continue;
+    const account = accountOfDevice(regs, hex)!;
+    activeDevices.set(account, [...(activeDevices.get(account) ?? []), hex]);
+  }
+  for (const [account, groups] of regs.joinGroups) {
+    // Agents and hosted connections (`agent:`, `mcp:`) belong to no organization; skip accounts with no active devices
+    if (account.includes(':') || !activeDevices.has(account)) continue;
     for (const group of groups) if (named.has(group)) groupsOf.set(account, (groupsOf.get(account) ?? new Set()).add(group));
   }
   if (groupsOf.size === 0) return out;
-  const devices = new Map<string, string[]>();
-  for (const hex of regs.accounts.keys()) {
-    const account = accountOfDevice(regs, hex)!;
-    if (groupsOf.has(account)) devices.set(account, [...(devices.get(account) ?? []), hex]);
-  }
   // On a page not open to read, `@signed-in` holds a role because the host lets in only whom the page
   // invited: it is no reason of its own to serve an account whose membership let it in
   const open = openReads(openRolesOf(regs)), rules = orgGroupGrantsOf(regs);
   const signedIn = registersWith(regs, null, true), without = open ? signedIn : registersWith(regs, null, false);
   const byGroup = new Map([...new Set([...groupsOf.values()].flatMap(g => [...g]))].map(group => [group, registersWith(regs, group, open || rules.has(group))]));
   for (const [account, groups] of groupsOf) {
-    const keys = devices.get(account) ?? [];
+    const keys = activeDevices.get(account) ?? [];
     out.set(account, {
       without: levelOf(genesis, without, keys), signedIn: levelOf(genesis, signedIn, keys),
       groups: new Map([...groups].map(group => [group, levelOf(genesis, byGroup.get(group)!, keys)])),

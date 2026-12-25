@@ -15,7 +15,7 @@
  * A new recovery request on a Personal Home's log leaves an account notice for each accepted
  * contact (`noteGuardianRequests`), so their Home shows it.
  */
-import { decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
+import { decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from './log-authority';
 import type { Env } from './env';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { newTendrilId, sha256Hex } from './ids';
@@ -43,7 +43,7 @@ const GUARDIAN_PROXY_MAX_BODY_BYTES = 64 * 1024;
  * `recovery_share` alone. Private domains stay closed to it (a non-member's pull is refused by Chronolog).
  */
 export const GUARDIAN_LOG_METHODS: readonly LogServiceMethod[] = [
-  'info', 'genesisOf', 'boot', 'standing', 'pullAfter', 'entriesNamed', 'getContent', 'submitEntries',
+  'info', 'genesisOf', 'boot', 'standing', 'pullAfter', 'entriesNamed', 'getContent', 'submitEntries', 'selfAdmit',
 ];
 
 const randomToken = () => {
@@ -283,7 +283,7 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   if (sub === 'info') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const regs = logId === null ? null : await pageLogRegisters(t);
-    const listed = !!key && !!regs?.guardians?.guardians.some(g => g.principalHex === key);
+    const listed = !!key && !!regs?.guardians?.guardians.some(g => g.principalHex === principalOfSubject(deviceSubjectOf(key)));
     return json({ logId, listed, pending: listed ? regs?.recoveryRequests?.size ?? 0 : 0 }, 200, HEADERS);
   }
   if (!sub.startsWith('log/')) throw new HttpError(404, 'not_found');
@@ -306,17 +306,21 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
     if (raw === null || raw.length > 4096) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: a GET pull carries its arguments in a' });
     try { args = logWire.decode(raw); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the query is not wire JSON' }); }
   } else {
-    const text = await req.text();
-    if (text.length > GUARDIAN_PROXY_MAX_BODY_BYTES) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
-    try { args = text === '' ? [] : logWire.decode(text); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.byteLength > GUARDIAN_PROXY_MAX_BODY_BYTES) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
+    try { args = bytes.byteLength === 0 ? [] : logWire.decodeValue(bytes); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body cannot be read' }); }
   }
   if (!Array.isArray(args)) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body must be an argument list' });
   const target = method === 'boot' ? (args[0] as { logId?: unknown } | null)?.logId : args[0];
   if (method !== 'info' && target !== logId) return logWire.response(403, { error: "FORBIDDEN: a trusted contact reaches only this Home's log" });
-  if (method === 'submitEntries') {
-    const params = args[1] as { domain?: unknown; items?: readonly { entry?: unknown }[] } | null;
-    const items = params?.items;
-    if (params?.domain !== 'authority' || !Array.isArray(items) || items.length === 0) {
+  if (method === 'submitEntries' || method === 'selfAdmit') {
+    const items = method === 'selfAdmit'
+      ? (args[1] && typeof args[1] === 'object' ? [args[1] as { entry?: unknown }] : null)
+      : (() => {
+          const params = args[1] as { domain?: unknown; items?: readonly { entry?: unknown }[] } | null;
+          return params?.domain === 'authority' && Array.isArray(params.items) ? params.items : null;
+        })();
+    if (!items || items.length === 0) {
       return logWire.response(403, { error: 'FORBIDDEN: a trusted contact submits only its own recovery_share' });
     }
     for (const item of items) {

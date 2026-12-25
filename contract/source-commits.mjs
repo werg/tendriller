@@ -20,13 +20,9 @@ function partsOf(entry) {
   if (!entry) return [];
   if (entry.entry instanceof Uint8Array) {
     try {
-      const outer = decodeAnyEntry(entry.entry);
-      if ('parts' in outer) {
-        const body = readEntry(outer);
-        return body.commands.map(c => ({ topic: c.topic, input: /** @type {{ action?: unknown, commits?: unknown } | null} */ (c.input) }));
-      }
+      const body = readEntry(/** @type {Parameters<typeof readEntry>[0]} */ (decodeAnyEntry(entry.entry)));
+      return (body.commands ?? []).map(c => ({ topic: c.topic, input: /** @type {{ action?: unknown, commits?: unknown } | null} */ (c.input) }));
     } catch { return []; }
-    return [];
   }
   const fact = /** @type {{ parts?: readonly PushPart[] } | null | undefined} */ (entry.publicFact);
   return fact?.parts ?? [];

@@ -22,14 +22,13 @@
 // also holds for a page that became theirs later (claimed, or back from a team). A page's own switch
 // still turns it on for that page, for as long as the page is that person's.
 
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { branded } from './brand';
 import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
 import { homeOpensPage, pageOwner, type PageOwner } from './host-keys';
 import { requireWritesOpen } from './service-state';
 import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, type GroupLockbox, type HostKeyring } from './log-service';
-import { SIGNED_IN, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, type AuthorityRegisters } from './log-authority';
+import { SIGNED_IN, deviceSubjectOf, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, principalOfSubject, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
 /** The scope a central-access keyring is admitted under (`keyring:central` names its keyrings). */
@@ -340,7 +339,9 @@ export function scheduleCentralDelivery(t: Tendril): void {
  */
 export async function centralKeysFor(t: Tendril, deviceHex: string): Promise<readonly GroupLockbox[]> {
   const delivery = latest.get(t);
-  return delivery ? (await delivery).filter(lb => lb.recipientHex === deviceHex) : [];
+  if (!delivery) return [];
+  const targetId = principalOfSubject(deviceSubjectOf(deviceHex));
+  return (await delivery).filter(lb => principalOfSubject(deviceSubjectOf(lb.recipientHex)) === targetId);
 }
 
 /**
