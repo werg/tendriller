@@ -728,6 +728,12 @@ it.each([
     expect(consent).toContain(`Connect ${name}</h1>`); expect(consent).toContain(words);
     const approved = await authorization(f, { client_id: client, redirect_uri: redirect, scope: query.scope });
     const input = { client_id: client, grant_type: 'authorization_code', resource: RESOURCE, redirect_uri: redirect, code: approved.code!, code_verifier: approved.verifier };
+    if (redirect.startsWith('http:')) {
+      // Any port may be asked for, but a code is spent only with the one it was issued to
+      const elsewhere = new URL(redirect); elsewhere.port = '49999';
+      const refused = await serviceForm('/oauth/token', { ...input, redirect_uri: elsewhere.href }, f.settings);
+      expect(refused.status).toBe(400); expect(await refused.json()).toMatchObject({ error: 'invalid_grant' });
+    }
     const response = await serviceForm('/oauth/token', input, f.settings);
     expect(response.status, await response.clone().text()).toBe(200);
     const issued = await response.json() as { access_token: string; refresh_token: string };
@@ -764,6 +770,13 @@ it('Claude’s callbacks are exact but for a loopback port, and an operator can 
   expect(registered).toEqual([expect.objectContaining({ scopes: ['applications:read'], allowRefresh: false })]);
   const wider = await ask(claude, 'https://claude.ai/api/mcp/auth_callback', own, 'applications:write');
   expect(new URL(wider.headers.get('Location')!).searchParams.get('error')).toBe('invalid_scope');
+  // An entry for Claude Code can name its loopback callbacks; no other client's can, and it can name no others
+  const local = (id: string, redirectUris: string[]) => configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, clients: [...base.clients,
+    { id, name: 'Claude Code', metadataDocument: true, redirectUris, scopes: ['applications:read'] }] }) });
+  const callbacks = ['http://localhost/callback', 'http://127.0.0.1/callback'];
+  expect((await ask(code, 'http://localhost:3118/callback', local(code, callbacks))).headers.get('Location')).toMatch(/^\/auth\?return_to=/u);
+  for (const settings of [local(claude, callbacks), local(code, ['http://localhost/other']), local(code, ['http://localhost.example/callback']), local('https://example.com/client.json', callbacks)])
+    expect((await request('/oauth/jwks', settings)).status).toBe(503);
   expect((await request('/oauth/jwks', configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, claudeClients: 'no' }) }))).status).toBe(503);
 });
 

@@ -2,7 +2,7 @@ import type { Env } from '../env';
 import { HttpError, json, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
-import { withClaudeClients } from './oauth-known-clients';
+import { pinnedCallbacks, withClaudeClients } from './oauth-known-clients';
 
 export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'pages:publish'] as const;
 /** Scopes removed from the service that an operator's OAUTH_CONFIG_JSON may still list; ignored when parsing it. */
@@ -116,7 +116,8 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
         const client = object(raw); members(client, ['id', 'name', 'redirectUris', 'scopes', 'tokenEndpointAuthMethod', 'clientSecretSha256', 'allowRefresh', 'metadataDocument']);
         const id = text(client.id, 'client ID', 256), name = String(client.name ?? id);
         if (!name.length || name.length > 160 || /[\u0000-\u001f\u007f]/u.test(name)) throw Error('Invalid client name');
-        const redirectUris = unique(list(client.redirectUris, 8).map(exactHttps));
+        const known = pinnedCallbacks(id);
+        const redirectUris = unique(list(client.redirectUris, 8).map(value => known.includes(value as string) ? value as string : exactHttps(value)));
         if (!redirectUris.length) throw Error('A registered redirect is required');
         // A scope the service no longer offers (e.g. the removed `events:subscribe`) is dropped from
         // the operator's configuration rather than failing every OAuth route: the secret lives outside
@@ -134,11 +135,12 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
         if (client.metadataDocument === true) {
           const issuer = new URL(exactHttps(id));
           if (tokenEndpointAuthMethod !== 'none' || issuer.pathname === '/' || issuer.search || issuer.port ||
-            redirectUris.some(uri => new URL(uri).origin !== issuer.origin))
+            redirectUris.some(uri => !known.includes(uri) && new URL(uri).origin !== issuer.origin))
             throw Error('Use a public client and exact metadata/redirect URLs on the same approved origin');
         }
         if (client.allowRefresh !== undefined && typeof client.allowRefresh !== 'boolean') throw Error('Invalid refresh policy');
-        return { id, name, redirectUris, scopes, tokenEndpointAuthMethod, clientSecretSha256, allowRefresh: client.allowRefresh === true, ...(client.metadataDocument === true ? { metadataDocument: true } : {}) } as OAuthClient;
+        return { id, name, redirectUris, scopes, tokenEndpointAuthMethod, clientSecretSha256, allowRefresh: client.allowRefresh === true, ...(client.metadataDocument === true ? { metadataDocument: true } : {}),
+          ...(redirectUris.every(uri => known.includes(uri)) ? { pinned: true } : {}) } as OAuthClient;
       });
       if (!registered.length) throw Error('At least one explicit OAuth client is required');
       unique(registered.map(client => client.id));
