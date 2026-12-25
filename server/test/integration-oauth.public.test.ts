@@ -706,6 +706,82 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   for (const address of ['https://127.0.0.1/', 'https://localhost/']) expect((await call('source_upstream_add', { from: address, as: 'x', operationId: crypto.randomUUID() })).result.isError).toBe(true);
 }, 150_000);
 
+it.each([
+  ['Claude', 'https://claude.ai/oauth/mcp-oauth-client-metadata', 'https://claude.ai/api/mcp/auth_callback', 'You return to <code>claude.ai</code>'],
+  ['Claude Code', 'https://claude.ai/oauth/claude-code-client-metadata', 'http://localhost:3118/callback', 'a program on this computer (<code>localhost:3118</code>)'],
+  ['Claude Code', 'https://claude.ai/oauth/claude-code-client-metadata', 'http://127.0.0.1:52011/callback', 'a program on this computer (<code>127.0.0.1:52011</code>)'],
+])('%s signs in and refreshes on a host that never registered it (%s, %s)', async (name, client, redirect, words) => {
+  const f = await hostFixture();
+  // Claude reads what the host publishes, and asks for every scope there
+  const meta = await (await request('/.well-known/oauth-authorization-server', f.settings)).json() as Record<string, any>;
+  expect(meta).toMatchObject({ client_id_metadata_document_supported: true, code_challenge_methods_supported: ['S256'] });
+  expect(meta.token_endpoint_auth_methods_supported).toContain('none');
+  const resource = await (await request('/.well-known/oauth-protected-resource/mcp', f.settings)).json() as { scopes_supported: string[] };
+  expect(resource.scopes_supported).toEqual(['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write']);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).host === 'claude.ai') throw Error('Signing in must not depend on reaching claude.ai');
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const query = { response_type: 'code', client_id: client, redirect_uri: redirect, resource: RESOURCE, state: 'claude-state',
+      scope: resource.scopes_supported.join(' '), code_challenge_method: 'S256', code_challenge: await challengeFor('v'.repeat(43)) };
+    const consent = await (await request('/oauth/authorize?' + new URLSearchParams(query), f.settings, { headers: { Cookie: f.cookie } })).text();
+    expect(consent).toContain(`Connect ${name}</h1>`); expect(consent).toContain(words);
+    const approved = await authorization(f, { client_id: client, redirect_uri: redirect, scope: query.scope });
+    const input = { client_id: client, grant_type: 'authorization_code', resource: RESOURCE, redirect_uri: redirect, code: approved.code!, code_verifier: approved.verifier };
+    if (redirect.startsWith('http:')) {
+      // Any port may be asked for, but a code is spent only with the one it was issued to
+      const elsewhere = new URL(redirect); elsewhere.port = '49999';
+      const refused = await serviceForm('/oauth/token', { ...input, redirect_uri: elsewhere.href }, f.settings);
+      expect(refused.status).toBe(400); expect(await refused.json()).toMatchObject({ error: 'invalid_grant' });
+    }
+    const response = await serviceForm('/oauth/token', input, f.settings);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const issued = await response.json() as { access_token: string; refresh_token: string };
+    expect((await mcpCall(f.settings, issued.access_token, 'list_pages')).value.pages).toEqual([expect.objectContaining({ id: f.page.id })]);
+    const renewed = await serviceForm('/oauth/token', { grant_type: 'refresh_token', client_id: client, resource: RESOURCE, refresh_token: issued.refresh_token }, f.settings);
+    expect(renewed.status).toBe(200);
+    expect(await accessActive((await renewed.json() as { access_token: string }).access_token, f.settings)).toBe(true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+it('Claude’s callbacks are exact but for a loopback port, and an operator can leave Claude out or register it otherwise', async () => {
+  const claude = 'https://claude.ai/oauth/mcp-oauth-client-metadata', code = 'https://claude.ai/oauth/claude-code-client-metadata';
+  const ask = async (client_id: string, redirect_uri: string, settings = configured(), scope = 'applications:read') => (await request('/oauth/authorize?' + new URLSearchParams({
+    response_type: 'code', client_id, redirect_uri, resource: RESOURCE, scope, state: 'state',
+    code_challenge_method: 'S256', code_challenge: await challengeFor('v'.repeat(43)),
+  }), settings));
+  expect((await ask(claude, 'https://claude.ai/api/mcp/auth_callback')).headers.get('Location')).toMatch(/^\/auth\?return_to=/u);
+  for (const [client, redirect] of [
+    [claude, 'https://claude.ai/api/mcp/auth_callback?next=x'], [claude, 'https://claude.ai:8443/api/mcp/auth_callback'], [claude, 'http://localhost:3118/callback'],
+    [code, 'http://localhost:3118/other'], [code, 'http://localhost:3118/callback?x=1'], [code, 'https://localhost:3118/callback'],
+    [code, 'http://user@localhost:3118/callback'], [code, 'http://localhost.example:3118/callback'], [code, 'http://192.168.0.2:3118/callback'],
+    [code, 'https://claude.ai/api/mcp/auth_callback'], ['chatgpt', 'http://localhost:3118/callback'],
+  ]) {
+    const refused = await ask(client, redirect);
+    expect(refused.status, redirect).toBe(400); expect(refused.headers.has('Location')).toBe(false);
+  }
+  const base = JSON.parse(configured().OAUTH_CONFIG_JSON!);
+  const without = configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, claudeClients: false }) });
+  expect((await ask(claude, 'https://claude.ai/api/mcp/auth_callback', without)).status).toBe(400);
+  expect((await oauthConfig(without))!.clients.map(client => client.id)).toEqual(['chatgpt']);
+  const own = configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, clients: [...base.clients,
+    { id: claude, name: 'Claude', metadataDocument: true, redirectUris: ['https://claude.ai/api/mcp/auth_callback'], scopes: ['applications:read'], allowRefresh: false }] }) });
+  const registered = (await oauthConfig(own))!.clients.filter(client => client.id === claude);
+  expect(registered).toEqual([expect.objectContaining({ scopes: ['applications:read'], allowRefresh: false })]);
+  const wider = await ask(claude, 'https://claude.ai/api/mcp/auth_callback', own, 'applications:write');
+  expect(new URL(wider.headers.get('Location')!).searchParams.get('error')).toBe('invalid_scope');
+  // An entry for Claude Code can name its loopback callbacks; no other client's can, and it can name no others
+  const local = (id: string, redirectUris: string[]) => configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, clients: [...base.clients,
+    { id, name: 'Claude Code', metadataDocument: true, redirectUris, scopes: ['applications:read'] }] }) });
+  const callbacks = ['http://localhost/callback', 'http://127.0.0.1/callback'];
+  expect((await ask(code, 'http://localhost:3118/callback', local(code, callbacks))).headers.get('Location')).toMatch(/^\/auth\?return_to=/u);
+  for (const settings of [local(claude, callbacks), local(code, ['http://localhost/other']), local(code, ['http://localhost.example/callback']), local('https://example.com/client.json', callbacks)])
+    expect((await request('/oauth/jwks', settings)).status).toBe(503);
+  expect((await request('/oauth/jwks', configured({ OAUTH_CONFIG_JSON: JSON.stringify({ ...base, claudeClients: 'no' }) }))).status).toBe(503);
+});
+
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';
   const agyRedirect = 'https://antigravity.google/oauth-callback';
@@ -784,6 +860,23 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   const content = resourceRead.result.contents[0];
   expect(content.text).toContain(ISSUER);
   expect(content.text).toContain('com.google.antigravity/message');
+});
+
+it('the tools that replaced a mixed one keep to their half, and a refused argument is named', async () => {
+  const f = await hostFixture(), issued = await tokens(f), call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, args);
+  const actions = await call('account_actions_read');
+  expect(actions.value).toMatchObject({ delegation: 'scoped', mode: 'review' });
+  const asked = await call('account_action_run', { action: 'page.archive', params: { pageId: f.page.id } });
+  expect(asked.value.reviewUrl, JSON.stringify(asked.body)).toContain(ISSUER);
+  expect((await call('account_actions_read', { request_id: asked.value.request_id ?? asked.value.id })).result.isError, JSON.stringify(asked.value)).not.toBe(true);
+  // The old name still answers a client that saved it
+  expect((await call('account_action')).value).toMatchObject({ delegation: 'scoped' });
+  expect((await call('account_action_run')).value).toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining('action') });
+  expect((await call('list_pages', { limit: 'many' })).result.isError).not.toBe(true);
+  expect((await call('list_tendrils', { cursor: 5 })).value).toMatchObject({ code: 'invalid_arguments', message: 'cursor: Expected string' });
+  expect((await call('archive_page', { page: 'aaaaaaaaaaaa' })).value).toMatchObject({ code: 'not_found', message: 'No such page' });
+  expect((await call('list_pages', { colour: 'red' })).value.message).toContain('colour');
+  expect((await call('no_such_tool')).value.message).toContain('tools/list');
 });
 
 it('hosted MCP discovers approved process routes, previews and commits a single delivery', async t => {

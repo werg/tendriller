@@ -583,7 +583,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_fs', 'page_notebook', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env', 'desktop_install_app', 'page_proc_debug'] : []),
+          ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_read', 'page_env_write', 'desktop_install_app', 'page_proc_debug'] : []),
           ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
@@ -766,7 +766,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         value: {
           ...posted.value,
           listened: false,
-          _text: formatReplyWithoutListen({ sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL }),
+          _text: formatReplyWithoutListen({ sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL, plain: true }),
         },
       });
     }

@@ -2,6 +2,7 @@ import type { Env } from '../env';
 import { HttpError, json, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
+import { pinnedCallbacks, withClaudeClients } from './oauth-known-clients';
 
 export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'pages:publish'] as const;
 /** Scopes removed from the service that an operator's OAUTH_CONFIG_JSON may still list; ignored when parsing it. */
@@ -75,6 +76,8 @@ export function checkedChallenge(value: unknown, method: unknown): string {
 export interface OAuthClient {
   id: string; name: string; redirectUris: string[]; scopes: string[];
   tokenEndpointAuthMethod: 'none' | 'client_secret_basic'; clientSecretSha256?: string; allowRefresh: boolean; metadataDocument?: boolean;
+  /** Registered in the code, callbacks included, so its metadata document is not fetched. */
+  pinned?: boolean;
 }
 type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' };
 /** `expires_at` of a grant that lasts until it is revoked (the end of the year 9999). */
@@ -103,16 +106,18 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
     const task = (async () => {
       if (configuration.length > 65536 || signing.length > 16384 || previous.length > 65536) throw Error('Configuration too large');
       const input = object(JSON.parse(configuration));
-      members(input, ['resource', 'clients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
+      members(input, ['resource', 'clients', 'claudeClients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
+      if (input.claudeClients !== undefined && typeof input.claudeClients !== 'boolean') throw Error('Invalid Claude client policy');
       const issuer = publicBase(env), origin = new URL(issuer);
       if (origin.protocol !== 'https:' || origin.origin !== issuer) throw Error('PUBLIC_BASE must be an exact HTTPS origin');
       const resource = exactHttps(input.resource);
       if (new URL(resource).search) throw Error('Resource must not contain a query');
-      const clients = list(input.clients, 32).map(raw => {
+      const registered = list(input.clients, 32).map(raw => {
         const client = object(raw); members(client, ['id', 'name', 'redirectUris', 'scopes', 'tokenEndpointAuthMethod', 'clientSecretSha256', 'allowRefresh', 'metadataDocument']);
         const id = text(client.id, 'client ID', 256), name = String(client.name ?? id);
         if (!name.length || name.length > 160 || /[\u0000-\u001f\u007f]/u.test(name)) throw Error('Invalid client name');
-        const redirectUris = unique(list(client.redirectUris, 8).map(exactHttps));
+        const known = pinnedCallbacks(id);
+        const redirectUris = unique(list(client.redirectUris, 8).map(value => known.includes(value as string) ? value as string : exactHttps(value)));
         if (!redirectUris.length) throw Error('A registered redirect is required');
         // A scope the service no longer offers (e.g. the removed `events:subscribe`) is dropped from
         // the operator's configuration rather than failing every OAuth route: the secret lives outside
@@ -130,14 +135,16 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
         if (client.metadataDocument === true) {
           const issuer = new URL(exactHttps(id));
           if (tokenEndpointAuthMethod !== 'none' || issuer.pathname === '/' || issuer.search || issuer.port ||
-            redirectUris.some(uri => new URL(uri).origin !== issuer.origin))
+            redirectUris.some(uri => !known.includes(uri) && new URL(uri).origin !== issuer.origin))
             throw Error('Use a public client and exact metadata/redirect URLs on the same approved origin');
         }
         if (client.allowRefresh !== undefined && typeof client.allowRefresh !== 'boolean') throw Error('Invalid refresh policy');
-        return { id, name, redirectUris, scopes, tokenEndpointAuthMethod, clientSecretSha256, allowRefresh: client.allowRefresh === true, ...(client.metadataDocument === true ? { metadataDocument: true } : {}) } as OAuthClient;
+        return { id, name, redirectUris, scopes, tokenEndpointAuthMethod, clientSecretSha256, allowRefresh: client.allowRefresh === true, ...(client.metadataDocument === true ? { metadataDocument: true } : {}),
+          ...(redirectUris.every(uri => known.includes(uri)) ? { pinned: true } : {}) } as OAuthClient;
       });
-      if (!clients.length) throw Error('At least one explicit OAuth client is required');
-      unique(clients.map(client => client.id));
+      if (!registered.length) throw Error('At least one explicit OAuth client is required');
+      unique(registered.map(client => client.id));
+      const clients = input.claudeClients === false ? registered : withClaudeClients(registered);
       const accessTokenTtlSeconds = input.accessTokenTtlSeconds ?? 300, grantTtlSeconds = input.grantTtlSeconds ?? null;
       if (!Number.isSafeInteger(accessTokenTtlSeconds) || Number(accessTokenTtlSeconds) < 60 || Number(accessTokenTtlSeconds) > 600 ||
           grantTtlSeconds !== null && (!Number.isSafeInteger(grantTtlSeconds) || Number(grantTtlSeconds) < 600 || Number(grantTtlSeconds) > 2592000)) throw Error('Invalid token lifetime');

@@ -43,6 +43,7 @@ import { etagMatches } from "./immutable-cache";
 import { handlePublicCasChunk } from "./cas-cache";
 import { handleSharedContent } from "./shared-content-http";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
+import { claudeConnectorPage } from "./claude-connector-page";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
 import { connectPage } from "./agent-access";
@@ -816,6 +817,11 @@ async function routeInner(
     return new Response(req.method === "HEAD" ? null : agentPlatformIndexHtml(publicBase(env)), {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", Link: onboardingLinks(publicBase(env)) },
     });
+  }
+  if (path === "/claude") {
+    if (!publicRead) return errorResponse(405, "method_not_allowed", "This page is read-only");
+    const page = claudeConnectorPage(publicBase(env));
+    return req.method === "HEAD" ? new Response(null, page) : page;
   }
   if (path === "/agents.md") {
     if (!publicRead) return errorResponse(405, "method_not_allowed", "Platform guides are read-only");

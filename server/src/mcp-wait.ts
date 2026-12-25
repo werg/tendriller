@@ -50,11 +50,10 @@ export interface WaitCheck {
 }
 
 export const WAIT_TOOL_DESCRIPTION =
-  'Wait for the next message or write from a human participant on a connected page (owner, invited collaborators, and live guests on open-write pages; ' +
-  'your own replies and other agents’ writes do not count). Works everywhere: returns a long-lived MCP task on clients with MCP tasks (`2026-07-28`), ' +
-  'or blocks via live long-poll (default 25s, max 45s) on all other MCP clients and returns new chat messages directly. ' +
-  'Pass `page` (an id from list_pages) instead of `applicationId` to wait on any page the linked account owns, connected or not: the result then only says that a person wrote, and the workspace that made the page reads and answers it. ' +
-  'Note that `agent_message` already keeps listening by default (`listenAfter: true`), so call this to start listening before speaking, after an idle timeout (keep calling it — do not end your turn), or after a `listenAfter: false` turn.';
+  'Wait until a person writes on a page: its owner, an invited member or a guest who may write. This assistant’s own messages and other agents’ do not count. ' +
+  'Returns new chat messages, or says that the time ran out (25 seconds by default, at most 45). Clients with MCP tasks get a task that ends when someone writes. ' +
+  'With `applicationId`, waits on a connected page. With `page` (an id from list_pages), waits on any page the linked account owns; the result then says that a person wrote, not what. ' +
+  '`agent_message` already waits after posting, unless told not to.';
 
 /** `tw1`: a connected page. `tw2`: the content-free wait on a page the account owns (mcp-owned-wait.ts). */
 const TASK_ID_RE = /^tw[12]\.([a-z2-7]{12})\.([0-9a-z]{1,11})\.([A-Za-z0-9_-]{8,78})\.([A-Za-z0-9_-]{22})$/u;
@@ -311,5 +310,6 @@ export function completedText(name: string, pageId: string, applicationId: strin
     after: next,
     waitTool: WAIT_TOOL,
     replyTool: 'agent_message',
+    plain: true,
   });
 }

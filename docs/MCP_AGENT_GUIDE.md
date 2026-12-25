@@ -307,9 +307,19 @@ process verifies the tree once and reuses it for subsequent builds.
 Use `describe_application` to check approved commands and queries. A
 connection its owner limited to some queries cannot use the tools that name
 their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
-`list_conflicts`, `read_application_events`, `page_env`, `source_*`), and one limited to
+`list_conflicts`, `read_application_events`, `page_env_*`, `source_*`), and one limited to
 some commands cannot write with them; both answer `operation_not_approved`.
-`page_env` works as in the local server, with `applicationId` in place of `page`, for `nixpkgs:` and `page:`
+Hosted MCP lists each tool as reading or writing, so what is one tool in the local server is two here:
+
+| Local server | Hosted MCP |
+| --- | --- |
+| `page_fs` | `page_fs_read` (`read`, `list`, `symbols`, `search`) and `page_fs_write` (`write`, `edit`, `rm`) |
+| `page_notebook` | `page_notebook_read` (`status`, `outputs`); cells run on a device of yours |
+| `page_env` | `page_env_read` (what is installed, `search`) and `page_env_write` (`add`, `remove`, `manifest`) |
+
+`account_action` is `account_actions_read` and `account_action_run`. A client that saved the old list can go
+on calling the old names; Claude cannot, because it never had them.
+`page_env_write` takes `nixpkgs:` and `page:`
 specs. `pypi:`, `npm:` and local builds are converted on your machine: use `tendril os env add` or the local
 server. `page_proc_list`, `page_vfs_read` and `page_vfs_tree`
 require the corresponding declared queries (`tree`, `readRange`, `readdir`). Process and VFS write commands (`page_proc_*`, `page_vfs_write`)
@@ -330,7 +340,7 @@ Both Hosted `/mcp` and local `tendril mcp-stdio` share one unified conversation 
 - **`agent_message` keeps listening by default (`listenAfter: true` on `chat` turns):** after posting your reply, it waits for the next incoming message and returns it in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`**. Pass `listenAfter: false` only for a quick acknowledgement right before running multi-step tools, or on `channel: "agents"` / final goodbye (`expectReply: false`).
 - **`wait_for_messages`** wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (your own replies, other agents' writes, and keyrings never wake you). On clients with the MCP tasks extension (`2026-07-28`, such as Claude's cloud sessions), it returns a long-lived `working` task; on all other MCP clients, it live long-polls (default 25s hosted / 45s stdio) and returns incoming chat messages directly.
 - **`wait_for_messages({ "page": "<page id>" })`** (hosted) waits on any page the linked account owns, with no `/connections` step, from the moment the page exists. On a page this connection does not take part in, it says that a person wrote and never what: read and answer from the workspace that made the page (`tendril listen <page id> --timeout 0`). A page connected at `/connections` gets the ordinary wait, which can return the messages. Needs `tendrils:list` and `applications:read`; Paranoid pages refuse it. Call it right after creating a page ([details](CONVERSATION_DELIVERY.md#wait-on-a-page-the-account-owns)).
-- If a wait times out while you are actively collaborating, call `wait_for_messages` again immediately with the returned `after` cursor — never end your turn with a final text message unless the user asks you to disconnect.
+- If a wait times out while the user still wants you on the page, call `wait_for_messages` again with the returned `after` cursor.
 
 ### Replay a local declarative build
 

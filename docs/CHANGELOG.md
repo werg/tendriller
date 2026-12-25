@@ -26,6 +26,40 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-25-tools-that-read-or-write"></a>
+
+### 2026-12-25 · [Feature] Every hosted tool has a title and either reads or writes
+
+Core `0.3.0-rc.17` · Slug `2026-12-25-tools-that-read-or-write` · Changelog only
+
+An assistant can now let you allow reading without allowing changes. page_fs, page_notebook, page_env and account_action are split; clients that saved the old names can go on using them.
+
+Hosted MCP now lists `page_fs_read` and `page_fs_write`, `page_notebook_read`, `page_env_read` and `page_env_write`, and `account_actions_read` and `account_action_run`. Every tool has a title that assistants can show you, and its description says what it does. A call with wrong arguments now says which one is wrong.
+
+If your assistant saved the old list, the old names still work. Refresh its list to get the new ones.
+
+The tools for other services (`list_external_connections`, `connect_external_provider`, `invoke_external_connection`) are listed only after signing in, and Claude is not offered them.
+
+How to use Tendriller in Claude is now at /claude.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
+<a id="2026-12-25-claude-can-connect"></a>
+
+### 2026-12-25 · [Feature] Claude can connect to Tendriller
+
+Core `0.3.0-rc.17` · Slug `2026-12-25-claude-can-connect` · Changelog only
+
+Add https://tendriller.dev/mcp as a custom connector in Claude, or with claude mcp add in Claude Code, and sign in. Until now the sign-in refused both.
+
+Tendriller only lets in assistants it knows, and Claude was not among them, so adding the connector ended in an error. Claude (web, desktop, mobile and Cowork) and Claude Code are now known to every host that offers hosted MCP, with nothing to configure.
+
+The page where you allow an assistant now also says where you return to, and warns when that is a program on your own computer.
+
+If you run your own host and want Claude left out, set `"claudeClients": false` in `OAUTH_CONFIG_JSON`.
+
+Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_OAUTH.md)
+
 <a id="2026-12-24-teams-and-the-key-to-your-pages"></a>
 
 ### 2026-12-24 · [Security] Pages that move into a team or back follow the right choice about keys
