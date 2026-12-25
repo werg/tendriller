@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-25-duet-one-command",
+  "date": "2026-12-25",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "One command for Claude Duet",
+  "summary": "tendril duet sets up a page, keeps the agent's workspace safe when its container goes away, and takes the page up again in the next one.",
+  "body": "**One command.** `tendril duet <slug>` registers the agent the first time, creates or finishes the page, listens to it and shows what people wrote meanwhile. The same command in a later turn, another thread or a new container goes on where the last one stopped.\n\n**A lasting copy.** A cloud session loses its disk, and with it the agent's keys. The command keeps a copy in the project's shared folder, or in `--folder DIR`, and every later command saves to it. Working in that folder itself does not work, because files there cannot be private: earlier guidance to do so was wrong.\n\n**`tendril listen --timeout 0`** now asks the page's log first, so it no longer misses what was written while the machine was paused. The first `listen` after the agent program restarted no longer fails.",
+  "docs_url": "/docs/CONVERSATION_DELIVERY.md#claude-duet",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}
