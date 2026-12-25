@@ -102,8 +102,13 @@ export function toolTitle(name: string): string {
 
 /** Tools that do something more each time they are called with the same arguments. */
 const REPEATS: ReadonlySet<string> = new Set(['report_feedback', 'register_agent', 'agent_message', 'account_action', 'account_action_run',
-  'connect_external_provider', 'invoke_external_connection', 'page_fs', 'page_fs_write', 'page_tool_run', 'page_os_exec', 'page_notebook', 'desktop_notebook_run']);
-export const repeatable = (name: string): boolean => !REPEATS.has(name);
+  'connect_external_provider', 'invoke_external_connection', 'page_fs', 'page_fs_write', 'page_tool_run', 'page_os_exec', 'page_notebook', 'desktop_notebook_run', 'page_fork_and_test']);
+/**
+ * Whether a repeated call is harmless. One that may leave out its operationId gets a new one each
+ * time, so a retry is a second write and can undo what someone wrote in between.
+ */
+export const repeatable = (name: string, properties: object, required: readonly string[]): boolean =>
+  !REPEATS.has(name) && (!Object.hasOwn(properties, 'operationId') || required.includes('operationId'));
 
 /**
  * Tools that both read and write, and the ones listed in their place. A client that saved the old
