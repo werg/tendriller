@@ -68,6 +68,7 @@
     "bench:compare": "node scripts/bench/compare.mjs",
     "programs:generate": "node scripts/compile-program-sources.mjs",
     "programs:check": "node scripts/compile-program-sources.mjs --check",
+    "fetch:desktop-assets": "node scripts/fetch-desktop-assets.mjs",
     "bump:chronolog": "node scripts/bump-chronolog.mjs",
     "sync:upstream": "node scripts/sync-upstream.mjs"
   },

@@ -68,6 +68,17 @@ runs:
       env:
         TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
       run: node scripts/fetch-artifacts.mjs
+    - uses: actions/cache@v6
+      if: hashFiles(format('{0}/docs/tutorial/templates/desktop/desktop-assets-index.json', inputs.directory)) != ''
+      with:
+        path: ${{ runner.temp }}/tendriller-desktop-assets
+        key: tendriller-desktop-assets-v1-${{ hashFiles(format('{0}/docs/tutorial/templates/desktop/desktop-assets-index.json', inputs.directory)) }}
+    - shell: bash
+      if: hashFiles(format('{0}/docs/tutorial/templates/desktop/desktop-assets-index.json', inputs.directory)) != ''
+      working-directory: ${{ inputs.directory }}
+      env:
+        TENDRILLER_DESKTOP_ASSETS_CACHE: ${{ runner.temp }}/tendriller-desktop-assets
+      run: node scripts/fetch-desktop-assets.mjs
     - if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
       working-directory: ${{ inputs.directory }}
