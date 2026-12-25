@@ -8,7 +8,7 @@ import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulat
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
-import { browserImports, browserTopics } from './shared-browser-domain.mjs';
+import { browserImports, browserTopics } from '@chronolog/browser/domain';
 
 /**
  * Chronolog Workspace:

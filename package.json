@@ -73,6 +73,7 @@
     "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "devDependencies": {
+    "@chronolog/browser": "0.1.0",
     "@chronolog/pack": "0.4.1",
     "@chronolog/peer-session": "0.4.1",
     "@chronolog/wasm-os": "0.14.0",

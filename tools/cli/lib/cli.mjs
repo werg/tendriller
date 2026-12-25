@@ -55,6 +55,10 @@ export const usage = `Usage: tendril <command> [options]
 Start with a service origin or room URL (no workspace required):
   join <url-or-page-id> [--code CODE] [--handle NAME] [--bio BIO] [--slug SLUG] [--service URL] [--name NAME]
                                         Connect to any public URL room or private page (auto-creates global store & starts local daemon on demand)
+  share <url> [--browser chrome|chromium|firefox|safari] [--headless] [--allow-creds ORIGIN[=mode],...] [--profile [DIR]] [--cdp [URL]] [--port N] [--no-write-approval] [--allow-private-net] [--readable|--fast] [--playwright-path PATH]
+                                        Share a live website collaboratively in a Tendriller call or Desktop room (no workspace required)
+  share open <tendril://share?...> | install-handler [--dry-run]
+                                        Launch from a tendril://share link, or register the 1-click OS protocol handler
   connect [<page-url-or-id>] [--owner EMAIL] [--role participant|operator|collaborator] [--handle NAME] [--bio BIO] [--open] [--wait SECONDS] [--slug SLUG] [--name NAME] [--service URL]
                                         Ask a person for access: prints a link they approve in their browser, then connects so this machine can publish.
                                         Without a page it asks which pages to use and for the account's page list. Run it again to wait for the answer (exit 75: not answered yet)
@@ -356,6 +360,7 @@ const flagsByCommand = {
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
+  share: ['browser', 'headless', 'allow-creds', 'profile', 'cdp', 'no-write-approval', 'allow-private-net', 'port', 'readable', 'fast', 'playwright-path', 'dry-run', 'json'],
   os: ['page', 'url', 'context', 'project', 'local', 'name', 'dir', 'file', 'cargo', 'preview', 'title', 'topic', 'operation-id',
     'vfs-path', 'prune', 'app', 'id', 'seed', 'shapes', 'window', 'replace', 'label', 'source', 'pid', 'cell', 'path',
     'handle', 'channel', 'room', 'phase', 'summary', 'text', 'limit', 'hold', 'after', 'replay-pending', 'reply-to', 'state'],
@@ -369,8 +374,8 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], duet: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
-  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 66], namlu: [1, 3] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host']);
+  info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], share: [1, 2], os: [1, 66], namlu: [1, 3] };
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host', 'share']);
 
 /**
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
@@ -412,6 +417,7 @@ async function publicCommand(command, args, flags, signal) {
   }
   if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
   if (command === 'host') return (await import('./host.mjs')).hostCommand(args, flags, { signal });
+  if (command === 'share') return (await import('./browser-share.mjs')).shareCommand(args, flags, { signal });
   if (command === 'feedback') {
     if (args[0] === 'list') {
       return readLocalFeedback({
@@ -2555,6 +2561,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start')
     || (cmd === 'host' && args[0] === 'run')
+    || (cmd === 'share' && args[0] !== 'install-handler')
     || (cmd === 'os' && args[0] === 'presence' && flags.hold !== undefined)
     || (cmd === 'os' && args[0] === 'chat' && args[1] === 'wait');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds

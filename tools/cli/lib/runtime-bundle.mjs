@@ -23,7 +23,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 export { RUNTIME_PAGE_PROTOCOL };
 const MAP = 'importmap.json';
-const SDK = /^@(?:tendriller\/(?:core|kit)|chronolog\/(?:peer-session|wasm-os))(?:\/[A-Za-z0-9_.-]+)*$/u;
+const SDK = /^@(?:tendriller\/(?:core|kit)|chronolog\/(?:peer-session|wasm-os|browser))(?:\/[A-Za-z0-9_.-]+)*$/u;
 const RUNTIME_FILE = /^runtime\/[A-Za-z0-9_.-]+\.(?:mjs|wasm|css)$/u;
 const loaders = new Map([
   ['.mjs', 'js'], ['.js', 'js'], ['.ts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],

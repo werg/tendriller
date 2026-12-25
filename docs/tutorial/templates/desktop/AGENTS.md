@@ -20,7 +20,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or Files `/db` SQL runner) |
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
-| `browser` | `app` (unified) | Shared Browser window: who hosts, seats, the open page, every signed action on one live website and where its recorded contents are; empty when the host chose **Do not record** (reducer in the generated `shared-browser-domain.mjs`) |
+| `browser` | `app` (unified) | Shared Browser window: who hosts, seats, the open page, every signed action on one live website and where its recorded contents are; empty when the host chose **Do not record** (reducer from `@chronolog/browser/domain`) |
 | `agent/message` | `app` (unified) | Room Chat (`agentFeed` / `agentMessage`, MCP `agent_feed` / `agent_message`, CLI `tendril os chat read\|send`) |
 
 All topics share one unified domain (`app`) backed by Chronolog's per-topic & multi-part parallel speculative folding, so unrelated writes (`wm`, `db`, `agent/message`, `source`, `os+vfs`) fold concurrently while `/mnt`, `/src`, `/db`, `/www`, `/proc`, and `/sys` remain atomically visible together.

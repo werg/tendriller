@@ -2,6 +2,7 @@ import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-config.mjs
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
+import { installKitSharedBrowser } from "./lib/kit-shared-browser.mjs";
 import { typedExports, writeEntryTypes, writePackageTypes } from "./lib/package-types.mjs";
 import { exportFile, resolvePackageExport } from "./lib/package-exports.mjs";
 import { linkBuiltPackages } from "./lib/link-packages.mjs";
@@ -327,6 +328,9 @@ export async function buildPublicArtifacts() {
     copyFileSync(src, destination);
   }
   installKitWasmOs(kit, wasmOsSource);
+  // Ship the shared-browser view and topic from the public @chronolog/browser package.
+  // A user's workspace installs the kit, so Desktop and call pages build without a separate install.
+  installKitSharedBrowser(kit, join(root, "node_modules/@chronolog/browser"));
   // Inside @tendriller/kit (and standalone SEA binaries without separate @chronolog/wasm-os-tools),
   // bundled artifacts live under ../artifacts/ alongside wasm-os/src/.
   const kitOptionalArtifacts = join(kit, 'wasm-os/src/optional-artifacts.mjs');
@@ -645,10 +649,13 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   const peerSessionDir = join(root, "node_modules/@chronolog/peer-session");
   const wasmOsDir = join(root, "node_modules/@chronolog/wasm-os");
   const wasmOsPkg = JSON.parse(readFileSync(join(wasmOsDir, "package.json"), "utf8"));
+  const sharedBrowserDir = join(root, "node_modules/@chronolog/browser");
+  const sharedBrowserPkg = JSON.parse(readFileSync(join(sharedBrowserDir, "package.json"), "utf8"));
   const entryMap = Object.fromEntries(SHARED_SDK_ENTRIES.map(([bundleName, , kind, subpath]) => {
     const resolved = kind === "core" ? resolvePackageExport(sdkDir, sdkPkg, /** @type {string} */ (subpath))
       : kind === "kit" ? resolvePackageExport(kitDir, kitPkg, /** @type {string} */ (subpath))
       : kind === "wasm-os" ? resolvePackageExport(wasmOsDir, wasmOsPkg, /** @type {string} */ (subpath))
+      : kind === "browser" ? resolvePackageExport(sharedBrowserDir, sharedBrowserPkg, /** @type {string} */ (subpath))
       : join(peerSessionDir, /** @type {string} */ (subpath));
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];

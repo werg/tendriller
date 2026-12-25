@@ -71,7 +71,7 @@ const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), 
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 const kernel = () => chronolog ??= loadKernel();
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v5';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v6';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -553,6 +553,7 @@ export function createPageBuildRunner({ esbuild, readSource } = {}) {
 // The publisher's side: record what the bundler reads (phase one, host file system).
 
 const WASM_OS = /^@chronolog\/wasm-os(?:\/|$)/u;
+const SHARED_BROWSER = /^@chronolog\/browser\/(?:viewer|domain)$/u;
 
 /** Where a workspace without @chronolog/wasm-os has Chronolog OS: the kit's copy, in the workspace or the SEA runtime. */
 function bundledWasmOsDirs(/** @type {string} */ workspaceRoot, /** @type {string | null | undefined} */ sharedDir) {
@@ -575,6 +576,30 @@ export async function bundledWasmOsModule(/** @type {string} */ specifier, /** @
   for (const dir of bundledWasmOsDirs(workspaceRoot, sharedDir)) {
     const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null);
     if (manifest?.name !== '@chronolog/wasm-os') continue;
+    const target = manifest.exports?.[subpath];
+    const file = typeof target === 'string' ? target : target?.browser ?? target?.import ?? target?.default;
+    if (typeof file === 'string' && file.startsWith('./') && existsSync(join(dir, file))) return join(dir, file);
+  }
+  return null;
+}
+
+/** Where a workspace without @chronolog/browser has the shared-browser view: the kit's copy. */
+function bundledSharedBrowserDirs(/** @type {string} */ workspaceRoot, /** @type {string | null | undefined} */ sharedDir) {
+  const dirs = [...(sharedDir ? [join(sharedDir, 'chronolog-browser')] : []), join(workspaceRoot, 'node_modules/@tendriller/kit/chronolog-browser')];
+  try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), 'chronolog-browser')); } catch { /* no kit installed */ }
+  if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit/chronolog-browser'));
+  return [...new Set(dirs)];
+}
+
+/**
+ * `@chronolog/browser/viewer` and `@chronolog/browser/domain` for a workspace that does not install
+ * the package: from the copy the kit ships, of the same release as the kit's templates.
+ */
+export async function bundledSharedBrowserModule(/** @type {string} */ specifier, /** @type {string} */ workspaceRoot, /** @type {string | null | undefined} */ sharedDir = undefined) {
+  const subpath = `.${specifier.slice('@chronolog/browser'.length)}`;
+  for (const dir of bundledSharedBrowserDirs(workspaceRoot, sharedDir)) {
+    const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null);
+    if (manifest?.name !== '@chronolog/browser') continue;
     const target = manifest.exports?.[subpath];
     const file = typeof target === 'string' ? target : target?.browser ?? target?.import ?? target?.default;
     if (typeof file === 'string' && file.startsWith('./') && existsSync(join(dir, file))) return join(dir, file);
@@ -683,6 +708,8 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
             if (args.kind === 'dynamic-import' && isBuiltin(args.path)) { resolutions[key] = null; return { path: args.path, external: true }; }
             // A workspace without @chronolog/wasm-os takes it from the kit's copy
             abs = WASM_OS.test(args.path) ? await bundledWasmOsModule(args.path, root, sharedDir) : null;
+            // A workspace without @chronolog/browser takes the shared-browser view from the kit's copy
+            if (!abs && SHARED_BROWSER.test(args.path)) abs = await bundledSharedBrowserModule(args.path, root, sharedDir);
             if (!abs) return { errors: found.errors };
           } else if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
           else abs = found.path;

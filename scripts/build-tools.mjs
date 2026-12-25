@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
+import { createRequire } from 'node:module';
 import { assets, manifest as runtimeManifest } from '../tools/preview/lib/preview-bundle.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -87,10 +88,22 @@ await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
 // The workspace upgrader runs before the optional OS and session peers are installed.
 // Keep their static imports in the terminal entry, behind the CLI's dynamic import.
 await bundle('tools/cli/lib/terminal.mjs', 'lib/terminal.mjs');
+const sharedBrowserCompanion = createRequire(join(root, 'package.json')).resolve('@chronolog/browser/companion-bundle');
+const companionBuild = await build({
+  absWorkingDir: root, entryPoints: [sharedBrowserCompanion], outfile: join(out, 'lib/shared-browser-companion.mjs'),
+  bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'warning', metafile: true,
+  external: ['playwright', '@playwright/test', 'bufferutil', 'utf-8-validate', '@vitamin-browser/js-ast'],
+  banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
+});
+for (const input of Object.keys(companionBuild.metafile.inputs)) inputs.add(input);
+recordNotices(companionBuild.metafile.inputs);
 await bundle('tools/cli/lib/cli.mjs', 'lib/cli.mjs', [{
   name: 'terminal-entry',
   setup(builder) {
     builder.onResolve({ filter: /^\.\/terminal\.mjs$/ }, args => ({ path: args.path, external: true }));
+    // The built CLI loads the companion shipped beside it. A checkout resolves the public package.
+    builder.onResolve({ filter: /^@chronolog\/browser\/companion-bundle$/ }, () => ({ path: './shared-browser-companion.mjs', external: true }));
+    builder.onResolve({ filter: /^\.\/shared-browser-companion\.mjs$/ }, args => ({ path: args.path, external: true }));
   },
 }]);
 await bundle('tools/cli/lib/git-remote.mjs', 'lib/git-remote.mjs');

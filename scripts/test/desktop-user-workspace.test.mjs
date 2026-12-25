@@ -2,6 +2,8 @@
 // Chronolog session, as `npm install` of the starter puts them, and no @chronolog/wasm-os (a user
 // installs none; the kit ships Chronolog OS). Every import of its page, its Worker and its
 // standalone modules (sim/) resolves, each @chronolog/wasm-os one to the kit's copy.
+// The shared-browser view and topic likewise come from the kit's copy of the public
+// @chronolog/browser package: a user installs the kit, not @chronolog/browser.
 //
 // Reads the built packages (dist/kit, dist/sdk): run `npm run build` first.
 import assert from 'node:assert/strict';
@@ -39,8 +41,11 @@ async function userWorkspace(t) {
 test('the Desktop page, its Worker and its simulation worker build in a user\'s workspace, Chronolog OS from the kit', { timeout: 300_000 }, async t => {
   const kitWasmOs = join(root, 'dist/kit/wasm-os/package.json');
   assert.ok(existsSync(kitWasmOs), 'the built kit ships Chronolog OS with its package.json (scripts/build.mjs, installKitWasmOs): rebuild');
+  const kitSharedBrowser = join(root, 'dist/kit/chronolog-browser/package.json');
+  assert.ok(existsSync(kitSharedBrowser), 'the built kit ships the shared-browser view with its package.json (scripts/build.mjs, installKitSharedBrowser): rebuild');
   const directory = await userWorkspace(t);
   assert.equal(existsSync(join(directory, 'node_modules/@chronolog/wasm-os')), false, 'a user\'s workspace installs no @chronolog/wasm-os');
+  assert.equal(existsSync(join(directory, 'node_modules/@chronolog/browser')), false, 'a user\'s workspace installs no @chronolog/browser');
   const kit = join(directory, 'node_modules/@tendriller/kit');
   // The template as the kit ships it, standalone modules included
   const template = join(kit, 'templates/desktop');
@@ -57,4 +62,10 @@ test('the Desktop page, its Worker and its simulation worker build in a user\'s 
     assert.ok(imported.has(specifier), `the Desktop imports ${specifier}`);
   for (const [key, target] of wasmOs) assert.match(target, /^node_modules\/@tendriller\/kit\/wasm-os\/src\/[\w-]+\.mjs$/u, `${key.replace('\0', ' imports ')} from the kit's Chronolog OS`);
   assert.ok([...files.keys()].some(path => path.startsWith('node_modules/@tendriller/kit/wasm-os/src/')));
+  const sharedBrowser = Object.entries(lock.resolutions).filter(([key]) => /\0@chronolog\/browser\/(?:viewer|domain)$/u.test(key));
+  const sharedImported = new Set(sharedBrowser.map(([key]) => key.split('\0')[1]));
+  for (const specifier of ['@chronolog/browser/viewer', '@chronolog/browser/domain'])
+    assert.ok(sharedImported.has(specifier), `the Desktop imports ${specifier}`);
+  for (const [key, target] of sharedBrowser) assert.match(target, /^node_modules\/@tendriller\/kit\/chronolog-browser\/(?:viewer|domain)\.js$/u, `${key.replace('\0', ' imports ')} from the kit's shared-browser copy`);
+  assert.ok([...files.keys()].some(path => path.startsWith('node_modules/@tendriller/kit/chronolog-browser/')));
 });

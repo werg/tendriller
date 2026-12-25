@@ -148,7 +148,7 @@ assert.ok(engine.some(input => /^node_modules\/@chronolog\/peer-session\/signing
 const toolGraph = join(root, 'dist/tools-inputs.json');
 if (existsSync(toolGraph)) for (const input of JSON.parse(readFileSync(toolGraph))) {
   const path = input.replaceAll('\\', '/');
-  const publicChronolog = /(?:^|\/)node_modules\/@chronolog\/(?:peer-session|pack|wasm-os)(?:\/|$)/.test(path);
+  const publicChronolog = /(?:^|\/)node_modules\/@chronolog\/(?:peer-session|pack|wasm-os|browser)(?:\/|$)/.test(path);
   assert.ok(!/^(?:server\/src|runtime\/src|runtime\/types|contract)\//.test(path) && (!application.test(path) || publicChronolog),
     `Tools must consume public artifacts, not private source: ${input}`);
 }

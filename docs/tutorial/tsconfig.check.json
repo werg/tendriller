@@ -103,7 +103,10 @@
       "@tendriller/kit/observation/*": ["./shared/observation/*.mjs"],
       // @tendriller/tools: the CLI sources scripts/build-tools.mjs bundles into each export.
       "@tendriller/tools/workspace": ["../../tools/cli/lib/workspace.mjs"],
-      "@tendriller/tools/templates": ["../../tools/cli/lib/page-publish.mjs"]
+      "@tendriller/tools/templates": ["../../tools/cli/lib/page-publish.mjs"],
+      "@chronolog/browser/viewer": ["../../node_modules/@chronolog/browser/dist/client/viewer.d.ts"],
+      "@chronolog/browser/domain": ["../../node_modules/@chronolog/browser/dist/src/domain.d.ts"],
+      "@chronolog/browser/companion-bundle": ["../../node_modules/@chronolog/browser/dist/src/companion/share.d.ts"]
     }
   },
   "include": ["**/*.mjs", "**/*.js", "**/*.d.ts", "**/*.d.mts"],

@@ -4,8 +4,8 @@
 
 /**
  * Each tuple is `[bundleName, specifier, pkgKind, subpath, extraSpecifiers?]`.
- * `pkgKind` is `'core' | 'kit' | 'peer-session' | 'wasm-os'`.
- * @typedef {readonly [bundleName: string, specifier: string, pkgKind: 'core' | 'kit' | 'peer-session' | 'wasm-os', subpath: string, extraSpecifiers?: readonly string[]]} SdkEntry
+ * `pkgKind` is `'core' | 'kit' | 'peer-session' | 'wasm-os' | 'browser'`.
+ * @typedef {readonly [bundleName: string, specifier: string, pkgKind: 'core' | 'kit' | 'peer-session' | 'wasm-os' | 'browser', subpath: string, extraSpecifiers?: readonly string[]]} SdkEntry
  */
 /** @type {readonly SdkEntry[]} */
 export const SHARED_SDK_ENTRIES = Object.freeze([
@@ -155,6 +155,9 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-ui-patterns', '@tendriller/kit/ui/patterns', 'kit', 'ui/patterns'],
   ['kit-ui-schema-explorer', '@tendriller/kit/ui/schema-explorer', 'kit', 'ui/schema-explorer'],
   ['chronolog-browser', '@chronolog/peer-session/browser', 'peer-session', 'browser.mjs', ['@chronolog/peer-session']],
+  // The shared-page view and its room topic. Bundle names stay distinct from the peer-session entry above.
+  ['shared-browser-view', '@chronolog/browser/viewer', 'browser', 'viewer'],
+  ['shared-browser-topic', '@chronolog/browser/domain', 'browser', 'domain'],
   // `createLiveView` and nothing else, for a page without a log of its own: `/browser` takes fifteen times as much
   ['chronolog-live-view', '@chronolog/peer-session/live-view', 'peer-session', 'live-view.mjs'],
   ['chronolog-kernel', '@chronolog/peer-session/kernel', 'peer-session', 'kernel.mjs'],

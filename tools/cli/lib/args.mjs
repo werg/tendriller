@@ -18,6 +18,8 @@ const SWITCHES = /** @type {const} */ ([
   // source & os
   "publish-preview", "auto", "move-log", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
+  // shared browser companion (`tendril share`)
+  "no-write-approval", "allow-private-net", "readable", "fast",
 ]);
 /** @type {Set<string>} */
 export const BOOLEAN = new Set(SWITCHES);
@@ -26,17 +28,17 @@ export const REPEATABLE = new Set(["param"]);
 
 // The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
 const VALUES = /** @type {const} */ ([
-  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "app", "apps", "arg", "artifacts", "as",
-  "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "budget", "by", "caption",
-  "category", "cell", "channel", "cli", "close", "cmd", "code", "command", "commit", "context", "credential", "cursor",
+  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "apps", "arg", "artifacts", "as",
+  "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
+  "category", "cdp", "cell", "channel", "cli", "close", "cmd", "code", "command", "commit", "context", "credential", "cursor",
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
   "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
   "kind", "kit", "label", "limit", "lock", "log-id", "machine", "max", "max-fact-bytes", "message", "meta",
   "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
-  "per-account", "per-key", "per-log", "phase", "pid", "policies", "policy", "port", "prefix", "preset",
-  "preview-branch", "previous-kit", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
+  "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
   "role", "room", "rooms", "runs", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
   "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spaces", "spec", "state", "status", "steps",
@@ -84,8 +86,13 @@ export function parseArgs(argv) {
         flags[name] = value === undefined ? true : !/^(0|false|no)$/i.test(value);
       } else {
         if (value === undefined) {
-          if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1])) throw new Error(`--${name} needs a value`);
-          value = argv[++i];
+          const nextMissing = i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1]);
+          if (pos[0] === 'share' && nextMissing && (name === 'profile' || name === 'cdp')) {
+            value = name === 'profile' ? 'own' : 'auto';
+          } else {
+            if (nextMissing) throw new Error(`--${name} needs a value`);
+            value = argv[++i];
+          }
         }
         flags[name] = REPEATABLE.has(name) ? [...(/** @type {string[] | undefined} */ (flags[name]) ?? []), value] : value;
       }
