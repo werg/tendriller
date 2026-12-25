@@ -209,7 +209,7 @@ export function localSeaComponents(root, dist = join(root, 'dist')) {
   };
   const pinned = name => {
     if (name === '@chronolog/peer-session') {
-      const { sessionPath: path } = chronologArchives(root), bytes = readFileSync(path);
+      const { session: path } = chronologArchives(root), bytes = readFileSync(path);
       return { path, file: basename(path), sha256: sha256Hex(bytes), size: bytes.length };
     }
     const spec = pkg.devDependencies?.[name];

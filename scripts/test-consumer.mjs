@@ -222,7 +222,7 @@ export default {
   // archive only after proving the basic host needs no hidden Chronolog dependency; never
   // resolve it through the repository's node_modules.
   const packageJson = JSON.parse(readFileSync(join(root, 'package.json')));
-  const { sessionPath } = chronologArchives(root);
+  const { session: sessionPath } = chronologArchives(root);
   // The native RTC dependency is pinned by the session archive and installed by npm.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -273,11 +273,11 @@ const written = await app.submit({updates:[{topic:'notes',input:{command:'put',a
 const stored: boolean = written.stored;
 const inspected: LogOperationInspection = await written.inspect();
 const factId: string = inspected.opId;
-const pendingKey: 'key'|null = inspected.pending;
+const pending: LogOperationInspection['pending'] = inspected.pending;
 const local = await written.materialized();
 const revision: LogRevision = local.revision;
 const settled = await written.finalized();
-void stored; void factId; void pendingKey; void revision; void settled;
+void stored; void factId; void pending; void revision; void settled;
 // @ts-expect-error Storage, materialization and settlement have independent APIs.
 written.applied();
 const admissionState: unknown = await attached.session.extensions.call('admission.state');
