@@ -35,7 +35,6 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/home-recovery': 'openHomeRecoveryDialog',
   '@tendriller/kit/helpers/home-setup': 'approveHomeDevice requireHomeSetup',
   '@tendriller/kit/helpers/hosted-mcp': 'connectHostedMcpGrant createHostedIdentity disconnectHostedMcpGrant enableHostedMcp sealHostedKeys',
-  '@tendriller/kit/helpers/http-egress': 'httpPrompter indexedDbHttpJournal rememberedOrigins startHttpEgress',
   '@tendriller/kit/helpers/hub-tools': 'createToolSessionBridge loadToolModule mountAssetTree publishAssetTree',
   '@tendriller/kit/helpers/hybrid-memory': 'DEFAULT_EMBED_DIMS HYBRID_MEMORY_REDUCER_SOURCE buildSafeFtsQuery createHybridMemoryReducerSource embedTextLocal normalizeEmbedding',
   '@tendriller/kit/helpers/inline-copy': 'INLINE_COPY_FORMAT copyTopicProgramSource diffCopyMaps escapeCopyHtml extractRawCopy mountInlineCopy normalizeCopyMap renderCopyHtml substituteCopyVars topicCopyStorage vfsCopyStorage',

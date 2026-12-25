@@ -81,8 +81,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `approveHomeDevice`, `requireHomeSetup`
 - **`@tendriller/kit/helpers/hosted-mcp`** Browser-side helper for opt-in hosted MCP (`_tendril/mcp/*`) on the page log.
   `connectHostedMcpGrant`, `createHostedIdentity`, `disconnectHostedMcpGrant`, `enableHostedMcp`, `sealHostedKeys`
-- **`@tendriller/kit/helpers/http-egress`** Internet access for programs inside Chronolog OS, released by the person whose process asked.
-  `httpPrompter`, `indexedDbHttpJournal`, `rememberedOrigins`, `startHttpEgress`
 - **`@tendriller/kit/helpers/hub-tools`**
   `createToolSessionBridge`, `loadToolModule`, `mountAssetTree`, `publishAssetTree`
 - **`@tendriller/kit/helpers/hybrid-memory`** Deterministic local-first AI memory & hybrid search helper for Chronolog (`chronolog-db`).
