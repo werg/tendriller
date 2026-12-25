@@ -312,15 +312,33 @@ async function readHeard(/** @type {AttachedSession} */ session, /** @type {stri
 
 /** Bring the session up to what the page's log holds now. False when the log does not answer. */
 async function catchUp(/** @type {AttachedSession} */ session, /** @type {AbortSignal} */ signal) {
-  const { sync } = /** @type {{ sync?(): Promise<unknown> }} */ (session);
-  if (typeof sync !== 'function') return true; // an owner that has nothing to ask
+  const { caughtUp, sync } = /** @type {{ caughtUp?(): Promise<unknown>, sync?(): Promise<unknown> }} */ (session);
+  const run = typeof caughtUp === 'function' ? caughtUp : sync;
+  if (typeof run !== 'function') return true; // an owner that has nothing to ask
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), 20_000);
   timer.unref?.();
   try {
-    await Promise.race([sync.call(session), new Promise((_, reject) => {
+    const step = () => Promise.race([run.call(session), new Promise((_, reject) => {
       AbortSignal.any([signal, limit.signal]).addEventListener('abort', () => reject(Error('no answer')), { once: true });
     })]);
+    const live = /** @type {{ status?: { awaitingKeys?: boolean }, onStatus?: (fn: (s: { awaitingKeys?: boolean }) => void) => () => void }} */ (/** @type {unknown} */ (session));
+    const neededKeys = Boolean(live.status?.awaitingKeys);
+    await step();
+    if (live.status?.awaitingKeys) {
+      await new Promise((resolve, reject) => {
+        const both = AbortSignal.any([signal, limit.signal]);
+        const onAbort = () => { off?.(); reject(Error('no answer')); };
+        both.addEventListener('abort', onAbort, { once: true });
+        const off = live.onStatus?.(next => {
+          if (!next?.awaitingKeys) { both.removeEventListener('abort', onAbort); off?.(); resolve(undefined); }
+        });
+        if (!off) { both.removeEventListener('abort', onAbort); resolve(undefined); }
+      });
+      await step();
+    } else if (neededKeys) {
+      await step();
+    }
     return true;
   } catch { signal.throwIfAborted(); return false; }
   finally { clearTimeout(timer); }

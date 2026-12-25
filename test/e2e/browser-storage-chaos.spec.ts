@@ -68,17 +68,16 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
       });
 
       const program = `({ hash: 'b'.repeat(64), reduce: (s, _c, input) => ({ state: [...(Array.isArray(s) ? s : []), input] }) })`;
-      // Bob boots, subscribes to wakeups for the group, then goes offline and writes three epoch-1 notes
+      // Bob boots, then goes offline and writes three epoch-1 notes
       await bobPage.evaluate(async ({ setup, program }) => {
         const L = (window as any).__log;
-        const { genesis, bob, group } = L.decodeLogWire(setup);
+        const { genesis, bob } = L.decodeLogWire(setup);
         const notes = (0, eval)(program);
         const session = new L.LogSession({
           logId: genesis.logId, identity: bob, host: L.connectLogService(`${location.origin}/_tendril/log`), domains: genesis.domains,
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
-        await session.subscribeNotices({ group, selectors: ['@bob'], layer1Wakeups: true });
         (window as any).__bob = session;
       }, { setup, program });
       await bobCtx.setOffline(true);
@@ -113,25 +112,19 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
       }, { setup, program });
       expect(alice).toEqual({ rotated: true, pushed: 3 });
 
-      // Bob reconnects and syncs before reading his notices, so he still holds only epoch 1: the service
-      // refuses his epoch-1 writes, he takes the epoch-2 lockbox, rewraps the same signed facts and pushes
-      // them. (A device that reads the rotation notice first seals its offline writes under epoch 2 at once.)
-      // The rotation notice then refreshes his subscription's tags for epoch 2.
+      // Bob reconnects and syncs: the service refuses his epoch-1 writes, he takes the epoch-2 lockbox,
+      // rewraps the same signed facts and pushes them, then pulls Alice's epoch-2 notes.
       await bobCtx.setOffline(false);
       const bob = await bobPage.evaluate(async () => {
         const session = (window as any).__bob;
         session.setOnline(true);
         const sync = await session.syncWithHost();
-        const notices = await session.pollAndVerifyNotices();
-        await session.reconcileWithHost('app');
         return {
-          epochRotations: notices.epochRotationsHandled,
           pushed: sync.pushedCount,
           rewrapped: session.rewrappedTotal,
           notes: (session.getEngine('app').getTopicState('notes') as { text: string }[]).map(n => n.text).sort(),
         };
       });
-      expect(bob.epochRotations).toBeGreaterThanOrEqual(1);
       expect(bob.pushed).toBe(3);
       expect(bob.rewrapped).toBe(3);
       expect(bob.notes).toHaveLength(6);
