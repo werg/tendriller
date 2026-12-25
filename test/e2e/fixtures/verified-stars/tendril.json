@@ -1,0 +1,10 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "stars",
+  "title": "Stars",
+  "verified": {
+    "module": "Stars",
+    "topic": "stars",
+    "releases": "app"
+  }
+}

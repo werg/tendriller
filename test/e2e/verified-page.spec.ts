@@ -1,7 +1,7 @@
 // A verified page (docs/VERIFIED_PAGES.md) in each browser engine: its log took the app only with its proof,
 // people work with it, and nothing but the app writes: neither code in the tab nor a script that got into the page.
 import { test, expect, chromium, firefox, webkit, type Browser, type Page } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
+import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
 import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
@@ -21,7 +21,7 @@ const signIn = async (page: Page) => {
   await page.getByRole('button', { name: 'Continue locally' }).click();
 };
 
-let ws: AgentWorkspace, url: string, id: string;
+let ws: AgentWorkspace, url: string, id: string, starsUrl: string, starsId: string;
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   ws = await createAgentWorkspace('e2e-verified-');
@@ -29,6 +29,12 @@ test.beforeAll(async () => {
   const created = await ws.tendril('page', 'new', 'board', '--template', 'verified-board', '--handle', `keeper-${process.pid}`, '--param', 'title=Our tasks');
   id = created.id ?? created.page?.id;
   url = await ws.patchPageUrl(id);
+  // From a folder that `ui page` made: an app whose stars are chosen in a widget, with Material UI
+  await cp(new URL('./fixtures/verified-stars', import.meta.url), join(ws.app, 'pages/stars'), { recursive: true });
+  const stars = await ws.tendril('page', 'new', 'stars', '--name', 'Stars', '--handle', `stars-${process.pid}`);
+  starsId = stars.id ?? stars.page?.id;
+  await ws.tendril('page', 'publish', 'stars', '--init');
+  starsUrl = await ws.patchPageUrl(starsId);
   ws.startAgent();
   await ws.waitFor(event => event.page === id && event.canAuthor === true, 'the page is ready', 90_000);
   // The owner's first device is asked once how their devices unlock
@@ -39,7 +45,7 @@ test.beforeAll(async () => {
   await page.waitForURL(url, { timeout: 60_000 });
   await browser.close();
 });
-test.afterAll(async () => { await ws?.cleanup(id ? [id] : []); });
+test.afterAll(async () => { await ws?.cleanup([id, starsId].filter(Boolean)); });
 
 for (const [engine, launch] of Object.entries(ENGINES)) {
   test(`people work with a proved app, and nothing else writes, in ${engine}`, async () => {
@@ -94,6 +100,30 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
       });
       expect(wrote.write).toBe('LOG_OWNER_METHOD_REFUSED');
       expect(wrote.rules).not.toBe('went through');
+    } finally { await browser.close(); }
+  });
+}
+
+for (const [engine, launch] of Object.entries(ENGINES)) {
+  test(`a verified page has a part made with any library, apart from it, in ${engine}`, async () => {
+    test.setTimeout(120_000);
+    const browser = await launch();
+    try {
+      const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1000, height: 700 } })).newPage(), n = Object.keys(ENGINES).indexOf(engine) + 3;
+      await page.goto(starsUrl);
+      await signIn(page);
+      const widget = page.frameLocator('iframe');
+      await widget.locator('label', { hasText: `${n} Stars` }).click({ timeout: 60_000 });
+      const give = page.getByRole('button', { name: `Give ${n} stars` });
+      await expect(give).toBeEnabled();
+      await page.waitForTimeout(600);
+      await give.click();
+      // The same person each time, so it's one gift
+      await expect(page.getByText(`${n} stars from 1`)).toBeVisible({ timeout: 30_000 });
+      // Nothing else can stand in that frame's place
+      const frame = page.frames().find(f => f.url().endsWith('/_tendril/widget.html'))!;
+      expect(await frame.evaluate(() => { try { return parent.document.title; } catch { return 'refused'; } })).toBe('refused');
+      expect(await frame.evaluate(() => fetch('/_tendril/widget.html').then(() => 'sent', () => 'refused'))).toBe('refused');
     } finally { await browser.close(); }
   });
 }

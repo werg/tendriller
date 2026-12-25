@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-25-verified-pages"></a>
+
+### 2026-12-25 · [Feature] Verified pages: only a proved app writes to the log
+
+Core `0.3.0-rc.17` · Slug `2026-12-25-verified-pages` · Changelog only
+
+A page can be one app written in Lean. Its log takes a version only with a proof of what each change means, and no other code runs beside it. Parts made with any library run in a frame apart.
+
+`tendril page new board --template verified-board` makes one. For an app of your own, `pnpm ui page` of chronolog-ledger makes the folder, with `"verified"` in `tendril.json`.
+
+A verified page has no code of its own: Tendriller serves its document, script and Worker, and the app comes from the page's log. Components from other libraries go into a widget, a frame without origin, storage or network, whose words the app takes as input.
+
+Members, access and releases stay with the `tendril` program, and apps over a ledger can't be pages yet.
+
+Reference: [/docs/VERIFIED_PAGES.md](https://tendriller.dev/docs/VERIFIED_PAGES.md)
+
 <a id="2026-12-25-tools-that-read-or-write"></a>
 
 ### 2026-12-25 · [Feature] Every hosted tool has a title and either reads or writes

@@ -256,7 +256,7 @@ The owner claims the agent, and every page it created, by signing in to any of t
 ### Create the page (and always set a recognizable favicon)
 
 Run `tendril template list`. Before workspace initialization it lists the built-ins: `home`, `notes`,
-`project-hub`, and `session`. Inside the selected workspace it also lists workspace
+`project-hub`, `session`, and `verified-board`, a [verified page](VERIFIED_PAGES.md) where only a proved app writes. Inside the selected workspace it also lists workspace
 and repository templates. Catalog entries are not usable until installed. See the [template catalog](https://cookbooks.tendriller.dev/)
 and [CLI template commands](tools/CLI.md#templates-and-session-pages) for discovery
 and installation. The following example uses the bundled `notes` template.
