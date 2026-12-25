@@ -777,7 +777,10 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     directory: sdkOut, entries,
     chunks: Object.keys(/** @type {import("esbuild").Metafile} */ (shared.metafile).outputs)
       .map(path => relative(sdkOut, resolve(path)).replaceAll("\\", "/")).filter(path => !entries.includes(path)),
-    roots: pageRoots(join(root, "docs/tutorial/templates")),
+    roots: [
+      ...pageRoots(join(root, "docs/tutorial/templates")),
+      ...['kit-local-sandbox.mjs', 'wasm-os-browser.mjs'].filter(f => entries.includes(f)).map(f => [f]),
+    ],
     minify: sdkCommon.minify,
   });
   assertNoCompiler([sdkOut], root);

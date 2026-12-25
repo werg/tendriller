@@ -124,15 +124,17 @@ export function nanoExitController(/** @type {NanoTerminal} */ terminal,/** @typ
   }
   function rendered() {
     afterFrame(() => {
-      typed = uncertain = false;
-      if (!phase) return;
-      if (name && filename() !== name) return close();
+      if (!phase) {
+        typed = uncertain = false;
+        return;
+      }
+      if (name && filename() !== name) return reset();
       if (!action) {
-        if (!editor()) close();
+        if (!editorGrid('nano', terminal, true)) reset();
         return;
       }
       const rows = terminal.rows, prompt = row(rows-3);
-      if (editor()) return;
+      if (editorGrid('nano', terminal, true)) return;
       const question = /^Save modified buffer\?\s*$/u.test(prompt) &&
         /^\s*Y\s+Yes\b/u.test(row(rows-2)) && /^\s*N\s+No\b/u.test(row(rows-1));
       if (phase === 'confirm' && question) {

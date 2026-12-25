@@ -19,6 +19,7 @@ import { bareUrlForPage } from './page-urls.mjs';
 import { reportProgress } from './progress.mjs';
 import { hasPageModule, importSharedKitModule, pageSource } from './template-registry.mjs';
 import { verifiedOf } from './verified-page.mjs';
+import { ensureKitPackageResolution } from './kit-resolve.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
@@ -1186,6 +1187,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     // @tendriller/kit's default openNativePage(context, { definition, observations }) without boilerplate agent.mjs;
     // a joined existing page (initialized.json with joined: true) opens directly via openNativePage(context).
     pageModule: /** @type {(page: { slug: string }) => Promise<PageModule>} */ (async page => {
+      ensureKitPackageResolution(root);
       const source = await pageSource(root, page.slug);
       const agentPath = join(source.directory, 'agent.mjs');
       if (existsSync(agentPath)) return import(pathToFileURL(agentPath).href);

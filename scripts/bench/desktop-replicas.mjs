@@ -5,7 +5,7 @@ import { processTreeTopic } from '../../dist/kit/wasm-os/src/jobs.mjs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createLocalDispatcher, localSocket } from '../local-desktop-network.mjs';
+import { createLocalDispatcher, localFetch, localSocket } from '../local-desktop-network.mjs';
 
 async function fixtureModule(root, name, subpath) {
   const dir = join(root, 'node_modules', name);
@@ -52,7 +52,7 @@ export function peerEvidence() {
   return {
     record(event) {
       if (event.source !== 'peer' || !event.from) return;
-      for (const id of event.factIds) {
+      for (const id of event.factIds ?? event.copies ?? []) {
         ids.add(id);
         if (ids.size > 2048) ids.delete(ids.values().next().value);
       }
@@ -71,7 +71,7 @@ export async function admitReaders(identities, owner) {
   async function close() {
     const errors = [];
     for (const principalHex of admitted) {
-      try { await owner.removeMember(principalHex); } catch (error) { errors.push(error); }
+      try { await (owner.removeDevice ? owner.removeDevice(principalHex) : owner.removeMember(principalHex)); } catch (error) { errors.push(error); }
     }
     if (errors.length) throw new AggregateError(errors,'Failed to release '+errors.length+' benchmark memberships');
   }
@@ -106,6 +106,7 @@ export async function replicas(/** @type {{ root: string, url: string, count: nu
   const evidence = Array.from({length:count}, peerEvidence);
   const links = () => apps.map(app => app.peers.list().length);
   const dispatcher = createLocalDispatcher();
+  const fetchLocal = localFetch(dispatcher);
   const LocalSocket = localSocket(dispatcher);
   const apps = [], traces = [];
   // A trace is local to one reader and one observation. Do not retain frames,
@@ -146,7 +147,7 @@ export async function replicas(/** @type {{ root: string, url: string, count: nu
     if (method==='submitAuthorityFact') calls.authorityWrites++;
     if (method==='submitEntries' || method==='submitEntry') calls.submissions++;
     try {
-      const response=await fetch(input,{...init,dispatcher});
+      const response=await fetchLocal(input,init);
       if (trace && !trace.done) {
         trace.requestCount++;
         trace.headerWaitMs+=Math.round(performance.now()-begin);
@@ -206,7 +207,9 @@ export async function replicas(/** @type {{ root: string, url: string, count: nu
     }
     if (rtc) {
       const deadline = performance.now() + timeoutMs;
-      while (links().some(n=>!n)) {
+      const readerIds = new Set(apps.map(app => app.id));
+      const linkedToAuthor = () => apps.some(app => app.peers.list().some(p => !readerIds.has(p.peer)));
+      while (links().some(n=>!n) || !linkedToAuthor()) {
         if (performance.now() > deadline) throw Error('Peer links did not form: '+links().join(','));
         await new Promise(resolve=>setTimeout(resolve,100));
       }

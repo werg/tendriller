@@ -1048,8 +1048,8 @@ try {
   if (want('chat')) {
     await runStage('app.room_chat_open', () => measureAction(peerA, [], async t0 => {
       await clickDockButton(peerA, '#open-room-chat');
-      const chatPanel = peerA.page.locator('[data-tendril-chat], .tendril-chat, [aria-label*="Room Chat" i], [role="dialog"]:has-text("Room Chat")').first();
-      await chatPanel.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+      const chatPanel = peerA.page.locator('.modal.modal-chat, tendril-chat, [data-tendril-chat], .tendril-chat, [aria-label*="Room Chat" i], [role="dialog"]:has-text("Room Chat")').first();
+      await chatPanel.waitFor({ state: 'visible', timeout: 10_000 });
       const actorMs = Math.round(performance.now() - t0);
       await peerA.page.keyboard.press('Escape').catch(() => {});
       await peerA.page.locator('#open-room-chat').click({ force: true }).catch(() => {});

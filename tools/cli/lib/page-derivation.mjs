@@ -29,6 +29,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
 import { isCompilerImport, NO_COMPILER_SOURCE } from './no-compiler.mjs';
+import { groupBundleChunks, staticMjsImportsOf } from './group-bundle-chunks.mjs';
 import {
   BOOT_HINTS_FILE,
   assertNoOwnerLinks,
@@ -71,7 +72,7 @@ const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), 
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 const kernel = () => chronolog ??= loadKernel();
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v6';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v7';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -133,12 +134,6 @@ function outputsOf(/** @type {Metafile | undefined} */ metafile) {
 const SESSION_PACKAGES = /(?:^|[/:])node_modules\/(?:@chronolog\/|@jitl\/quickjs-|quickjs-emscripten)/u;
 const staticEdges = (/** @type {Map<string, Output>} */ outputs, /** @type {string} */ path, /** @type {string} */ kind) => (outputs.get(path)?.imports ?? [])
   .filter(item => !item.external && item.kind === kind).map(item => outPath(item.path)).filter(target => outputs.has(target));
-
-/** `entry` and the modules it statically imports directly (what the document preloads). */
-function firstLevelImports(/** @type {Map<string, Output>} */ outputs, /** @type {string} */ entry) {
-  if (!outputs.has(entry)) return [];
-  return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs') && (outputs.get(p)?.bytes ?? 1) > 0))];
-}
 /**
  * Dynamic `import(...)` calls that stay strictly on-demand and are never lowered or force-preloaded:
  * - Any import explicitly marked by its package with `@chronolog-lazy` (Chronolog itself is the
@@ -420,7 +415,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   const workerVfs = params.runtimeGroups === 1 && !imports ? new Map(vfs) : vfs;
   if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...workerVfs].map(async ([path, bytes]) => {
-      if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
+      if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.m?js$/u.test(path)) return;
       const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), /** @type {Esbuild} the pinned builder */ (esbuild));
       if (lowered !== null) workerVfs.set(path, new TextEncoder().encode(lowered));
     }));
@@ -428,12 +423,20 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   const entries = entriesOf(params);
   const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(workerVfs)] };
   const pageOptions = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
-  const add = (/** @type {{ outputFiles?: import('esbuild-wasm').OutputFile[] }} */ result) => {
+  const collectTo = (/** @type {BuildFiles} */ target, /** @type {{ outputFiles?: import('esbuild-wasm').OutputFile[] }} */ result) => {
     for (const file of /** @type {import('esbuild-wasm').OutputFile[]} BUNDLER sets write: false */ (result.outputFiles)) {
       const path = outPath(file.path);
-      const prior = out.get(path);
+      const prior = target.get(path);
       if (prior && Buffer.compare(prior, file.contents) !== 0) throw failure('page_build_collision', `${path} was built twice with different bytes.`);
-      out.set(path, file.contents);
+      target.set(path, file.contents);
+    }
+  };
+  const add = (/** @type {{ outputFiles?: import('esbuild-wasm').OutputFile[] }} */ result) => collectTo(out, result);
+  const mergeMap = (/** @type {BuildFiles} */ source) => {
+    for (const [path, bytes] of source) {
+      const prior = out.get(path);
+      if (prior && Buffer.compare(prior, bytes) !== 0) throw failure('page_build_collision', `${path} was built twice with different bytes.`);
+      out.set(path, bytes);
     }
   };
   // Keep shared chunks beside both entries so import.meta.url also resolves copied assets.
@@ -446,7 +449,38 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     esbuild.build({ ...pageOptions, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
     esbuild.build({ ...options, splitting: options.splitting && !params.compactWorker, entryPoints: { worker: entries.worker } }),
   ]);
-  add(page); if (!combined) add(worker);
+  const workerOutputs = outputsOf(worker.metafile);
+  const lazyTargets = await collectLazyInputPaths(worker.metafile, inp => {
+    const clean = inp.replace(/^[^:]+:/u, '').replace(/^\/+/u, '');
+    const bytes = vfs.get(clean) ?? vfs.get(`/${clean}`);
+    return bytes ? decoder.decode(bytes) : '';
+  });
+  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
+  if (combined) {
+    /** @type {BuildFiles} */
+    const combinedFiles = new Map();
+    collectTo(combinedFiles, combined);
+    await groupBundleChunks(combinedFiles, { entries: ['page.mjs', 'worker.mjs'], roots: [['page.mjs'], ['worker.mjs']], esbuild, chunkPrefix: 'runtime-' });
+    mergeMap(combinedFiles);
+  } else {
+    /** @type {BuildFiles} */
+    const pageFiles = new Map();
+    /** @type {BuildFiles} */
+    const workerFiles = new Map();
+    collectTo(pageFiles, page);
+    collectTo(workerFiles, worker);
+    if (eager.length) workerFiles.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(workerFiles.get('worker.mjs'))));
+    await Promise.all([
+      options.splitting && !params.compactPage
+        ? groupBundleChunks(pageFiles, { entries: ['page.mjs'], roots: [['page.mjs']], esbuild, chunkPrefix: 'chunks/' })
+        : Promise.resolve(),
+      options.splitting && !params.compactWorker
+        ? groupBundleChunks(workerFiles, { entries: ['worker.mjs'], roots: [['worker.mjs']], esbuild, chunkPrefix: 'chunks/' })
+        : Promise.resolve(),
+    ]);
+    mergeMap(pageFiles);
+    mergeMap(workerFiles);
+  }
   // Standalone modules (hot-swappable facets/slots): each bundled alone, never split.
   for (const module of params.modules ?? []) {
     add(await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: `${params.root}/${module}` } }));
@@ -458,18 +492,11 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     out.set(file, bytes);
   }
   rewriteChunkRootAssetUrls(out);
-  const pageOutputs = outputsOf(page.metafile), workerOutputs = outputsOf(worker.metafile);
-  const lazyTargets = await collectLazyInputPaths(worker.metafile, inp => {
-    const clean = inp.replace(/^[^:]+:/u, '').replace(/^\/+/u, '');
-    const bytes = vfs.get(clean) ?? vfs.get(`/${clean}`);
-    return bytes ? decoder.decode(bytes) : '';
-  });
-  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
-  if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
-  const modules = firstLevelImports(pageOutputs, 'page.mjs');
-  const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
+  const modules = staticMjsImportsOf(out, 'page.mjs').firstLevel;
+  const wasmGraph = staticGraph(workerOutputs, 'worker.mjs', eager);
+  const workerModules = staticMjsImportsOf(out, 'worker.mjs').closure;
   out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(modules, {
-    ...graph, builtins: combined ? {} : graph.builtins,
+    modules: workerModules, wasm: wasmGraph.wasm, builtins: combined ? {} : wasmGraph.builtins,
   })) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));

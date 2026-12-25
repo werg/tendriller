@@ -193,13 +193,21 @@ export async function showFailure(/** @type {unknown} */ error, /** @type {{ sta
   return friendly;
 }
 
+/** Combined stdout + stderr text of a terminal block, stripped of ANSI escapes. @param {TerminalBlock | null | undefined} block */
+const blockText = block => strip([block?.text, block?.errorText].filter(s => typeof s === 'string' && s.length > 0).join('\n'));
+
+/** Append a hint line to `block` on `errorText` when stderr carries the error, else `text`. @param {TerminalBlock} block @param {string} extra */
+const withHint = (block, extra) => (typeof block.errorText === 'string' && block.errorText.length > 0 && !(typeof block.text === 'string' && MISSING_RE.test(strip(block.text)))
+  ? { ...block, errorText: `${block.errorText.replace(/\n*$/u, '')}\n${extra}` }
+  : { ...block, text: `${String(block.text ?? '').replace(/\n*$/u, '')}\n${extra}` });
+
 /** Whether a terminal block may need words added (a cheap check before the async work). */
 /**
  * @param {TerminalBlock | null | undefined} block
  * @returns {block is TerminalBlock & { text: string }}
  */
-export const needsFriendly = block => typeof block?.text === 'string' && (Boolean(block.error) ||
-  /command not found|ModuleNotFoundError|CPU time limit exceeded|exited with status 152/u.test(block.text));
+export const needsFriendly = block => (typeof block?.text === 'string' || typeof block?.errorText === 'string') && (Boolean(block.error) ||
+  /command not found|ModuleNotFoundError|CPU time limit exceeded|exited with status 152/u.test(blockText(block)));
 
 /**
  * Append `block` with `append` (the terminal's own appendBlock):
@@ -214,18 +222,18 @@ export const needsFriendly = block => typeof block?.text === 'string' && (Boolea
  */
 export function friendlyTerminal(block, append, context) {
   if (!needsFriendly(block)) return append(block);
-  const text = strip(block.text);
+  const text = blockText(block);
   const status = Number(/exited with status (\d+)/u.exec(text)?.[1] ?? NaN);
   const limit = explainLimit({ status: Number.isFinite(status) ? status : undefined, stderr: text });
   if (limit) {
-    return append({ ...block, text: `${block.text.replace(/\n*$/u, '')}\n${RED}${limit.title}${RESET} ${limit.next}` });
+    return append(withHint(block, `${RED}${limit.title}${RESET} ${limit.next}`));
   }
   const missing = MISSING_RE.test(text);
   if (missing) {
     const sync = syncMissingSuggestions(text, context);
     if (sync?.suggestions.length) {
       const hints = sync.suggestions.map(s => `${CYAN}${s.text}${RESET}`).join('\n');
-      return append({ ...block, text: `${block.text.replace(/\n*$/u, '')}\n${hints}` });
+      return append(withHint(block, hints));
     }
     // Nothing synchronous matched: print the shell line immediately, then check wheels lazily.
     append(block);

@@ -26,13 +26,29 @@ import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/browser';
 export const BROWSER_RTC_PROTOCOL = 'tendriller/browser-rtc-provider/v2';
 export const MAX_RTC_MESSAGE_BYTES = 2 * 1024 * 1024 + 65536;
 
+/** Zero-allocation UTF-8 byte length for a JS string. @param {string} s */
+function utf8ByteLength(s) {
+  let len = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) len += 1;
+    else if (c < 0x800) len += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) { len += 4; i++; continue; }
+      len += 3;
+    } else len += 3;
+  }
+  return len;
+}
+
 /** @param {unknown} value */
 export function checkRtcMessage(value) {
   let bytes = 0, nodes = 0; const seen = new Set();
   /** @param {unknown} item @param {number} depth */
   function visit(item, depth) {
     if (++nodes > 65536 || depth > 32) throw Error('RTC_MESSAGE_LIMIT');
-    if (typeof item === 'string') bytes += new TextEncoder().encode(item).length;
+    if (typeof item === 'string') bytes += utf8ByteLength(item);
     else if (item instanceof Uint8Array || item instanceof ArrayBuffer) bytes += item.byteLength;
     else if (typeof item === 'bigint') bytes += item.toString().length;
     else if (item === null || item === undefined || ['boolean', 'number'].includes(typeof item)) bytes += 16;

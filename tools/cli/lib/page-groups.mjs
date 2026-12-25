@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import { assertPageDomain } from './page-domain.mjs';
+import { ensureKitPackageResolution } from './kit-resolve.mjs';
 import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.mjs';
 
 /** @param {string} code @param {string} message */
@@ -35,6 +36,7 @@ export async function pageGroupDeclarations(/** @type {string} */ root, /** @typ
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
   const domainPath = join(source.directory, 'domain.mjs');
   if (!existsSync(domainPath)) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.mjs defining their topics.`);
+  ensureKitPackageResolution(root);
   const domain = /** @type {{ topics?: Record<string, TopicBinding>, imports?: Record<string, string> }} */ (assertPageDomain(await import(pathToFileURL(domainPath).href), { slug }));
   /** @type {Record<string, TopicBinding>} */
   const bindings = {};

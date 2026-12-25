@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPageDomain } from './page-domain.mjs';
+import { ensureKitPackageResolution } from './kit-resolve.mjs';
 import { reportProgress } from './progress.mjs';
 import { traceSpan } from './trace.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
@@ -395,6 +396,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     await page.host.request('/log/finality', { method: 'PUT', body: { finality: genesis.finality }, ...(signal ? { signal } : {}) });
   }
   // The domain says only what a page log reads; anything else fails here by name
+  ensureKitPackageResolution(workspace.root);
   const domainScript = join(resolved.directory, 'domain.mjs');
   const verified = verifiedOf(resolved.manifest, resolved.directory);
   const domain = verified ? (await importSharedKitModule(workspace.root, 'helpers/verified-owner.mjs')).verifiedDomain(verified)
@@ -1422,6 +1424,7 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
  * @param {{ attach: Attach, declared: Awaited<ReturnType<typeof import('./page-groups.mjs').pageGroupDeclarations>>, stdModules?: boolean, signal?: AbortSignal }} options
  */
 async function syncReducers(slug, template, { attach, declared, stdModules = false, signal }) {
+  ensureKitPackageResolution(dirname(dirname(template.codeDirectory)));
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
   const imports = /** @type {Record<string, string>} */ (Object.fromEntries(Object.entries(domain.imports ?? {}).filter(([, source]) => typeof source === 'string')));
   const { ContentAddressedStore, MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/log-service');

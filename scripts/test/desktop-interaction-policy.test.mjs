@@ -53,3 +53,42 @@ test('coalesced save keys use the same guarded interaction as individual keys',a
   assert.equal(exit.input('paste\x18y\r'),false);
   assert.equal(exit.input('\x18y\rmore'),false);
 });
+
+test('nanoExitController keeps the save choice open across background renders before Modified paints, and closes if Nano exits', async () => {
+  const { nanoExitController } = await import('../../docs/tutorial/templates/desktop/nano-exit.mjs');
+  let lines = [' GNU nano 9.3   notes.txt','','','','^G Help','^X Exit'];
+  let shown = 0, hidden = 0;
+  const term = { rows: 6, buffer: { active: { baseY: 0, cursorY: 1, getLine: i => ({ translateToString: () => lines[i] }) } } };
+  const saves = [];
+  const exit = nanoExitController(fake(term), () => assert.fail('unexpected guest round trip'), fake({
+    show() { shown++; },
+    hide() { hidden++; },
+    afterFrame: fn => fn(),
+    transact: (action, name) => { saves.push([action, name]); return true; },
+  }));
+
+  // User types and immediately presses Ctrl-X before the header shows Modified.
+  assert.equal(exit.input('hello'), false);
+  assert.equal(exit.input('\x18'), true);
+  assert.equal(exit.active, true);
+  assert.equal(shown, 1);
+
+  // A background render arrives before Modified is painted on row 0: choice menu must remain open.
+  exit.rendered();
+  assert.equal(exit.active, true);
+  assert.equal(hidden, 0);
+
+  // Clicking Discard still succeeds cleanly.
+  assert.equal(exit.input('n'), true);
+  assert.deepEqual(saves, [['discard', 'notes.txt']]);
+  assert.equal(exit.active, false);
+
+  // Re-open choice menu after a frame clears `uncertain`, then simulate Nano exiting to shell prompt: rendered() must close it.
+  exit.rendered();
+  assert.equal(exit.input('world'), false);
+  assert.equal(exit.input('\x18'), true);
+  assert.equal(exit.active, true);
+  lines = ['$ ', '', '', '', '', ''];
+  exit.rendered();
+  assert.equal(exit.active, false);
+});

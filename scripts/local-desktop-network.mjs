@@ -1,4 +1,9 @@
-import { Agent, WebSocket } from 'undici';
+import { Agent, WebSocket, fetch as undiciFetch } from 'undici';
+
+export function localFetch(/** @type {import('undici').Dispatcher} */ dispatcher) {
+  return (/** @type {Parameters<typeof undiciFetch>[0]} */ input, /** @type {Parameters<typeof undiciFetch>[1]} */ init) =>
+    undiciFetch(input, { ...init, dispatcher });
+}
 
 export function localSocket(/** @type {import('undici').Dispatcher} */ dispatcher) {
   return class extends WebSocket {

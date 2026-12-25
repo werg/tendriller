@@ -504,7 +504,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     if (!pending) {
       const branchId = resolved === 'os' || resolved === defaultDomain() ? persistId : `${persistId}-${resolved}`;
       const open = async () => {
-        try { await /** @type {{ getEngine?: (domain: string) => { hydrateTopics?: () => unknown } | undefined } | undefined} */ (/** @type {unknown} */ (app.session))?.getEngine?.(resolved)?.hydrateTopics?.(); } catch {}
+        const engine = /** @type {{ getEngine?: (domain: string) => { topics?: Iterable<string>, hydrateTopics?: (names: Iterable<string>) => unknown } | undefined } | undefined} */ (/** @type {unknown} */ (app.session))?.getEngine?.(resolved);
+        if (typeof engine?.hydrateTopics === 'function' && engine.topics) {
+          await engine.hydrateTopics(engine.topics);
+        }
         return app.branch({ domain: resolved, follow: false, persist: branchId });
       };
       pending = traced(trace, 'sandbox:open', null, open).catch(error => {

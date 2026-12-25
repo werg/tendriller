@@ -1585,7 +1585,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       // best-effort diagnostic, not a second requirement for publication.
       const declared = await (async () => {
         const { pageSource } = await import('./page-publish.mjs');
+        const { ensureKitPackageResolution } = await import('./kit-resolve.mjs');
         const { pathToFileURL } = await import('node:url');
+        ensureKitPackageResolution(workspace.root);
         const source = await pageSource(workspace.root, slug);
         const domain = await import(pathToFileURL(join(source.directory, 'domain.mjs')).href);
         return declaresConversation(domain.definition);

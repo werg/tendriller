@@ -192,8 +192,8 @@ try {
   }
   if (observers) {
     const total = results.readerTotalTraffic = await observers.traffic();
-    // A new member announces its own wrapping key during setup.
-    if (total.submissions || total.contentUploads || total.authorityWrites > (membership ? results.readerSetupTraffic.authorityWrites : 0))
+    // A new member announces its own wrapping key during setup (via submitEntries or submitAuthorityFact).
+    if (total.submissions > (membership ? results.readerSetupTraffic.submissions : 0) || total.contentUploads || total.authorityWrites > (membership ? results.readerSetupTraffic.authorityWrites : 0))
       throw Error('Read-only replicas published data during observation. See readerTotalTraffic.');
   }
   // A long-running room has a finite window budget. Only clean up a

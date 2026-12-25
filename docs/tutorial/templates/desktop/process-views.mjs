@@ -120,10 +120,10 @@ export function desktopProcessViews({
   const makeProvisional = (win, group, {
     staged = false,
     controls = null,
-    debounceMs = 280,
-    maxWaitMs = 1100,
+    debounceMs = 80,
+    maxWaitMs = 350,
     previewDebounceMs = 0,
-    previewMaxWaitMs = 160,
+    previewMaxWaitMs = 60,
     orderedInput = false,
     rebaseLineMode = false,
     holdForBarrier = false,
@@ -621,10 +621,10 @@ export function desktopProcessViews({
     };
     const provisional = makeProvisional(win, group, {
       staged, controls: staged ? draftControls(body) : null,
-      debounceMs: 320,
-      maxWaitMs: 1100,
-      previewDebounceMs: isRawTui ? 70 : 0,
-      previewMaxWaitMs: 170,
+      debounceMs: 80,
+      maxWaitMs: 350,
+      previewDebounceMs: isRawTui ? 16 : 0,
+      previewMaxWaitMs: 60,
       orderedInput: true,
       rebaseLineMode: () => shouldRebaseLineInput(latestDisplayProc ?? procOf(win), { stagedEditor: isNano }),
       holdForBarrier: manifest.holdForBarrier,
@@ -940,8 +940,8 @@ export function desktopProcessViews({
     const staged = stagedFor(win);
     const provisional = makeProvisional(win, group, {
       staged, controls:staged ? draftControls(body) : null,
-      debounceMs: 170,
-      maxWaitMs: 900,
+      debounceMs: 50,
+      maxWaitMs: 250,
       onDisplayProc: proc => {
         latestDisplayProc = proc;
         if (!scrubber?.historical && proc) {
@@ -1044,8 +1044,8 @@ export function desktopProcessViews({
     const staged = stagedFor(win);
     const provisional = makeProvisional(win, group, {
       staged, controls:staged ? draftControls(body) : null,
-      debounceMs: 240,
-      maxWaitMs: 950,
+      debounceMs: 80,
+      maxWaitMs: 350,
       onDisplayProc: (proc, metaInfo) => {
         latestDisplayProc = proc;
         latestIsProvisional = Boolean(metaInfo?.provisional);

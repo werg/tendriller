@@ -171,8 +171,11 @@ export async function openNativePage(context, { deferInitialBindings = false, de
       context.readPrivate ? await context.readPrivate('fork-seed.json', true).catch(() => null) : null);
     // The agent is a member like any device: its session links peers over Werift (Node has no RTCPeerConnection)
     const { createNativePeerConnection } = await import('@chronolog/peer-session/webrtc-native');
+    const pageHost = new URL(pageUrl).hostname;
+    const isLoopback = pageHost === 'localhost' || pageHost === '127.0.0.1' || pageHost.endsWith('.localhost');
+    const rtcOptions = isLoopback ? { iceInterfaceAddresses: { udp4: '127.0.0.1' }, iceUseIpv6: false, iceUseTcp: false } : undefined;
     opened = await traceSpan('session:open', async () => openLogPage({
-      peers: { createPeerConnection: configuration => createNativePeerConnection(configuration) },
+      peers: { createPeerConnection: configuration => createNativePeerConnection(configuration, rtcOptions) },
       base: new URL(pageUrl).href,
       ...(transport ? { fetch: transport.fetch } : {}),
       store,

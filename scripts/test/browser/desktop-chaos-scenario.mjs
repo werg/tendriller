@@ -17,7 +17,7 @@ import { typeCommand, waitForOutputLine } from './desktop-terminal.mjs';
 const HEAL_EVERY = 10;
 const DIR = '/shared/chaos';
 const TERMINALS = '.wm-window.shared[data-win-kind="terminal"]';
-const APPS = ['#open-files', '#open-local-shell'];
+const APPS = ['#open-files', '#open-local-shell', '#open-life'];
 const VIEWPORTS = [{ width: 1280, height: 860 }, { width: 1024, height: 640 }, { width: 390, height: 780 }];
 
 /** What a step may be, how often, and what has to hold for it. `who` is the person it happens to. */
@@ -27,6 +27,7 @@ const ACTIONS = {
   remove: { weight: 1, when: person => person.files.size > 1 },
   burst: { weight: 2 },
   interrupt: { weight: 2 },
+  bcJob: { weight: 2 },
   open: { weight: 3, args: rng => ({ app: rng.int(0, APPS.length - 1) }) },
   close: { weight: 3, args: rng => ({ nth: rng.int(0, 9) }) },
   minimise: { weight: 2, args: rng => ({ nth: rng.int(0, 9) }) },
@@ -120,12 +121,40 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
       who.files.set(path, tokens);
     },
     async interrupt(who, n) { await type(who, 'sleep 30'); await who.page.waitForTimeout(400); await who.page.keyboard.press('Control+c'); await run(who, 'true', n); },
+    // Launch a real interactive foreground job (bc), evaluate an expression, and quit cleanly under chaos
+    async bcJob(who, n) {
+      const win = await type(who, 'bc');
+      const quickbar = win.locator('.shell-quickbar', { hasText: 'is running' });
+      if (await quickbar.waitFor({ state: 'visible', timeout: 25_000 }).then(() => true, () => false)) {
+        await win.locator('.xterm:visible').last().click();
+        await who.page.keyboard.type(`${n}+100`);
+        await who.page.keyboard.press('Enter');
+        await waitForOutputLine(win.locator('.xterm-rows:visible, .cterm-screen:visible').last(), String(n + 100), { timeout: 30_000 }).catch(() => {});
+        await who.page.keyboard.type('quit');
+        await who.page.keyboard.press('Enter');
+        await quickbar.waitFor({ state: 'hidden', timeout: 25_000 }).catch(async () => {
+          await who.page.keyboard.press('Control+c');
+          await quickbar.waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {});
+        });
+      }
+      await run(who, 'true', n);
+    },
     async open(who, _n, { app }) {
       await calm(who.page);
       const windows = () => who.page.locator('.wm-window[data-win-id]:not([data-win-id="welcome"])').evaluateAll(list => list.map(el => el.dataset.winId)), before = await windows();
       await launch(who.page, APPS[app]);
-      // Files is one window, open or not; a terminal is a new one, which then takes the stage
+      // Files & Life are single shared windows; a terminal is a new one, which then takes the stage
       if (app === 0) await expect(who.page.locator('.wm-window[data-win-kind="file-explorer"]'), 'Files is open').toBeVisible({ timeout: 30_000 });
+      else if (app === 2) {
+        const life = who.page.locator('.wm-window.shared[data-app-name="life"]').first();
+        if (await life.waitFor({ state: 'visible', timeout: 25_000 }).then(() => true, () => false)) {
+          const canvas = life.locator('canvas').first();
+          const box = await canvas.boundingBox().catch(() => null);
+          if (box && box.width > 20 && box.height > 20) {
+            await who.page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4);
+          }
+        }
+      }
       else await expect.poll(async () => (await windows()).some(id => !before.includes(id)), { timeout: 60_000, message: 'the new terminal is there' }).toBe(true);
     },
     async close(who, _n, { nth }) { 
@@ -240,7 +269,8 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
   } finally {
     const kinds = [...new Set(times.map(([kind]) => kind))].map(kind => {
       const all = times.filter(t => t[0] === kind).map(t => t[1]).sort((a, b) => a - b);
-      return `${kind} ${all.length}× median ${all[all.length >> 1]} ms, longest ${all.at(-1)} ms`;
+      const p95 = all[Math.min(all.length - 1, Math.floor(all.length * 0.95))];
+      return `${kind} ${all.length}× p50 ${all[all.length >> 1]} ms, p95 ${p95} ms, max ${all.at(-1)} ms`;
     });
     console.log(`DESKTOP_CHAOS times\n  ${kinds.join('\n  ')}`);
   }

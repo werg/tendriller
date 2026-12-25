@@ -209,3 +209,63 @@ test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('groupBundleChunks collapses multi-chunk eager and lazy-subgraph explosions while keeping lazy imports split', async () => {
+  const dir = ownedTempDir('page-build-group-');
+  try {
+    const src = join(dir, 'src'), out = join(dir, 'dist');
+    await mkdir(src, { recursive: true });
+    // Create 4 eager shared modules imported by different subsets of lazy chunks (forces esbuild
+    // to emit 4+ separate eager micro-chunks) AND a lazy `session.mjs` that imports 4 lazy-only
+    // shared modules across its own sub-lazy imports (forces 4+ lazy-subgraph micro-chunks).
+    const files = {
+      'index.html': '<!doctype html><html><head><meta charset="utf-8"><title>group</title></head><body></body></html>',
+      'e1.mjs': "export const e1 = () => 'e1';",
+      'e2.mjs': "export const e2 = () => 'e2';",
+      'e3.mjs': "export const e3 = () => 'e3';",
+      'e4.mjs': "export const e4 = () => 'e4';",
+      'l1.mjs': "export const l1 = () => 'l1';",
+      'l2.mjs': "export const l2 = () => 'l2';",
+      'l3.mjs': "export const l3 = () => 'l3';",
+      'l4.mjs': "export const l4 = () => 'l4';",
+      'subA.mjs': "import { l1 } from './l1.mjs'; import { l2 } from './l2.mjs'; export default () => l1() + l2();",
+      'subB.mjs': "import { l2 } from './l2.mjs'; import { l3 } from './l3.mjs'; export default () => l2() + l3();",
+      'subC.mjs': "import { l3 } from './l3.mjs'; import { l4 } from './l4.mjs'; export default () => l3() + l4();",
+      'session.mjs': "import { e1 } from './e1.mjs'; import { l1 } from './l1.mjs'; import { l2 } from './l2.mjs'; import { l3 } from './l3.mjs'; import { l4 } from './l4.mjs'; export const start = () => e1() + l1() + l2() + l3() + l4(); export const a = () => import('./subA.mjs'); export const b = () => import('./subB.mjs'); export const c = () => import('./subC.mjs');",
+      'appA.mjs': "import { e1 } from './e1.mjs'; import { e2 } from './e2.mjs'; export default () => e1() + e2();",
+      'appB.mjs': "import { e2 } from './e2.mjs'; import { e3 } from './e3.mjs'; export default () => e2() + e3();",
+      'appC.mjs': "import { e3 } from './e3.mjs'; import { e4 } from './e4.mjs'; export default () => e3() + e4();",
+      'page.mjs': "import { e1 } from './e1.mjs'; import { e2 } from './e2.mjs'; import { e3 } from './e3.mjs'; import { e4 } from './e4.mjs'; globalThis.bootVal = e1()+e2()+e3()+e4(); globalThis.loadSession = () => import('./session.mjs'); globalThis.loadA = () => import('./appA.mjs'); globalThis.loadB = () => import('./appB.mjs'); globalThis.loadC = () => import('./appC.mjs');",
+      'worker.mjs': "import { e1 } from './e1.mjs'; self.w = e1();",
+    };
+    for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
+    await buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } }));
+
+    const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8'));
+    // All 4 eager micro-chunks collapse into 1 single group chunk -> boot.modules has exactly 2 entries!
+    assert.equal(boot.modules.length, 2, `expected page.mjs + 1 eager group chunk, got: ${boot.modules.join(', ')}`);
+    assert.match(boot.modules[1], /^chunks\/group-[A-F0-9]+\.mjs$/u);
+
+    // Lazy session.mjs stays dynamic and its 4 lazy-only micro-chunks collapse into 1 group chunk!
+    const pageSrc = await readFile(join(out, 'page.mjs'), 'utf8');
+    const sessionMatch = /import\("\.\/(chunks\/session-[^"]+\.mjs)"\)/u.exec(pageSrc);
+    assert.ok(sessionMatch, 'session.mjs must remain a dynamic import');
+    const sessionSrc = await readFile(join(out, sessionMatch[1]), 'utf8');
+    const sessionStaticImports = [...new Set([...sessionSrc.matchAll(/from"\.\/([^"]+\.mjs)"/gu)].map(m => m[1]))];
+    assert.ok(sessionStaticImports.length <= 2, `expected session.mjs static imports to be coalesced (<=2 unique files), got: ${sessionStaticImports.join(', ')}`);
+    // Verify runtime evaluation produces exact expected results across eager and lazy boundaries
+    await import(join(out, 'page.mjs'));
+    assert.equal(globalThis.bootVal, 'e1e2e3e4');
+    const sess = await globalThis.loadSession();
+    assert.equal(sess.start(), 'e1l1l2l3l4');
+    assert.equal((await sess.a()).default(), 'l1l2');
+    assert.equal((await sess.b()).default(), 'l2l3');
+    assert.equal((await sess.c()).default(), 'l3l4');
+    assert.equal((await globalThis.loadA()).default(), 'e1e2');
+    assert.equal((await globalThis.loadB()).default(), 'e2e3');
+    assert.equal((await globalThis.loadC()).default(), 'e3e4');
+  } finally {
+    delete globalThis.bootVal; delete globalThis.loadSession; delete globalThis.loadA; delete globalThis.loadB; delete globalThis.loadC;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

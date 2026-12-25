@@ -68,4 +68,20 @@ test('the Desktop page, its Worker and its simulation worker build in a user\'s 
     assert.ok(sharedImported.has(specifier), `the Desktop imports ${specifier}`);
   for (const [key, target] of sharedBrowser) assert.match(target, /^node_modules\/@tendriller\/kit\/chronolog-browser\/(?:viewer|domain)\.js$/u, `${key.replace('\0', ' imports ')} from the kit's shared-browser copy`);
   assert.ok([...files.keys()].some(path => path.startsWith('node_modules/@tendriller/kit/chronolog-browser/')));
+
+  // Node runtime execution (tendril page new / init / agent) must also import domain.mjs cleanly
+  // in a user workspace that installs only @tendriller/kit and never @chronolog/browser directly.
+  const { execFileSync } = await import('node:child_process');
+  const resolved = execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import { ensureKitPackageResolution } from ${JSON.stringify(join(root, 'tools/cli/lib/kit-resolve.mjs'))};
+     import { pathToFileURL } from 'node:url';
+     ensureKitPackageResolution(${JSON.stringify(directory)});
+     const domain = await import(pathToFileURL(${JSON.stringify(join(pageDir, 'domain.mjs'))}).href);
+     console.log(JSON.stringify({ id: domain.definition?.id, hasBrowserTopic: Boolean(domain.topics?.browser) }));`,
+  ], { cwd: directory, encoding: 'utf8' });
+  const parsed = JSON.parse(resolved.trim());
+  assert.equal(parsed.id, 'desktop');
+  assert.equal(parsed.hasBrowserTopic, true);
 });

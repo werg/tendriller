@@ -195,3 +195,82 @@ test('the shell keeps what a program printed when it ends, but not the screen of
   assert.equal(ended('\x1b[2K\r\x1b[32mdone\x1b[0m\r\n'), '\x1b[2K\r\x1b[32mdone\x1b[0m', 'a progress line and colours stay');
   for (const screen of ['\x1b[?1049hGNU nano\x1b[?1049l', '\x1b[H\x1b[2Jtop', 'a\x1b[12;4Hb']) assert.equal(ended(screen), '');
 });
+
+test('friendlyTerminal attaches command-not-found and limit hints when errors arrive in block.errorText (shared shell)', () => {
+  return import('../../docs/tutorial/templates/desktop/friendly-failures.mjs').then(({ friendlyTerminal, needsFriendly }) => {
+    const sharedErrBlock = { text: '[guest] shared:/mnt/shared$ vim notes.txt\n', errorText: 'sh: vim: command not found\n' };
+    assert.equal(needsFriendly(sharedErrBlock), true, 'errorText command-not-found must trigger friendly hints');
+    /** @type {any[]} */
+    const appended = [];
+    friendlyTerminal(sharedErrBlock, b => appended.push(b), {
+      commands: () => ['ls', 'cat', 'nano', 'help'],
+      wheels: () => [],
+      canInstall: () => true,
+    });
+    assert.equal(appended.length, 1);
+    assert.match(String(appended[0].errorText ?? ''), /nano|File Explorer/i, 'vim hint must suggest nano or File Explorer');
+
+    const okBlock = { text: '[guest] shared:/mnt/shared$ echo hi\nhi\n', errorText: '' };
+    assert.equal(needsFriendly(okBlock), false, 'normal stdout must pass through untouched');
+    const plainOut = [];
+    friendlyTerminal(okBlock, b => plainOut.push(b));
+    assert.deepEqual(plainOut, [okBlock]);
+  });
+});
+
+test('checkRtcMessage counts ASCII, multi-byte UTF-8, and surrogate pairs accurately and rejects oversized or cyclic payloads', async () => {
+  const { checkRtcMessage, MAX_RTC_MESSAGE_BYTES } = await import('../../session/browser-rtc.mjs');
+  // Valid payload with ASCII, 2-byte, 3-byte, and 4-byte (emoji surrogate pair) UTF-8 strings + binary
+  assert.doesNotThrow(() => checkRtcMessage({
+    type: 'signal',
+    text: 'hello café 日本語 🚀',
+    bytes: new Uint8Array(64),
+    nested: [1, true, null, undefined, 42n],
+  }));
+  // Reject oversized multi-byte UTF-8 string whose JS .length is under limit but UTF-8 byte length exceeds limit
+  const overUtf8 = '🚀'.repeat(Math.ceil(MAX_RTC_MESSAGE_BYTES / 4) + 16);
+  assert.ok(overUtf8.length < MAX_RTC_MESSAGE_BYTES, 'JS length is under limit while UTF-8 bytes exceed it');
+  assert.throws(() => checkRtcMessage(overUtf8), /RTC_MESSAGE_LIMIT/);
+  // Reject cyclic object graphs
+  const cyclic = {};
+  cyclic.self = cyclic;
+  assert.throws(() => checkRtcMessage(cyclic), /RTC_MESSAGE_INVALID/);
+  // Reject excessive nesting depth (>32)
+  let deep = {};
+  for (let i = 0; i < 40; i++) deep = { next: deep };
+  assert.throws(() => checkRtcMessage(deep), /RTC_MESSAGE_LIMIT/);
+});
+
+test('localSandboxExtensions hydrates all domain topics before branching so non-resident topics do not fail sandbox.warm', async () => {
+  const { localSandboxExtensions } = await import('../../docs/tutorial/shared/helpers/local-sandbox.mjs');
+  /** @type {string[]} */
+  let hydrated = [];
+  let branched = false;
+  const ext = localSandboxExtensions({
+    app: fake({
+      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['wm', 'browser'] }] },
+      session: {
+        getEngine: domain => ({
+          topics: new Set(domain === 'os' ? ['wm', 'vfs', 'browser'] : []),
+          async hydrateTopics(names) {
+            if (!names || typeof names[Symbol.iterator] !== 'function') throw new TypeError('names is not iterable');
+            hydrated = [...names];
+          },
+        }),
+      },
+      async branch(options) {
+        if (!hydrated.includes('browser')) throw new Error('TOPIC_NOT_RESIDENT:browser');
+        branched = true;
+        return { domain: options?.domain ?? 'os', async close() {} };
+      },
+    }),
+  });
+  try {
+    const res = await ext.methods['sandbox.warm']({ domain: 'os' });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(branched, true);
+    assert.deepEqual(hydrated, ['wm', 'vfs', 'browser']);
+  } finally {
+    await ext.close();
+  }
+});
