@@ -122,7 +122,7 @@ export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promi
     waitFor(match, label, timeoutMs = 90_000) {
       if (!program) return Promise.reject(new Error('Agent program not started'));
       return program.waitFor(match, label, timeoutMs).catch((error: Error) => {
-        throw new Error(`${error.message.split('\n')[0]}\nLast agent events: ${JSON.stringify(events.slice(-20))}`);
+        throw new Error(`${error.message.split('\n')[0]}\nLast agent events: ${JSON.stringify(events.filter((event: { broadcast?: unknown }) => !event.broadcast).slice(-20))}`);
       });
     },
     readToken,

@@ -1,0 +1,10 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "verified-board",
+  "title": "{{title}}",
+  "verified": {
+    "module": "Board",
+    "topic": "board",
+    "releases": "app"
+  }
+}

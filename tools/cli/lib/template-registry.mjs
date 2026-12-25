@@ -61,7 +61,7 @@ export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
  *   worker?: string | { derive?: import('@tendriller/core/log-page').OpenLogPageOptions['derive'], [key: string]: unknown },
  *   publication?: string | PublicationOptions, sharedRuntime?: boolean, compactPage?: boolean, compactWorker?: boolean, publicLogOnly?: boolean,
  *   sandbox?: false | Record<string, unknown>, starter?: unknown, upstreamUrl?: string, upstream?: unknown, configuration?: Record<string, unknown>,
- *   groups?: unknown, observations?: unknown, sources?: unknown }} PageManifest
+ *   groups?: unknown, observations?: unknown, sources?: unknown, verified?: unknown }} PageManifest
  */
 /**
  * Where a page's source is and what it was made from.
@@ -75,7 +75,7 @@ const PARAM = /^[a-z][A-Za-z0-9_]{0,47}$/u;
 const PARAM_TYPES = new Set(['string', 'number', 'boolean', 'list']);
 const CODE_FILES = Object.freeze(['agent.mjs', 'build.mjs']);
 const hasTemplateCode = (/** @type {string} */ dir) =>
-  (existsSync(join(dir, PAGE_MANIFEST_FILE)) && (existsSync(join(dir, 'domain.mjs')) || existsSync(join(dir, 'setup.mjs')) || existsSync(join(dir, 'page.mjs'))))
+  (existsSync(join(dir, PAGE_MANIFEST_FILE)) && (existsSync(join(dir, 'domain.mjs')) || existsSync(join(dir, 'setup.mjs')) || existsSync(join(dir, 'page.mjs')) || existsSync(join(dir, 'verified', 'app.release'))))
   || (CODE_FILES.every(file => existsSync(join(dir, file))) && (existsSync(join(dir, 'setup.mjs')) || existsSync(join(dir, 'domain.mjs'))));
 const SKIP = new Set(['dist', 'node_modules', '.DS_Store']);
 /** @param {string} code @param {string} message */

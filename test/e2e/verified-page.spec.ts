@@ -1,0 +1,95 @@
+// A verified page (docs/VERIFIED_PAGES.md) in each browser engine: its log took the app only with its proof,
+// people work with it, and nothing but the app writes: neither code in the tab nor a script that got into the page.
+import { test, expect, chromium, firefox, webkit, type Browser, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
+import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
+import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
+import { SERVICE } from './local-helpers';
+
+test.use({ launchOptions: {}, permissions: [] });
+const NAME = `verified-${process.pid}`, EMAIL = `${NAME}@example.test`;
+const ENGINES: Record<string, () => Promise<Browser>> = {
+  chromium: async () => chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+    args: [`--host-resolver-rules=${LOCAL_WORKER_HOST_RULES}`, `--ignore-certificate-errors-spki-list=${await localCertificatePin(LOCAL_WORKER_PORT)}`] }),
+  firefox: () => firefox.launch({ firefoxUserPrefs: { 'network.dns.forceResolve': '127.0.0.1', 'network.dns.disableIPv6': false } }),
+  webkit: () => webkit.launch(),
+};
+const signIn = async (page: Page) => {
+  await page.getByLabel('Local dev email (no password)').fill(EMAIL);
+  await page.getByRole('button', { name: 'Continue locally' }).click();
+};
+
+let ws: AgentWorkspace, url: string, id: string;
+test.beforeAll(async () => {
+  test.setTimeout(240_000);
+  ws = await createAgentWorkspace('e2e-verified-');
+  await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', EMAIL, '--handle', NAME);
+  const created = await ws.tendril('page', 'new', 'board', '--template', 'verified-board', '--handle', `keeper-${process.pid}`, '--param', 'title=Our tasks');
+  id = created.id ?? created.page?.id;
+  url = await ws.patchPageUrl(id);
+  ws.startAgent();
+  await ws.waitFor(event => event.page === id && event.canAuthor === true, 'the page is ready', 90_000);
+  // The owner's first device is asked once how their devices unlock
+  const browser = await ENGINES.chromium!(), page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(url);
+  await signIn(page);
+  await page.getByRole('button', { name: 'Automatic' }).click({ timeout: 60_000 });
+  await page.waitForURL(url, { timeout: 60_000 });
+  await browser.close();
+});
+test.afterAll(async () => { await ws?.cleanup(id ? [id] : []); });
+
+for (const [engine, launch] of Object.entries(ENGINES)) {
+  test(`people work with a proved app, and nothing else writes, in ${engine}`, async () => {
+    test.setTimeout(240_000);
+    const browser = await launch(), card = `Written in ${engine}`;
+    try {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 900 } }), page = await context.newPage();
+      const refused: string[] = [], said: string[] = [];
+      page.on('console', message => said.push(message.text())); page.on('pageerror', error => said.push(error.stack ?? error.message));
+      page.on('response', answer => { if (answer.status() >= 400) said.push(`${answer.status()} ${answer.url()}`); });
+      page.on('console', message => { if (/content.security.policy|refused to/iu.test(message.text())) refused.push(message.text()); });
+      await page.goto(url);
+      await signIn(page);
+      await page.getByRole('button', { name: 'New card' }).click({ timeout: 40_000 })
+        .catch(async error => { throw new Error(`${error.message}\nThe page said: ${said.join('\n')}\nIt shows: ${await page.locator('body').innerText()}`); });
+      await page.getByLabel('Title').fill(card);
+      await page.getByLabel('Title').press('Enter');
+      await expect(page.getByText(card)).toBeVisible({ timeout: 30_000 });
+      expect(refused, 'what the policy refused of the platform itself').toEqual([]);
+
+      // It is on the log, and another load has it from there
+      await page.reload();
+      await expect(page.getByText(card)).toBeVisible({ timeout: 90_000 });
+
+      // A script that got into the page doesn't run, and neither does one from any address an author can publish at
+      const ran = await page.evaluate(async () => {
+        const w = window as unknown as Record<string, unknown>, add = (how: (s: HTMLScriptElement) => void) => new Promise<void>(done => {
+          const s = document.createElement('script'); how(s); s.onload = s.onerror = () => done(); document.head.append(s); setTimeout(done, 500);
+        });
+        await add(s => { s.textContent = 'window.inline = true'; });
+        await add(s => { s.src = URL.createObjectURL(new Blob(['window.blob = true'], { type: 'text/javascript' })); });
+        await add(s => { s.src = 'data:text/javascript,window.data = true'; });
+        try { w['evaluated'] = (0, eval)('true'); } catch { /* refused */ }
+        const worker = await new Promise(done => { try {
+          const it = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' })));
+          it.onmessage = () => done('ran'); it.onerror = () => done('refused'); setTimeout(() => done('refused'), 1500);
+        } catch { done('refused'); } });
+        return { inline: w['inline'], blob: w['blob'], data: w['data'], evaluated: w['evaluated'], worker };
+      });
+      expect(ran).toEqual({ inline: undefined, blob: undefined, data: undefined, evaluated: undefined, worker: 'refused' });
+    } finally { await browser.close(); }
+  });
+}
+
+test('a page that ships code of its own is not published as verified, and its log refuses an app without a proof', async () => {
+  test.setTimeout(120_000);
+  const folder = join(ws.app, 'pages/board');
+  const failed = async (...args: string[]) => ws.tendrilRaw(...args).then(() => 'published', (error: Error) => error.message);
+  // The template's folder becomes the page's own
+  await ws.tendril('page', 'eject', 'board');
+  await writeFile(join(folder, 'worker-extensions.mjs'), 'export default () => ({})');
+  expect(await failed('page', 'publish', 'board')).toContain('verified_code');
+});

@@ -1,4 +1,5 @@
 // Page building, initialization, /src seeding, and public/encrypted release publishing.
+import { releaseVerifiedApp, verifiedOf, writeVerifiedPage } from './verified-page.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -80,7 +81,7 @@ const SOURCE_SEED_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * How a page builds (see `pageBuildPlan`).
  * @typedef {({ mode: 'external', reason: string, source: PageSource, publication: PublicationOptions,
- *     buildPage: (page: PageContext, options: Record<string, unknown>) => unknown, label?: undefined, params?: undefined, pageDir?: undefined, collect?: undefined }
+ *     buildPage: (page: PageContext, options: Record<string, unknown>) => unknown, verified?: import('./verified-page.mjs').Verified, label?: undefined, params?: undefined, pageDir?: undefined, collect?: undefined }
  *   | { mode: 'copy', label: string, params: { root: string, entry?: undefined, workerEntry?: undefined, modules?: undefined, copy?: undefined, worker?: undefined, configuration?: undefined, html?: undefined }, source: PageSource, pageDir: string, publication?: undefined, collect?: undefined, reason?: undefined }
  *   | { mode: 'bundle', source: PageSource, pageDir: string, label: string, publication: PublicationOptions, params: BundleParams, collect: CollectInputs, reason?: undefined }) & { composed?: ComposedPage, ownDir?: string }} BuildPlan
  */
@@ -192,6 +193,12 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
  */
 async function folderBuildPlan(workspace, slug, context, pageDir) {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
+  const verified = verifiedOf(source.manifest, source.directory);
+  if (verified) {
+    const { pageConfiguration } = await import('./page-config.mjs');
+    return { mode: 'external', reason: 'verified', source, publication: { mode: 'public' }, verified,
+      buildPage: async page => writeVerifiedPage(source.output, await pageConfiguration(page, { configuration: source.manifest?.configuration ?? {} }), verified) };
+  }
   const buildScript = join(source.directory, 'build.mjs');
   if (existsSync(buildScript)) {
     const module = await import(pathToFileURL(buildScript).href);
@@ -389,7 +396,9 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
   }
   // The domain says only what a page log reads; anything else fails here by name
   const domainScript = join(resolved.directory, 'domain.mjs');
-  const domain = existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;
+  const verified = verifiedOf(resolved.manifest, resolved.directory);
+  const domain = verified ? (await importSharedKitModule(workspace.root, 'helpers/verified-owner.mjs')).verifiedDomain(verified)
+    : existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;
   const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
   const groupsConfig = Object.keys(declared.groups).length ? { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } : null;
   // Resolve the page's Chronolog OS sandbox: every Tendril gets a lazy shared `os/dev` sandbox
@@ -399,7 +408,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
   const manifest = existsSync(manifestPath) ? JSON.parse(await readFile(manifestPath, 'utf8')) : null;
   const hasCustomOsTopic = Object.keys(domain?.topics ?? {}).some(t => t.startsWith('os/'));
   let resolvedSandbox = null;
-  if (genesis?.sandbox === false || manifest?.sandbox === false || resolved.template?.name === 'home') {
+  if (genesis?.sandbox === false || manifest?.sandbox === false || manifest?.verified !== undefined || resolved.template?.name === 'home') {
     resolvedSandbox = false;
   } else if (manifest?.sandbox && typeof manifest.sandbox === 'object' && !Array.isArray(manifest.sandbox)) {
     resolvedSandbox = { ...manifest.sandbox, callerDir: resolved.directory };
@@ -1105,6 +1114,17 @@ async function publishBuildPlan(workspace, slug, page, plan, {
       next: `Open ${page.page.pageUrl || slug} in the owner’s browser to create the page log and keys, then run \`tendril page publish ${slug}\` to switch to the encrypted release.`,
     };
   }
+  if (plan.mode === 'external' && plan.verified) {
+    const { verified } = plan;
+    if (!attach && !await probeLogId()) return publishStandard();
+    const { withSession } = await import('./session.mjs');
+    const kit = await importSharedKitModule(workspace.root, 'helpers/verified-owner.mjs');
+    return withSession((/** @type {{ signal?: AbortSignal }} */ options) => (attach ?? ((ref, o) => attachOrOpenPageSession(workspace, ref, page, o)))(slug, options), async ({ session }) => {
+      // The app first: a page that is there before it would have nothing to show
+      const { released } = await timed(timings, 'release', () => releaseVerifiedApp(session, plan.source.directory, verified, kit));
+      return { ...await publishStandard(session), released };
+    }, { signal });
+  }
   const automatic = usesAutomaticPrivateRelease(plan, target);
   const standard = !target.encrypted && !automatic;
   if (!target.encrypted) {
@@ -1308,7 +1328,8 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   }
   const title = pageName ?? (template.manifest.page.name ? fillPattern(template.manifest.page.name, params) : '') ?? '';
   const hasAgentModule = existsSync(join(template.codeDirectory, 'agent.mjs'))
-    || existsSync(join(template.codeDirectory, 'domain.mjs'));
+    || existsSync(join(template.codeDirectory, 'domain.mjs'))
+    || existsSync(join(template.codeDirectory, 'verified', 'app.release'));
   const grantRole = (publishOnly || !hasAgentModule) ? 'operator' : undefined;
   const page = await timed(timings, 'create', () => workspace.createPage(slug, {
     name: (title || template.manifest.title).slice(0, 200),

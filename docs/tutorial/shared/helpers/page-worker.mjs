@@ -344,6 +344,8 @@ function lazyOsTools(app, cfg = null) {
  * @param {PageOwnerOptions['groups']} [options.groups]
  * @param {PageOwnerOptions['observations']} [options.observations]
  * @param {((context: PageWorkerContext) => PageWorkerExtension | void | Promise<PageWorkerExtension | void>) | null} [options.extensions]
+ * @param {((context: PageWorkerContext) => Promise<Required<Pick<PageWorkerExtension, 'methods'>> & { subscribe(tell: (message: unknown) => void): () => void, close(): unknown }>) | null} [options.only]
+ *   The tab may call these methods and what only reads, and nothing else: neither the session's writes nor the page owner's. No code of the page runs in the Worker then (`extensions`).
  * @param {string} [options.configUrl]
  * @param {OpenLogPageOptions['derive']} [options.derive]
  * @param {OpenLogPageOptions['builders']} [options.builders]
@@ -364,7 +366,7 @@ export function servePageWorker({
   topics,
   groups,
   observations,
-  extensions: extra = null,
+  extensions: extra = null, only = null,
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
   localSandbox = null,
@@ -549,7 +551,7 @@ export function servePageWorker({
               }));
             }
             // Public page `worker-extensions.mjs` loading (mirrors encrypted release post-decrypt loading)
-            if (effExtensionsUrl && !configuration.privateApp) {
+            if (!only && effExtensionsUrl && !configuration.privateApp) {
               try {
                 const plugin = await import(/* @vite-ignore */ new URL(effExtensionsUrl, self.location.href).href);
                 const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
@@ -599,9 +601,12 @@ export function servePageWorker({
             };
             // A template's own owner methods (when passed directly to servePageWorker)
             if (extra) attachRegistered(await extra(extensionCtx()));
+            const alone = only ? await only(extensionCtx()) : null;
+            if (alone) dynamicClosers.push(alone.close);
             return {
               session: opened.app,
-              extensions: owned,
+              ...(alone ? { access: /** @type {const} */ ('read'), extensions: { methods: alone.methods, access: Object.fromEntries(Object.keys(alone.methods).map(name => [name, /** @type {const} */ ('read')])), subscribe: alone.subscribe } }
+                : { extensions: owned }),
               onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
                 stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();

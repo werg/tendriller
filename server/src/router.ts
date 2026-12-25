@@ -1,3 +1,4 @@
+import { alsoAllowing } from "./verified-page";
 import { brand, brandImgSrc, configureBrand } from "./brand";
 import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
@@ -150,7 +151,7 @@ async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed
   const head = /<head\b[^>]*>/i.exec(html);
   if (!head) return null;
   const clean = JSON.stringify(target.pathname + target.search).replace(/</g, "\\u003c");
-  const replace = `<script>history.replaceState(history.state,"",${clean}+location.hash)</script>`;
+  const code = `history.replaceState(history.state,"",${clean}+location.hash)`, replace = `<script>${code}</script>`;
   const at = head.index + head[0].length;
   const out = new Headers(response.headers);
   for (const header of ["Content-Length", "ETag", "Last-Modified"]) out.delete(header);
@@ -158,6 +159,8 @@ async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed
   out.append("Vary", "Cookie");
   out.set("Referrer-Policy", "no-referrer");
   out.append("Set-Cookie", redeemed.cookie);
+  const policy = out.get("Content-Security-Policy");
+  if (policy) out.set("Content-Security-Policy", await alsoAllowing(policy, code));
   return new Response(html.slice(0, at) + replace + html.slice(at), { status: 200, headers: out });
 }
 

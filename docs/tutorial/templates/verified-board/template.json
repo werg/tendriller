@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "verified-board",
+  "version": "1.0.0",
+  "title": "Verified board",
+  "description": "A task board whose whole screen is one proved app: nothing else on the page can write to its log, and the log takes a new version only with a proof that each change is what the pressed control said.",
+  "icon": "📋",
+  "choose": [
+    "a page where every write has to be what somebody saw and pressed",
+    "a first verified page to build an own app from"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Tasks",
+      "description": "Page name shown in the browser and the dashboard"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "📋",
+    "themeColor": "#3b4fd8"
+  }
+}

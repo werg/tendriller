@@ -17,7 +17,8 @@ import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { bareUrlForPage } from './page-urls.mjs';
 import { reportProgress } from './progress.mjs';
-import { hasPageModule, pageSource } from './template-registry.mjs';
+import { hasPageModule, importSharedKitModule, pageSource } from './template-registry.mjs';
+import { verifiedOf } from './verified-page.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
@@ -1197,7 +1198,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       };
       if (source.manifest) {
         const domainPath = join(source.directory, 'domain.mjs');
-        const domain = existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
+        const verified = verifiedOf(source.manifest, source.directory);
+        const domain = verified ? (await importSharedKitModule(root, 'helpers/verified-owner.mjs')).verifiedDomain(verified)
+          : existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
         const nativeMod = await loadNative();
         // Verified observations the page declares (domain.mjs `observations`, else tendril.json "observations")
         const observations = domain.observations ?? source.manifest.observations ?? null;

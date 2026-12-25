@@ -65,6 +65,11 @@ export function resolveType(path: string, given: string | null | undefined): str
   return g;
 }
 
+/** What a browser may run scripts of when it is opened by itself: HTML, and the kinds of XML, SVG among them. */
+export function isDocumentType(type: string): boolean {
+  return isHtmlType(type) || /^(?:text|application)\/xml\b|\+xml\b/iu.test(type);
+}
+
 export function isHtmlType(type: string): boolean {
   return /^text\/html\b/i.test(type);
 }

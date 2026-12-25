@@ -10,7 +10,8 @@ import { holdingPage, injectRuntime, type BranchRuntimeInfo, type PublicationMan
 import { appleTouchIcon, iconRasterRequest, rasterFavicon } from "./icon-raster";
 import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
-import { isHtmlType, servedFileType } from "./mime";
+import { isDocumentType, isHtmlType, servedFileType } from "./mime";
+import { APART, notVerifiable, VERIFIED_FILE, verifiedDocument, verifiedPolicy } from "./verified-page";
 import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints } from "./boot-hints";
 import { viewerParanoiaNotice } from "./paranoid";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
@@ -499,6 +500,8 @@ interface PublicationIndex {
   assets: PublicationManifest["assets"];
   /** The build's first-visit boot hints for the entry document (boot-hints.ts), if it wrote any. */
   boot: BootHints | null;
+  /** A verified page's (verified-page.ts). */
+  verified: boolean;
 }
 
 /**
@@ -521,6 +524,7 @@ function publicationIndex(t: Tendril, version: number): PublicationIndex | null 
       files: new Map(list.map(file => [file.path, Object.freeze(file)])),
       assets: Object.freeze(list.map(file => Object.freeze({ path: file.path, sha256: file.hash, type: file.type, size: file.size }))) as PublicationManifest["assets"],
       boot: t.db.get<BootHints | null>(bootHintsKey(version), null),
+      verified: list.some(file => file.path === VERIFIED_FILE),
     });
   }, ["versions", "version_files"]);
 }
@@ -535,6 +539,8 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   const entry = options.entry;
   const branch = options.branch ?? DEFAULT_BRANCH;
   if (!files.has(entry) || !isHtmlType(files.get(entry)!.type)) throw new HttpError(400, "bad_publication", "The publication requires its declared HTML entry");
+  const refused = files.has(VERIFIED_FILE) ? notVerifiable(files.keys(), entry) : null;
+  if (refused) throw new HttpError(400, "not_verifiable", refused);
   if (files.size > MAX_FILES_PER_VERSION) throw new HttpError(413, "too_many_files", `At most ${MAX_FILES_PER_VERSION} files per version`);
   let riskScore = 0;
   const riskFlags: string[] = [];
@@ -673,7 +679,7 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
   }
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
-  if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
+  if (!file || isHtmlType(file.type) || (isDocumentType(file.type) && verifiedPage(t, control))) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
   const branchPublic = t.db.get<boolean>('open_readers', false) && (!control || branchReadMode(control, index.branch) === 'all');
   return { file, finalized, branchPublic };
 }
@@ -699,6 +705,8 @@ export function pinnedPublicationGrant(t: Tendril, version: number, role: string
   if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
   const files: Record<string, VersionFile> = {};
   for (const [path, file] of index.files) files[path] = file;
+  // Which of them can run scripts depends on what the page is now, so each is asked for by itself
+  if ([...index.files.values()].some(file => !isHtmlType(file.type) && isDocumentType(file.type)) && verifiedPage(t, control)) return null;
   const branchPublic = t.db.get<boolean>('open_readers', false) && (!control || branchReadMode(control, index.branch) === 'all');
   return { files, finalized, branchPublic };
 }
@@ -748,6 +756,11 @@ function rememberInjected(t: Tendril, tag: string, html: string): void {
   if (!map) injectedHtml.set(t, map = new Map());
   if (!map.has(tag) && map.size >= MAX_INJECTED_DOCUMENTS) map.delete(map.keys().next().value!);
   map.set(tag, html);
+}
+
+/** Whether what this page shows people now is verified. */
+function verifiedPage(t: Tendril, control?: LogBranchState | null): boolean {
+  return publicationIndex(t, servedVersion(t, defaultBranchOf(control ?? null)))?.verified === true;
 }
 
 /** Build runtime branch metadata for `window.__TENDRIL__.branch`. */
@@ -883,6 +896,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
 
   const rawPinnedAsset = pinned !== null && (req.headers.get("x-tendril-raw-asset") === "1" || new URL(req.url).searchParams.get("raw") === "1");
   headers.set("Content-Type", rawPinnedAsset ? "application/octet-stream" : file.type);
+  if (isDocumentType(file.type) && !index!.verified && verifiedPage(t, control)) headers.set("Content-Security-Policy", APART);
   if (!isHtmlType(file.type) || rawPinnedAsset) {
     if (rawPinnedAsset) {
       headers.set("Content-Disposition", "attachment");
@@ -953,6 +967,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     // One viewer's own document: never stored by any cache, never memoized, never revalidated.
     headers.set("Cache-Control", "private, no-store");
     headers.append("Vary", "Cookie");
+  }
+  if (index!.verified) {
+    const html = injectRuntime(verifiedDocument(brand.name), config);
+    headers.set("Content-Security-Policy", await verifiedPolicy(html, req.headers.get("x-tendril-origin") ?? new URL(req.url).origin, base));
+    if (paranoia) return new Response(req.method === "HEAD" ? null : html, { headers });
+    headers.set("ETag", `W/"${(await sha256Hex(html)).slice(0, 24)}"`);
+    if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
+    return new Response(req.method === "HEAD" ? null : html, { headers });
   }
   // The tag covers the authored bytes (by hash) and every injected value.
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
