@@ -28,5 +28,8 @@ server/*.deploy.jsonc
 # Artifacts too large for git, fetched by scripts/fetch-artifacts.mjs (test/artifacts/external.json)
 /test/artifacts/external/
 
+# Desktop game/app JSON packs too large for git, fetched by scripts/fetch-desktop-assets.mjs
+/docs/tutorial/templates/desktop-assets/
+
 # Local qualification evidence and exact tested release archives
 /artifacts/qualification/

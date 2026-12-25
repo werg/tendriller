@@ -27,6 +27,7 @@ import { buildOnboardingAssets, TUTORIAL_FILES, tutorialSource } from "./onboard
 import { buildBootstrap } from "./build-bootstrap.mjs";
 import { buildReleaseChangelog } from "./release-changelog.mjs";
 import { addRuntimeOutputs, runtimeBootClosure } from "./lib/runtime-boot.mjs";
+import { ensureDesktopAssets } from "./fetch-desktop-assets.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "server/public");
@@ -758,7 +759,7 @@ async function buildEngine() {
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());
   writeJson(join(dist, "engine/inputs.json"), Object.keys(result.metafile.inputs).sort());
 }
-export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts`); }
+export async function buildAll() { await ensureDesktopAssets({ root }); await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts`); }
 if (!process.argv.includes("--skip-initial")) await buildAll();
 if (watching) {
   let timer, building = false, again = false;
