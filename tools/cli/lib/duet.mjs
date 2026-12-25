@@ -10,14 +10,14 @@
 // It cannot see whether the session has the Tendriller connector, which alone can start an idle
 // session again, so `next` says how to check and what to ask the person for.
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { listeningHost, listeningSteps } from './page-listening.mjs';
 import { pageConversationPolicy } from './conversation-delivery.mjs';
 import { conflictStep, holdsPrivateFiles, readKeptConfig, readKeptCopy, readKeptLink, realFolder, writeKeptCopy } from './kept-copy.mjs';
 import { isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
-import { hasPageModule, readInstance } from './template-registry.mjs';
-import { KEPT_FILE, SLUG, WORKSPACE_FILE, globalWorkspaceDir, initWorkspace, openWorkspace, readDefaultWorkspace, resolveWorkspaceRoot, writeDefaultWorkspace } from './workspace.mjs';
+import { hasPageModule, rawParams, readInstance } from './template-registry.mjs';
+import { KEPT_FILE, SLUG, WORKSPACE_FILE, globalWorkspaceDir, initWorkspace, openWorkspace, readDefaultWorkspace, replaceJson, resolveWorkspaceRoot, writeDefaultWorkspace } from './workspace.mjs';
 
 /** @typedef {import('./args.mjs').Flags} Flags */
 /** @typedef {import('./page-listening.mjs').HeardEvent} HeardEvent */
@@ -135,23 +135,26 @@ export async function duetCommand({ args, flags, workspaceDir, run, signal, env 
       results.push({ slug: page.slug, id: page.id, ...await hear(page).catch(error => { signal?.throwIfAborted(); return { listening: { state: 'unavailable', code: error.code ?? 'listen_failed', note: error.message } }; }) });
     }
     const heard = results.filter(page => 'heard' in page && page.heard?.length).map(page => page.slug);
+    const unchecked = results.filter(page => 'listening' in page && (page.listening.state === 'unavailable' || 'synced' in page.listening)).map(page => page.slug);
     return finish({ pages: results }, [pages.length === 0 ? `Create a page: \`tendril duet <slug> --template NAME --name TITLE\` (\`tendril template list\` shows them), or without --template for your own source.`
-      : heard.length ? `People wrote on ${heard.join(', ')}: act on \`heard\` and answer there.${state === 'restored' ? ' An earlier session may have answered some of it: look at the page first.' : ''}` : 'Nobody wrote since the pages were last read.',
+      : heard.length ? `People wrote on ${heard.join(', ')}: act on \`heard\` and answer there.${state === 'restored' ? ' An earlier session may have answered some of it: look at the page first.' : ''}` : unchecked.length ? null : 'Nobody wrote since the pages were last read.',
+    unchecked.length > 0 && `Not known for ${unchecked.join(', ')}: the page's log did not answer just now (see \`listening\`). Run \`${again}\` again.`,
     pages.length > 0 && 'Run `tendril duet <slug>` for the page you work on.']);
   }
   const known = pages.find(page => page.slug === slug);
   const first = state === 'registered' ? undefined : flags.handle, firstBio = state === 'registered' ? undefined : flags.bio;
   /** @type {Flags} */
   const pageFlags = { ...(first ? { 'agent-handle': first } : {}), ...(firstBio ? { 'agent-bio': firstBio } : {}), ...Object.fromEntries(PAGE_FLAGS.filter(name => flags[name] !== undefined).map(name => [name, flags[name]])), ...(flags['no-auto-agent'] ? { 'no-auto-agent': true } : {}) };
-  const { template: _template, ...ownFlags } = pageFlags;
   const instance = await readInstance(live, slug);
   const published = known ? Number((await command('page', ['info', slug], {}))?.version?.current ?? 0) > 0 : false;
+  const setup = published ? pageFlags : await rememberSetup(live, slug, pageFlags, known ? instance : undefined);
+  const { template, ...ownFlags } = setup;
   /** @type {any} */
   let made = null;
   let pageState = 'open';
   try {
-    if (!published && (flags.template !== undefined || instance)) {
-      made = await command('page', ['new', slug], { ...pageFlags, template: flags.template ?? instance?.template, ...(pageFlags.name === undefined && known && 'name' in known ? { name: known.name } : {}) });
+    if (!published && (template !== undefined)) {
+      made = await command('page', ['new', slug], { ...setup, ...(setup.name === undefined && known && 'name' in known ? { name: known.name } : {}) });
       pageState = 'created';
     } else if (!published) {
       if (!known) made = await command('page', ['new', slug], ownFlags);
@@ -170,12 +173,39 @@ export async function duetCommand({ args, flags, workspaceDir, run, signal, env 
   const { state: hearing } = heard.listening, waits = ['open', 'awaiting-owner', 'not-started'].includes(hearing), { now, wake } = listeningSteps(host, { slug, id: page.id, service });
   return finish({ page: shown, ...(made?.publicationId ? { publicationId: made.publicationId, version: made.version } : {}), ...heard }, [
     'heard' in heard && heard.heard?.length ? readStep(slug, 'mayBeAnswered' in heard) : null,
+    'synced' in heard.listening && `The page's log did not answer just now, so there may be more: run \`${again}\` again.`,
     made && (isPublicAccess(made.access) ? publicUrlGuidance({ access: made.access, bareUrl: page.bare_url ?? null, hasOpenUrl: Boolean(page.open_url) }) : `Give the person ${link === page.open_url ? 'open_url (their own first-open link)' : 'page_url'}. The page and this agent become theirs when they open it and sign in.`),
     hearing === 'not-started' && 'Start `tendril agent run` under your supervisor.',
     waits && (host.holds === 'background' ? now : `While you work, run \`tendril listen ${slug} --timeout 45\`, and again after each answer.`),
     waits && (cloud ? connectorStep(service, page.id) : wake),
     cloud && `In a later turn, or in a new container (install tendril there first), run \`${again}\` again: it restores this workspace and shows what people wrote.`,
   ]);
+}
+
+/**
+ * The settings a page is made with, from this run and from an earlier one that did not get as far as
+ * publishing it: a later run is told only the slug, and the page must still be private, say, as first asked.
+ * @param {string} root @param {string} slug @param {Flags} given
+ * @param {import('./template-registry.mjs').PageInstance | null | undefined} instance the page's template instance, null without one, undefined when the page is new
+ * @returns {Promise<Flags>}
+ */
+export async function rememberSetup(root, slug, given, instance) {
+  const file = join(root, '.tendriller/duet', `${slug}.json`);
+  /** @type {Flags} */
+  const before = instance === undefined ? {} : { ...await readFile(file, 'utf8').then(JSON.parse, () => ({})), ...(instance ? { template: instance.template, params: JSON.stringify(instance.params ?? {}) } : {}) };
+  // The two settings of one thing, and the parameters of another template
+  if (given.paranoid !== undefined || given['no-paranoid'] !== undefined) { delete before.paranoid; delete before['no-paranoid']; }
+  if (given.template !== undefined && given.template !== before.template) { delete before.params; delete before.preset; }
+  /** @type {Flags} */
+  const setup = { ...before, ...given };
+  const params = { ...rawParams(before), ...rawParams(given) };
+  delete setup.param; delete setup.params;
+  if (Object.keys(params).length) setup.params = JSON.stringify(params);
+  // Of this run and machine only
+  const { repo: _repo, cli: _cli, 'no-auto-agent': _none, ...lasting } = setup;
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await replaceJson(file, lasting, 0o600);
+  return setup;
 }
 
 const readStep = (/** @type {string} */ slug, /** @type {boolean} */ again) => `Act on \`heard\` and answer on the page.${again ? ' An earlier session may have answered some of it: look at the page first.' : ''} If this output is lost, \`tendril listen ${slug} --replay-pending\` returns it again.`;

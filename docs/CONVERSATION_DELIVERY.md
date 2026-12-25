@@ -225,13 +225,17 @@ the agent program refuses to keep its keys and socket there, and page creation s
   each page, and everything in `pages/` and beside it, without installed packages. Not the
   pages' log stores: the service has the logs, and the agent reads them again with its keys.
   Tokens of [connected services](INTEGRATION_OAUTH.md) stay out too; `tendril connection pull` fetches them again.
+  A file over 16 MiB stays out and is listed in `kept.tooLarge`: keep such a file somewhere else.
+- **When a save fails,** the command still succeeds and prints `kept` with `not-saved` and the reason on
+  stderr. Resolve it before the turn ends: until then the change is on this container's disk only.
 - **Who can read it:** every thread of the project, and anyone the folder is shared with.
   They can act as this agent on its pages. If that is not what the person wants, revoke the
   agent in the dashboard and register another with a folder of its own.
 - **Several threads at once** may use the same agent. New pages, page source and settings of
   one reach the others at their next `tendril duet`. A source file that two of them changed
-  is replaced on neither side and listed in `kept.conflicts`. Both hear every message, so
-  agree which of them answers.
+  is replaced on neither side and listed in `kept.conflicts`. Two that listen at the same
+  time both hear a message. The place read up to is part of the copy, so a later `tendril duet` does not
+  repeat what another thread has read. Agree which of them answers.
 - **What it does not hold yet:** source you edited since the last `tendril` command, and a
   write the agent made while the page's log could not be reached.
 - **A copy made by hand** works too: `tendril duet <slug> --folder DIR`.

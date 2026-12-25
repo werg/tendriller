@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -111,15 +111,17 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   assert.deepEqual([heard(restored), restored.mayBeAnswered], [['one', 'two'], true]);
   assert.match(restored.next, /An earlier session may have answered some of it/u);
   // It is the same agent, with the page's keys, and any later command saves to the copy
+  await writeFile(join(workspaceOf('second'), 'pages/notes/plan.md'), 'next: a heading\n');
   const answer = await ok(second, '--page', 'notes', 'command', 'putNote', JSON.stringify({ noteId: 'answer', text: 'three' }), '--operation', 'answer-1', '--wait', 'materialized');
   assert.equal(JSON.stringify(answer).includes('accepted'), true, JSON.stringify(answer));
+  assert.equal(await readFile(join(folder, 'pages/notes/plan.md'), 'utf8'), 'next: a heading\n', 'a command on a page saves too');
   await write('four');
   assert.deepEqual(heard(await ok(second, 'listen', 'notes', '--timeout', '30')), ['four']);
   const place = `.tendriller/agent/listening/${made.page.id}.json`;
   assert.deepEqual(await jsonFile(join(folder, place)), await jsonFile(join(workspaceOf('second'), place)));
 
   // A page of the agent's own source takes the same command twice, before and after the source is there
-  const empty = await ok(second, 'duet', 'list', '--name', 'List', '--handle', 'list-keeper');
+  const empty = await ok(second, 'duet', 'list', '--name', 'List', '--handle', 'list-keeper', '--access', 'read');
   assert.equal(empty.page.state, 'awaiting-source');
   assert.match(empty.next, /Then run `tendril duet list` again/u);
   await cp(join(root, 'docs/tutorial/templates/notes'), empty.page.source, { recursive: true, filter: from => !/template\.json$|\/dist(?:\/|$)/u.test(from) });
@@ -127,6 +129,8 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   await symlink(modules, join(workspaceOf('second'), 'node_modules'));
   const finished = await ok(second, 'duet', 'list');
   assert.deepEqual([finished.page.id, finished.page.state, finished.listening.confirmed], [empty.page.id, 'created', true]);
+  const access = await ok(second, 'page', 'access', 'list');
+  assert.equal(access.access, 'read', `made as first asked: ${JSON.stringify(access)}`);
   assert.deepEqual([existsSync(join(folder, 'pages/list/page.mjs')), existsSync(join(folder, 'node_modules'))], [true, false], 'its source is kept, installed packages are not');
 
   // Without a page: every page of the agent, and what is new on each

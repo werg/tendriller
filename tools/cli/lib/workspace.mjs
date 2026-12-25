@@ -90,7 +90,7 @@ export async function savePrivateJson(path, value) {
   return value;
 }
 /** @param {string} path @param {unknown} value */
-async function replaceJson(path, value, mode = 0o644) {
+export async function replaceJson(path, value, mode = 0o644) {
   const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode, flush: true });
   await rename(temporary, path);

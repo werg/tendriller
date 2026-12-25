@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { duetCommand, findPlaces } from '../lib/duet.mjs';
+import { duetCommand, findPlaces, rememberSetup } from '../lib/duet.mjs';
 import { KEPT_FILE } from '../lib/workspace.mjs';
 import { realFolder } from '../lib/kept-copy.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
@@ -60,4 +60,39 @@ test('the first run says what only the person or the agent can supply, before it
     return true;
   });
   await assert.rejects(duetCommand({ args: ['Not A Slug'], flags: {}, run, env, shared }), { code: 'invalid_slug' });
+});
+
+test('a page that was not finished is made as first asked, also by a run that names only its slug', async t => {
+  const root = tempDir(t, 'duet-setup-');
+  assert.deepEqual(await rememberSetup(root, 'list', { access: 'private', paranoid: true, name: 'List', repo: '/here', 'no-auto-agent': true }, undefined),
+    { access: 'private', paranoid: true, name: 'List', repo: '/here', 'no-auto-agent': true });
+  assert.deepEqual(await rememberSetup(root, 'list', {}, null), { access: 'private', paranoid: true, name: 'List' });
+  assert.deepEqual(await rememberSetup(root, 'list', { 'no-paranoid': true }, null), { access: 'private', name: 'List', 'no-paranoid': true }, 'what is asked now wins');
+  assert.deepEqual(await rememberSetup(root, 'list', {}, undefined), {}, 'another page of the same name starts anew');
+  // A template's parameters, as its instance has them
+  const instance = /** @type {any} */ ({ template: 'poll', params: { question: 'Lunch?', max: 3 } });
+  const again = await rememberSetup(root, 'poll', { param: ['max=4'] }, instance);
+  assert.deepEqual({ ...again, params: JSON.parse(String(again.params)) }, { template: 'poll', params: { question: 'Lunch?', max: '4' } });
+  assert.deepEqual(await rememberSetup(root, 'poll', { template: 'notes' }, instance), { template: 'notes' });
+});
+
+test('a page whose log did not answer is not reported as quiet', async t => {
+  const { live, env } = machine(t), page = id => ({ schemaVersion: 1, id, name: id, page_url: `https://${id}.pages.test/`, application: { id: 'app' }, scopes: [] });
+  const ids = { calm: 'aaaaaaaaaaaa', silent: 'bbbbbbbbbbbb', broken: 'cccccccccccc' };
+  await keep(live, config('cook', Object.fromEntries(Object.entries(ids).map(([slug, id]) => [slug, { id }]))));
+  for (const id of Object.values(ids)) {
+    await mkdir(join(live, '.tendriller/pages', id), { recursive: true, mode: 0o700 });
+    await writeFile(join(live, '.tendriller/pages', id, 'page.json'), JSON.stringify(page(id)), { mode: 0o600 });
+    await writeFile(join(live, '.tendriller/pages', id, 'initialized.json'), '{}', { mode: 0o600 });
+  }
+  await mkdir(join(live, '.tendriller/agent'), { recursive: true, mode: 0o700 });
+  await writeFile(join(live, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_cook' }, token: `ta_${'a'.repeat(32)}` }), { mode: 0o600 });
+  const run = () => async (/** @type {string} */ _command, /** @type {string[]} */ [slug]) => {
+    if (slug === 'broken') throw Object.assign(Error('no answer'), { code: 'OWNER_UNREACHABLE' });
+    return { heard: [], ...(slug === 'silent' ? { synced: false } : {}) };
+  };
+  const all = /** @type {any} */ (await duetCommand({ args: [], flags: {}, run, workspaceDir: live, env: { ...env, CLAUDE_CODE_REMOTE: undefined }, shared: join(live, 'none') }));
+  assert.deepEqual(all.pages.map(item => [item.slug, item.listening.state]), [['calm', 'open'], ['silent', 'open'], ['broken', 'unavailable']]);
+  assert.match(all.next, /Not known for silent, broken/u);
+  assert.doesNotMatch(all.next, /Nobody wrote/u);
 });

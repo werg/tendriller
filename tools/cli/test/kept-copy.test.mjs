@@ -94,6 +94,39 @@ test('two sessions that register pages at the same moment both keep them', async
   assert.deepEqual(Object.keys(JSON.parse(await read(folder, 'tendriller.json')).pages), ['notes', 'plan']);
 });
 
+test('a file too large to keep is not taken for a removed one, on either side', async t => {
+  const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), two = join(tempDir(t, 'kept-copy-'), 'live'), file = 'pages/notes/data.json';
+  await writeFile(join(one, file), 'small');
+  await writeKeptCopy(one, folder);
+  await readKeptCopy(two, folder);
+  const large = 'x'.repeat(16 * 1024 * 1024 + 1);
+  await writeFile(join(two, file), large);
+  assert.deepEqual((await writeKeptCopy(two, folder)).skipped, [file]);
+  assert.equal(await read(folder, file), 'small', 'the last one that fitted stays');
+  await writeFile(join(one, file), 'changed');
+  await writeKeptCopy(one, folder);
+  assert.deepEqual((await readKeptCopy(two, folder)).skipped, [file]);
+  assert.equal(await read(two, file), large);
+});
+
+test('an edit made while a save runs reaches the copy with the next one', async t => {
+  const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), file = join(one, 'pages/notes/page.mjs');
+  await writeKeptCopy(one, folder);
+  let last = '', stop = false;
+  const editing = (async () => { for (let i = 0; !stop; i++) { last = `edit ${String(i).padStart(9, '0')}\n`; await writeFile(file, last); } })();
+  for (let i = 0; i < 25; i++) await saveAfterCommand(one, value => assert.fail(JSON.stringify(value)));
+  stop = true; await editing;
+  await saveAfterCommand(one);
+  assert.equal(await read(folder, 'pages/notes/page.mjs'), last);
+  // With nothing changed the folder is left alone, unless the copy in it is gone
+  const marker = await stat(join(folder, KEPT_FILE));
+  assert.equal(await saveAfterCommand(one), null);
+  assert.equal((await stat(join(folder, KEPT_FILE))).mtimeMs, marker.mtimeMs);
+  await rm(folder, { recursive: true });
+  assert.ok(await saveAfterCommand(one));
+  assert.equal(await read(folder, 'pages/notes/page.mjs'), last);
+});
+
 test('a file both sessions changed is left as each has it, and reported until they agree', async t => {
   const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), two = join(tempDir(t, 'kept-copy-'), 'live'), file = 'pages/notes/page.mjs';
   await writeKeptCopy(one, folder);

@@ -23,7 +23,8 @@ import { KEPT_FILE, SLUG, WORKSPACE_FILE, withWorkspaceConfigLock, workspacePath
 
 /** What a session last read from or wrote to the kept copy: file hashes, and the page registrations.
  * @typedef {{ sha256: string, size?: number, mtimeMs?: number }} SeenFile
- * @typedef {{ schemaVersion: 1, folder: string, files: Record<string, SeenFile>, pages: Record<string, PageEntry> }} KeptLink */
+ * `config` is the hash of the `tendriller.json` that was last saved whole.
+ * @typedef {{ schemaVersion: 1, folder: string, files: Record<string, SeenFile>, pages: Record<string, PageEntry>, config?: string }} KeptLink */
 /** @typedef {import('./workspace.mjs').PageEntry} PageEntry */
 /** @typedef {import('./workspace.mjs').WorkspaceConfig} WorkspaceConfig */
 /** What one exchange with the kept copy did. @typedef {{ folder: string, read: number, written: number, conflicts: string[], skipped: string[] }} KeptResult */
@@ -106,21 +107,46 @@ async function keepable(root) {
   return { files, skipped };
 }
 
+/**
+ * One file's bytes, with the size and time that belong to exactly them. A file that is being written while
+ * this reads it gets no size and time, so the next exchange reads it again.
+ * @param {string} root @param {string} path @returns {Promise<{ bytes: Uint8Array, seen: SeenFile } | null>} null when absent
+ */
+async function readStable(root, path) {
+  try {
+    const before = await lstat(at(root, path)), bytes = await readFile(at(root, path)), after = await lstat(at(root, path));
+    const still = before.mtimeMs === after.mtimeMs && before.size === after.size && before.ino === after.ino && bytes.byteLength === after.size;
+    return { bytes, seen: { sha256: sha256(bytes), ...(still ? { size: after.size, mtimeMs: after.mtimeMs } : {}) } };
+  } catch (error) { if (missing(error)) return null; throw error; }
+}
 /** @param {string} root @param {string} path @returns {Promise<string | null>} */
 async function hashOf(root, path) {
   try { return sha256(await readFile(at(root, path))); }
   catch (error) { if (missing(error)) return null; throw error; }
 }
-/** Replace one file whole, private where the original is. @param {string} root @param {string} path @param {Uint8Array | string} bytes */
+/** Replace one file whole, private where the original is. @param {string} root @param {string} path @param {Uint8Array | string} bytes @returns {Promise<SeenFile>} what is there now */
 async function place(root, path, bytes) {
   const target = at(root, path), hidden = isPrivate(path), next = `${target}.${randomBytes(6).toString('hex')}.tmp`;
   await mkdir(dirname(target), { recursive: true, ...(hidden ? { mode: 0o700 } : {}) });
   try {
     await writeFile(next, bytes, { flag: 'wx', mode: hidden ? 0o600 : 0o644, flush: true });
+    const { size, mtimeMs } = await lstat(next); // before the rename: someone may edit the file right after it
     await rename(next, target);
+    return { sha256: sha256(bytes), size, mtimeMs };
   } finally { await rm(next, { force: true }).catch(() => {}); }
 }
-const copy = async (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ path) => place(to, path, await readFile(at(from, path)));
+
+const untouched = (/** @type {SeenFile} */ seen, /** @type {{ size: number, mtimeMs: number }} */ now) => seen.size === now.size && seen.mtimeMs === now.mtimeMs;
+/** Whether everything here is in the copy already, as far as this machine can tell. @param {string} root @param {KeptLink} link */
+async function allSaved(root, link) {
+  const mine = await readJson(join(root, WORKSPACE_FILE));
+  if (!link.config || !mine || sha256(JSON.stringify(mine)) !== link.config) return false;
+  // The copy may have been removed, or replaced by another agent's
+  if (!existsSync(join(link.folder, KEPT_FILE)) || (await readJson(join(link.folder, WORKSPACE_FILE)))?.agent?.id !== mine.agent.id) return false;
+  const { files, skipped } = await keepable(root);
+  files.delete(WORKSPACE_FILE);
+  return [...files].every(([path, now]) => link.files[path] && untouched(link.files[path], now)) && Object.keys(link.files).every(path => files.has(path) || skipped.includes(path));
+}
 
 /** @param {string} root @returns {Promise<KeptLink | null>} */
 export async function readKeptLink(root) {
@@ -219,6 +245,7 @@ async function exchange(root, folder, { read, write }) {
     const saved = await readKeptLink(root), theirs = await readKeptConfig(kept);
     // A folder that was emptied, or another one than before, has seen nothing yet
     const link = saved && saved.folder === kept && theirs ? saved : { schemaVersion: /** @type {const} */ (1), folder: kept, files: {}, pages: {} };
+    // Before the files: a page's record is there before the page is registered, so no page is saved without it
     const mine = /** @type {WorkspaceConfig | null} */ (await readJson(paths.config));
     if (theirs && mine && theirs.agent.id !== mine.agent.id) {
       throw fail('kept_copy_differs', `${kept} keeps the workspace of another agent (@${theirs.agent.handle}). Name another folder with --folder, or work as that agent: \`tendril duet --folder ${kept} --workspace <new folder>\`.`);
@@ -227,29 +254,29 @@ async function exchange(root, folder, { read, write }) {
     /** @type {KeptResult} */
     const result = { folder: kept, read: 0, written: 0, conflicts: [], skipped: local.skipped };
     const conflict = (/** @type {string} */ path) => { if (!result.conflicts.includes(path)) result.conflicts.push(path); };
-    /** This side's hash; a file that has not been touched since it was last seen is not read again. */
+    // Too large to keep is not gone: such a file is left as it is on both sides
+    const large = new Set(local.skipped);
+    /** This side's file; one that has not been touched since it was last seen is not read again. @returns {Promise<{ seen: SeenFile, bytes?: Uint8Array } | null>} */
     const own = async (/** @type {string} */ path) => {
       const now = local.files.get(path), seen = link.files[path];
       if (!now) return null;
-      return seen && seen.size === now.size && seen.mtimeMs === now.mtimeMs ? seen.sha256 : hashOf(root, path);
-    };
-    const met = async (/** @type {string} */ path, /** @type {string} */ hash) => {
-      const info = await lstat(at(root, path)).catch(() => null);
-      link.files[path] = { sha256: hash, ...(info ? { size: info.size, mtimeMs: info.mtimeMs } : {}) };
+      return seen && untouched(seen, now) ? { seen } : readStable(root, path);
     };
 
     if (read && theirs) {
       const remote = await keepable(kept);
+      for (const path of remote.skipped) large.add(path);
       // The registry comes last: a workspace is there once its keys and records are
       for (const path of new Set([...remote.files.keys(), ...Object.keys(link.files)])) {
-        if (path === WORKSPACE_FILE) continue;
-        const seen = link.files[path]?.sha256 ?? null, hash = await own(path), other = remote.files.has(path) ? await hashOf(kept, path) : null;
-        if (hash === other) { if (hash) await met(path, hash); else delete link.files[path]; continue; }
-        if (other === null) { // removed there, untouched here
+        if (path === WORKSPACE_FILE || large.has(path)) continue;
+        const seen = link.files[path]?.sha256 ?? null, file = await own(path), hash = file?.seen.sha256 ?? null;
+        const from = remote.files.has(path) ? await readStable(kept, path) : null, other = from?.seen.sha256 ?? null;
+        if (hash === other) { if (file) link.files[path] = file.seen; else delete link.files[path]; continue; }
+        if (from === null) { // removed there, untouched here
           if (seen !== null && hash === seen && !isPrivate(path)) { await rm(at(root, path), { force: true }); local.files.delete(path); delete link.files[path]; result.read++; }
         } else if (hash === seen || (hash === null && other !== seen)) {
-          await copy(kept, root, path); await met(path, other); result.read++;
-          const info = await lstat(at(root, path)); local.files.set(path, { size: info.size, mtimeMs: info.mtimeMs });
+          const placed = await place(root, path, from.bytes);
+          link.files[path] = placed; local.files.set(path, { size: placed.size ?? 0, mtimeMs: placed.mtimeMs ?? 0 }); result.read++;
         } else if (hash !== null && other !== seen) {
           if (KEYS.has(path)) throw fail('kept_copy_differs', `${at(kept, path)} is not this agent's. Nothing was replaced; inspect both before you go on.`);
           if (!isPrivate(path)) conflict(path);
@@ -269,19 +296,19 @@ async function exchange(root, folder, { read, write }) {
 
     if (write) {
       for (const path of new Set([...local.files.keys(), ...Object.keys(link.files)])) {
-        if (path === WORKSPACE_FILE) continue;
-        const seen = link.files[path]?.sha256 ?? null, hash = await own(path);
-        if (hash === seen) continue;
+        if (path === WORKSPACE_FILE || large.has(path)) continue;
+        const seen = link.files[path]?.sha256 ?? null, file = await own(path), hash = file?.seen.sha256 ?? null;
+        if (hash === seen) { if (file) link.files[path] = file.seen; continue; }
         const other = await hashOf(kept, path);
-        if (hash === null) { // removed here, untouched there
+        if (!file?.bytes) { // removed here, untouched there
           if (other === seen && !isPrivate(path)) { await rm(at(kept, path), { force: true }); result.written++; }
           delete link.files[path];
-        } else if (hash === other) await met(path, hash);
-        else if (other === null || other === seen || (isPrivate(path) && !KEYS.has(path))) { await copy(root, kept, path); await met(path, hash); result.written++; }
+        } else if (hash === other) link.files[path] = file.seen;
+        else if (other === null || other === seen || (isPrivate(path) && !KEYS.has(path))) { await place(kept, path, file.bytes); link.files[path] = file.seen; result.written++; }
         else if (KEYS.has(path)) throw fail('kept_copy_differs', `${at(kept, path)} is not this agent's. Nothing was replaced; inspect both before you go on.`);
         else conflict(path);
       }
-      const now = /** @type {WorkspaceConfig | null} */ (await readJson(paths.config));
+      const now = mine;
       if (now) {
         const latest = await readKeptConfig(kept);
         const { pages, clashes } = latest ? joinConfigs(now, latest, link.pages) : { pages: now.pages ?? {}, clashes: [] };
@@ -301,6 +328,7 @@ async function exchange(root, folder, { read, write }) {
         link.pages = Object.fromEntries(Object.entries(pages).filter(([slug]) => Object.hasOwn(now.pages ?? {}, slug) && !clashSet.has(slug)));
         if (result.written || !existsSync(join(kept, KEPT_FILE))) await place(kept, KEPT_FILE, text({ schemaVersion: 1, agent: now.agent.id, savedAt: new Date().toISOString(),
           note: 'The lasting copy of a Tendriller workspace, with its private keys. Not a folder to work in: `tendril duet` restores it.' }));
+        if (result.conflicts.length) delete link.config; else link.config = sha256(JSON.stringify(now));
       }
     }
     await place(root, LINK.join('/'), text(link));
@@ -323,6 +351,8 @@ export async function saveAfterCommand(root, report = value => { process.stderr.
   const link = root && hasKeptLink(root) ? await readKeptLink(root) : null;
   if (!root || !link) return null;
   try {
+    // Most commands change nothing, and the folder may be a slow mount: those only look whether the copy is still there
+    if (await allSaved(root, link)) return null;
     const result = await writeKeptCopy(root, link.folder);
     if (result.conflicts.length) report({ kept: { folder: link.folder, conflicts: result.conflicts, next: conflictStep(root, link.folder) } });
     return result;
