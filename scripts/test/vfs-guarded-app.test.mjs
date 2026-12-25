@@ -29,13 +29,13 @@ test('the prewarm app reaches the real app: methods and getters that read privat
   assert.equal(typeof guarded.readView, 'function');
 });
 
-test('a Desktop write without assumes assumes vfs as it stands; others pass through unchanged', async () => {
+test('a Desktop write without expects expects vfs as it stands; others pass through unchanged', async () => {
   const app = new App();
   const guarded = vfsGuardedApp(/** @type {typeof fake<Parameters<typeof vfsGuardedApp>[0]>} */ (fake)(app), 'desktop');
   await guarded.submit(write({ domain: 'desktop', op: 'spawn' }));
-  assert.deepEqual(app.submitted.at(-1), { domain: 'desktop', op: 'spawn', assumes: [{ topic: 'vfs', lastOpId: 'op-7' }] });
+  assert.deepEqual(app.submitted.at(-1), { domain: 'desktop', op: 'spawn', expects: [{ topic: 'vfs', entry: 'op-7' }] });
   assert.equal(app.released, 1, 'the view read for the guard is released');
-  const own = write({ domain: 'desktop', op: 'spawn', assumes: [{ topic: 'wm', lastOpId: null }] });
+  const own = write({ domain: 'desktop', op: 'spawn', expects: [{ topic: 'wm', entry: null }] });
   await guarded.submit(own);
   assert.equal(app.submitted.at(-1), own);
   const other = write({ domain: 'chat', op: 'say' });

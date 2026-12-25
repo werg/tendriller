@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { defineApplication } from '@chronolog/peer-session';
+import { defineApplication, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
 import { askItems, shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
@@ -75,7 +75,7 @@ async function createCluster(t) {
   return {
     openCold,
     peers: { laptop, phone, teammate, machineA, machineB },
-    keys: Object.fromEntries(Object.entries({ laptop, phone, teammate, machineA, machineB }).map(([name, session]) => [name, session.identity.publicKey])),
+    keys: Object.fromEntries(Object.entries({ laptop, phone, teammate, machineA, machineB }).map(([name, session]) => [name, String(principalOfSubject(deviceSubjectOf(session.identity.publicKey)))])),
   };
 }
 
