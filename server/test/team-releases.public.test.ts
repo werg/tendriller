@@ -10,7 +10,8 @@ import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { readVerifiedReleaseChannel } from '../../session/release-channel.mjs';
+import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.mjs';
+import { putBlobDag } from '@chronolog/peer-session/kernel';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -110,6 +111,24 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
     await expect(
       logs.home([[brokenHash, toB64(encodeCasNode(brokenBytes, ['b'.repeat(64)]))]], brokenHash)
     ).rejects.toThrow('Incomplete Home tree');
+    const platformBytes = new TextEncoder().encode('{"format":"tendriller-platform-files/v1"}\n');
+    const platformCas = new (await import('@chronolog/peer-session/kernel')).ContentAddressedStore({ store: new (await import('@chronolog/peer-session/kernel')).MemoryBytesStore() });
+    const platformRoot = (await putBlobDag(platformCas, platformBytes, 'public')).hash;
+    const platformTransfer = toB64((await platformCas.getTransferBody(platformRoot))!.body);
+    await logs.content(
+      [
+        [leafHash, toB64(encodeCasNode(leafBytes, []))],
+        [rootHash, toB64(encodeCasNode(rootBytes, [leafHash]))],
+        [platformRoot, platformTransfer],
+      ],
+      [rootHash, platformRoot],
+    );
+    const fetched = await readVerifiedReleaseContent(
+      { logId: pins.tendriller!, logUrl: base + '/_tendril/log' },
+      `cas:sha256-${platformRoot}`,
+      { fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init) },
+    );
+    expect(new TextDecoder().decode(fetched)).toBe('{"format":"tendriller-platform-files/v1"}\n');
   });
   const published = await inDO(id, async (t) => {
     const logs = new TeamLogs(t);

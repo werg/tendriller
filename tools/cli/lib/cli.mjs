@@ -78,6 +78,9 @@ Start with a service origin or room URL (no workspace required):
   upgrade [--server URL] [--channel dev|staging|production] [--check]
                                         Standalone binary: upgrade from a required pinned release log
                                         (--check only reports, default channel: production)
+  verify [<url>] [--channel production|staging] [--channel-log-id HEX --channel-url URL] [--manifest FILE_OR_DIR] [--compare-build DIR] [--include-aliases] [--require-verified-page]
+                                        Fetch served platform files from a Tendriller host or page (and check verified-page HTML/CSP)
+                                        and compare every SHA-256 against the pinned Chronolog release log or a local build
 
 Workspace (one agent credential and signing key for many pages):
   workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO] [--force]  Register a new agent in this folder (--force adopts existing pages/)
@@ -375,7 +378,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], duet: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], share: [1, 2], os: [1, 66], namlu: [1, 3] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host', 'share']);
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'verify', 'feedback', 'host', 'share']);
 
 /**
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
@@ -416,6 +419,16 @@ async function publicCommand(command, args, flags, signal) {
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
   }
   if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
+  if (command === 'verify') {
+    const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || findWorkspace());
+    const workspace = wsRoot ? await openWorkspace({ root: wsRoot }).catch(() => null) : null;
+    const { verifyPlatformCommand } = await import('./verify-platform.mjs');
+    return verifyPlatformCommand(args, flags, {
+      workspace,
+      defaultServer: workspace?.config?.service ?? null,
+      signal,
+    });
+  }
   if (command === 'host') return (await import('./host.mjs')).hostCommand(args, flags, { signal });
   if (command === 'share') return (await import('./browser-share.mjs')).shareCommand(args, flags, { signal });
   if (command === 'feedback') {

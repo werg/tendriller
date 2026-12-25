@@ -50,7 +50,7 @@ const contractCodecImports = new Map([
   // Public v2 CBOR entries are decoded with Chronolog's entry codec
   ['contract/source-commits.mjs', new Set(['@chronolog/peer-session'])],
   // Portable release-channel reader shared by the host and participant owners
-  ['contract/release-channel-read.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
+  ['contract/release-channel-read.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
 ]);
 // Layering: `contract/` is the lowest layer, then the host (`server/`), and `session/` (participant
 // owners) sits above both. A lower layer never imports a higher one; code both need moves down

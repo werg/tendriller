@@ -64,6 +64,7 @@ tendril changelog --server https://YOUR_HOST [--since YYYY-MM-DD] [--since-core 
 tendril feedback --title "..." --description "..." [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
 tendril feedback list [--limit N] [--kind K] [--severity S]  # list stashed local feedback reports (~/.tendriller/feedback/reports.jsonl)
 tendril probe --server https://YOUR_HOST --check-network
+tendril verify https://YOUR_HOST [--channel production|staging] [--channel-log-id HEX --channel-url URL] [--manifest FILE_OR_DIR] [--compare-build DIR]
 ```
 
 Use the selected connector service origin for every step. Before package acquisition or creation, verify same-origin open readiness; pause, unavailable or unsupported responses stop new setup. Use the immutable kit's SDK/kit/tools/session composition and exact hashes/source identity. Creation never
@@ -80,6 +81,8 @@ Local MCP clients can read the same feeds through `system_broadcasts`. Hosted MC
 `get_broadcasts` reads the host's scheduled cache when its operator has configured a
 release log. Check `releaseChannel.stale` before relying on a hosted notice. On a pinned
 host, deploy-time changelog entries are excluded from the host broadcast feed.
+
+`tendril verify [<url>]` fetches the signed `shell/tendriller-platform/files` manifest from a pinned Chronolog release log (or reads `--manifest <file-or-dir>` for a local build), downloads every served platform file from the target service or page origin (`/_tendril/sdk/*`, `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`, `/_tendril/receipt-verifier.wasm`, `/verify/*`), and verifies every SHA-256 and byte length. On a verified page URL, it also checks that the HTML document carries only pure-JSON `window.__TENDRIL__` configuration, pinned inline scripts, and the exact strict `Content-Security-Policy` (`--require-verified-page` fails if the page is not a publicly readable verified page). Pass `--compare-build <dir>` to compare a locally built Tendriller checkout against the signed release log.
 
 ## Upgrade, export, or re-enroll a workspace
 

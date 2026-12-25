@@ -11,8 +11,9 @@ function acceptsBrotli(request: Request): boolean {
   });
 }
 
-function cacheForever(headers: Headers, varies: boolean): void {
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+function cachePolicy(headers: Headers, path: string, varies: boolean): void {
+  const mutableSdkEntry = path.startsWith('sdk/') && !path.startsWith('sdk/chunks/');
+  headers.set('Cache-Control', mutableSdkEntry ? 'public, max-age=300' : 'public, max-age=31536000, immutable');
   headers.set('X-Content-Type-Options', 'nosniff');
   if (varies) headers.set('Vary', 'Accept-Encoding');
 }
@@ -41,7 +42,7 @@ export async function runtimeAsset(env: Env, request: Request, id: string, path:
       const copy = new Headers(small.headers);
       copy.set('Content-Type', path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
       copy.set('Content-Encoding', 'br');
-      cacheForever(copy, true);
+      cachePolicy(copy, path, true);
       return new Response(small.body, { status: small.status, headers: copy, encodeBody: 'manual' });
     }
     await small.body?.cancel();
@@ -49,7 +50,7 @@ export async function runtimeAsset(env: Env, request: Request, id: string, path:
   const bundled = await env.ASSETS.fetch(new Request(new URL(pathname, request.url), { method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers }));
   if (bundled.ok || bundled.status === 304 || bundled.status === 416) {
     const response = new Response(bundled.body, bundled);
-    cacheForever(response.headers, precompressed);
+    cachePolicy(response.headers, path, precompressed);
     return response;
   }
   await bundled.body?.cancel();

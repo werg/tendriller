@@ -20,6 +20,8 @@ const SWITCHES = /** @type {const} */ ([
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
   // shared browser companion (`tendril share`)
   "no-write-approval", "allow-private-net", "readable", "fast",
+  // platform verification (`tendril verify`)
+  "include-aliases", "require-verified-page",
 ]);
 /** @type {Set<string>} */
 export const BOOLEAN = new Set(SWITCHES);
@@ -30,11 +32,11 @@ export const REPEATABLE = new Set(["param"]);
 const VALUES = /** @type {const} */ ([
   "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "apps", "arg", "artifacts", "as",
   "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
-  "category", "cdp", "cell", "channel", "cli", "close", "cmd", "code", "command", "commit", "context", "credential", "cursor",
+  "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
   "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
-  "kind", "kit", "label", "limit", "lock", "log-id", "machine", "max", "max-fact-bytes", "message", "meta",
+  "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
   "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
   "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",

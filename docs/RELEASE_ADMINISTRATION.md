@@ -76,7 +76,7 @@ the installed settings and cannot authorize their own installation.
 | --- | --- |
 | Chronolog OS | Stage the canonical four-package catalog. Confirm npm and GitHub archives before approving the set. Earlier sets remain available. Upgrading a page image is a separate operation. |
 | Chronolog | Stage all eleven package hashes. Wait for the matching host to pass staging acceptance. Publish the approved archives and report successful registry checks. |
-| Tendriller | Bind the host manifest, Home tree, Chronolog archives, OS catalog, public identities and policy revision into one plan. Verify the registry bytes before production. Report live only after deployment checks and the running build identity agree. |
+| Tendriller | Bind the host manifest, Home tree, canonical platform file manifest (`shell/tendriller-platform/files`, covering `/_tendril/sdk/*`, `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`, `/_tendril/receipt-verifier.wasm`, `/verify/*`, optional resources, and fixed inline scripts), Chronolog archives, OS catalog, public identities and policy revision into one plan. Verify the registry bytes before production. Report live only after deployment checks and the running build identity agree. |
 
 The three logs expose signed staging and production views over the public
 read-only endpoint at `<base>/_tendril/log`. The host also records decisions

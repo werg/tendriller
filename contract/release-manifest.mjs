@@ -17,6 +17,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
  *   readonly version: string,
  *   readonly artifacts: readonly { readonly role: string, readonly sha256: string, readonly file: string, readonly url: string }[],
  *   readonly home?: { readonly treeRoot: string, readonly manifestHash: string },
+ *   readonly platform?: { readonly treeRoot: string, readonly manifestHash: string, readonly fileCount?: number },
  * }} CoreManifest
  */
 
@@ -118,6 +119,7 @@ export function npmEntries({ source_commit: commitSha, version, artifacts }) {
 const HOST = 'shell/tendriller-host/manifest';
 const KIT = 'shell/tendriller-kit/universal';
 const SESSION = 'shell/chronolog-peer-session/universal';
+const PLATFORM = 'shell/tendriller-platform/files';
 
 /** A manifest's entries, each field checked. @param {string | Uint8Array} bytes @returns {ReleaseEntry[]} */
 export function releaseEntries(bytes) {
@@ -130,7 +132,7 @@ export function releaseEntries(bytes) {
     return [osEntry(catalog)];
   }
   if (manifest.format === 'chronolog-npm-release/v1') return npmEntries(manifest);
-  const { format, source_commit: commitSha, version, artifacts, home } = /** @type {CoreManifest} */ (manifest); // Checked below
+  const { format, source_commit: commitSha, version, artifacts, home, platform } = /** @type {CoreManifest} */ (manifest); // Checked below
   if (
     format !== 'tendriller-core-release' ||
     !/^[a-f0-9]{40}$/u.test(commitSha) ||
@@ -161,5 +163,15 @@ export function releaseEntries(bytes) {
   if (!home || !/^cas:sha256-[a-f0-9]{64}$/u.test(home.treeRoot) || !/^[a-f0-9]{64}$/u.test(home.manifestHash))
     throw Error('Missing Home template tree or manifest hash');
   entries.push({ key: 'template/home', commitSha, version, treeRoot: home.treeRoot, manifestHash: home.manifestHash });
+  if (!platform || !/^cas:sha256-[a-f0-9]{64}$/u.test(platform.treeRoot) || !/^[a-f0-9]{64}$/u.test(platform.manifestHash))
+    throw Error('Missing platform file manifest tree or hash');
+  entries.push({
+    key: PLATFORM,
+    commitSha,
+    version,
+    sha256: platform.manifestHash,
+    treeRoot: platform.treeRoot,
+    urls: [root + 'platform-manifest.json'],
+  });
   return entries;
 }

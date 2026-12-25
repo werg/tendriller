@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { computeBlobDagHash } from '@chronolog/peer-session/kernel';
+import { parsePlatformManifest } from '../contract/platform-manifest.mjs';
 import { packArchive } from './archive-metadata.mjs';
 import { verifyReleaseArtifacts } from './release-composition.mjs';
 import { linkBuiltPackages } from './lib/link-packages.mjs';
@@ -34,6 +36,48 @@ function homeRelease(root, manifest) {
   return { treeRoot: home.treeRoot, manifestHash: hash(bytes) };
 }
 
+/** Map a served platform URL path to its built file under `server/public/`. */
+export function platformFileDiskPath(root, runtimeId, urlPath) {
+  const pub = join(root, 'server/public');
+  if (urlPath === '/verify/') return join(pub, 'verify/index.html');
+  if (urlPath === '/_tendril/receipt-verifier.wasm' || urlPath === '/_tendril/receipt-verifier-metered.wasm') {
+    return join(pub, 'verify/receipt-verifier.wasm');
+  }
+  if (urlPath.startsWith('/_tendril/sdk/')) {
+    return join(pub, '_tendril/runtime', runtimeId, 'sdk', urlPath.slice('/_tendril/sdk/'.length));
+  }
+  return join(pub, urlPath.slice(1));
+}
+
+export function platformRelease(root, manifest) {
+  const bytes = readFileSync(join(root, 'server/public/_tendril/platform-manifest.json'));
+  const { manifest: platform, sha256: manifestHash } = parsePlatformManifest(bytes);
+  if (platform.sourceCommit !== manifest.source_commit || platform.version !== manifest.version ||
+      platform.contract !== manifest.contract || platform.runtimeId !== manifest.runtime) {
+    throw Error('Platform manifest must match the release source, version, contract and runtime');
+  }
+  const runtimeReleasePath = join(root, 'server/src/runtime-release.json');
+  if (existsSync(runtimeReleasePath)) {
+    const runtimeRelease = json(runtimeReleasePath);
+    if (runtimeRelease.platformId && runtimeRelease.platformId !== manifestHash) {
+      throw Error('Platform manifest hash differs from server/src/runtime-release.json');
+    }
+  }
+  for (const [urlPath, expected] of Object.entries(platform.files)) {
+    const file = platformFileDiskPath(root, platform.runtimeId, urlPath);
+    const data = readFileSync(file);
+    if (data.length !== expected.size || hash(data) !== expected.sha256) {
+      throw Error(`Platform file differs from platform-manifest.json: ${urlPath}`);
+    }
+  }
+  return {
+    treeRoot: `cas:sha256-${computeBlobDagHash(bytes)}`,
+    manifestHash,
+    fileCount: Object.keys(platform.files).length,
+    bytes,
+  };
+}
+
 // Record npm integrity from the qualified lockfile, including external archives
 // that are intentionally absent in the promotion job.
 export function osInventory(root) {
@@ -61,6 +105,17 @@ export function sealDeployment(root) {
   verifyReleaseArtifacts(root, manifest);
   manifest.os = osInventory(root);
   manifest.home = homeRelease(root, manifest);
+  const platform = platformRelease(root, manifest);
+  manifest.platform = { treeRoot: platform.treeRoot, manifestHash: platform.manifestHash, fileCount: platform.fileCount };
+  writeFileSync(join(root, 'dist/platform-manifest.json'), platform.bytes);
+  manifest.artifacts.push({
+    role: 'platform-manifest',
+    file: 'platform-manifest.json',
+    size: platform.bytes.length,
+    sha256: platform.manifestHash,
+    url: `https://github.com/werg/tendriller/releases/download/source-${manifest.source_commit}/platform-manifest.json`,
+    type: 'application/json',
+  });
   const file = 'tendriller-deployment.tgz';
   // Development may retain previous immutable runtimes. Deploy only this
   // qualified graph; older published runtimes are retained independently in R2.
@@ -105,6 +160,9 @@ export function verifyRestoredDeployment(root, expectedHash) {
   const home = homeRelease(root, manifest);
   if (home.treeRoot !== manifest.home?.treeRoot || home.manifestHash !== manifest.home?.manifestHash)
     throw Error('Restored Home bundle differs from its release entry.');
+  const platform = platformRelease(root, manifest);
+  if (platform.treeRoot !== manifest.platform?.treeRoot || platform.manifestHash !== manifest.platform?.manifestHash)
+    throw Error('Restored platform manifest differs from its release entry.');
   const scratch = ownedTempDir('tendriller-deployment-');
   try {
     const file = join(scratch, 'deployment.tgz');

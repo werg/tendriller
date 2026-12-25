@@ -4,6 +4,7 @@ export {
   connectReleaseChannel,
   readVerifiedReleaseChannel,
   readVerifiedReleaseEntry,
+  readVerifiedReleaseContent,
 } from '../contract/release-channel-read.mjs';
 
 /** @typedef {import('../contract/release-channel-read.mjs').ReleaseChannelSource} ReleaseChannelSource */

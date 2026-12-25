@@ -20,6 +20,8 @@ export async function verifyDeployment(bytes, stream, pin, /** @type {{ fetcher?
     if (actual.commitSha !== expected.commitSha || actual.version !== expected.version ||
         (expected.key === 'template/home'
           ? actual.treeRoot !== expected.treeRoot || actual.manifestHash !== expected.manifestHash
+          : expected.key === 'shell/tendriller-platform/files'
+          ? actual.sha256 !== expected.sha256 || actual.treeRoot !== expected.treeRoot || !actual.urls?.includes(expected.urls[0])
           : actual.sha256 !== expected.sha256 || !actual.urls?.includes(expected.urls[0])))
       throw Error('Release mismatch for ' + expected.key);
   }

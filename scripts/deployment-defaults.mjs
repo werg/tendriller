@@ -31,7 +31,7 @@ export function builtRuntimeId(base = root) {
 export function assetRouting(id) {
   if (id === undefined) return ['/*', ...brand];
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Static routing needs the complete bundled runtime identity');
-  return ['/*', ...['sdk/*', 'brand/*', 'tts/*', '*.mjs', '*.json', 'sw.js', 'voice-*.js'].map(files => `!/_tendril/runtime/${id}/${files}`), ...brand];
+  return ['/*', ...['sdk/chunks/*', 'brand/*', 'tts/*', '*.mjs', '*.json', 'sw.js', 'voice-*.js'].map(files => `!/_tendril/runtime/${id}/${files}`), ...brand];
 }
 
 // Keep custom/error logs at full sampling without a routine record for every

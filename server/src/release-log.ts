@@ -161,9 +161,11 @@ export class TeamLogs {
       }
     }
   }
-  async home(nodes: [string, string][], root: string) {
+  async content(nodes: [string, string][], roots: string[]) {
     const logId = this.pins.tendriller!;
     const signer = this.identity('tendriller');
+    const uniqueRoots = [...new Set(roots)];
+    const uniqueNodes = [...new Map(nodes).entries()];
     let batch: TransferredCasNode[] = [],
       count = 0;
     const flush = async (last: boolean) => {
@@ -174,14 +176,14 @@ export class TeamLogs {
           signer,
           action: 'put_content',
           issuedAtMs: this.t.now(),
-          body: { nodes: batch, roots: last ? [root] : [] },
+          body: { nodes: batch, roots: last ? uniqueRoots : [] },
         })
       );
       batch = [];
       count = 0;
     };
     try {
-      for (const [hash, wire] of nodes) {
+      for (const [hash, wire] of uniqueNodes) {
         const encoded = bytes(wire);
         if (batch.length && (count + encoded.length > 1024 * 1024 || batch.length >= 128)) await flush(false);
         batch.push({ hash, encoded, partition: 'public' });
@@ -190,11 +192,22 @@ export class TeamLogs {
       await flush(true);
     } catch (error) {
       if (String(error instanceof Error ? error.message : error).includes('CONTENT_UNAVAILABLE')) {
-        throw Error('Incomplete Home tree', { cause: error });
+        throw Error('Incomplete release content tree', { cause: error });
       }
       throw error;
     }
-    if (!(await this.host.holdsContent(logId, publicNames([root]))).held.includes(root)) throw Error('Incomplete Home tree');
+    const held = new Set((await this.host.holdsContent(logId, publicNames(uniqueRoots))).held);
+    if (uniqueRoots.some((root) => !held.has(root))) throw Error('Incomplete release content tree');
+  }
+  async home(nodes: [string, string][], root: string) {
+    try {
+      await this.content(nodes, [root]);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Incomplete release content tree') {
+        throw Error('Incomplete Home tree', { cause: error.cause });
+      }
+      throw error;
+    }
   }
   async sign(product: string, stream: string, entries: Row[]) {
     const logId = this.pins[product]!;

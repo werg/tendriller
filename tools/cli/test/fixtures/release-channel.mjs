@@ -1,4 +1,5 @@
 import { casRef, createLog } from '@chronolog/peer-session';
+import { putBlobDag } from '@chronolog/peer-session/kernel';
 import {
   createLogIdentity,
   createLogServiceHandler,
@@ -137,6 +138,24 @@ export async function releaseChannelFixture(viewName = 'channel/production', { s
 
   return {
     source: { logId, logUrl, viewName },
+    async publishContent(/** @type {Uint8Array} */ bytes) {
+      const app = await LogApplicationSession.open({
+        genesis,
+        identity: signer,
+        host,
+        store: new MemoryBytesStore(),
+        syncIntervalMs: 0,
+        now: () => clockMs,
+        ...(sandbox ? { sandbox: makeSandbox() } : {}),
+      });
+      try {
+        const { hash } = await putBlobDag(app.cas, bytes, 'public');
+        await app.session.publishContent([hash]);
+        return casRef(hash);
+      } finally {
+        await app.close();
+      }
+    },
     async publish(entries, stream = viewName) {
       clockMs = Math.max(clockMs + 1000, Date.now());
       const app = await LogApplicationSession.open({

@@ -20,6 +20,7 @@ export function serviceIdentity(env: Env) {
     build: {
       coreRelease: CORE_RELEASE,
       runtimeId: runtime.id,
+      platformId: /^[a-f0-9]{64}$/.test((runtime as { platformId?: string }).platformId ?? '') ? (runtime as { platformId?: string }).platformId! : null,
       // A release/runtime identity is not an exact Worker source identity.
       // Only an explicitly supplied, valid public source checkpoint is reported.
       sourceCommit: /^[a-f0-9]{40}$/.test(source ?? '') ? source! : null,

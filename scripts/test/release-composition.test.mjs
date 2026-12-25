@@ -8,6 +8,7 @@ import test from 'node:test';
 import { present } from './helpers/present.mjs';
 import { prepareRelease, REQUIRED_KIT_EXPORTS, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
+import { buildPlatformManifest } from '../../contract/platform-manifest.mjs';
 import { TUTORIAL_FILES, tutorialSource, copyTutorialSources } from '../onboarding.mjs';
 import { REVIEW_FIXTURE_FILES } from '../review/fixture.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
@@ -76,6 +77,24 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     files: [{ path: 'index.html', size: 4, sha256: digest('Home') }],
   });
   const runtime = runtimeManifest({ version, contract, assets: [], resources: [] });
+  mkdirSync(join(root, 'server/public/_tendril/runtime', runtime.id, 'sdk'), { recursive: true });
+  writeFileSync(join(root, 'server/public/_tendril/runtime', runtime.id, 'sdk/kit-verified-page.mjs'), 'export const verified = true;\n');
+  const platformBuilt = buildPlatformManifest({
+    version,
+    contract,
+    sourceCommit: identity.source,
+    runtimeId: runtime.id,
+    inlineScripts: { 'removal-gate': digest('a'), 'runtime-retry': digest('b') },
+    aliases: { [`/_tendril/runtime/${runtime.id}/sdk/`]: '/_tendril/sdk/' },
+    files: {
+      '/_tendril/sdk/kit-verified-page.mjs': {
+        sha256: digest('export const verified = true;\n'),
+        size: Buffer.byteLength('export const verified = true;\n'),
+        type: 'text/javascript',
+      },
+    },
+  });
+  writeFileSync(join(root, 'server/public/_tendril/platform-manifest.json'), platformBuilt.text);
   const metadata = name => ({ name, version, type: 'module', tendriller: { contract } });
   const files = {
     sdk: { 'package.json': { ...metadata('@tendriller/core'), exports: Object.fromEntries(REQUIRED_SDK_EXPORTS.map(key => [key, './index.mjs'])) }, 'index.mjs': 'export const sdk = true;' },
@@ -311,7 +330,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
   assert.deepEqual(readFileSync(join(f.root,'dist/tendriller-deployment.tgz')),archive);
   assert.equal(digest(readFileSync(join(f.root,'dist/manifest.json'))),expectedHash);
   restoreDeployment(f.root,expectedHash);verifyRestoredDeployment(f.root,expectedHash);
-  const { homeNodes } = await import('../release-home.mjs');
+  const { homeNodes, platformNodes } = await import('../release-home.mjs');
   const { releaseEntries } = await import('../release-channel.mjs');
   const items = releaseEntries(readFileSync(join(f.root,'dist/manifest.json')));
   const home = items.find(row => row.key === 'template/home');
@@ -319,6 +338,11 @@ test('sealing omits development runtime residue while restored-graph checks reje
   const nodes = await homeNodes(home, folder);
   assert.equal(nodes.at(-1)[0], home.treeRoot.slice(11));
   await assert.rejects(homeNodes({ ...home, treeRoot: 'cas:sha256-' + '0'.repeat(64) },folder), /Wrong Home build/);
+  const platformEntry = items.find(row => row.key === 'shell/tendriller-platform/files');
+  const platformFile = join(f.root, 'server/public/_tendril/platform-manifest.json');
+  const pNodes = await platformNodes(platformEntry, platformFile);
+  assert.equal(pNodes.at(-1)[0], platformEntry.treeRoot.slice(11));
+  await assert.rejects(platformNodes({ ...platformEntry, sha256: '0'.repeat(64) }, platformFile), /differs from the sealed candidate/);
   mkdirSync(oldPath,{recursive:true});writeFileSync(join(oldPath,'stale.mjs'),'injected after restore');
   assert.throws(()=>verifyRestoredDeployment(f.root,expectedHash),/differ from the qualified bundle/);
   assert(manifest.artifacts.some(item=>item.role==='deployment'));

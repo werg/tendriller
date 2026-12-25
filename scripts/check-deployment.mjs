@@ -1,5 +1,9 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { describeReadiness, requireService, requireServiceOrigin } from "../contract/client.mjs";
+import { parsePlatformManifest } from '../contract/platform-manifest.mjs';
 import { deploymentConvergence } from './deployment-convergence.mjs';
 import { builtRuntimeId } from './deployment-defaults.mjs';
 import { CORE_RELEASE } from '../contract/index.mjs';
@@ -132,6 +136,18 @@ if (!automatedGuide.includes("Tendriller")) throw new Error("Automated clients c
 if (!descriptor.limits?.resources) throw new Error('The service must advertise its resource limits');
 const manifest = await (await get(`/_tendril/runtime/${runtime.id}/manifest.json`)).json();
 if(manifest.id!==runtime.id)throw Error("Runtime artifact mismatch");
+const localPlatformPath = join(resolve(import.meta.dirname, '..'), 'server/public/_tendril/platform-manifest.json');
+if (existsSync(localPlatformPath)) {
+  const expectedPlatformHash = createHash('sha256').update(readFileSync(localPlatformPath)).digest('hex');
+  const livePlatformBytes = new Uint8Array(await (await get('/_tendril/platform-manifest.json')).arrayBuffer());
+  const livePlatform = parsePlatformManifest(livePlatformBytes, { expectedSha256: expectedPlatformHash });
+  if (livePlatform.manifest.runtimeId !== runtime.id || (expected.sourceCommit && livePlatform.manifest.sourceCommit !== expected.sourceCommit)) {
+    throw Error('Live platform manifest does not match the expected runtime or source commit.');
+  }
+  if (readiness.build?.platformId !== expectedPlatformHash) {
+    throw Error('Readiness platformId does not match the served platform manifest.');
+  }
+}
 if (assistant) {
   const [resource, issuer, keys] = await Promise.all([
     get('/.well-known/oauth-protected-resource/mcp').then(response => response.json()),

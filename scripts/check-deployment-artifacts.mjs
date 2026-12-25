@@ -1,10 +1,10 @@
 // Check local deployment bytes against the independently prepared CI artifacts.
 // This script has no network access and never deploys anything.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { verifyRestoredDeployment } from './deployment-bundle.mjs';
+import { platformRelease, verifyRestoredDeployment } from './deployment-bundle.mjs';
 import { packedArchive, sourceIdentity } from './release-composition.mjs';
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
 
@@ -47,8 +47,23 @@ export function verifyDeploymentArtifacts(root, expected) {
       throw Error(`Deployment engine file changed after packaging: ${path}`);
   if (digest(join(root, 'server/public/downloads/tendriller-first-app.tgz')) !== expected.starterSha256)
     throw Error('Deployment starter bytes do not match the artifact-job composition.');
+  const platformPath = join(root, 'server/public/_tendril/platform-manifest.json');
+  let platformId = null;
+  if (existsSync(platformPath) || expected.platformId) {
+    if (!existsSync(platformPath)) throw Error('Deployment is missing server/public/_tendril/platform-manifest.json.');
+    const checked = platformRelease(root, {
+      source_commit: expected.sourceCommit,
+      version: expected.coreRelease,
+      contract: runtime.contract,
+      runtime: expected.runtimeId,
+    });
+    if (expected.platformId && checked.manifestHash !== expected.platformId) {
+      throw Error('Deployment platform manifest does not match the artifact-job platformId.');
+    }
+    platformId = checked.manifestHash;
+  }
   return { sourceCommit: expected.sourceCommit, compositionId: expected.compositionId,
-    coreRelease: expected.coreRelease, runtimeId: expected.runtimeId };
+    coreRelease: expected.coreRelease, runtimeId: expected.runtimeId, ...(platformId ? { platformId } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

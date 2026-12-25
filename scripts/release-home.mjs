@@ -2,8 +2,21 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { ContentAddressedStore, MemoryBytesStore, putBlobDag, encodeTreeNode } from '@chronolog/peer-session/kernel';
+import { parsePlatformManifest } from '../contract/platform-manifest.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function collectCasNodes(cas, rootHash) {
+  const nodes = new Map();
+  async function visit(id) {
+    if (nodes.has(id)) return;
+    const { links } = await cas.get(id);
+    for (const child of links) await visit(child);
+    nodes.set(id, Buffer.from((await cas.getTransferBody(id)).body).toString('base64'));
+  }
+  await visit(rootHash);
+  return [...nodes];
+}
 
 // Publish the same tree buildHomeBundle committed. A release entry alone
 // cannot supply the immutable nodes needed by another replica.
@@ -28,13 +41,21 @@ export async function homeNodes(entry, folder = 'server/public/_tendril/home-bun
   const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
   const hash = await cas.put(tree.bytes, tree.links, 'public');
   if ('cas:sha256-' + hash !== entry.treeRoot) throw Error('Unexpected Home release tree');
-  const nodes = new Map();
-  async function visit(id) {
-    if (nodes.has(id)) return;
-    const { links } = await cas.get(id);
-    for (const child of links) await visit(child);
-    nodes.set(id, Buffer.from((await cas.getTransferBody(id)).body).toString('base64'));
+  return collectCasNodes(cas, hash);
+}
+
+// Publish the canonical platform-manifest.json blob DAG into the release log's
+// public CAS so CLI verifiers and browser extensions can fetch it directly from
+// the Chronolog release log without trusting the host or requiring GitHub.
+export async function platformNodes(entry, file = 'server/public/_tendril/platform-manifest.json') {
+  const bytes = await readFile(file);
+  if (digest(bytes) !== entry.sha256) throw Error('Platform manifest differs from the sealed candidate');
+  const { manifest } = parsePlatformManifest(bytes, { expectedSha256: entry.sha256 });
+  if (manifest.sourceCommit !== entry.commitSha || manifest.version !== entry.version) {
+    throw Error('Wrong platform manifest build');
   }
-  await visit(hash);
-  return [...nodes];
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const rootHash = (await putBlobDag(cas, bytes, 'public')).hash;
+  if ('cas:sha256-' + rootHash !== entry.treeRoot) throw Error('Unexpected platform manifest CAS ref');
+  return collectCasNodes(cas, rootHash);
 }

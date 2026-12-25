@@ -5,6 +5,6 @@
 // page's own markup and scripts are never parsed and none of its code runs. The deferred
 // runtime then boots, sees the marker and shows the removal page (DOMContentLoaded and load
 // still fire). Storage errors leave the page to load normally; the runtime still closes it.
-export const REMOVAL_GATE_SCRIPT =
-  `<script>try{if(localStorage.getItem("tendril:local-removed")!==null&&!new URLSearchParams(location.search).has("_tendril_signin"))` +
-  `document.write('<plaintext hidden data-tendril-held>')}catch(e){}</script>`;
+import { REMOVAL_GATE_CODE } from "../../contract/platform-scripts.mjs";
+
+export const REMOVAL_GATE_SCRIPT = `<script>${REMOVAL_GATE_CODE}</script>`;

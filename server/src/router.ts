@@ -385,6 +385,16 @@ async function routeInner(
     const shared = await handleSharedContent(req, env, path.slice("/_tendril/shared/".length), context);
     if (shared) return shared;
   }
+  if (publicRead && path === "/_tendril/platform-manifest.json") {
+    const response = await asset(env, url, path, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=60",
+      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff",
+    }, req);
+    if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
+    return response;
+  }
   if (publicRead && rootRuntime) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
   if (publicRead && rootSdk && !rootSdk[1].split("/").includes("..")) {
     const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
@@ -542,6 +552,16 @@ async function routeInner(
     const sdkAsset = /^_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(rest);
     const brand = /^_tendril\/brand\/(icon-(64|180|192|512)\.png|favicon\.ico)$/.test(rest);
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      if (rest === "_tendril/platform-manifest.json") {
+        const response = await asset(env, url, "/_tendril/platform-manifest.json", {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+        }, req);
+        if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
+        return response;
+      }
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (sdkAsset && !sdkAsset[1].split("/").includes("..")) {
         const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${sdkAsset[1]}`, context);

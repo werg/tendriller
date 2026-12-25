@@ -391,6 +391,7 @@ jobs:
             dist/tendriller-chatgpt-plugin.zip
             dist/chronolog-peer-session-*.tgz
             dist/manifest.json
+            dist/platform-manifest.json
             dist/composition.json
             dist/provenance.json
             dist/tools-manifest.json

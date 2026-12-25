@@ -21,6 +21,8 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { CORE_RELEASE, CONTRACT_VERSION } from "../contract/index.mjs";
+import { buildPlatformManifest, inlineScriptDigests } from "../contract/platform-manifest.mjs";
+import { PLATFORM_INLINE_SCRIPTS } from "../contract/platform-scripts.mjs";
 import { SHARED_SDK_ENTRIES, buildSdkImportmap } from "../contract/sdk-importmap.mjs";
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from "../runtime/resources.mjs";
 import { runtimeManifest } from "./runtime-manifest.mjs";
@@ -39,7 +41,7 @@ export function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry =>
     entry.isDirectory() ? filesUnder(join(directory, entry.name)) : [join(directory, entry.name)]);
 }
-const contentType = path => ({ ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".wasm": "application/wasm", ".txt": "text/plain", ".md": "text/markdown" }[path.slice(path.lastIndexOf("."))] || "application/octet-stream");
+const contentType = path => ({ ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".html": "text/html; charset=utf-8", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".wasm": "application/wasm", ".txt": "text/plain", ".md": "text/markdown" }[path.slice(path.lastIndexOf("."))] || "application/octet-stream");
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 
 const releaseSource = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
@@ -109,7 +111,6 @@ export async function buildPublicArtifacts() {
   const chronologSession = sha256(readFileSync(join(root, "node_modules/@chronolog/peer-session/provenance.json")));
   // The OS image and kit content roots this release admits: hosts keep one shared copy of each (shared-content.ts)
   const sharedRoots = await releaseSharedRoots(root);
-  writeJson(join(root, "server/src/runtime-release.json"), { id, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, ...sharedRoots });
   // Wrangler configs stay ID-free; scripts/deploy-config.mjs adds the built runtime's static routing at deploy.
   mkdirSync(join(out, "_tendril"), { recursive: true });
   copyFileSync(join(assets, "sw.js"), join(out, "_tendril/sw.js"));
@@ -191,7 +192,7 @@ export async function buildPublicArtifacts() {
     outfile: join(sdk, 'session/wasm-os-preview.mjs'), bundle: true, format: 'esm',
     external: ['@chronolog/peer-session', '@chronolog/peer-session/*'], target: 'es2022',
   });
-  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", default: "./client.mjs" }, "./setup": { types: "./setup.d.mts", default: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", default: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", default: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", default: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", default: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", default: "./source-tools.mjs" }, "./source-upstreams": { types: "./source-upstreams.d.mts", default: "./source-upstreams.mjs" }, "./publication": { types: "./session/publication.d.mts", default: "./session/publication.mjs" }, "./release-url": "./session/release-url.mjs", "./private-publication": { types: "./session/private-publication.d.mts", default: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", default: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", default: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", default: "./connections.mjs" }, "./contract": { types: "./index.d.mts", default: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", default: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", default: "./limits.mjs" }, "./application": { types: "./application.d.mts", default: "./application.mjs" }, "./history-events": { types: "./history-events.d.mts", default: "./history-events.mjs" }, "./signals": { types: "./signals.d.mts", default: "./signals.mjs" }, "./archive": { types: "./archive.d.mts", default: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", default: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", default: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", default: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", default: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", default: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", default: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", default: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", default: "./session/log-public-reader.mjs" }, "./log-observations": { types: "./session/log-observations.d.mts", default: "./session/log-observations.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", default: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", default: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", default: "./session/log-peers.mjs" }, "./presence": { types: "./session/presence.d.mts", default: "./session/presence.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./page-notices": "./session/page-notices.mjs", "./refused-writes": "./refused-writes.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./feedback": { types: "./feedback.d.mts", default: "./feedback.mjs" }, "./agent-listen": { types: "./agent-listen.d.mts", default: "./agent-listen.mjs" }, "./page-mcp": { types: "./page-mcp.d.mts", default: "./page-mcp.mjs" }, "./sandbox-build": "./session/sandbox-build.mjs", "./pkg-store": "./pkg-store.mjs", "./sandbox-test-runner": "./sandbox-test-runner.mjs", "./build-provenance": "./build-provenance.mjs", "./proc-debugger": "./proc-debugger.mjs", "./machine-fork-compare": "./machine-fork-compare.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", default: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", default: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", default: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", default: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", default: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", default: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", default: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*", "@types/node": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true }, "@types/node": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
+  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", default: "./client.mjs" }, "./setup": { types: "./setup.d.mts", default: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", default: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", default: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", default: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", default: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", default: "./source-tools.mjs" }, "./source-upstreams": { types: "./source-upstreams.d.mts", default: "./source-upstreams.mjs" }, "./publication": { types: "./session/publication.d.mts", default: "./session/publication.mjs" }, "./release-url": "./session/release-url.mjs", "./private-publication": { types: "./session/private-publication.d.mts", default: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", default: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", default: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", default: "./connections.mjs" }, "./contract": { types: "./index.d.mts", default: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", default: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", default: "./limits.mjs" }, "./application": { types: "./application.d.mts", default: "./application.mjs" }, "./history-events": { types: "./history-events.d.mts", default: "./history-events.mjs" }, "./signals": { types: "./signals.d.mts", default: "./signals.mjs" }, "./archive": { types: "./archive.d.mts", default: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", default: "./release-verify.mjs" }, "./platform-manifest": { types: "./platform-manifest.d.mts", default: "./platform-manifest.mjs" }, "./platform-scripts": { types: "./platform-scripts.d.mts", default: "./platform-scripts.mjs" }, "./probe": { types: "./transport-probe.d.mts", default: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", default: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", default: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", default: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", default: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", default: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", default: "./session/log-public-reader.mjs" }, "./log-observations": { types: "./session/log-observations.d.mts", default: "./session/log-observations.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", default: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", default: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", default: "./session/log-peers.mjs" }, "./presence": { types: "./session/presence.d.mts", default: "./session/presence.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./page-notices": "./session/page-notices.mjs", "./refused-writes": "./refused-writes.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./feedback": { types: "./feedback.d.mts", default: "./feedback.mjs" }, "./agent-listen": { types: "./agent-listen.d.mts", default: "./agent-listen.mjs" }, "./page-mcp": { types: "./page-mcp.d.mts", default: "./page-mcp.mjs" }, "./sandbox-build": "./session/sandbox-build.mjs", "./pkg-store": "./pkg-store.mjs", "./sandbox-test-runner": "./sandbox-test-runner.mjs", "./build-provenance": "./build-provenance.mjs", "./proc-debugger": "./proc-debugger.mjs", "./machine-fork-compare": "./machine-fork-compare.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", default: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", default: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", default: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", default: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", default: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", default: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", default: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*", "@types/node": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true }, "@types/node": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
   // Build standalone @tendriller/kit package from docs/tutorial/shared/ + built-in starter templates
   // (never imported by server/ or runtime/). Including templates/ makes the standalone SEA binary
   // and npm workspaces without copied templates/ fully self-contained.
@@ -438,7 +439,70 @@ export async function buildPublicArtifacts() {
   copyFileSync(join(root, "docs/tutorial/shared/ui/DESIGN.md"), join(out, "docs/DESIGN.md"));
   buildOnboardingAssets(root, out);
   await buildVerifierPage(out);
+  const platform = buildPlatformCodeManifest(out, id);
+  writeJson(join(root, "server/src/runtime-release.json"), { id, platformId: platform.sha256, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, ...sharedRoots });
   return manifest;
+}
+
+/**
+ * Record the exact SHA-256 of every platform file the host serves (runtime assets, shared SDK
+ * modules including the verified-page renderer/Worker/React/MUI, service worker, receipt
+ * verifier, outsider verifier, optional resources, and fixed inline scripts). Signed into the
+ * Chronolog release log on release so CLI tools and browser extensions can verify served code.
+ */
+export function buildPlatformCodeManifest(publicDir, runtimeId) {
+  /** @type {Record<string, import("../contract/platform-manifest.mjs").PlatformFileRecord>} */
+  const files = {};
+  const addFile = (urlPath, diskPath, origins) => {
+    const data = readFileSync(diskPath);
+    files[urlPath] = {
+      sha256: sha256(data),
+      size: data.length,
+      type: contentType(diskPath),
+      ...(origins && origins !== "both" ? { origins } : {}),
+    };
+  };
+  const runtimeDir = join(publicDir, "_tendril/runtime", runtimeId);
+  const sdkDir = join(runtimeDir, "sdk");
+  for (const full of filesUnder(runtimeDir)) {
+    if (full.endsWith(".br")) continue;
+    const rel = relative(runtimeDir, full).replaceAll("\\", "/");
+    if (rel.startsWith("sdk/")) continue;
+    addFile(`/_tendril/runtime/${runtimeId}/${rel}`, full, "both");
+  }
+  for (const full of filesUnder(sdkDir)) {
+    if (full.endsWith(".br")) continue;
+    const rel = relative(sdkDir, full).replaceAll("\\", "/");
+    addFile(`/_tendril/sdk/${rel}`, full, "both");
+  }
+  addFile("/_tendril/sw.js", join(publicDir, "_tendril/sw.js"), "page");
+  const receiptVerifier = join(publicDir, "verify/receipt-verifier.wasm");
+  addFile("/_tendril/receipt-verifier.wasm", receiptVerifier, "page");
+  addFile("/_tendril/receipt-verifier-metered.wasm", receiptVerifier, "page");
+  const verifyDir = join(publicDir, "verify");
+  for (const full of filesUnder(verifyDir)) {
+    const rel = relative(verifyDir, full).replaceAll("\\", "/");
+    addFile(rel === "index.html" ? "/verify/" : `/verify/${rel}`, full, "service");
+  }
+  /** @type {Record<string, import("../contract/platform-manifest.mjs").PlatformFileRecord>} */
+  const optionalResources = {};
+  for (const res of RUNTIME_RESOURCES) {
+    const urlPath = res.url.startsWith("/") ? res.url : `/${res.url}`;
+    optionalResources[urlPath] = { sha256: res.sha256, size: res.size, type: res.type, origins: "page" };
+  }
+  const built = buildPlatformManifest({
+    version: CORE_RELEASE,
+    contract: CONTRACT_VERSION,
+    sourceCommit: releaseSource,
+    runtimeId,
+    inlineScripts: inlineScriptDigests(PLATFORM_INLINE_SCRIPTS),
+    aliases: { [`/_tendril/runtime/${runtimeId}/sdk/`]: "/_tendril/sdk/" },
+    files,
+    optionalResources,
+  });
+  writeFileSync(join(publicDir, "_tendril/platform-manifest.json"), built.text);
+  writeFileSync(join(dist, "platform-manifest.json"), built.text);
+  return built;
 }
 
 /**

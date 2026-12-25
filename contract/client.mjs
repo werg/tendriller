@@ -478,6 +478,7 @@ function checkedReadiness(value, origin, status) {
       environment?.id !== origin || typeof environment.label !== 'string' || !environment.label ||
       !['deployment', 'preview', 'local'].includes(environment.kind) ||
       typeof build?.coreRelease !== 'string' || !build.coreRelease || !/^[a-f0-9]{64}$/.test(build.runtimeId ?? '') ||
+      !(build.platformId === undefined || build.platformId === null || typeof build.platformId === 'string' && /^[a-f0-9]{64}$/.test(build.platformId)) ||
       !(build.sourceCommit === null || typeof build.sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(build.sourceCommit)) ||
       !(build.compositionId === undefined || build.compositionId === null || typeof build.compositionId === 'string' && /^[a-f0-9]{64}$/.test(build.compositionId)) ||
       typeof creation?.available !== 'boolean' || creation.available !== (mode === 'open') ||

@@ -49,9 +49,35 @@ the document, the network, another component or an event's element, makes code o
 nobody did. A page can't bring a library of its own: another one is added there, with that check and the tests in a browser.
 For a component of your own, put it together in Lean out of those in the catalogue.
 
+## Verifying the code the host serves
+
+Every Tendriller release builds a canonical `platform-manifest.json` (`tendriller-platform-files/v1`) listing the
+SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer, Worker, React,
+React Aria, Material UI, and shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
+`/_tendril/receipt-verifier.wasm`, `/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
+scripts injected by the host — along with the `sourceCommit`. That manifest's hash (`platformId`) and its public CAS
+blob are signed into the Chronolog release log under `shell/tendriller-platform/files`, and the host serves the same
+manifest at `/_tendril/platform-manifest.json` and reports `build.platformId` in `/api/readiness`.
+
+Anyone can check a live host or a verified page against a pinned release log (or against a local reproducible build):
+
+```sh
+tendril verify https://tendriller.dev --channel-log-id <64-hex> --channel-url https://…/_tendril/log
+tendril verify https://<page>.tendriller.site/ --require-verified-page --channel-log-id <64-hex> --channel-url https://…/_tendril/log
+tendril verify --compare-build /path/to/tendriller --channel-log-id <64-hex> --channel-url https://…/_tendril/log
+```
+
+`tendril verify` fetches the signed manifest from the release log's CAS (never trusting the host to name its own log),
+downloads every served platform file from the target origin and checks its SHA-256, and on a verified page also checks
+that the HTML document contains only pure-JSON `window.__TENDRIL__` configuration, pinned inline scripts, and the
+expected strict Content-Security-Policy.
+
 ## What it doesn't cover
 
-- The host delivers Tendriller's code, so you trust it for that.
+- Checking from the CLI confirms what the host serves to you right now, not that a dishonest host couldn't serve
+  different bytes to a single visitor's browser. Enforcing the same `shell/tendriller-platform/files` record inside the
+  browser requires a browser extension (like Meta's Code Verify) or a browser standard such as WAICT; the signed
+  manifest and `@tendriller/core/platform-manifest` validator are designed to feed those directly.
 - Members, access and releases are the owner's, and go through the `tendril` program, not through a proved app.
 - Other people hold their own keys and can write to the log without the page. The rules hold for what they write; the promise
   about what was pressed doesn't.

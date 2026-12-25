@@ -196,3 +196,68 @@ export async function readVerifiedReleaseEntry(source, { key, ...options } = {})
   if (!entry) throw error('RELEASE_ENTRY_INVALID', `The verified entry for ${key} is malformed.`);
   return { entry, cut: snapshot.cut };
 }
+
+const CAS_REF_RE = /^cas:sha256-([0-9a-f]{64})$/u;
+const MAX_RELEASE_CONTENT_BYTES = 16 * 1024 * 1024;
+const MAX_RELEASE_CONTENT_NODES = 1024;
+
+/**
+ * Fetch and hash-verify a public blob DAG (such as `platform-manifest.json`) stored in a
+ * Chronolog release log's CAS (`getContent`).
+ * @param {ReleaseChannelSource} source
+ * @param {string} ref `cas:sha256-<64-hex>`
+ * @param {Pick<ReleaseChannelReadOptions, 'fetcher' | 'signal'> & { readonly maxBytes?: number }} [options]
+ * @returns {Promise<Uint8Array>}
+ */
+export async function readVerifiedReleaseContent(source, ref, { fetcher = globalThis.fetch, signal, maxBytes = MAX_RELEASE_CONTENT_BYTES } = {}) {
+  const pin = normalizeReleaseChannelSource(source);
+  if (!pin) throw error('RELEASE_CHANNEL_REQUIRED', 'Configure a trusted release channel before fetching release content.');
+  const match = CAS_REF_RE.exec(String(ref ?? ''));
+  if (!match) throw error('RELEASE_CONTENT_REF_INVALID', 'Release content requires a cas:sha256-<hex> reference.');
+  const rootHash = match[1];
+  const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { publicNames }, host] = await Promise.all([
+    import('@chronolog/peer-session/kernel'),
+    import('@chronolog/peer-session'),
+    connectReleaseChannel(pin, { fetcher, signal }),
+  ]);
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const seen = new Set();
+  const queue = new Set([rootHash]);
+  let totalBytes = 0;
+  let totalNodes = 0;
+  while (queue.size) {
+    signal?.throwIfAborted();
+    if (totalNodes + queue.size > MAX_RELEASE_CONTENT_NODES) {
+      throw error('RELEASE_CONTENT_TOO_LARGE', 'Release content DAG exceeds the node budget.');
+    }
+    const hashes = [...queue].slice(0, 64);
+    const wanted = new Set(hashes);
+    const { nodes } = await host.getContent(pin.logId, publicNames(hashes)).catch(cause => {
+      if (signal?.aborted) throw cause;
+      throw Object.assign(error('RELEASE_CONTENT_UNAVAILABLE', cause instanceof Error ? cause.message : 'Release content is unavailable.'), { cause });
+    });
+    const accepted = nodes
+      .filter(node => node.partition === 'public' && wanted.delete(node.hash))
+      .map(node => ({ hash: node.hash, bytes: node.encoded, partition: /** @type {const} */ ('public') }));
+    if (!accepted.length) throw error('RELEASE_CONTENT_MISSING', `Release log does not hold public content ${ref}.`);
+    totalNodes += accepted.length;
+    totalBytes += accepted.reduce((n, node) => n + node.bytes.byteLength, 0);
+    if (totalBytes > maxBytes) throw error('RELEASE_CONTENT_TOO_LARGE', 'Release content exceeds the byte budget.');
+    try {
+      await cas.putManyVerified(accepted);
+    } catch (cause) {
+      throw Object.assign(error('RELEASE_CONTENT_MISMATCH', 'Release content failed CAS hash verification.'), { cause });
+    }
+    for (const { hash } of accepted) {
+      queue.delete(hash);
+      seen.add(hash);
+      const stored = await cas.get(hash, 'public');
+      for (const link of stored?.links ?? []) {
+        if (!seen.has(link)) queue.add(link);
+      }
+    }
+  }
+  const bytes = await readBlobDag(cas, rootHash, 'public', { maxBytes });
+  if (!bytes) throw error('RELEASE_CONTENT_MISSING', `Release content ${ref} could not be decoded.`);
+  return bytes;
+}

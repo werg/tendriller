@@ -15,7 +15,7 @@ import { logReleaseHistory, preparePublication, publicationFileHash, releaseFile
 import { createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.mjs';
 import { normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
 
-export { normalizeReleaseChannelSource, parseReleaseChannelEntry, readVerifiedReleaseChannel, readVerifiedReleaseEntry } from './release-channel.mjs';
+export { normalizeReleaseChannelSource, parseReleaseChannelEntry, readVerifiedReleaseChannel, readVerifiedReleaseEntry, readVerifiedReleaseContent } from './release-channel.mjs';
 
 /** @typedef {import('../contract/release-channel.mjs').ReleaseChannelSource} ReleaseChannelSource */
 /** @typedef {import('./upstream-types.mjs').ApplicationSession} ApplicationSession */

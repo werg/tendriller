@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { actions, audience, candidate, policy, products } from '../contract/release-plan.mjs';
 import { verifyDeployment } from './release-channel.mjs';
-import { homeNodes } from './release-home.mjs';
+import { homeNodes, platformNodes } from './release-home.mjs';
 import { releasePins } from './release-pins.mjs';
 
 async function request(url, options = {}) {
@@ -52,7 +52,12 @@ export async function execute(action, text, env = process.env) {
   });
   if (!value) throw Error('Missing workflow identity');
   const nodes =
-    product === 'tendriller' ? await homeNodes(item.entries.find((e) => e.key === 'template/home')) : undefined;
+    product === 'tendriller'
+      ? [
+          ...(await homeNodes(item.entries.find((e) => e.key === 'template/home'))),
+          ...(await platformNodes(item.entries.find((e) => e.key === 'shell/tendriller-platform/files'))),
+        ]
+      : undefined;
   const recorded = await request(base + '/submit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + value },

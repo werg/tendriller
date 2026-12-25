@@ -7,7 +7,11 @@ import { tempDir } from './helpers/temp-dir.mjs';
 
 const commit = 'a'.repeat(40);
 const manifest = Buffer.from(JSON.stringify({
-  format: 'tendriller-core-release', home: { treeRoot: 'cas:sha256-' + 'e'.repeat(64), manifestHash: 'f'.repeat(64) }, source_commit: commit, version: '1.0.0',
+  format: 'tendriller-core-release',
+  home: { treeRoot: 'cas:sha256-' + 'e'.repeat(64), manifestHash: 'f'.repeat(64) },
+  platform: { treeRoot: 'cas:sha256-' + 'c'.repeat(64), manifestHash: 'd'.repeat(64) },
+  source_commit: commit,
+  version: '1.0.0',
   artifacts: ['first-app', 'session', 'sea-linux-x64'].map((role, i) => ({
     role, file: role + '.tgz', sha256: String(i).repeat(64),
     url: `https://github.com/werg/tendriller/releases/download/source-${commit}/${role}.tgz`,
@@ -19,7 +23,8 @@ test('the signed channel binds the exact deployment manifest, kit, pinned Chrono
   const entries = releaseEntries(manifest);
   assert.deepEqual(entries.map(e => e.key).sort(), [
     'shell/chronolog-peer-session/universal', 'shell/tendril-cli/linux-x64',
-    'shell/tendriller-host/manifest', 'shell/tendriller-kit/universal', 'template/home',
+    'shell/tendriller-host/manifest', 'shell/tendriller-kit/universal',
+    'shell/tendriller-platform/files', 'template/home',
   ]);
   const publish = (rows, overrides = {}) => log.publish(Object.fromEntries(rows.map(e => [e.key, {
     ...e, security: 'normal', publishedAtMs: Date.now(), revoked: false, seq: 1, ...overrides,
@@ -46,6 +51,8 @@ test('reject an ambiguous or incomplete artifact list before signing', () => {
   assert.throws(() => plan(raw.artifacts.slice(1)), /missing/i);
   assert.throws(() => plan([...raw.artifacts, raw.artifacts[0]]), /duplicate/i);
   assert.throws(() => plan([{ ...raw.artifacts[0], url: 'https://other.invalid/example' }, ...raw.artifacts.slice(1)]), /url/i);
+  const { platform: _drop, ...withoutPlatform } = raw;
+  assert.throws(() => releaseEntries(Buffer.from(JSON.stringify(withoutPlatform))), /platform/i);
 });
 
 test('Chronolog package review binds all npm archives without a Home or host build', async () => {

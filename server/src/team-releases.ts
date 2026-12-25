@@ -227,8 +227,13 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
         });
         if (result.proof) {
           if (product === 'tendriller') {
-            if (!Array.isArray(input.nodes)) return reply({ error: 'Missing Home tree' }, 400);
-            await logs.home(input.nodes, JSON.parse(input.text).home.treeRoot.slice(11));
+            if (!Array.isArray(input.nodes)) return reply({ error: 'Missing release content tree' }, 400);
+            const parsed = JSON.parse(input.text);
+            const roots = [
+              parsed.home.treeRoot.slice(11),
+              ...(parsed.platform?.treeRoot ? [parsed.platform.treeRoot.slice(11)] : []),
+            ];
+            await logs.content(input.nodes, roots);
           }
           await commit(logs, result, at, product);
         }

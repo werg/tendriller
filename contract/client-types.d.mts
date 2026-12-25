@@ -133,7 +133,7 @@ export interface ServiceReadiness {
   schemaVersion: 1;
   serviceOrigin: string;
   environment: { id: string; label: string; kind: 'deployment' | 'preview' | 'local' };
-  build: { coreRelease: string; runtimeId: string; sourceCommit: string | null; compositionId?: string | null };
+  build: { coreRelease: string; runtimeId: string; platformId?: string | null; sourceCommit: string | null; compositionId?: string | null };
   mode: 'open' | 'creation_paused' | 'read_only' | 'unavailable';
   creation: { available: boolean; code: null | 'creation_paused' | 'unavailable'; message: string; nextAction: string };
   writes: { available: boolean; code: null | 'read_only' | 'unavailable' };

@@ -64,6 +64,12 @@ export async function verifyPublishedRelease(expected, /** @type {{ fetcher?: ty
   const byRole = role => artifacts.find(item => item.role === role);
   if (byRole('composition').file !== 'composition.json' || byRole('first-app').file !== manifest.first_app.file)
     fail('release_metadata_invalid', 'The public release points to different composition or first-app files.');
+  if (manifest.platform !== undefined) {
+    const platformAsset = byRole('platform-manifest');
+    if (!platformAsset || platformAsset.file !== 'platform-manifest.json' || platformAsset.sha256 !== manifest.platform?.manifestHash) {
+      fail('release_identity_mismatch', 'The published platform manifest artifact does not match manifest.platform.');
+    }
+  }
   const compositionAsset = byRole('composition');
   const composition = parse(await download(compositionAsset.file, compositionAsset.sha256, compositionAsset.size, true), compositionAsset.file);
   if (!composition || typeof composition !== 'object' || Array.isArray(composition))

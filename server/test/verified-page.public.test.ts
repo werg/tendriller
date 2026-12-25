@@ -1,6 +1,7 @@
 // What a host serves at the address of a verified page (docs/VERIFIED_PAGES.md): its own document, a policy that
 // lets only the platform's code run, and anything else that was ever published there apart from it.
 import { describe, expect, it } from 'vitest';
+import { parsePlatformManifest, verifyVerifiedDocument } from '../../contract/platform-manifest.mjs';
 import { createVersion, storeContent, type VersionFile } from '../src/files';
 import { create, inDO, req } from './helpers';
 
@@ -32,6 +33,19 @@ describe('a verified page', () => {
     const again = await req(h.page_url, { headers: { 'If-None-Match': res.headers.get('ETag')! } });
     expect(again.status).toBe(304);
     expect(again.headers.get('Content-Security-Policy')).toBe(policy);
+
+    // The served platform manifest matches /api/readiness build.platformId and validates the verified document + CSP
+    const readiness = await (await req('/api/readiness', { anonymous: true })).json<{ build: { platformId: string; runtimeId: string } }>();
+    const manifestRes = await req(`${origin}/_tendril/platform-manifest.json`, { anonymous: true });
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const parsed = parsePlatformManifest(new Uint8Array(await manifestRes.arrayBuffer()), { expectedSha256: readiness.build.platformId });
+    expect(parsed.manifest.runtimeId).toBe(readiness.build.runtimeId);
+    expect(parsed.manifest.files['/_tendril/sdk/kit-verified-page.mjs']).toBeTruthy();
+    expect(parsed.manifest.files['/_tendril/sdk/kit-verified-worker.mjs']).toBeTruthy();
+    const docCheck = verifyVerifiedDocument(html, policy, origin, new URL(h.page_url).pathname, parsed.manifest);
+    expect(docCheck.problems).toEqual([]);
+    expect(docCheck.ok).toBe(true);
   });
 
   it.each([['a script', { 'more.mjs': text('authored()', 'text/javascript') }], ['a drawing that can have scripts', { 'more.svg': CODE['drawing.svg'] }], ['another document', { 'more.html': CODE['index.html'] }]])

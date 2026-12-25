@@ -53,7 +53,7 @@ const fail = message => { throw Error(message); };
 const sha = /^[0-9a-f]{40}$/;
 const roles = ['sdk', 'runtime', 'engine', 'tools', 'kit'];
 export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals',
-  './archive', './release-verify', './probe', './serverless',
+  './archive', './release-verify', './platform-manifest', './probe', './serverless',
   './browser-owner', './worker-owner', './log-page', './log-admission', './page-session', './native-owner', './ipc',
   './transport-diagnostics', './diagnostics', './schema'];
 /** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */
@@ -174,8 +174,9 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
     fail('Release manifest must identify the exact clean source tree, contract and runtime.');
   const seaRoles = verifySeaManifest(manifest, manifest.version, { require: requireSea });
   const required = [...seaRoles, ...roles, 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
-  if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + (manifest.artifacts.some(item => item.role === 'deployment') ? 1 : 0) ||
-      required.some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
+  const optionalSealed = ['deployment', 'platform-manifest'].filter(role => manifest.artifacts.some(item => item.role === role));
+  if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + optionalSealed.length ||
+      [...required, ...optionalSealed].some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
     fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');
   const names = new Set();
   for (const item of manifest.artifacts) {
