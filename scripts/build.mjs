@@ -726,7 +726,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];
   }));
-  const isolatedEntries = new Set(["kit-private-shell"]);
+  const isolatedEntries = new Set(["kit-private-shell", "kit-verified-worker"]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
   const sdkCommon = /** @satisfies {import('esbuild').BuildOptions} */ ({
     outdir: sdkOut,
@@ -741,9 +741,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: "warning",
   });
-  // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) in its
-  // own isolated pass so cold private opens load 3 tiny files (~167 KB) instead of dozens of shared
-  // SDK micro-chunks, while keeping its lazy unlock UI split out.
+  // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) and
+  // verified-page Worker (`kit-verified-worker`) in their own isolated passes so cold private opens
+  // and regular `log only` pages stay within their chunk budgets without extra shared micro-chunks.
   const [shared] = await Promise.all([
     build({
       ...sdkCommon,
@@ -755,6 +755,20 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       ...sdkCommon,
       entryPoints: { "kit-private-shell": entryMap["kit-private-shell"] },
       chunkNames: "chunks/shell-[name]-[hash]",
+    })] : []),
+    ...(Object.hasOwn(entryMap, "kit-verified-worker") ? [build({
+      ...sdkCommon,
+      entryPoints: { "kit-verified-worker": entryMap["kit-verified-worker"] },
+      splitting: false,
+      plugins: [
+        {
+          name: "external-page-worker",
+          setup(b) {
+            b.onResolve({ filter: /^\.\/page-worker\.mjs$/ }, () => ({ path: "./kit-page-worker.mjs", external: true }));
+          },
+        },
+        ...sdkCommon.plugins,
+      ],
     })] : []),
   ]);
   // Splitting leaves hundreds of small chunks; join those that pages load together.
