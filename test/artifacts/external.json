@@ -1,38 +1,8 @@
 [
   {
-    "name": "@chronolog/pack",
-    "file": "chronolog-pack-0.3.13.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/pack/-/pack-0.3.13.tgz",
-    "sha256": "77c3021fa949119b7dd1300b8fdefd726f5991ba4e7b8c7cb0bf698de13853fb"
-  },
-  {
-    "name": "@chronolog/peer-session",
-    "file": "chronolog-peer-session-0.3.13.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-0.3.13.tgz",
-    "sha256": "62aae0d71a25fba30661166421ba307f5efef7d354623d628808b1dc73d8e463"
-  },
-  {
-    "name": "@chronolog/wasm-os",
-    "file": "chronolog-wasm-os-0.13.4.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/wasm-os/-/wasm-os-0.13.4.tgz",
-    "sha256": "6103c214fd3b4b56a2b2a8076dd1e6ff51680c7fe323738c7af9b1cfc08126e6"
-  },
-  {
-    "name": "@chronolog/wasm-os-apps",
-    "file": "chronolog-wasm-os-apps-0.6.1.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/wasm-os-apps/-/wasm-os-apps-0.6.1.tgz",
-    "sha256": "dea086da4d2f8c2e84c2573ffc68525fadc564f18b63778d677959bf378d37ec"
-  },
-  {
     "name": "@chronolog/wasm-os-nixpkgs",
-    "file": "chronolog-wasm-os-nixpkgs-0.4.0.tgz",
-    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-a27ad771959853a269c287c30f32b43b88cea75855ad6cf1fa21a2cabcde8961/chronolog-wasm-os-nixpkgs-0.4.0.tgz",
-    "sha256": "1c44b615f5383ab18c9440d332c955d79fb8b43254c020e66b174578edc58f23"
-  },
-  {
-    "name": "@chronolog/wasm-os-tools",
-    "file": "chronolog-wasm-os-tools-0.9.0.tgz",
-    "url": "https://registry.npmjs.org/@chronolog/wasm-os-tools/-/wasm-os-tools-0.9.0.tgz",
-    "sha256": "0b5449a71dc3766ef99509f9cb2c226ad34b838d1aa57dd81ac37ed98459e16f"
+    "file": "chronolog-wasm-os-nixpkgs-0.5.0.tgz",
+    "url": "https://github.com/werg/chronolog-os/releases/download/os-set-f47eb3f4254a167a626e17b71f3d7635b98b1d4df16d6d8d0ccc9a613acda69f/chronolog-wasm-os-nixpkgs-0.5.0.tgz",
+    "sha256": "96f89ab8ff85a3a43ff7b4ba64ec7dd51ecab0428e9569960f2c5a2e6deff95c"
   }
 ]
