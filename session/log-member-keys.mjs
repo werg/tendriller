@@ -36,9 +36,12 @@ const hexBytes = (/** @type {string} */ hex) => Uint8Array.from(hex.match(/../gu
 export function firstLockboxes({ genesis, entries }, keyrings, keys) {
   if (!keyrings.length) return Promise.all([]);
   const { registers } = evaluateLogAuthority(genesis, entries ?? []);
-  return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => keys.filter(k => groupAdmits(genesis, registers, k.group, keyring)).map(k => sealGroupLockbox({
-    logId: genesis.logId, group: k.group, epochKey: k.key, recipientHex: keyring, recipientWrapPublicKey: hexBytes(wrapKey),
-  }))));
+  return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => {
+    const id = principalOfSubject(deviceSubjectOf(keyring));
+    return keys.filter(k => groupAdmits(genesis, registers, k.group, id)).map(k => sealGroupLockbox({
+      logId: genesis.logId, group: k.group, epochKey: k.key, recipientHex: id, recipientWrapPublicKey: hexBytes(wrapKey),
+    }));
+  }));
 }
 
 /**
@@ -108,16 +111,50 @@ export async function settingUpKeyring(app, principalHex, work) {
  * @param {import('./log-primitives.mjs').LogPrincipalIdentity} keyring
  */
 export async function approveWithKeyring(app, keyring) {
-  if (!app.members().find(m => m.principalHex === keyring.id)?.capabilities.includes('admit')) {
+  const unknownKeyring = (/** @type {unknown} */ code) =>
+    code === 'AUTHORITY_UNAUTHORIZED' || code === 'AUTHORITY_NOT_MEMBER' || code === 'AUTHORITY_SIGNER_UNKNOWN' || code === 'AUTHORITY_DEVICE_REVOKED';
+  const device = app.id;
+  const knownMember = app.members().find(m => m.principalHex === keyring.id);
+  const canReadAuthority = app.isMember() || app.status?.standing === null;
+  if (canReadAuthority && !knownMember?.capabilities.includes('admit')) {
     throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
   }
-  const device = app.id, request = (app.joinRequests?.() ?? []).find(r => r.principalHex === device);
+  const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === device);
   if (request && accountRoleOf(registersOf(app), request.accountId)) {
     return confirmWithCode(app, keyring);
   }
-  const res = await app.session.submitAuthorityAs(keyring, request ? [{ relation: 'approve_join', principalHex: device, role: 'owner' }]
-    : [{ relation: 'admit', principalHex: device }, { relation: 'grant', subject: deviceSubjectOf(device), role: 'owner', target: PAGE }]);
-  if (res.ok !== true) throw refused('RECOVERY_CODE_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
+  const standing = app.status?.standing ?? null;
+  const waiting = standing?.waits === true;
+  const hasOwnerRole = (standing?.grants ?? []).some(g => g.target === PAGE && (g.role === 'owner' || g.role === 'admin'));
+  const tryApproveJoinWith = async () => {
+    const { applied } = await app.approveJoinWith(keyring);
+    if (applied) await app.sync();
+    return applied;
+  };
+  if (waiting && (hasOwnerRole || standing?.approval !== null) && typeof app.approveJoinWith === 'function') {
+    try {
+      return await tryApproveJoinWith();
+    } catch (error) {
+      const code = /** @type {{ code?: unknown } | null} */ (error)?.code;
+      if (unknownKeyring(code)) throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
+      // Waiting device's account has no role on the page: fall through to explicit owner approval
+    }
+  }
+  const assertions = request || waiting
+    ? [{ relation: /** @type {const} */ ('approve_join'), principalHex: device, role: 'owner' }]
+    : [{ relation: /** @type {const} */ ('admit'), principalHex: device }, { relation: /** @type {const} */ ('grant'), subject: deviceSubjectOf(device), role: 'owner', target: PAGE }];
+  const res = await app.session.submitAuthorityAs(keyring, assertions);
+  if (res.ok !== true) {
+    if (res.code === 'AUTHORITY_QUORUM_REQUIRED' && waiting && typeof app.approveJoinWith === 'function') {
+      try { return await tryApproveJoinWith(); } catch (error) {
+        const code = /** @type {{ code?: unknown } | null} */ (error)?.code;
+        if (unknownKeyring(code)) throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
+        throw error;
+      }
+    }
+    if (unknownKeyring(res.code)) throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
+    throw refused('RECOVERY_CODE_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
+  }
   await app.sync();
   return true;
 }
@@ -148,9 +185,6 @@ export async function confirmMemberKeys(app, principalHex) {
   if (wanted.length === 0) return;
   let held = await app.session.lockboxPresence(wanted);
   const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
-  if (missing.length > 0 && app.status?.syncError) {
-    throw refused('MEMBER_KEYS_NOT_STORED', `The host did not take the page keys yet (${app.status.syncError}). Check your connection and try again.`);
-  }
   if (missing.length > 0 && (app.can('admit') || app.can('deliver_keys'))) {
     const wrapPublicKey = hexBytes(wrapKeyHex);
     const boxes = [];

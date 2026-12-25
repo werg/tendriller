@@ -9,7 +9,7 @@
 // online. Paranoid (approval) pages keep no keyrings. Turning it off removes the keyring (rotating
 // the page keys) and makes the host forget the secret.
 
-import { admitKeyringAs } from '@chronolog/peer-session';
+import { admitKeyringAs, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -46,7 +46,7 @@ const offered = offer => KEY.test(offer?.keyring ?? '') && WRAP_KEY.test(offer?.
 export function firstCentralAccess(offer) {
   if (!offered(offer)) return null;
   const { keyring, wrapKey } = offer;
-  return { keyring, wrapKey, assertions: [...admitKeyringAs(keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
+  return { keyring, wrapKey, assertions: [...admitKeyringAs(keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: principalOfSubject(deviceSubjectOf(keyring)), wrapKeyHex: wrapKey }] };
 }
 
 /**
@@ -56,8 +56,7 @@ export function firstCentralAccess(offer) {
  * @param {readonly Awaited<ReturnType<typeof import('@chronolog/peer-session/log-service').sealGroupLockbox>>[]} lockboxes
  */
 export async function answerFirstPresence(host, lockboxes) {
-  const digest = async (/** @type {string} */ hex) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(hex))), b => b.toString(16).padStart(2, '0')).join('');
-  const stored = new Set(await Promise.all(lockboxes.map(async l => `${l.group}@${l.epoch}:${await digest(l.recipientHex)}`)));
+  const stored = new Set(lockboxes.map(l => `${l.group}@${l.epoch}:${principalOfSubject(deviceSubjectOf(l.recipientHex))}`));
   const ask = host.lockboxPresence.bind(host);
   host.lockboxPresence = async (logId, request) => {
     host.lockboxPresence = ask;
@@ -83,17 +82,18 @@ export async function syncCentralAccess(app, offer) {
   const current = centralKeyrings(app);
   const { keyring = '', wrapKey = '' } = offer ?? {};
   const valid = offered(offer) && app.admissionMode !== 'approval';
+  const keyringId = valid ? principalOfSubject(deviceSubjectOf(keyring)) : '';
   let admitted = false;
-  if (valid && !current.some(m => m.principalHex === keyring)) {
+  if (valid && !current.some(m => m.principalHex === keyringId)) {
     await app.admitMember({ principalHex: keyring, role: CENTRAL_KEYRING_ROLE, keyringScope: CENTRAL_KEYRING_SCOPE, wrapKeyHex: wrapKey });
     // Seal it the keys now, as admitted: the host holds this keyring's secret and keys new devices
     // with it, so it must hold the page keys before any other device of the page is online
-    await confirmMemberKeys(app, keyring).catch(() => {});
+    await confirmMemberKeys(app, keyringId).catch(() => {});
     admitted = true;
   }
   const removed = [];
   for (const m of current) {
-    if (valid && m.principalHex === keyring) continue;
+    if (valid && m.principalHex === keyringId) continue;
     await app.removeDevice(m.principalHex);
     removed.push(m.principalHex);
   }
@@ -131,11 +131,12 @@ export async function setCentralAccess(app, route, on) {
     const { offer } = await route('PUT');
     const keyring = offer?.keyring ?? '';
     if (KEY.test(keyring) && app.can('admit') && app.admissionMode !== 'approval') {
+      const keyringId = principalOfSubject(deviceSubjectOf(keyring));
       // On only once the host holds the keyring's keys: admitted (or already on the log from an
       // earlier attempt that stopped part way), its lockboxes delivered and checked
-      await settingUpKeyring(app, keyring, async () => {
+      await settingUpKeyring(app, keyringId, async () => {
         await syncCentralAccess(app, offer);
-        if (centralKeyrings(app).some(m => m.principalHex === keyring)) await confirmMemberKeys(app, keyring);
+        if (centralKeyrings(app).some(m => m.principalHex === keyringId)) await confirmMemberKeys(app, keyringId);
       });
     } else await syncCentralAccess(app, offer ?? null);
   } else {

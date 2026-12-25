@@ -3,8 +3,7 @@
 // device's own store, so nobody else, the host included, can mark a device as seen. On Home a device
 // the person confirmed on another of their devices counts too: that confirmation is a write on
 // Home's log, and it counts only if a device this one already trusts signed it.
-import { assertionOf, bytesToHex, hexToBytes } from '@chronolog/peer-session';
-import { sha256Sync } from '@chronolog/peer-session/canonical';
+import { assertionOf, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { inviteOfKeyring } from './log-invite-keyring.mjs';
 import { registersOf } from './log-grants.mjs';
 
@@ -19,8 +18,8 @@ import { registersOf } from './log-grants.mjs';
 /** @typedef {{ readonly way: ArrivalWay, readonly by?: string, readonly atMs: number | null }} Arrival */
 /** @typedef {{ readonly known: readonly string[], readonly first: readonly string[] }} SeenDevices `first`: the devices found when this device opened the page for the first time, until the person has gone through them. Devices by the hash of their key. */
 
-/** Devices are kept by the hash of their key: a key is some 2 KB. */
-const idOf = (/** @type {string} */ key) => bytesToHex(sha256Sync(hexToBytes(key)));
+/** Normalize either a 64-hex PrincipalId or a raw ML-DSA-65 publicKeyHex to its 64-hex PrincipalId. */
+const idOf = (/** @type {string} */ key) => principalOfSubject(deviceSubjectOf(key));
 const seenKey = (/** @type {string} */ logId) => `tendriller/seen-devices/${logId}`;
 
 /**
@@ -36,7 +35,7 @@ export function arrivalsOf(app, wanted) {
   if (!wanted.size || !authority) return found;
   /** @type {Map<string, string>} */
   const scopes = new Map(registersOf(app)?.keyringScopes ?? []);
-  const contacts = app.guardians?.keyringHex ?? null;
+  const contacts = app.guardians?.keyringHex ? idOf(app.guardians.keyringHex) : null;
   /** @type {{ readonly device: string, readonly signer: string, readonly relation: string, readonly atMs: number | null }[]} */
   const joins = [];
   for (const entry of authority.entries().values()) {
@@ -104,18 +103,18 @@ export function seenDevices(app, { store, home = false }) {
       const seen = await kept ?? await change(before => before ?? { known: there, first: there });
       const first = new Set(seen.first);
       // Those the person went through on this device, then those a trusted one confirmed on Home
-      const trusted = new Set([idOf(app.publicKeyHex), ...seen.known.filter(k => !first.has(k))]);
-      const confirmed = new Map(Object.entries(confirmedOnHome()).map(([author, devices]) => [idOf(author), devices]));
+      const trusted = new Set([/** @type {string} */ (idOf(app.publicKeyHex)), ...seen.known.filter(k => !first.has(k))]);
+      const confirmed = new Map(Object.entries(confirmedOnHome()).map(([author, devices]) => [/** @type {string} */ (idOf(author)), devices.map(d => /** @type {string} */ (idOf(d)))]));
       for (const signer of trusted) for (const device of confirmed.get(signer) ?? []) trusted.add(device); // a Set visits what is added on the way
-      const open = own.map((key, i) => ({ key, id: ids[i] })).filter(d => !trusted.has(d.id));
+      const open = own.map((key, i) => ({ key, id: /** @type {string} */ (ids[i]) })).filter(d => !trusted.has(d.id));
       return { news: open.filter(d => !first.has(d.id)).map(d => d.key), first: open.filter(d => first.has(d.id)).map(d => d.key) };
     },
     /** The person knows these devices: keep that here, and on Home for their other devices. @param {readonly string[]} devices */
     async confirm(devices) {
-      const now = new Set(devices.map(idOf));
+      const now = new Set(devices.map(d => /** @type {string} */ (idOf(d))));
       await change(before => ({ known: [...new Set([...before?.known ?? [], ...now])], first: (before?.first ?? []).filter(k => !now.has(k)) }));
       const group = home ? app.groupOfTopic('homeAccess') : null;
-      if (group === null || !app.holdsGroup(group) || !app.can('admin')) return;
+      if (group === null || !app.holdsGroup(group) || !app.can('write')) return;
       await (await app.write('homeAccess', 'confirm', { command: 'confirm', arguments: { devices: [...now] } })).materialized();
     },
   };

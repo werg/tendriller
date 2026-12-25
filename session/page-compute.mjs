@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Verify detached builder attestations separately from authority to publish.
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.mjs';
 import { preparePublication, uploadReleaseAssets, releaseFileRecord } from './publication.mjs';
 
@@ -29,7 +30,7 @@ export async function auditPageBuild(app, claim, { runners } = {}) {
   try {
     const { outputRef } = await evaluateDerivation({ cas: app.cas, sandbox, drvRefOrHash: copy.payload.drvRef,
       partition: 'public', skipMemo: true, runners });
-    const challenge = outputRef === copy.payload.outputRef ? null : createDerivationChallenge(copy, outputRef, app.publicKeyHex);
+    const challenge = outputRef === copy.payload.outputRef ? null : { ...createDerivationChallenge(copy, outputRef, app.publicKeyHex), challenger: app.id };
     return { outputRef, challenge };
   } finally { sandbox.dispose(); }
 }
@@ -53,12 +54,13 @@ export async function verifyPageBuild(app, { drvRef, outputRef, claims, runtime 
   for (const claim of copy) {
     if (!verifyClaim(claim)) fail('COMPUTE_INVALID_CLAIM');
     const { payload, signer } = claim;
+    const signerId = principalOfSubject(deviceSubjectOf(signer));
     if (payload.outputRef !== outputRef || payload.drvRef !== drvRef || payload.runtime !== runtime) fail('COMPUTE_BUILD_MISMATCH');
     if (policy.disputed.has(claimId(claim))) fail('COMPUTE_DISPUTED');
-    if (payload.kind === 'build' && policy.trustedSigners.has(signer)) accepted.add(signer);
-    if (payload.kind === 'audit' && policy.trustedAuditors.has(signer)) {
+    if (payload.kind === 'build' && policy.trustedSigners.has(signerId)) accepted.add(signerId);
+    if (payload.kind === 'audit' && policy.trustedAuditors.has(signerId)) {
       if (payload.verdict === 'revoked') fail('COMPUTE_REVOKED');
-      auditors.add(signer);
+      auditors.add(signerId);
     }
   }
   if (accepted.size < policy.threshold) fail('COMPUTE_THRESHOLD_UNMET');

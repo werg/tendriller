@@ -88,10 +88,11 @@ export async function takeBackInvites(app, invites) {
 export async function throughKeyring(app, keyring) {
   // `returned` names the keyring each device came back with
   const returned = registersOf(app)?.returned ?? new Map();
-  const keys = new Set([keyring]);
+  const keyringId = principalOfSubject(deviceSubjectOf(keyring));
+  const keys = new Set([keyringId]);
   for (let size = 0; size !== keys.size;) { size = keys.size; for (const [device, via] of returned) if (keys.has(via.keyringHex)) keys.add(device); }
   const { invites, grants } = await madeBy(app, [...keys]);
-  return { devices: [...keys].filter(key => key !== keyring && app.members().some(m => m.principalHex === key)), invites, grants };
+  return { devices: [...keys].filter(key => key !== keyringId && app.members().some(m => m.principalHex === key)), invites, grants };
 }
 
 /**

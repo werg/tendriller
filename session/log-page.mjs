@@ -18,7 +18,7 @@ import {
   seedStandardModules,
   standardProgramStanding,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject, readEntry } from '@chronolog/peer-session';
+import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject, readEntry, signHostRequest } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.mjs';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
@@ -120,7 +120,7 @@ export const PAGE_HOST_SETTLEMENT = Object.freeze({ quietMs: 500, intervalMs: 5_
  * server/src/log-anchors.ts): the page's host alone by default (`notaryPolicy` over its service
  * key, windows `PAGE_HOST_SETTLEMENT`), or, on a page whose owners keep the host out (`owners`),
  * its owner and admin devices (`DEFAULT_SETTLEMENT`, a majority). `timing` changes only the
- * windows (`slackMs`, `intervalMs`, `maxFutureSkewMs`), never who signs. A page whose app brings
+ * windows (`quietMs`, `intervalMs`, `maxFutureSkewMs`), never who signs. A page whose app brings
  * its own policy (Chronolog OS's `osSettlement`) passes `timing` as a function of the page info:
  * on an `owners` page it gets the info without the host's anchor key, so it never names the host.
  * A test host names shorter windows of its own (`settlementWindows`, server/src/log-anchors.ts
@@ -489,7 +489,10 @@ export async function giveAwayAgentCreation(app, owner) {
   if (!AGENT_ACCOUNT.test(creator) && !HOSTED_ACCOUNT.test(creator)) return;
   const regs = registersOf(app), subject = accountSubject(creator);
   if (!grantsTo(regs, subject).includes('owner') || accountRoleOf(regs, owner) !== 'owner') return;
+  const hasConfirmedOwner = [...(regs?.accounts ?? [])].some(([id, acct]) => acct === owner && !regs?.revoked.has(id) && regs?.settledJoins.get(id) !== false);
+  const claimingDevice = hasConfirmedOwner ? null : [...(regs?.accounts ?? [])].find(([id, acct]) => acct === owner && !regs?.revoked.has(id) && regs?.settledJoins.get(id) === false)?.[0] ?? null;
   const res = await app.session.submitAuthority([
+    ...(claimingDevice ? [{ relation: /** @type {const} */ ('admit'), principalHex: claimingDevice, accountId: owner }] : []),
     ...(grantsTo(regs, subject).includes('admin') ? [] : [{ relation: /** @type {const} */ ('grant'), subject, role: 'admin', target: PAGE }]),
     { relation: 'revoke_grant', subject, role: 'owner', target: PAGE },
   ]);
@@ -635,7 +638,7 @@ export function lendSandbox(sandbox) {
  * - `imports`, `topics`: the app's pinned modules and topic bindings (`domain.mjs`).
  * - `privateLog`: encrypt the app's domain under a key group (default true).
  * - `settlement`: the windows of the log's settlement policy when this device creates the log
- *   (`{ slackMs, intervalMs, maxFutureSkewMs }`, Chronolog's defaults otherwise). Who anchors it
+ *   (`{ quietMs, intervalMs, maxFutureSkewMs }`, Chronolog's defaults otherwise). Who anchors it
  *   comes from the page's finality setting (`pageSettlement`). Or a function of the page info that
  *   returns the whole policy, for an app that brings its own (a Chronolog OS page: `osSettlement`).
  * - `identity`: the device's log identity (default: one kept in `store`); an agent passes the one
@@ -702,14 +705,22 @@ export async function openLogPage({
   // An auditor recomputes without trusting a checkpoint or native accelerator.
   if (compute !== undefined && (givenDerive !== undefined || !['worker', 'audit'].includes(compute)))
     throw Object.assign(Error('Choose compute worker or audit, or an explicit derive policy.'), { code: 'PAGE_COMPUTE_INVALID' });
+  const isBuilderKey = (/** @type {unknown} */ key) => typeof key === 'string' && /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u.test(key);
+  const normalizeBuilderKeys = (/** @type {readonly string[] | undefined} */ keys) => keys?.map(k => principalOfSubject(deviceSubjectOf(k)));
   if (builders !== undefined && (!Array.isArray(builders?.builders) || !builders.builders.length ||
       Object.keys(builders).some(key => !['builders', 'verifiers', 'auditors', 'threshold', 'requireAudit'].includes(key)) ||
       ![builders.builders, builders.verifiers ?? [], builders.auditors ?? []].every(keys =>
-        Array.isArray(keys) && keys.every(key => typeof key === 'string' && /^[0-9a-f]{3904}$/u.test(key))) ||
+        Array.isArray(keys) && keys.every(isBuilderKey)) ||
       (builders.requireAudit !== undefined && typeof builders.requireAudit !== 'boolean') ||
       !Number.isSafeInteger(builders.threshold ?? 1) || (builders.threshold ?? 1) < 1 ||
-      (builders.threshold ?? 1) > new Set(builders.builders).size))
+      (builders.threshold ?? 1) > new Set(normalizeBuilderKeys(builders.builders)).size))
     throw Object.assign(Error('Choose a quorum of distinct builder signing keys.'), { code: 'PAGE_BUILDERS_INVALID' });
+  const normalizedBuilders = builders === undefined ? undefined : {
+    ...builders,
+    builders: normalizeBuilderKeys(builders.builders),
+    ...(builders.verifiers !== undefined ? { verifiers: normalizeBuilderKeys(builders.verifiers) } : {}),
+    ...(builders.auditors !== undefined ? { auditors: normalizeBuilderKeys(builders.auditors) } : {}),
+  };
   /** @type {DeriveOptions | null} */
   const policy = compute === undefined ? pageDerive(givenDerive) :
     { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
@@ -818,17 +829,19 @@ export async function openLogPage({
   if (offlineGenesis) {
     genesis = offlineGenesis;
   } else if (page.logId) {
+    const knownLogId = page.logId;
     if (typeof page.genesisWire === 'string' && page.genesisWire.length > 0) {
       try {
         const inline = /** @type {DomainLogGenesis | null} */ (decodeLogWire(page.genesisWire));
-        if (inline && typeof inline === 'object' && inline.logId === page.logId) genesis = inline;
+        if (inline && typeof inline === 'object' && inline.logId === knownLogId) genesis = inline;
       } catch { /* fall back to genesisOf RPC */ }
     }
     if (!genesis) {
-      try { genesis = await host.genesisOf(page.logId); } catch (error) {
+      const readOpts = host.address ? { reader: signHostRequest({ action: 'read', to: host.address, logId: knownLogId, body: null, issuedAtMs: Date.now(), signer: identity }) } : undefined;
+      try { genesis = await host.genesisOf(knownLogId, readOpts).catch(err => readOpts ? host.genesisOf(knownLogId) : Promise.reject(err)); } catch (error) {
         const lost = hostLost(/** @type {Caught} */ (error));
         const kept = unreachable(/** @type {Caught} */ (error)) || lost ? await retained() : null;
-        if (kept?.genesis?.logId !== page.logId) throw lost ? awaitingRestore(page.logId) : error;
+        if (kept?.genesis?.logId !== knownLogId) throw lost ? awaitingRestore(knownLogId) : error;
         genesis = kept.genesis;
         if (lost) restoring = true;
         else offlineGenesis = genesis;
@@ -840,12 +853,14 @@ export async function openLogPage({
     const kept = await keptLog(page.restoreLogId);
     if (!kept) throw awaitingRestore(page.restoreLogId);
     try {
-      genesis = await host.genesisOf(kept.logId);
+      const readOpts = host.address ? { reader: signHostRequest({ action: 'read', to: host.address, logId: kept.logId, body: null, issuedAtMs: Date.now(), signer: identity }) } : undefined;
+      genesis = await host.genesisOf(kept.logId, readOpts).catch(err => readOpts ? host.genesisOf(kept.logId) : Promise.reject(err));
     } catch (error) {
       if (!hostLost(/** @type {Caught} */ (error))) throw error;
       genesis = kept;
       restoring = true;
     }
+    if (!genesis) throw awaitingRestore(kept.logId);
     page = { ...page, logId: genesis.logId };
   } else {
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
@@ -975,6 +990,7 @@ export async function openLogPage({
     if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
+  if (!genesis) throw Object.assign(Error('Page log genesis could not be loaded'), { code: 'PAGE_LOG_MISSING' });
   if ((compute || builders) && genesis.domains.some(domain => domainLabel(domain) !== 'public')) {
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
   }
@@ -1123,9 +1139,9 @@ export async function openLogPage({
       await bindPageTopics(app, { cas: app.cas, imports, topics, ...(superseded ? { superseded } : {}) });
       // Keep an existing policy and sanctions. Resolve the governance program
       // exclusively from the shipped standard library, never page imports.
-      if (builders && !app.session.authority?.latest().registers.bindings.has('$builders')) {
+      if (normalizedBuilders && !app.session.authority?.latest().registers.bindings.has('$builders')) {
         await bindPageTopics(app, { cas: app.cas, imports: { 'page/builders': PAGE_BUILDERS_PROGRAM }, topics: {
-          $builders: { module: 'page/builders', initialState: builders },
+          $builders: { module: 'page/builders', initialState: normalizedBuilders },
         } });
       }
     };
@@ -1178,7 +1194,7 @@ export async function openLogPage({
     const linkWaits = async (/** @type {PageLogInfo} */ info) => {
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return false;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
-      const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
+      const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource, ...(info.ownerTeamId ? { teamId: info.ownerTeamId } : {}) } : null;
       // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
       // wait to govern; an agent links only the page it created, until it gives it to its owner
       const out = await linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin: info.role === 'owner' });

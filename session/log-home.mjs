@@ -7,9 +7,9 @@
 // is online. The code may also be kept by the account (sealed by the host, opened only to a device
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
-import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
-import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
-import { SIGNED_IN, accountRoles, registersOf } from './log-grants.mjs';
+import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf, signHostRequest } from '@chronolog/peer-session';
+import { LogApplicationSession, LogSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
+import { SIGNED_IN, accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { homeInboxId, keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions, groupExtensions } from './log-admission.mjs';
@@ -136,7 +136,7 @@ function ownRoles(app) {
   const own = without({ sources: new Map() });
   const named = new Set([...regs.grants.values()].map(g => g.subject).concat([...regs.groupMembers.values()].map(m => m.member)).filter(s => s.startsWith('org:')));
   const accountOf = (/** @type {LogApplicationSession['id']} */ key) => regs.accounts.get(key);
-  const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(/** @type {LogApplicationSession['id']} */ (key))] : [])));
+  const throughOrganization = new Set([...regs.joinGroups].flatMap(([key, groups]) => (groups.some(g => named.has(`org:${g}`)) ? [accountOf(/** @type {LogApplicationSession['id']} */ (key)) ?? key] : [])));
   const personal = throughOrganization.size === 0 ? own : without({
     sources: new Map(), joinGroups: new Map(),
     grants: new Map([...regs.grants].filter(([, g]) => g.subject !== SIGNED_IN)),
@@ -333,14 +333,21 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    */
   async function open(seed) {
     return withCode(seed, async (bytes, keyring) => {
-      const codes = app.keyrings({ scope: RECOVERY_SCOPE });
-      if (codes.length === 0) throw off();
-      if (!codes.some(k => k.principalHex === keyring.id)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+      const canReadAuthority = app.isMember() || app.status?.standing === null;
+      if (canReadAuthority) {
+        const codes = app.keyrings({ scope: RECOVERY_SCOPE });
+        if (codes.length === 0) throw off();
+        if (!codes.some(k => k.principalHex === keyring.id)) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+      }
       if (!app.isMember() && !await approveWithCode(keyring)) {
         openOnceIn(bytes);
         return { recovered: false, approval: approvalNeeded(app) };
       }
       const keys = await app.unlockWith(keyring);
+      if (keys > 0) await app.caughtUp();
+      // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
+      // signed in via attestation alone graduates from read/write to admin immediately.
+      if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
       // Sync Home's authority state once unlocked
       if (app.session.host) await delegation.flush().catch(() => {});
       await cameBack.set('1').catch(() => {});
@@ -374,10 +381,34 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   /** Let this waiting device in with the code's keyring; false while other approvers have to confirm still. @param {LogPrincipalIdentity} keyring */
   async function approveWithCode(keyring) {
     const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.id);
-    if (!request) {
+    const waits = Boolean(request) || app.status?.standing?.waits === true;
+    if (!waits) {
       throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices, and this one has not asked yet. Check your connection, then use your code again.');
     }
-    if (!codeLetsIn(app, keyring.publicKeyHex, request.accountId)) throw notTheirs();
+    if (request && !codeLetsIn(app, keyring.id, request.accountId)) throw notTheirs();
+    if (!request && app.session.host) {
+      // Outside a private log, this device does not hold authority registers yet; inspect them as
+      // the recovery keyring itself so stale codes report HOME_RECOVERY_CODE_STALE and another
+      // person's code is refused before submitting approve_join.
+      const probe = new LogSession({ logId: app.logId, identity: keyring, host: app.session.host, domains: [] });
+      try {
+        await probe.bootFromHost();
+      } catch {
+        throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+      } finally {
+        probe.close?.();
+      }
+      const regs = probe.authority?.latest().registers;
+      if (regs) {
+        const isRecovery = regs.keyringScopes.get(keyring.id) === RECOVERY_SCOPE && !regs.revoked.has(keyring.id);
+        if (!isRecovery) throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
+        const made = regs.keyringOwners.get(keyring.id);
+        const person = made?.accountId ?? (made && regs.accounts.get(made.principalHex));
+        const accountId = app.status?.standing?.accountId ?? null;
+        const ok = person ? person === accountId : accountRoleOf(regs, accountId) !== null;
+        if (!ok) throw notTheirs();
+      }
+    }
     try {
       return await confirmWithCode(app, keyring);
     } catch (error) {
@@ -397,7 +428,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()), { ready, kept: notes?.list ?? null });
   const accessHolder = () => {
     const group = app.groupOfTopic('homeAccess');
-    if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
+    const regs = registersOf(app), account = regs?.accounts.get(app.id) ?? null;
+    const acctRole = regs && account !== null ? accountRoleOf(regs, account) : null;
+    const ownerOrAdmin = app.can('admin') || (app.can('write') && (acctRole === 'owner' || acctRole === 'admin' || app.members().some(m => m.principalHex === app.id && (m.role === 'owner' || m.role === 'admin'))));
+    if (group === null || !app.holdsGroup(group) || !ownerOrAdmin) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
   };
   /** Home's inbox key pair: made once (kept in the access directory), its public half published to the account. */
   /** @param {{ publish?: boolean, renew?: boolean }} [options] `renew`: a removed device knows the pair */
@@ -461,7 +495,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const kept = links()[logId]?.secret;
     if (kept) {
       const identity = await identityOf(hexToBytes(kept));
-      if (members.some(m => m.publicKey === identity.publicKeyHex)) return identity;
+      if (members.some(m => m.publicKey === identity.id)) return identity;
       wipe(identity);
     }
     const { seal } = await requirePages().json(pageId, 'home-seal');
@@ -483,7 +517,14 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
         const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
         const identity = await pageKeyring(pageId, { ...summary, logId: summary.logId });
-        const page = await LogApplicationSession.open({ genesis: await host.genesisOf(summary.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
+        const reader = signHostRequest({ action: 'read', to: host.address, logId: summary.logId, body: null, issuedAtMs: Date.now(), signer: identity });
+        const wipeKey = () => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+        const unauthorized = (/** @type {unknown} */ err) => /PULL_UNAUTHORIZED|REQUEST_UNAUTHORIZED|AUTHORITY_UNAUTHORIZED/u.test(`${String(/** @type {{ code?: unknown } | null} */ (err)?.code ?? '')}:${String(/** @type {{ message?: unknown } | null} */ (err)?.message ?? err)}`);
+        let genesis;
+        try {
+          genesis = await host.genesisOf(summary.logId, { reader });
+        } catch (error) { wipeKey(); if (unauthorized(error)) return null; throw error; }
+        const page = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
         // Home holds a page's keys only while it runs: what comes in as this keyring later (a new
         // device, with nobody else there) needs those Home made itself from the service too
         /** @type {Map<string, string>} */
@@ -494,10 +535,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           await confirmMemberKeys(page, page.id);
           for (const [group, epoch] of now) kept.set(group, epoch);
         };
-        const close = async () => { await page.close().catch(() => {}); identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+        const close = async () => { await page.close().catch(() => {}); wipeKey(); };
         try {
           await page.sync();
-        } catch (error) { await close(); throw error; }
+        } catch (error) { await close(); if (unauthorized(error)) return null; throw error; }
         if (!page.isMember()) { await close(); return null; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), /** @type {typeof fetch} */ (routes.fetch));
         const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.id) ?? null });
@@ -772,7 +813,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       /** Home's latest published cut: its cutTimeMs, source time and grants (null before the first). */
       'homeDelegation.status': async () => {
         const cut = app.session.host && await readHomeDelegation(app.session.host, app.logId);
-        return cut ? { cutTimeMs: cut.cutTimeMs, grants: cut.grants } : null;
+        const cutTimeMs = cut?.cutTimeMs ?? app.session.authority?.latest().registers.timeMs ?? null;
+        return cutTimeMs === null ? null : { cutTimeMs, grants: homeDelegationGrants(roster()) };
       },
       /** Why Home's list last failed to go out (null: it is out); pages that follow it keep the one they have. */
       'homeDelegation.failure': () => delegation.failure(),
@@ -829,16 +871,16 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
             const first = await governed(app, enroll);
             if (first.applied === false) {
               // Where several approve, the code counts once they confirmed it; an earlier one stays until then
-              if (!first.proposed.applied) return { enrollment: await recoveryEnrollmentId(keyring.publicKeyHex), proposed: first.proposed };
+              if (!first.proposed.applied) return { enrollment: await recoveryEnrollmentId(keyring.id), proposed: first.proposed };
               await enroll();
             }
             // One code a person: their previous keyring leaves (its groups rotate)
-            if (await removeRecoveryKeyrings(keyring.publicKeyHex) > 0) {
+            if (await removeRecoveryKeyrings(keyring.id) > 0) {
               // The host holds the keyring's wrap key and the lockboxes of the epochs the removal
               // started, so the code opens Home on a new device
               await enroll();
             }
-            const enrollment = await recoveryEnrollmentId(keyring.publicKeyHex);
+            const enrollment = await recoveryEnrollmentId(keyring.id);
             await saveCopies(bytes, enrollment, { hosted, passkey });
             // A copy of the code before this one goes with it (an approval-required Home has none)
             if (before && before.enrollment !== enrollment && !hosted && !passkey && app.admissionMode !== 'approval') await backup({ action: 'forget', enrollment: before.enrollment });
@@ -920,7 +962,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       },
       /** Make (once) and publish Home's inbox key, so the account's private pages link to Home on their own. */
       'homeInbox.ensure': async () => {
-        if (!app.can('admin') || app.admissionMode === 'approval') return { inbox: null };
+        const regs = registersOf(app), role = accountRoleOf(regs, regs?.accounts.get(app.id) ?? null);
+        if ((!app.can('admin') && role !== 'owner' && role !== 'admin') || app.admissionMode === 'approval') return { inbox: null };
         const first = !links()[HOME_INBOX_ENTRY];
         const pair = await inbox({ publish: true });
         pair.privateKey.fill(0);

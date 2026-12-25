@@ -442,11 +442,12 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const requests = app.joinRequests?.() ?? [];
   // A removal is a settled revoke_device on the log's authority: the runtime wipes this
   // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
-  const selfRemoved = !member && app.session.authority?.latest().registers.revoked?.has(self) === true;
+  const standing = app.status?.standing ?? null;
+  const selfRemoved = !member && (app.session.authority?.latest().registers.revoked?.has(self) === true || standing?.removed === true);
   // Who lets devices in: administrators, and under a quorum its approvers
   const admits = administrator || member && approves(app);
   const ownAccount = members.find(m => m.principalHex === self)?.accountId ?? null;
-  const waits = !member && requests.some(r => r.principalHex === self);
+  const waits = !member && (requests.some(r => r.principalHex === self) || standing?.waits === true);
   return {
     phase: member ? 'admitted' : selfRemoved ? 'removed' : waits ? 'waiting-approval' : 'waiting-admission',
     ...(selfRemoved ? { selfRemoved: true } : {}),
@@ -472,8 +473,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     guests: guestsOf(app),
     /** Banned guest keys and accounts. */
     banned: [...app.banned()].sort(),
+    /** Devices that took the page over by sign-in alone, before an earlier device confirmed them (`app.takenOver()`). */
+    takenOver: typeof app.takenOver === 'function' ? app.takenOver().map(t => ({ device: t.device, atMs: t.atMs, out: [...t.out], canTakeBack: t.back !== null })) : [],
     /** For administrators: people removed from the page, who stay out until one lets them back in (`admission.letBackIn`). */
-    removed: administrator ? removedAccounts(app).map(accountId => ({ accountId, throughHome: homeListsAccount(app, accountId), needsOwner: needsOwner(app, accountId), label: registersOf(app)?.displayNames.get(`account:${accountId}`) ?? null })) : [],
+    removed: administrator ? removedAccounts(app).map(accountId => ({ accountId, throughHome: homeListsAccount(app, accountId), needsOwner: needsOwner(app, accountId), label: registersOf(app)?.displayNames.get(`acct:${accountId}`) ?? registersOf(app)?.displayNames.get(`account:${accountId}`) ?? null })) : [],
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
@@ -737,13 +740,22 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (orgMembers()) await askDepartures().catch(() => {});
       return state();
     },
+    /** Take the page back from a device that took it over by sign-in alone (`app.takeBack()`). */
+    'admission.takeOverBack': async () => { await app.takeBack(); return state(); },
+    /** Confirm a device as its person's (`app.confirmDevice`), ending any pending takeover or sign-in cap. */
+    'admission.confirmDevice': async (/** @type {string | undefined} */ principalHex, /** @type {Parameters<LogApplicationSession['confirmDevice']>[1]} */ options = {}) => {
+      const result = await app.confirmDevice(principalHex, options);
+      return { ...result, state: await state() };
+    },
+    /** Followed-release notices this device has not shown yet (`app.releaseNotices()`): withdrawn, refused, or waiting for an administrator. */
+    'releases.notices': async () => (typeof app.releaseNotices === 'function' ? [...await app.releaseNotices()] : []),
     /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
     'admission.confirmDevices': async (/** @type {readonly string[]} */ devices) => {
       const members = new Set((await app.members()).map(m => m.principalHex));
-      const theirs = devices.filter(key => members.has(principalOfSubject(deviceSubjectOf(key))));
+      const theirs = devices.map(key => principalOfSubject(deviceSubjectOf(key))).filter(id => members.has(id));
       await seen?.confirm(theirs);
       // One that came while the page was open has a notice of that too
-      for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirs.includes(n.publicKey)) notices.splice(i, 1); }
+      for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirs.includes(/** @type {any} */ (n.publicKey))) notices.splice(i, 1); }
       look();
       await looking;
       looked = '';
@@ -792,7 +804,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       // An invitation let this device in, and the log does not know yet whose it is
       const unnamed = () => {
         const regs = registersOf(app);
-        return app.isMember() && regs !== null && !regs.accounts.has(app.id) && [...regs.invites.values()].some(i => i.redeemers.includes(app.id));
+        return app.isMember() && regs !== null && !regs.accounts.has(app.id) && [...regs.invites.values()].some(i => i.redeemers.includes(app.id) || i.redeemers.includes(`pid:${app.id}`));
       };
       if (!app.isMember() || unnamed()) {
         const signedIn = await inviteSignIn(), joining = !app.isMember();
@@ -810,7 +822,10 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         if (joining) await onJoined();
       }
       // A link that carries the page keys opens them now, with nobody else online
-      if (needsKeys(app)) await openWithInvite(app, match[1]).catch(() => 0);
+      if (needsKeys(app)) {
+        const gained = await openWithInvite(app, match[1]).catch(() => 0);
+        if (gained > 0) await app.caughtUp();
+      }
       return state();
     },
     // A device waiting for approval joins with `role`, or `'inherit'` (`{ inherit: true }`): it holds
@@ -819,28 +834,30 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     // and any other request joins with the role it names (its invite's or account's), else writer.
     // A device that did not ask joins with `role` (writer by default).
     'admission.approve': async (/** @type {string} */ publicKey, /** @type {RoleInput | null | undefined} */ role = undefined) => {
+      const id = principalOfSubject(deviceSubjectOf(publicKey));
       const flagless = role === undefined || role === null || (role && typeof role === 'object' && Object.keys(role).length === 0);
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
-      await letDeviceBackIn(app, publicKey);
-      const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
+      await letDeviceBackIn(app, id);
+      const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === id);
       if (request && (flagless || inherit)) {
-        const together = () => app.approvalByProposal(publicKey) !== null;
+        const together = () => app.approvalByProposal(id) !== null;
         if (!together()) {
-          try { await app.approveJoin(publicKey, inherit ? 'inherit' : approvalRole(app, request)); return await state(); }
+          try { await app.approveJoin(id, inherit ? 'inherit' : approvalRole(app, request)); return await state(); }
           catch (error) { await app.sync(); if (!together()) throw error; } // The page asks several approvers since
         }
-        if (await confirmDevice(app, publicKey, thisDevice(app))) return state();
-        return { proposed: { proposalId: approvalNeeded(app, publicKey)?.proposalId ?? null, applied: false }, state: await state() };
+        if (await confirmDevice(app, id, thisDevice(app))) return state();
+        return { proposed: { proposalId: approvalNeeded(app, id)?.proposalId ?? null, applied: false }, state: await state() };
       }
-      if (request) await app.approveJoin(publicKey, roleOf(/** @type {RoleInput} */ (role)));
+      if (request) await app.approveJoin(id, roleOf(/** @type {RoleInput} */ (role)));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
-      else await app.admitMember({ principalHex: publicKey, role: flagless ? 'writer' : roleOf(role) });
+      else await app.admitMember({ principalHex: id, role: flagless ? 'writer' : roleOf(role) });
       return state();
     },
     // Removing a device that only asked to join declines its request; somebody's last device removes the person
     'admission.remove': async (/** @type {string} */ publicKey) => {
-      if (!app.isMember(publicKey) && (app.joinRequests?.() ?? []).some(r => r.principalHex === publicKey)) await app.declineJoin(publicKey);
-      else await removeDevice(app, publicKey, self);
+      const id = principalOfSubject(deviceSubjectOf(publicKey));
+      if (!app.isMember(id) && (app.joinRequests?.() ?? []).some(r => r.principalHex === id)) await app.declineJoin(id);
+      else await removeDevice(app, id, self);
       return { removed: true, state: await state() };
     },
     /**
@@ -916,8 +933,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (input === undefined || input === null) return { banned: [...app.banned()].sort() };
       const { subject, banned = true } = typeof input === 'string' ? { subject: input } : input;
       if (typeof subject !== 'string' || subject.length === 0) throw refused('BAN_INPUT_INVALID', 'A ban names a key (hex) or an account (account:<id>).');
-      if (banned !== false) requireOutranks(app, subject);
-      await app.ban(subject, banned !== false);
+      const target = subject.startsWith('account:') ? `acct:${subject.slice('account:'.length)}` : subject;
+      if (banned !== false) requireOutranks(app, target);
+      await app.ban(target, banned !== false);
       return { banned: [...app.banned()].sort(), state: await state() };
     },
     /**
@@ -936,7 +954,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       if (typeof named?.by === 'string') {
         const by = named.by.trim();
         if (!by.startsWith('account:') && !/^[0-9a-f]{64,}$/u.test(by)) throw refused('WITHDRAW_INPUT_INVALID', 'Withdraw by a key (hex) or account:<id>.');
-        const ids = await app.withdrawBy(by);
+        const target = by.startsWith('account:') ? `acct:${by.slice('account:'.length)}` : by;
+        const ids = await app.withdrawBy(target);
         return { withdrawn: ids.length, factIds: ids, state: await state() };
       }
       const ids = Array.isArray(input) ? /** @type {readonly string[]} */ (input) : named?.factIds;
@@ -1025,6 +1044,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
         const gained = await app.unlockWith(keyring);
         if (gained === 0 && needsKeys(app)) throw refused('KEYRING_KEYS_MISSING', 'This passkey holds no page key yet; an administrator device will add it on its next visit.');
+        if (gained > 0) await app.caughtUp();
         return { unlocked: true, keys: gained, state: await state() };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
@@ -1051,7 +1071,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       try {
         // Where several people approve it is its person's confirmation: the page opens once the others confirm
         if (!app.isMember() && !await approveWithKeyring(app, keyring)) return state();
-        await app.unlockWith(keyring);
+        const gained = await app.unlockWith(keyring);
+        if (gained > 0) await app.caughtUp();
         await onJoined();
         return state();
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
@@ -1083,7 +1104,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   }
   /** @type {OwnerAccess} */
   const access = {
-    'admission.throughKeyring': 'read', 'admission.takeBack': 'write',
+    'admission.throughKeyring': 'read', 'admission.takeBack': 'write', 'admission.takeOverBack': 'write', 'admission.confirmDevice': 'write', 'releases.notices': 'read',
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
@@ -1094,13 +1115,19 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   return {
     methods,
     access,
-    subscribe(/** @type {(message: { readonly topic: 'admission', readonly state: AdmissionState }) => void} */ emit) {
-      let last = '', queued = false, /** @type {ReturnType<typeof setTimeout> | undefined} */ waits, ended = false;
+    subscribe(/** @type {(message: { readonly topic: 'admission', readonly state: AdmissionState } | { readonly topic: 'releaseNotices' }) => void} */ emit) {
+      let last = '', lastReleases = '', queued = false, /** @type {ReturnType<typeof setTimeout> | undefined} */ waits, ended = false;
+      const releaseKey = () => typeof app.followedReleases === 'function'
+        ? app.followedReleases().filter(r => r.withdrawn !== null || r.refused !== null || r.waits !== null)
+          .map(r => `${r.topics[0] ?? ''}:${r.waits?.seq ?? r.line.seq}:${r.withdrawn ?? ''}:${r.refused ?? ''}`).join('|')
+        : '';
       const push = () => {
         if (queued || ended) return;
         queued = true;
         queueMicrotask(() => {
           queued = false;
+          const rk = releaseKey();
+          if (rk !== lastReleases) { lastReleases = rk; if (rk) emit({ topic: 'releaseNotices' }); }
           void state().then(next => {
             const key = JSON.stringify(next);
             if (key !== last) { last = key; emit({ topic: 'admission', state: next }); }

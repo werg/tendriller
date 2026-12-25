@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { serialize } from 'node:v8';
 import { RESOURCE_LIMITS } from '../contract/limits.mjs';
+import { CHRONOLOG_PROTOCOL } from '@chronolog/peer-session';
 const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
 // Attached terminals speak the log owner protocol (`serveLogApplication` / `connectLogApplication`)
-const OWNER_PROTOCOL = 'chronolog/log-owner/v1';
+const OWNER_PROTOCOL = `chronolog/log-owner/${CHRONOLOG_PROTOCOL}`;
 import { createNativeFrames as frames } from './native-transport.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
 import { connectLocalIpc, ensurePrivateDirectory, isWindows, listenLocalIpc, readPrivateJson, writePrivateJsonAtomic } from './ipc.mjs';

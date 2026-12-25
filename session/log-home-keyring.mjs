@@ -14,7 +14,6 @@ import { admitKeyringAs, deviceSubjectOf, principalOfSubject } from '@chronolog/
 import { bytesToHex } from './log-primitives.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../contract/keyring.mjs';
-import { confirmMemberKeys } from './log-member-keys.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
@@ -25,7 +24,7 @@ import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 /** @typedef {HomeSealRef & { readonly box: import('../contract/key-envelope.mjs').KeyEnvelope }} HomeSeal */
 /** @typedef {{ readonly stored: boolean, readonly seal: HomeSealRef | null }} HomeSealAnswer Whether the host took a replacement, and the seal it holds after the call. */
 /** @typedef {{ (): Promise<HomeSealRef | null>, (replacement: HomeSeal & { readonly replaces: string | null }): Promise<HomeSealAnswer> }} HomeSealRoute Reads (no argument) or replaces the page's Home seal. */
-/** @typedef {{ readonly logId?: string | null, readonly source: LogServiceApi }} FollowedLog A log whose list the page follows, and the page's route to it. */
+/** @typedef {{ readonly logId?: string | null, readonly source: LogServiceApi, readonly teamId?: string | null }} FollowedLog A log whose list the page follows, and the page's route to it. */
 /**
  * @typedef {object} HomeLinkOptions
  * @property {string | null} [homeInbox] Home's inbox key (hex), if it published one.
@@ -75,7 +74,7 @@ export async function firstHomeKeyring(homeInbox, logId) {
     const keyring = identity.publicKeyHex, wrapKey = bytesToHex(identity.wrapPublicKey);
     const [inbox, box] = await Promise.all([homeInboxId(homeInbox), sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyring))]);
     return { keyring, wrapKey, seal: { keyring, inbox, box },
-      assertions: [...admitKeyringAs(keyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
+      assertions: [...admitKeyringAs(keyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
   } finally {
     secret.fill(0);
     if (identity) wipe(identity);
@@ -133,7 +132,7 @@ const linking = new WeakMap();
  */
 async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = null, expectAdmin = false }) {
   const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
-  const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source }).catch(() => null) : null;
+  const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source, ...(roster.teamId ? { teamId: roster.teamId } : {}) }).catch(() => null) : null;
   const linked = await linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin });
   const out = { ...(linked ?? {}), ...(delegation ? { delegation } : {}), ...(followsRoster ? { roster: followsRoster } : {}) };
   return Object.keys(out).length ? out : null;
@@ -162,7 +161,8 @@ async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) return { pending: true };
   const inbox = await homeInboxId(homeInbox);
-  const sealedMember = (/** @type {HomeSealRef | null | undefined} */ stored) => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === stored.keyring) : undefined;
+  const idOf = (/** @type {string} */ k) => principalOfSubject(deviceSubjectOf(k));
+  const sealedMember = (/** @type {HomeSealRef | null | undefined} */ stored) => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === idOf(stored.keyring)) : undefined;
   // The host's hint names this Home's keyring, and it is the only one: nothing to do
   if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)) return null;
   let stored = await seal().catch(() => undefined);
@@ -238,10 +238,10 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
     // The seal first: a keyring on the log is never left without a way for Home to reach it
     const answer = await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces });
     if (!answer?.stored) return { seal: answer?.seal ?? null };
-    // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
-    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, keyringScope: HOME_KEYRING_SCOPE, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    // An owner, its wrap key and keys enrolled together (`hostHeld: false` so it holds owner rights)
+    await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false });
     awaitedKeyring.delete(app);
-    return { linked: true, removed: await retireOtherKeyrings(app, keyring.publicKeyHex) };
+    return { linked: true, removed: await retireOtherKeyrings(app, keyring.id) };
   } finally {
     secret.fill(0);
     if (keyring) wipe(keyring);
@@ -266,8 +266,7 @@ export async function renewHomeKeyring(app, { homeInbox, seal }) {
   let kept = false;
   try {
     const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
-    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, keyringScope: HOME_KEYRING_SCOPE, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-    await confirmMemberKeys(app, keyring.publicKeyHex);
+    await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false });
     kept = (await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored;
     return kept ? secret : null;
   } finally {
@@ -276,7 +275,7 @@ export async function renewHomeKeyring(app, { homeInbox, seal }) {
   }
 }
 /** Remove every Home keyring of the page but the one `app` acts as. @param {LogApplicationSession} app */
-export const retireHomeKeyrings = app => retireOtherKeyrings(app, app.publicKeyHex);
+export const retireHomeKeyrings = app => retireOtherKeyrings(app, app.id);
 /**
  * A page's Home seal by Home's route to the account's pages (`homePageRoutes`), as `HomeSealRoute`.
  * @param {Pick<import('./log-home.mjs').HomePageRoutes, 'json'>} pages @param {string} pageId

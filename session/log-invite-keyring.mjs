@@ -82,7 +82,7 @@ export async function attachInviteKeys(app, invite) {
 export async function openWithInvite(app, token) {
   const keyring = await inviteKeyringIdentity(token, app.logId);
   try {
-    if (!app.isMember() || !app.isMember(keyring.publicKeyHex)) return 0;
+    if (!app.isMember() || !app.isMember(keyring.id)) return 0;
     return await app.unlockWith(keyring);
   } finally { wipe(keyring); }
 }

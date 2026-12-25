@@ -127,7 +127,7 @@ export function groupAskExtensions(app, { admit }) {
   const members = () => app.members();
   const mayAdmit = (/** @type {string} */ group) => {
     const authority = app.session.authority;
-    return Boolean(authority?.latest()) && authority?.can(app.publicKeyHex, 'admit', keysTarget(group), authority.latestTimeMs) === true;
+    return Boolean(authority?.latest()) && authority?.can(app.id, 'admit', keysTarget(group), authority.latestTimeMs) === true;
   };
   /** @returns {ListChange[]} the changes that put `subject` on `to` (null: on neither list) */
   const moveTo = (/** @type {string} */ group, /** @type {string} */ subject, /** @type {string | null} */ to) => {
@@ -202,7 +202,7 @@ export function groupAskExtensions(app, { admit }) {
         const decl = normalizeGroupDeclaration(/** @type {string} */ (raw?.label), raw);
         const g = declared().find(x => x.label === decl.label);
         if (!g) throw refused('GROUP_UNKNOWN', `This page has no group ${decl.label}; its groups are fixed when its log is created.`);
-        const accountId = members().find(m => m.principalHex === app.publicKeyHex)?.accountId ?? '';
+        const accountId = members().find(m => m.principalHex === app.id)?.accountId ?? '';
         if (!AGENT.test(accountId)) throw refused('GROUP_ASK_AGENTS_ONLY', 'Only an agent asks to be let into a group.');
         const member = declaredAgentSelector(decl, accountId);
         if (member === null) throw refused('GROUP_ASK_NOT_DECLARED', `groups.${decl.label} in tendril.json does not name this agent (account:${accountId}).`);

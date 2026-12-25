@@ -160,7 +160,8 @@ export async function publishPageRelease({ request, session, files, assets, tree
 }
 
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
-const ROUTE_KEY = /^(?:account:.{1,256}|pk:[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
+const ROUTE_KEY = /^(?:(?:acct|account):.{1,256}|(?:pid|pk):[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
+const normalizeRouteKey = (/** @type {string} */ key) => key.startsWith('account:') ? `acct:${key.slice('account:'.length)}` : key.startsWith('pk:') && key.length === 67 ? `pid:${key.slice(3)}` : key;
 const branchFailure = (/** @type {string} */ code, message = code) => Object.assign(Error(message), { code });
 
 /**
@@ -309,9 +310,10 @@ export function branchExtensions(app, { base = null, request = null } = {}) {
       return { branch, policy: value };
     },
     'branches.route': async (/** @type {string} */ key, /** @type {string | null} */ branch) => {
-      if (key !== 'default' && (typeof key !== 'string' || !ROUTE_KEY.test(key))) throw branchFailure('route_key_invalid', 'Route account:<id>, pk:<key>, invite:<id>, link:<id> or default.');
-      await submitBranchFacts(app, [{ relation: 'route', key, branch: branch === null ? null : name(branch) }]);
-      return { key, branch };
+      if (key !== 'default' && (typeof key !== 'string' || !ROUTE_KEY.test(key))) throw branchFailure('route_key_invalid', 'Route acct:<id>, pid:<id>, invite:<id>, link:<id> or default.');
+      const normalized = key === 'default' ? key : normalizeRouteKey(key);
+      await submitBranchFacts(app, [{ relation: 'route', key: normalized, branch: branch === null ? null : name(branch) }]);
+      return { key: normalized, branch };
     },
     /** `{ branch, inviteId, restricted?, hidden? }`: route the invite to the branch, and restrict the branch's reads to it. */
     'branches.inviteRoute': async (/** @type {{ branch?: string, inviteId?: string, restricted?: boolean, hidden?: boolean }} */ { branch, inviteId, restricted = false, hidden = false } = {}) => {

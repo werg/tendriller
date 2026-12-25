@@ -234,7 +234,8 @@ export function describeDefinition(definition) {
 export function pageSession(log, { applicationId = log.applicationId, definition = null, extensions = /** @type {{ readonly extensions?: PageExtensions }} */ (log).extensions ?? null } = {}) {
   // No write of the page waits for ever behind a command it stopped at
   const session = withStops(log);
-  const identity = Object.freeze({ publicKey: session.publicKeyHex });
+  const sessionId = /** @type {{ readonly id?: unknown }} */ (session).id;
+  const identity = Object.freeze({ publicKey: session.publicKeyHex, ...(typeof sessionId === 'string' ? { id: sessionId } : {}) });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
     return describeDefinition(definition);

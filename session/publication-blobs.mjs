@@ -183,7 +183,8 @@ export async function recoverPublicationAsset(session, file, options = {}) {
 
   const blobHash = CAS_REF.exec(blob ?? '')?.[1];
   if (!blobHash || typeof session?.content?.get !== 'function') return null;
-  const peerBytes = await session.content.get(blobHash, {
+  const mediaType = typeof file.type === 'string' && file.type.length > 0 ? file.type : 'application/octet-stream';
+  const peerBytes = await session.content.get({ profile: 'chronolog-blob-v2', visibility: 'public', hash: blobHash, bytes: file.size, mediaType }, {
     expectedBytes: file.size,
     cache,
     ...(signal === undefined ? {} : { signal }),

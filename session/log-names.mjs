@@ -183,7 +183,7 @@ export function pageNames({ app, page, store, fetchName, renewGuest }) {
       /** Whether the first-connect line was answered here (any choice). */
       acknowledged: agent || now?.choice != null,
       /** How others see this device when it shows no name. */
-      alias: String(app.publicKeyHex ?? '').slice(0, 4),
+      alias: String(/** @type {{ readonly id?: string }} */ (app).id ?? app.publicKeyHex ?? '').slice(0, 4),
       /** Whether this device may write here without joining (an open page's guest writes). */
       guestWrites: !member && opensToGuests,
       /** The name on the page log now (members). */

@@ -282,7 +282,7 @@ export function actsAsCreator(app) {
   const { creator, creatorAccountId } = app.genesis, regs = registersOf(app);
   if (app.id === creator) return true;
   return creatorAccountId !== undefined && regs?.revoked.has(creator) === true
-    && regs.accounts.get(app.id) === creatorAccountId && app.can('govern');
+    && regs.accounts.get(app.id) === creatorAccountId && app.can('admin');
 }
 
 /**
@@ -292,24 +292,8 @@ export function actsAsCreator(app) {
  * @param {LogApplicationSession} app @param {string} role
  */
 export async function setOwnerGrant(app, role) {
-  const creatorAccount = app.genesis.creatorAccountId;
-  if (creatorAccount !== undefined && role !== 'owner' && grantsTo(registersOf(app), accountSubject(creatorAccount)).includes('owner')) {
-    if (!actsAsCreator(app)) {
-      throw Object.assign(Error("Change the owner grant from the device that created this page: its account's owner grant is that device's."), { code: 'ADMISSION_GRANT_CREATOR' });
-    }
-    // One fact: the creator device keeps owning, its account joins the owner accounts at `role`
-    const regs = registersOf(app);
-    const device = deviceSubjectOf(app.publicKeyHex);
-    await submitAssertions(app, [
-      ...(grantsTo(regs, device).includes('owner') ? [] : [{ relation: /** @type {const} */ ('grant'), subject: device, role: 'owner', target: PAGE }]),
-      ...ownerAccountAssertions(regs, creatorAccount, role),
-      ...(grantsTo(regs, OWNERS_GROUP).length > 0 && !grantsTo(regs, OWNERS_GROUP).includes(role) ? [{ relation: /** @type {const} */ ('grant'), subject: OWNERS_GROUP, role, target: PAGE }] : []),
-      ...grantsTo(regs, OWNERS_GROUP).filter(r => r !== role).map(r => ({ relation: /** @type {const} */ ('revoke_grant'), subject: OWNERS_GROUP, role: r, target: PAGE })),
-      { relation: 'revoke_grant', subject: accountSubject(creatorAccount), role: 'owner', target: PAGE },
-    ]);
-    return;
-  }
-  if (grantsTo(registersOf(app), OWNERS_GROUP).length === 0 && role === 'owner') return;
+  const regs = registersOf(app);
+  if (grantsTo(regs, OWNERS_GROUP).length === 0 && role === 'owner') return;
   await setGrant(app, OWNERS_GROUP, role);
 }
 

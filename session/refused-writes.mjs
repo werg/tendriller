@@ -141,3 +141,78 @@ export function noticeRefusedWrites(session) {
     hide: operationId => removePageNotice(`refused:${operationId}`),
   }, { standard: true });
 }
+
+/** @typedef {import('@chronolog/peer-session').FollowedRelease} FollowedRelease */
+
+/**
+ * Show each followed-release notice once on this device (`app.releaseNotices()`): a withdrawn
+ * upstream release, one that could not take over the state, or one waiting for an administrator.
+ * @param {{ readonly extensions?: import('./page-session.mjs').PageExtensions | null }} session
+ */
+export function noticeReleaseEvents(session) {
+  const ext = session?.extensions;
+  if (!ext?.call) return () => {};
+  let busy = false;
+  const pull = () => {
+    if (busy) return;
+    busy = true;
+    void Promise.resolve(ext.call('releases.notices', [])).then(items => {
+      if (!Array.isArray(items)) return;
+      for (const r of /** @type {readonly FollowedRelease[]} */ (items)) {
+        const topic = r.topics[0] ?? r.domain;
+        const seq = r.waits?.seq ?? r.line.seq;
+        const kind = r.withdrawn !== null ? 'withdrawn' : r.refused !== null ? 'refused' : 'waits';
+        const title = kind === 'withdrawn' ? `The release running on ${topic} was withdrawn.`
+          : kind === 'refused' ? `A newer release for ${topic} could not start.`
+          : `A newer release for ${topic} is waiting for an administrator.`;
+        const advice = kind === 'withdrawn'
+          ? 'This page keeps running what it had until a replacement is published or an administrator updates it.'
+          : kind === 'refused'
+            ? 'The earlier program continues running with your data unchanged.'
+            : `It needs an administrator to allow: ${(r.waits?.needs ?? []).join(', ') || 'new permissions'}.`;
+        const details = [r.withdrawn, r.refused, r.waits ? `release #${r.waits.seq}: ${r.waits.needs.join(', ')}` : null].filter(Boolean).join('\n');
+        showPageNotice({
+          id: `release:${topic}:${seq}:${kind}`,
+          group: 'page release notices',
+          title, advice,
+          ...(details ? { details } : {}),
+        });
+      }
+    }).catch(() => {}).finally(() => { busy = false; });
+  };
+  pull();
+  const stop = ext.subscribe?.(message => {
+    if (/** @type {{ topic?: unknown } | null} */ (message)?.topic === 'releaseNotices') pull();
+  });
+  return () => { stop?.(); };
+}
+
+/**
+ * Show a takeover notice when a device took this page over by sign-in alone (`app.takenOver()`),
+ * with a one-click action for any earlier device to take the page back (`app.takeBack()`).
+ * @param {{ readonly extensions?: import('./page-session.mjs').PageExtensions | null }} session
+ */
+export function noticeTakeover(session) {
+  const ext = session?.extensions;
+  if (!ext?.call) return () => {};
+  const sync = (/** @type {{ readonly takenOver?: readonly { readonly device: string, readonly atMs: number, readonly canTakeBack: boolean }[] } | null | undefined} */ st) => {
+    const list = st?.takenOver ?? [];
+    if (!list.length) { removePageNotice('taken-over'); return; }
+    const canTakeBack = list.some(t => t.canTakeBack);
+    showPageNotice({
+      id: 'taken-over',
+      title: list.length === 1 ? 'A device took this page over by signing in alone.' : `${list.length} devices took this page over by signing in alone.`,
+      advice: canTakeBack
+        ? 'If that was not you, take the page back now to remove it and restore your earlier devices. If it was you, confirm the device in Devices.'
+        : 'Confirm the device in Devices from an earlier device, or check with another owner.',
+      actions: canTakeBack ? [{ label: 'Take page back', primary: true, run: () => ext.call('admission.takeOverBack', []) }] : [],
+      details: list.map(t => `${t.device.slice(0, 16)} (${new Date(t.atMs).toLocaleString()})`).join('\n'),
+    });
+  };
+  void Promise.resolve(ext.call('admission.state', [])).then(st => sync(/** @type {Parameters<typeof sync>[0]} */ (st))).catch(() => {});
+  const stop = ext.subscribe?.(message => {
+    const m = /** @type {{ topic?: unknown, state?: Parameters<typeof sync>[0] } | null} */ (message);
+    if (m?.topic === 'admission') sync(m.state);
+  });
+  return () => { stop?.(); removePageNotice('taken-over'); };
+}

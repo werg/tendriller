@@ -14,7 +14,7 @@
 // invitations and acceptances (`_tendril/account/guardians/*`), and lets a contact reach the Homes
 // it guards (`_tendril/account/guarding/<home>/log/<method>`: read the log's authority and submit a
 // `recovery_share` signed by its guardian key, only while that Home's log lists the key).
-import { bytesToHex, deriveLogPrincipal, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, deriveLogPrincipal, deviceSubjectOf, hexToBytes, principalOfSubject } from '@chronolog/peer-session';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.mjs';
 
@@ -204,7 +204,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route, sandbo
         const data = await requireRoute().json('guardians');
         const recovery = recoveryStatus(app);
         const onLog = new Set(recovery.guardians?.contacts.map(c => c.publicKey) ?? []);
-        const contacts = (data.contacts ?? []).map(c => ({ ...c, onLog: Boolean(c.publicKeyHex && onLog.has(c.publicKeyHex)) }));
+        const contacts = (data.contacts ?? []).map(c => ({ ...c, onLog: Boolean(c.publicKeyHex && onLog.has(principalOfSubject(deviceSubjectOf(c.publicKeyHex)))) }));
         const homes = guarding ? await Promise.all((data.guarding ?? []).map(home => guardedView(home).catch(error => ({ ...home, listed: null, requests: [], error: /** @type {Caught} */ (error)?.code ?? 'unreachable' })))) : data.guarding ?? [];
         return { contacts, incoming: data.incoming ?? [], guarding: homes, recovery, helper: data.key ?? null };
       },

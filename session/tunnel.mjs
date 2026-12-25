@@ -298,8 +298,8 @@ async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}
   }
 }
 
-/** This device's signing key: the page session names it `identity.publicKey`, a log session `publicKeyHex`. */
-const selfKey = (/** @type {TunnelSession} */ session) => session.identity?.publicKey ?? session.publicKeyHex ?? null;
+/** This device's authenticated signal author id: the 64-hex principal id in Chronolog 0.4.0, falling back to `identity.publicKey` for mocks. */
+const selfKey = (/** @type {TunnelSession} */ session) => /** @type {{ readonly id?: string }} */ (session).id ?? session.identity?.publicKey ?? session.publicKeyHex ?? null;
 
 // Chronolog authenticates each signal. Independent ephemeral ML-KEM-768 endpoint keys
 // keep tunnel traffic private from other admitted application members. Each frame
@@ -771,12 +771,18 @@ export function createTunnelClient(session, {
   const lifetime = combineSignals(stop.signal, session.signal, signal);
   const relay = relayEndpoint(session, id);
   lifetime.addEventListener('abort', () => relay.close(), { once: true });
+  /** Accept either a 64-hex principal id (Chronolog 0.4.0) or a 3904-hex ML-DSA-65 public key. */
+  const resolvePeer = async (/** @type {string | null} */ p) => {
+    if (!p || p.length !== 3904) return p;
+    const { deviceSubjectOf, principalOfSubject } = await import('@chronolog/peer-session');
+    return principalOfSubject(deviceSubjectOf(p));
+  };
   let /** @type {RelayPeer | null} */ selected = peer && relayKey ? { peer, relayKey } : null;
   let /** @type {Promise<RelayPeer> | null} */ finding = null;
   /** @returns {Promise<RelayPeer>} */
   function findRelay() {
     if (selected) return Promise.resolve(selected);
-    return finding ??= new Promise((/** @type {(relay: RelayPeer) => void} */ resolve, reject) => {
+    return finding ??= resolvePeer(peer).then(resolvedPeer => new Promise((/** @type {(relay: RelayPeer) => void} */ resolve, reject) => {
       const search = new AbortController();
       const until = combineSignals(search.signal, lifetime, AbortSignal.timeout(timeoutMs));
       const abort = () => {
@@ -785,7 +791,7 @@ export function createTunnelClient(session, {
       if (until.aborted) { abort(); return; }
       until.addEventListener('abort', abort, { once: true });
       watchTunnels(session, {
-        signal: until, tunnelId: id, peer,
+        signal: until, tunnelId: id, peer: resolvedPeer,
         onChange(tunnels) {
           const candidate = tunnels.find(t => t.relayKey && (!relayKey || t.relayKey === relayKey));
           if (!candidate) return;
@@ -794,7 +800,7 @@ export function createTunnelClient(session, {
           search.abort();
         },
       });
-    }).finally(() => { finding = null; });
+    })).finally(() => { finding = null; });
   }
 
   /** @type {Map<string, PendingRequest>} */

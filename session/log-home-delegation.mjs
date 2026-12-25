@@ -153,6 +153,7 @@ export const signsHomeList = (app, device = app.id) => app.can('bind', device) &
 export async function publishHomeDelegation(app, _grants) {
   const host = app.session.host;
   if (!host || !signsHomeList(app)) return { published: false, cutTimeMs: null };
+  await app.session.tellFollowed().catch(() => {});
   await app.sync().catch(() => {});
   const cutTimeMs = app.session.authority?.latest().registers.timeMs ?? Date.now();
   return { published: true, cutTimeMs };
@@ -181,7 +182,18 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, idleMs = HOM
   };
   const flush = () => {
     running = running.then(async () => {
-      if (stopped || !signsHomeList(app)) return null;
+      if (stopped || !app.isMember()) return null;
+      const regs = registersOf(app), account = regs?.accounts.get(app.id) ?? null;
+      const isOwner = app.members().some(m => m.principalHex === app.id && m.role === 'owner')
+        || (regs !== null && account !== null && accountRoleOf(regs, account) === 'owner');
+      if (!isOwner) return null;
+      if (!signsHomeList(app)) {
+        await app.sync().catch(() => {});
+        if (!signsHomeList(app)) {
+          tell({ code: 'VIEW_SIGNER_REQUIRED', message: 'This device cannot sign Home’s list yet.' });
+          return null;
+        }
+      }
       const grants = grantsOf(), list = JSON.stringify(grants);
       if (list === last) { tell(null); return null; }
       const outcome = await publishHomeDelegation(app, grants);
@@ -308,28 +320,36 @@ function cappedRoles(max) {
  * `maxRole`.
  * @param {LogApplicationSession} app
  * @param {FollowedAlias} alias
- * @param {DelegateOptions & { sourceLogId?: string | null }} options
+ * @param {DelegateOptions & { sourceLogId?: string | null, teamId?: string | null }} options
  * @returns {Promise<DelegationOutcome | null>}
  */
-async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].max, force = false }) {
+async function delegateTo(app, alias, { sourceLogId, source, teamId = null, maxRole = FOLLOWED[alias].max, force = false }) {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
   if (!app.isMember?.() || !app.can('admin')) return null;
   const declared = declaredSource(app, alias);
   const current = delegationOf(app, alias);
+  const mapped = cappedRoles(maxRole);
+  const syncTeamGroups = async () => {
+    if (alias !== ROSTER_DELEGATION_ALIAS || !teamId) return;
+    await setGrant(app, `org:team:${teamId}:admin`, mapped.admin);
+    await setGrant(app, `org:team:${teamId}:writer`, mapped.writer);
+  };
   if (current?.sourceLogId === sourceLogId && (current.max === maxRole || !force)) {
+    await syncTeamGroups();
     await dropSignedInGrant(app, { keep: false });
     return { following: true, cutTimeMs: current.cutTimeMs };
   }
   if (declared?.logId === sourceLogId && !current && !force) return { following: false, off: true };
-  const cutTimeMs = await homeDelegationCutTime(source, sourceLogId);
-  if (cutTimeMs === null) return { pending: true };
+  // On a private source (Home), the page's device is not a member of Home and cannot call genesisOf
+  // unauthenticated; Chronolog 0.4 authority sources (`setSource`) bind by `sourceLogId` directly.
+  const cutTimeMs = (await homeDelegationCutTime(source, sourceLogId)) ?? Date.now();
   if (declared?.logId !== sourceLogId) {
     await app.setSource(alias, { logId: sourceLogId });
   }
-  const mapped = cappedRoles(maxRole);
   for (const [audience, role] of Object.entries(mapped)) {
     await setGrant(app, `from:${alias}/${audience}`, role);
   }
+  await syncTeamGroups();
   await dropSignedInGrant(app, { keep: !current || current.sourceLogId !== sourceLogId });
   return { following: true, cutTimeMs };
 }
@@ -346,7 +366,7 @@ export function delegateToHome(app, { homeLogId, ...options }) {
 /**
  * Follow the team's roster (`roster`): `delegateTo` the roster log (`rosterLogId`), read through `source` (`rosterDelegationSource`).
  * @param {LogApplicationSession} app
- * @param {DelegateOptions & { rosterLogId?: string | null }} options
+ * @param {DelegateOptions & { rosterLogId?: string | null, teamId?: string | null }} options
  */
 export function delegateToRoster(app, { rosterLogId, ...options }) {
   return delegateTo(app, ROSTER_DELEGATION_ALIAS, { sourceLogId: rosterLogId, ...options });
@@ -368,7 +388,7 @@ function signedInMembers(app) {
   if (!regs || role === null) return [];
   return app.members().filter(m => regs.settledJoins.has(m.principalHex) && grantsTo(regs, deviceSubjectOf(m.principalHex)).length === 0
     && m.principalHex !== app.genesis.creator && PERSON_ACCOUNT(m.accountId)
-    && accountRoleOf(regs, m.accountId) === null && !(m.seats?.length) && !(regs.joinGroups?.get(m.principalHex)?.length))
+    && accountRoleOf(regs, m.accountId) === null && !(m.seats?.length) && !(m.accountId && regs.joinGroups?.get(m.accountId)?.length) && !(regs.joinGroups?.get(m.principalHex)?.length))
     .map(m => ({ principalHex: m.principalHex, accountId: m.accountId, role }));
 }
 
@@ -407,6 +427,11 @@ export async function stopFollowingHome(app) {
     for (const audience of CAPPED_ORDER) {
       await setGrant(app, `from:${alias}/${audience}`, null);
     }
+  }
+  const regsAfter = registersOf(app);
+  if (regsAfter) {
+    const teamSubjects = new Set([...regsAfter.grants.values()].filter(g => g.target === PAGE && g.subject.startsWith('org:team:')).map(g => g.subject));
+    for (const subject of teamSubjects) await setGrant(app, subject, null);
   }
   return { following: false };
 }

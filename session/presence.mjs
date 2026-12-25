@@ -57,7 +57,9 @@ const presenceError = (/** @type {string} */ code, /** @type {string} */ message
  * @param {PresenceSession | null | undefined} session
  * @returns {string}
  */
-const selfOf = session => typeof session?.publicKeyHex === 'string' ? session.publicKeyHex
+const selfOf = session => typeof (/** @type {{ readonly id?: unknown }} */ (session))?.id === 'string' ? /** @type {{ readonly id: string }} */ (session).id
+  : typeof (/** @type {{ readonly identity?: { readonly id?: unknown } | null }} */ (session))?.identity?.id === 'string' ? /** @type {{ readonly identity: { readonly id: string } }} */ (session).identity.id
+  : typeof session?.publicKeyHex === 'string' ? session.publicKeyHex
   : typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : '';
 
 /**

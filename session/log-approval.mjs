@@ -69,23 +69,36 @@ const requestOf = (app, publicKey) => (app.joinRequests?.() ?? []).find(r => r.p
  * @param {string} [publicKey]
  * @returns {ApprovalNeeded | null}
  */
-export function approvalNeeded(app, publicKey = app.publicKeyHex) {
-  const needed = app.approvalByProposal(publicKey), request = requestOf(app, publicKey);
-  if (needed === null || request === undefined) return null;
+export function approvalNeeded(app, publicKey = app.id) {
+  const keyId = principalOfSubject(deviceSubjectOf(publicKey));
+  const needed = app.approvalByProposal(keyId), request = requestOf(app, keyId);
+  if (needed === null || request === undefined) {
+    const standingApproval = keyId === app.id ? app.status?.standing?.approval ?? null : null;
+    if (!standingApproval) return null;
+    return {
+      proposalId: standingApproval.proposalId,
+      missing: standingApproval.missing ?? 0,
+      threshold: standingApproval.threshold ?? 0,
+      own: (standingApproval.endorsements ?? 0) > 0 ? 'confirmed' : 'device',
+      code: true,
+      confirmed: false,
+      ownerFirst: false,
+    };
+  }
   const open = openRequests(app, request), { accountId, threshold } = needed;
   return {
     proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, (threshold ?? 0) - (open[0]?.endorsements ?? 0)), threshold: threshold ?? 0,
-    own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : app.quorumApprovers().includes(`account:${accountId}`) ? 'device' : null,
+    own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : app.quorumApprovers().includes(`acct:${accountId}`) ? 'device' : null,
     code: accountId !== null && app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
     confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.id)),
-    ownerFirst: open.length === 0 && publicKey !== app.id && accountId !== null && !mayAsk(app, app.id, accountId),
+    ownerFirst: open.length === 0 && keyId !== app.id && accountId !== null && !mayAsk(app, app.id, accountId),
   };
 }
 
 /** How a person confirms: with this device (`thisDevice`) or a recovery code (`withKeyring`). Each rejects when the page refuses. @typedef {{ readonly key: string, endorse(proposalId: string): Promise<unknown>, propose(assertion: AuthorityAssertion): Promise<unknown>, withdraw(proposalId: string): Promise<unknown> }} Approver */
 
 /** @param {LogApplicationSession} app @returns {Approver} */
-export const thisDevice = app => ({ key: app.publicKeyHex, endorse: id => app.endorse(id), propose: assertion => app.propose([assertion]), withdraw: id => app.withdrawProposal(id) });
+export const thisDevice = app => ({ key: app.id, endorse: id => app.voice(id, 'yes'), propose: assertion => app.propose([assertion]), withdraw: id => app.withdrawProposal(id) });
 
 /** @param {LogApplicationSession} app @param {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} keyring @returns {Approver} */
 function withKeyring(app, keyring) {
@@ -93,7 +106,7 @@ function withKeyring(app, keyring) {
     const answer = await app.session.submitAuthorityAs(keyring, [assertion]);
     if (answer.ok === false) throw Object.assign(Error(`${answer.code}: ${'reason' in answer ? String(answer.reason) : ''}`), { code: answer.code });
   };
-  return { key: keyring.publicKeyHex, endorse: proposalId => submit({ relation: 'voice', proposalId, says: 'yes' }), withdraw: proposalId => submit({ relation: 'withdraw_proposal', proposalId }),
+  return { key: keyring.id, endorse: proposalId => submit({ relation: 'voice', proposalId, says: 'yes' }), withdraw: proposalId => submit({ relation: 'withdraw_proposal', proposalId }),
     propose: assertion => submit({ relation: 'propose', nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), expiresAtMs: app.session.nowMs() + REQUEST_LASTS_MS, assertions: [assertion] }) };
 }
 const REQUEST_LASTS_MS = 7 * 86_400_000;
@@ -151,8 +164,11 @@ export async function confirmDevice(app, publicKey, approver) {
  * @param {LogApplicationSession} app @param {import('@chronolog/peer-session/log-service').LogPrincipalIdentity} keyring
  */
 export async function confirmWithCode(app, keyring) {
-  if (app.approvalByProposal() === null && (await app.approveJoinWith(keyring)).applied) return true;
-  return confirmDevice(app, app.publicKeyHex, withKeyring(app, keyring));
+  if (app.approvalByProposal() === null) {
+    const { applied } = await app.approveJoinWith(keyring);
+    if (applied || requestOf(app, app.id) === undefined) return applied;
+  }
+  return confirmDevice(app, app.id, withKeyring(app, keyring));
 }
 
 /**
@@ -169,14 +185,15 @@ export function codeLetsIn(app, keyring, accountId) {
 /** Whether a recovery code can let this waiting device in. Nobody else is told that there is one. @param {LogApplicationSession} app */
 export function codeForWaiting(app) {
   const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.id);
-  return request !== undefined && app.keyrings({ scope: RECOVERY_SCOPE }).some(k => codeLetsIn(app, k.principalHex, request.accountId));
+  if (request !== undefined) return app.keyrings({ scope: RECOVERY_SCOPE }).some(k => codeLetsIn(app, k.principalHex, request.accountId));
+  return app.status?.standing?.waits === true;
 }
 
 /** Whether this device approves access changes under the page's quorum. @param {LogApplicationSession} app */
 export function approves(app) {
   if (!app.quorum) return false;
   const account = registersOf(app)?.accounts.get(app.id), approvers = app.quorumApprovers();
-  return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.id}`);
+  return (account !== undefined && approvers.includes(`acct:${account}`)) || approvers.includes(`pid:${app.id}`);
 }
 
 /**
@@ -186,7 +203,7 @@ export function approves(app) {
  * @returns {KeyringMember[]}
  */
 export function ownRecoveryCodes(app) {
-  const mine = personOf(app, app.publicKeyHex);
+  const mine = personOf(app, app.id);
   return app.keyrings({ scope: RECOVERY_SCOPE }).filter(k => k.keyringOwner?.accountId === undefined || k.keyringOwner.accountId === mine)
     .sort((a, b) => (a.keyringOwner?.atMs ?? 0) - (b.keyringOwner?.atMs ?? 0));
 }
@@ -202,6 +219,6 @@ export function keyringOrigin(app, { keyringOwner }, labelOf) {
   if (!keyringOwner) return null;
   // The page names no account for one made on a device that is in by its sign-in only: the device's own then
   const accountId = keyringOwner.accountId ?? registersOf(app)?.accounts.get(keyringOwner.principalHex) ?? null;
-  return { accountId, mine: accountId !== null && accountId === personOf(app, app.publicKeyHex), publicKey: keyringOwner.principalHex,
+  return { accountId, mine: accountId !== null && accountId === personOf(app, app.id), publicKey: keyringOwner.principalHex,
     device: app.isMember(keyringOwner.principalHex) ? labelOf(keyringOwner.principalHex) : null, deviceGone: !app.isMember(keyringOwner.principalHex), atMs: keyringOwner.atMs };
 }

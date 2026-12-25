@@ -22,13 +22,13 @@ const refused = (/** @type {string} */ code, /** @type {string} */ message) => O
 /** The account a key acts for, a removed key's too. */
 const accountOf = (/** @type {LogApplicationSession} */ app, /** @type {string} */ publicKey) =>
   registersOf(app)?.accounts.get(principalOfSubject(deviceSubjectOf(publicKey))) ?? null;
-const banOf = (/** @type {string} */ accountId) => `account:${accountId}`;
+const banOf = (/** @type {string} */ accountId) => `acct:${accountId}`;
 const memberships = (/** @type {LogApplicationSession} */ app) => [...(registersOf(app)?.groupMembers.values() ?? [])];
 const isRemoved = (/** @type {LogApplicationSession} */ app, /** @type {string} */ accountId) =>
   memberships(app).some(m => m.group === REMOVED_GROUP && m.member === accountSubject(accountId));
 
 /** Whether this device may ban on the page. @param {LogApplicationSession} app */
-export const mayBan = app => { const regs = registersOf(app); return regs !== null && capable(app.genesis, regs, app.publicKeyHex, 'moderate'); };
+export const mayBan = app => { const regs = registersOf(app); return regs !== null && capable(app.genesis, regs, app.id, 'moderate'); };
 
 /**
  * Refuse to ban whoever can do more on the page than this device: the account by what names it, and
@@ -38,8 +38,9 @@ export const mayBan = app => { const regs = registersOf(app); return regs !== nu
 export function requireOutranks(app, subject) {
   const regs = registersOf(app);
   if (regs === null) return;
-  const accountId = subject.startsWith('account:') ? subject.slice('account:'.length) : null;
-  const devices = app.members().filter(m => (accountId === null ? m.principalHex === subject : m.accountId === accountId));
+  const accountId = subject.startsWith('acct:') ? subject.slice('acct:'.length) : subject.startsWith('account:') ? subject.slice('account:'.length) : null;
+  const subjectId = accountId === null ? principalOfSubject(deviceSubjectOf(subject)) : null;
+  const devices = app.members().filter(m => (accountId === null ? m.principalHex === subjectId : m.accountId === accountId));
   const state = authorityStateOf(app.genesis, regs), me = deviceSubjectOf(app.publicKeyHex), at = Date.now();
   if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => undominated(state, me, s, at) !== null)) return;
   const owner = devices.some(m => m.role === 'owner') || accountRoleOf(regs, accountId) === 'owner';
@@ -52,7 +53,7 @@ export function requireOutranks(app, subject) {
  * hosted connection's access is its grant at the host.
  * @param {LogApplicationSession} app @param {string | null | undefined} accountId @param {string | null} [self]
  */
-const keepsOut = (app, accountId, self = accountOf(app, app.publicKeyHex)) =>
+const keepsOut = (app, accountId, self = accountOf(app, app.id)) =>
   PERSON_ACCOUNT(accountId) && accountId !== self && accountId !== app.genesis?.creatorAccountId;
 
 /**

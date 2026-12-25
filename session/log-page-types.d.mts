@@ -54,6 +54,7 @@ export interface PageLogInfo {
   readonly homeSeal?: HomeSealRef | null;
   /** The team's roster log, on a team's page or its Home. */
   readonly rosterLogId?: string | null;
+  readonly ownerTeamId?: string | null;
   /** The host's central-access keyring (null: off, Paranoid, a public page or no log yet). */
   readonly centralAccess?: CentralAccessOffer | null;
   /** The digest of the application definition the host holds. */

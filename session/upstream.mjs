@@ -370,8 +370,8 @@ async function boundedResponseBytes(response, maximum) {
  */
 async function serviceReleaseChannel(spec, { fetcher = globalThis.fetch, signal }) {
   try {
-    const response = await fetcher(new URL('/api/release-channel', spec.url).href, { signal, redirect: 'error', credentials: 'omit' });
-    if (!response.ok) { await response.body?.cancel(); return null; }
+    const response = await fetcher(new URL('/api/release-channel', spec.url).href, { signal, redirect: 'manual', credentials: 'omit' });
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) || !response.ok) { await response.body?.cancel(); return null; }
     return normalizeReleaseChannelSource((await response.json()).releaseChannel);
   } catch { return null; }
 }

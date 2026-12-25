@@ -16,7 +16,7 @@
 // a page takes the sign-in service's word and Home holds no keyring (a public page, or the keyring is
 // gone), Home joins as a device of the owner for the moment of the removal, with a key made for that.
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity, deriveLogPrincipal } from '@chronolog/peer-session/log-service';
-import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, hexToBytes, principalOfSubject, signHostRequest } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.mjs';
 import { governed } from './log-governance.mjs';
@@ -68,14 +68,14 @@ async function pool(items, width, work) {
 /** Whether `secret` is that of the page's Home keyring `keyring`. @param {Uint8Array} secret @param {string} logId @param {string} keyring */
 async function opensAs(secret, logId, keyring) {
   const identity = await homeKeyringIdentity(secret, logId);
-  try { return identity.publicKeyHex === keyring; } finally { secret.fill(0); wipe(identity); }
+  try { return identity.id === principalOfSubject(deviceSubjectOf(keyring)); } finally { secret.fill(0); wipe(identity); }
 }
 
 /** @returns {{ reason: OpenReason, message?: string }} */
 function reasonOf(/** @type {unknown} */ error) {
   const code = codeOf(error), message = String(/** @type {{ message?: unknown } | null} */ (error)?.message ?? error);
   // Home's list says so before the device's removal is tried
-  if (/only the creator|EXPORT_SIGNERS_INVALID/u.test(message)) return { reason: 'made-here' };
+  if (/only the creator|only a confirmed device of whoever made the page|EXPORT_SIGNERS_INVALID/u.test(message)) return { reason: 'made-here' };
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
   if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };
@@ -172,7 +172,8 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   async function openAs(pageId, logId, identity, read = { store: new MemoryBytesStore(), genesis: null }) {
     const routes = /** @type {HomePageRoutes} */ (pages);
     const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
-    read.genesis ??= await host.genesisOf(logId);
+    const reader = signHostRequest({ action: 'read', to: host.address, logId, body: null, issuedAtMs: Date.now(), signer: identity });
+    read.genesis ??= await host.genesisOf(logId, { reader });
     const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
     return { page, close: async () => { await page.close().catch(() => {}); wipe(identity); } };
   }
@@ -202,11 +203,14 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
           await page.join({ accountId: /** @type {string} */ (own()), attestation });
         }
         const mark = { relation: /** @type {const} */ ('group_member'), group: HOME_VISIT_GROUP, member: deviceSubjectOf(page.publicKeyHex) };
+        let marked = false;
         try {
-          // Said on the log, so the page's device list names it for what it is
-          await submitAssertions(page, [mark]);
+          // Said on the log when this device governs, so the page's device list names it for what it is
+          if (page.can('admin')) { await submitAssertions(page, [mark]); marked = true; }
           return await act(page);
-        } finally { await submitAssertions(page, [{ ...mark, remove: true }, { relation: 'revoke_device', principalHex: page.publicKeyHex }]); }
+        } finally {
+          await submitAssertions(page, [...(marked ? [{ ...mark, remove: true }] : []), { relation: 'revoke_device', principalHex: page.id }]).catch(() => {});
+        }
       } finally { await close(); }
     }
     throw refused('HOME_VISITS_USED_UP', 'Home tried this page too often. Remove the device on the page itself.');
@@ -256,13 +260,26 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       left, ...(invites ? { invites } : {}),
     });
     if (summary.admissionMode === 'approval') {
-      // Nobody but its approved devices acts there; one it never let in has nothing to lose
-      const reader = await openAs(pageId, logId, createLogIdentity());
-      try {
-        await reader.page.sync().catch(() => {});
-        const { remove, unclear, left } = sortEntries(reader.page, summary, record, known);
-        return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left } : { state: 'done', left };
-      } finally { await reader.close(); }
+      // Nobody but its approved devices acts there; a private approval page refuses strangers from
+      // reading authority, so fall back to the host's access summary when the reader cannot open it.
+      const reader = await openAs(pageId, logId, createLogIdentity()).catch(() => null);
+      if (reader) {
+        try {
+          await reader.page.sync().catch(() => {});
+          const { remove, unclear, left } = sortEntries(reader.page, summary, record, known);
+          return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left } : { state: 'done', left };
+        } finally { await reader.close(); }
+      }
+      const account = own();
+      const theirs = (summary.members ?? []).filter(m => m.accountId === account && !m.keyring);
+      const browsers = new Map();
+      for (const m of theirs) if (m.browser) browsers.set(m.browser, (browsers.get(m.browser) ?? 0) + 1);
+      const remove = [], unclear = [];
+      for (const m of theirs) {
+        if (m.publicKey === record.device || (record.browser && m.browser === record.browser && browsers.get(m.browser) === 1)) remove.push(m.publicKey);
+        else if (!known.has(m.publicKey) && (!m.browser || !known.has(m.browser) || browsers.get(m.browser) > 1)) unclear.push({ publicKey: m.publicKey, browser: m.browser ?? null, label: '', notedAtMs: m.notedAtMs ?? null });
+      }
+      return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left: theirs.length } : { state: 'done', left: theirs.length };
     }
     if (!summary.homeLinked || !seal) {
       // (On a private page the first device that manages it then links it to Home again)
@@ -399,7 +416,7 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
   void ready.catch(() => {}).then(() => {
     const later = setTimeout(() => {
       // One after the other: the first gives Home its new secrets
-      if (app.isMember()) void (async () => { for (const { device, open } of Object.values(records())) if (open === null && device !== app.publicKeyHex && !app.signal?.aborted) await go(device).catch(() => {}); })();
+      if (app.isMember()) void (async () => { for (const { device, open } of Object.values(records())) if (open === null && device !== app.id && !app.signal?.aborted) await go(device).catch(() => {}); })();
     }, RESUME_IDLE_MS);
     /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (later)).unref?.();
     app.signal?.addEventListener('abort', () => clearTimeout(later), { once: true });
@@ -414,19 +431,21 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       /**
        * Remove one of the person's own devices from Home and all their pages. Answers when it has gone
        * through them; `homeRemoval.state` tells how far it is meanwhile.
-       * @param {string} device @param {string} [label]
+       * @param {string} rawDevice @param {string} [label]
        * @param {{ readonly dropCode?: boolean, readonly notMine?: readonly string[] }} [how] `dropCode`: somebody
        *   else could have the device or the recovery code, so the code stops working first; `notMine`: devices
        *   that came in through it (`homeRemoval.code`) and are not the person's, removed as well.
        */
-      'homeRemoval.start': async (device, label = '', { dropCode = false, notMine = [] } = {}) => {
+      'homeRemoval.start': async (rawDevice, label = '', { dropCode = false, notMine = [] } = {}) => {
         accessHolder();
         if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
+        const device = principalOfSubject(deviceSubjectOf(rawDevice));
+        const notMineIds = notMine.map(k => principalOfSubject(deviceSubjectOf(k)));
         const member = app.members().find(m => m.principalHex === device);
         if (!records()[device]) {
-          if (device === app.publicKeyHex) throw refused('HOME_REMOVAL_SELF', 'This is the device you are using. Remove it from another one of yours.');
+          if (device === app.id) throw refused('HOME_REMOVAL_SELF', 'This is the device you are using. Remove it from another one of yours.');
           if (!member || member.keyringScope !== undefined || member.accountId === undefined || member.accountId !== own()) throw refused('HOME_REMOVAL_OWN', 'Only your own devices are removed from all your pages.');
-          const strangers = dropCode ? cameThroughCodes(app, codes()).filter(d => d.publicKey === device || notMine.includes(d.publicKey)) : [];
+          const strangers = dropCode ? cameThroughCodes(app, codes()).filter(d => d.publicKey === device || notMineIds.includes(d.publicKey)) : [];
           if (dropCode) await dropCodes(strangers.map(d => d.publicKey));
           await begun(device, label);
           for (const { publicKey, label: name } of strangers) if (!records()[publicKey]) await begun(publicKey, name);
@@ -439,24 +458,28 @@ export function homeRemovalExtensions(app, { ready, pages, sandbox, signOut, acc
       },
       /** Whether this person has a recovery code, and their devices that came in through it: `homeRemoval.start` with `dropCode` is the moment to remove one that is not theirs. */
       'homeRemoval.code': async () => ({ code: codes().length > 0, through: cameThroughCodes(app, codes()) }),
-      /** Go on with a removal that stopped or left pages open; `pageId`: with that page alone. @param {string} device @param {string} [pageId] */
-      'homeRemoval.continue': async (device, pageId) => {
+      /** Go on with a removal that stopped or left pages open; `pageId`: with that page alone. @param {string} rawDevice @param {string} [pageId] */
+      'homeRemoval.continue': async (rawDevice, pageId) => {
         accessHolder();
+        const device = principalOfSubject(deviceSubjectOf(rawDevice));
         if (!records()[device]) throw refused('HOME_REMOVAL_UNKNOWN', 'That removal is finished.');
         return settle(device, pageId);
       },
       /**
        * Say whose the entries are that nobody could match, by their keys: `mine`, other devices of the
        * person; `gone`, the removed one. The same browser's entries on other pages follow. Then go on.
-       * @param {string} device @param {{ readonly mine?: readonly string[], readonly gone?: readonly string[] }} answer
+       * @param {string} rawDevice @param {{ readonly mine?: readonly string[], readonly gone?: readonly string[] }} answer
        */
-      'homeRemoval.sort': async (device, { mine = [], gone = [] }) => {
+      'homeRemoval.sort': async (rawDevice, { mine = [], gone = [] }) => {
         accessHolder();
+        const device = principalOfSubject(deviceSubjectOf(rawDevice));
         if (!records()[device]) throw refused('HOME_REMOVAL_UNKNOWN', 'That removal is finished.');
+        const normKey = (/** @type {string} */ k) => (/^[0-9a-f]{128,}$/iu.test(k) ? principalOfSubject(deviceSubjectOf(k)) : k);
+        const mineNorm = mine.map(normKey), goneNorm = gone.map(normKey);
         const entries = [...progress(device).pages.values()].flatMap(p => p.unclear ?? []);
         const withBrowsers = (/** @type {readonly string[]} */ keys) => [...keys, ...entries.flatMap(e => (keys.includes(e.publicKey) && e.browser !== null ? [e.browser] : []))];
-        for (const key of withBrowsers(gone)) named(device).add(key);
-        if (mine.length) await note(device, { keep: [...new Set(withBrowsers(mine))] });
+        for (const key of withBrowsers(goneNorm)) named(device).add(key);
+        if (mineNorm.length) await note(device, { keep: [...new Set(withBrowsers(mineNorm))] });
         return settle(device);
       },
     },
