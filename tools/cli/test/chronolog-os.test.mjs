@@ -31,7 +31,7 @@ test('local computer operations on real owner', async t => {
   await app.sync();
   const imports = await seedStandardModules(app.cas);
   for (const [topic, module] of [['vfs', 'chronolog/vfs'], ['db', 'chronolog/sql']]) {
-    assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports[module], imports })).ok, true);
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports[module], imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } })).ok, true);
   }
   await app.sync();
   await createOs(app, { name: 'dev' });

@@ -39,9 +39,9 @@ function timer(/** @type {string} */ topic, /** @type {ProcRow} */ row) {
 
 /**
  * @param {{ pageId: string, app: TimerApp | null | undefined, request: (path: string, options: { method: string, body: object, signal: AbortSignal }) => Promise<unknown>,
- *   report: (event: { state: string }) => unknown, signal?: AbortSignal, config?: string }} options
+ *   report: (event: { state: string }) => unknown, signal?: AbortSignal, config?: string, now?: () => number }} options
  */
-export function createProcessTimers({ pageId, app, request, report, signal, config = process.env.TENDRIL_PROC_TIMERS ?? '' }) {
+export function createProcessTimers({ pageId, app, request, report, signal, config = process.env.TENDRIL_PROC_TIMERS ?? '', now = Date.now }) {
   const topics = selectedTimers(config, pageId);
   if (!topics.size || signal?.aborted) return;
   if (!app?.query || !app.simulate || !app.submit) { report({ state: 'proc_timers_unavailable' }); return; }
@@ -94,7 +94,7 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     let items = await pendingTimers();
     if (wake) {
       for (const { topic, args, operationId, at } of items) {
-        if (at > Date.now()) continue;
+        if (at > now()) continue;
         active.throwIfAborted();
         const submission = { updates: [{ topic, command: 'step', input: { command: 'step', arguments: args } }], operationId };
         // A step can write files, with the rights of whoever signs it. Only the agent's own process

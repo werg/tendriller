@@ -728,14 +728,14 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   // bound yet, together: one authority fact for all of them
   const binds = initialBindings.map(params => ({ code: 'PAGE_BIND_FAILED', params: /** @type {BindTopicParams} */ (params) }));
   const pageDrive = initialBindings.some(binding => binding.topic === drive);
-  if (!pageDrive && !bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std } });
+  if (!pageDrive && !bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
   const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
   for (const t of declaredTopics) {
     if (typeof t !== 'string' || !t || t === drive || bindings()?.has(t) || binds.some(b => b.params.topic === t)) continue;
     if (t === 'source' || t.startsWith('source/')) {
-      binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true } } });
+      binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
     } else if (t === 'db' || t.startsWith('db/')) {
-      binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std } });
+      binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
     }
   }
   const wasmOsDir = resolveWasmOsDir({ callerDir });

@@ -214,9 +214,8 @@ test('interactive display previews pure input before materialization, suppresses
     const procTopic='proc-tree/root';
     const session={
       query:async topic=>{assert.equal(topic,procTopic);return accepted?{...p,stdout:'startnext',status:'exited',exitCode:0}:p;},
-      simulate:async(/** @type {object} */ spec)=>({outcomes:present(/** @type {Spec} */ (spec).updates).map(()=>({outcome:/** @type {const} */ ('accepted')})),states:{[procTopic]:{
+      simulate:async(/** @type {object} */ spec)=>({outcomes:present(/** @type {Spec} */ (spec).updates).map(()=>({outcome:/** @type {const} */ ('accepted'),...(mode==='effect'?{applies:[{topic:'vfs',commands:[{command:'writeFile',arguments:{}}]}]}:{})})),states:{[procTopic]:{
         procs:{p:{...p,stdout:'startnext',checkpointRoot:'new'}},
-        driveOutput:mode==='effect'?{commands:[{}]}:null,
       }}}),
       submit:async spec=>{
         assert.equal(spec.updates[0].topic,procTopic);

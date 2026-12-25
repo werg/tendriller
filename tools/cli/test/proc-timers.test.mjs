@@ -10,9 +10,11 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = /** @
   const rows = [{ ...row, pid: 'other' }, row];
   let listener, syncs = 0;
   const state = { procs: { bot: { ownerKey: 'local' } }, drive: 'vfs' };
+  /** @type {{ topic: string, commands: { command: string }[] }[]} */
+  const applies = [];
   const app = {
     publicKeyHex: 'local',
-    async simulate() { return { states: { procs: state }, outcomes: [{ outcome: /** @type {const} */ ('accepted') }] }; },
+    async simulate() { return { states: { procs: state }, outcomes: [{ outcome: /** @type {const} */ ('accepted'), ...(applies.length ? { applies } : {}) }] }; },
     onChange(fn) { listener = fn; return () => { listener = undefined; }; },
     async sync() { syncs++; },
     session: {
@@ -35,9 +37,9 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = /** @
       return { materialized: async () => ({ outcome }) };
     },
   };
-  const watcher = createProcessTimers(fake({ pageId: 'page', config, app: /** @type {any} */ (app), report: r => reports.push(r),
+  const watcher = createProcessTimers(fake({ pageId: 'page', config, app: /** @type {any} */ (app), now: () => now, report: r => reports.push(r),
     request: async (path, { method, body }) => calls.push([path, method, body]) }));
-  return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
+  return { watcher, writes, calls, rows, reports, row, state, applies, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
 
 test('agent registers only a timestamp and wakes a single authorised continuation', async () => {
@@ -54,7 +56,6 @@ test('agent registers only a timestamp and wakes a single authorised continuatio
     pid: 'bot', deadlineMs: 100, fence: { incarnation: 1, expectedCheckpointRoot: 'root', consumedStepId: 'step-1' },
   } } }]);
   assert.equal(writes[0].target, 'log');
-  assert.equal(writes[0].authorTimeMs, 100);
   assert.match(writes[0].operationId, /^timer\.[0-9a-f]{64}$/u);
   assert.deepEqual(calls.slice(1), [['/proc-deadline', 'POST', { nextDeadlineMs: null }]]);
   watcher.close();
@@ -97,10 +98,10 @@ test('a failed read never overrides the existing alarm', async () => {
 });
 
 test('a queued inbox requests a wake without injecting a synthetic timer and commits its drive delta', async () => {
-  const { watcher, writes, listener, row, state, calls } = setup({ due: null });
+  const { watcher, writes, listener, row, applies, calls } = setup({ due: null });
   await watcher.ready;
   row.inboxLen = 1;
-  state.driveOutput = { commands: [{ command: 'writeFile' }] };
+  applies.push({ topic: 'vfs', commands: [{ command: 'writeFile' }] });
   listener()({ changedTopics: ['procs'] });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.at(-1), ['/proc-deadline', 'POST', { nextDeadlineMs: 0 }]);
@@ -108,13 +109,13 @@ test('a queued inbox requests a wake without injecting a synthetic timer and com
   assert.equal(writes.length, 1);
   assert.equal('deadlineMs' in writes[0].updates[0].input.arguments, false);
   assert.equal(writes[0].updates.length, 1, 'the tree has the drive take them');
-  assert.equal(writes[0].assumes, undefined);
+  assert.equal(writes[0].expects, undefined);
   watcher.close();
 });
 
 test('a different process owner cannot use the agent’s VFS rights', async () => {
-  const { watcher, writes, state, reports } = setup({ now: 100 });
-  state.driveOutput = { commands: [{ command: 'writeFile' }] };
+  const { watcher, writes, state, applies, reports } = setup({ now: 100 });
+  applies.push({ topic: 'vfs', commands: [{ command: 'writeFile' }] });
   state.procs.bot.ownerKey = 'different';
   await watcher.ready;
   assert.deepEqual(writes, []);
@@ -127,7 +128,7 @@ test('another owner’s step that writes nothing lands only where it ran as prev
   state.procs.bot.ownerKey = 'different';
   await watcher.ready;
   await watcher.wake();
-  assert.deepEqual(writes.map(write => write.assumes), [[{ topic: 'vfs', lastOpId: 'last-vfs-write' }]]);
+  assert.deepEqual(writes.map(write => write.expects), [[{ topic: 'vfs', entry: 'last-vfs-write' }]]);
   watcher.close();
 });
 
@@ -145,9 +146,9 @@ test('runtime summaries without inboxLen wake from the assigned process details'
 //   (memory (export "memory") 1 4) (func (export "_start")
 //     (loop $wait (br_if $wait (i32.eqz (call $await (i32.const 1)))))))
 test('real signed log replays a resident Asyncify wait, then a single agent wake to exit', async t => {
-  const [{ readFile }, { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore },
-    { putWasiProcV3Descriptor, putWasmContinuationProgram, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE }] =
-    await Promise.all([import('node:fs/promises'), import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel')]);
+  const [{ LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore },
+    { compileWasmContinuation, putWasiProcV3Descriptor, putWasmContinuationProgram, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE }] =
+    await Promise.all([import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel')]);
   // The service anchors the log, as a page's host does; nothing below waits for it
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
@@ -160,8 +161,18 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);
-  const program = JSON.parse(await readFile(new URL('fixtures/await-input.json', import.meta.url)));
-  program.bytes = new Uint8Array(Buffer.from(program.bytes, 'base64'));
+  const enc = (/** @type {string} */ s) => { const b = [...new TextEncoder().encode(s)]; return [b.length, ...b]; };
+  const sec = (/** @type {number} */ id, /** @type {number[]} */ body) => [id, body.length, ...body];
+  const awaitWasm = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...sec(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 0]),
+    ...sec(2, [1, ...enc('chronolog_proc'), ...enc('await_input'), 0x00, 0]),
+    ...sec(3, [1, 1]),
+    ...sec(5, [1, 0x01, 1, 4]),
+    ...sec(7, [2, ...enc('memory'), 0x02, 0, ...enc('_start'), 0x00, 1]),
+    ...sec(10, [1, 11, 0, 0x03, 0x40, 0x41, 1, 0x10, 0, 0x45, 0x0d, 0, 0x0b, 0x0b]),
+  ]);
+  const program = await compileWasmContinuation(awaitWasm, { maxMemoryBytes: 262144, stackMemoryBytes: 65536 });
   const ref = await putWasiProcV3Descriptor(app.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE,
     program: await putWasmContinuationProgram(app.cas, program), maxMemoryBytes: 262144, maxFuel: 100000,

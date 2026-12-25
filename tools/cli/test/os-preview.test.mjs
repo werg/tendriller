@@ -20,7 +20,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);
-  await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
   await app.sync();
   await createOs(app, { name: 'dev' });
   const builder = resolveWasmArtifact('tendril-build.wasm');
