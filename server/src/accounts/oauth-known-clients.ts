@@ -24,6 +24,9 @@ export function withClaudeClients(clients: OAuthClient[]): OAuthClient[] {
   }))];
 }
 
+/** The callbacks pinned for one of Claude's clients. An operator's entry for it may name them, a loopback address included. */
+export const pinnedCallbacks = (id: string): readonly string[] => CLAUDE_CLIENTS.find(client => client.id === id)?.redirectUris ?? [];
+
 const loopback = (url: URL) => url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
 
 /** Whether `uri` is registered: exactly, or with any port where the registration is a loopback address (RFC 8252, section 7.3). */
