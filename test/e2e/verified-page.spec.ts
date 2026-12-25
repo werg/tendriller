@@ -50,7 +50,8 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
       const refused: string[] = [], said: string[] = [];
       page.on('console', message => said.push(message.text())); page.on('pageerror', error => said.push(error.stack ?? error.message));
       page.on('response', answer => { if (answer.status() >= 400) said.push(`${answer.status()} ${answer.url()}`); });
-      page.on('console', message => { if (/content.security.policy|refused to/iu.test(message.text())) refused.push(message.text()); });
+      // WebKit asks for the manifest of a private page without the cookie, and is sent to the sign-in instead, on every page
+      page.on('console', message => { if (/content.security.policy|refused to/iu.test(message.text()) && !message.text().includes('manifest-src')) refused.push(message.text()); });
       await page.goto(url);
       await signIn(page);
       await page.getByRole('button', { name: 'New card' }).click({ timeout: 40_000 })
@@ -80,11 +81,24 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
         return { inline: w['inline'], blob: w['blob'], data: w['data'], evaluated: w['evaluated'], worker };
       });
       expect(ran).toEqual({ inline: undefined, blob: undefined, data: undefined, evaluated: undefined, worker: 'refused' });
+
+      // And code of the platform's, in whoever's hands, gets no more from the Worker than what the app offers
+      const wrote = await page.evaluate(async () => {
+        const { openBrowserOwner } = await import(`${location.origin}/_tendril/sdk/core-browser-owner.mjs`), { browserProfileId } = await import(`${location.origin}/_tendril/sdk/kit-browser-profile.mjs`);
+        const configuration = await (await fetch(new URL('./configuration.json', document.baseURI))).json();
+        const { session } = await openBrowserOwner({ configuration, applicationId: configuration.applicationId, profileId: browserProfileId(configuration.applicationId),
+          workerUrl: new URL('/_tendril/sdk/kit-verified-worker.mjs', location.origin) });
+        const tried = (what: () => Promise<unknown>) => what().then(() => 'went through', (error: { code?: string }) => error.code ?? String(error));
+        return { write: await tried(() => session.submit({ operationId: 'ab'.repeat(16), updates: [{ topic: 'board', command: 'say', input: {} }] })),
+          rules: await tried(() => session.extensions.call('log.bind', [{ sources: {}, topics: {} }])) };
+      });
+      expect(wrote.write).toBe('LOG_OWNER_METHOD_REFUSED');
+      expect(wrote.rules).not.toBe('went through');
     } finally { await browser.close(); }
   });
 }
 
-test('a page that ships code of its own is not published as verified, and its log refuses an app without a proof', async () => {
+test('a page that ships code of its own is not published as verified', async () => {
   test.setTimeout(120_000);
   const folder = join(ws.app, 'pages/board');
   const failed = async (...args: string[]) => ws.tendrilRaw(...args).then(() => 'published', (error: Error) => error.message);
