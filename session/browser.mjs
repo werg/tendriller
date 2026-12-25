@@ -6,6 +6,7 @@ import {
   persistentStorageState,
   requestPersistentStorage,
   SessionError,
+  TAB_OWNER_PROTOCOL as CHRONOLOG_TAB_OWNER_PROTOCOL,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
 import { startTabRtcHost, tabLogPeers } from './browser-rtc.mjs';
@@ -70,7 +71,7 @@ import { classifyLimitError, goneInAnswer, reportPageGone, reportPlatformLimit }
  * @property {() => Promise<void>} wipe Detach, then delete this browser profile's local keys, journal and persisted views on this device.
  */
 
-export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
+export const TAB_OWNER_PROTOCOL = `tendriller/tab-owner/${CHRONOLOG_TAB_OWNER_PROTOCOL.slice(CHRONOLOG_TAB_OWNER_PROTOCOL.lastIndexOf('/') + 1)}`;
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
 // A sibling tab closing at the same moment releases its databases within milliseconds, and
 // a blocked delete completes once it does: retry soon (25 ms, doubling, about 3 s in all).

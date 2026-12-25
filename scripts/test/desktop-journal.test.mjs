@@ -28,7 +28,7 @@ test('a journal line names the fact that ran its command, and its moment link op
 });
 
 test('a record is refused unless the update before it in the same write is the run it records', () => {
-  for (const row of [null, osRow({ opId: 'c'.repeat(64) }), osRow({ command: { cwd: '/mnt' } }), osRow({ command: { argv: [], cwd: '/mnt' } })]) {
+  for (const row of [null, osRow({ opId: '' }), osRow({ factId: 'c'.repeat(64) }), osRow({ command: { cwd: '/mnt' } }), osRow({ command: { argv: [], cwd: '/mnt' } })]) {
     assert.deepEqual(run(row), { ok: false, code: 'journal:unmatched' });
   }
 });

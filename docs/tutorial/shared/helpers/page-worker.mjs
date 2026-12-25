@@ -16,7 +16,7 @@ import {
   perfCounters,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
-import { serveBrowserOwner } from '@tendriller/core/worker-owner';
+import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions, receiveForkSeed } from '@tendriller/core/log-forks';
 import { prewarmPrivateRelease, privateReleaseExtensions } from '@tendriller/core/private-publication';
@@ -409,7 +409,7 @@ export function servePageWorker({
           const pageInfo = startPageLookup(async () => {
             const info = await fetchPageLog(base, { signal: openSignal });
             if (info && !info.logId && (info.role === 'owner' || info.mayCreate === true)) {
-              try { self.postMessage?.({ protocol: 'tendriller/tab-owner', type: 'status', stage: 'creating-log' }); } catch {}
+              try { self.postMessage?.({ protocol: TAB_OWNER_PROTOCOL, type: 'status', stage: 'creating-log' }); } catch {}
             }
             return info;
           });

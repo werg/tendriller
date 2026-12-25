@@ -20,6 +20,7 @@ import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
 import { base64url } from './accounts/oauth-support';
 import { unbase64url } from './mcp-crypto';
+import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { pageLogId } from './log-service';
 import { humanMemberKeyTest, lastEntryCursors, logDomains, scanAuthors } from './owner-writes';
 import { WAIT_MESSAGES_TOOL, formatListenText } from '../../contract/agent-listen.mjs';
@@ -209,8 +210,13 @@ async function firstHumanWrite(t: Tendril, logId: string, domains: readonly stri
   const tip = await logTip(t, logId, domains);
   if (tip <= after) return { wrote: false, seq: after, tip, behind: false };
   const isHuman = await humanMemberKeyTest(t);
+  const excludeIds = new Set<string>();
+  if (excludeKey) {
+    excludeIds.add(excludeKey);
+    if (excludeKey.length === 3904) excludeIds.add(principalOfSubject(deviceSubjectOf(excludeKey)));
+  }
   const matcher = isHuman
-    ? (key: string) => (excludeKey ? key.toLowerCase() !== excludeKey : true) && isHuman(key)
+    ? (key: string) => !excludeIds.has(key.toLowerCase()) && isHuman(key)
     : undefined;
   // Every domain gets at least one entry read, so a scan that stops early has still moved on
   const scan = await scanAuthors(t, logId, domains, domains.map(() => entryKey(after)), Math.max(max, domains.length), matcher);

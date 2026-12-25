@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, deviceSubjectOf, domainLabel, normalizeJsonValue, principalOfSubject, type ApplicationDefinition } from '@chronolog/peer-session';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.mjs';
@@ -640,7 +640,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
     const feed = await readHostedChatFeed();
     const messages: IncomingFeedMessage[] = feed ? extractNewFeedMessages(feed, {
-      selfKeys: [conn.public_key],
+      selfKeys: [conn.public_key, ...(conn.public_key.length === 3904 ? [principalOfSubject(deviceSubjectOf(conn.public_key))] : [])],
       afterKey: typeof params.baselineKey === 'string' ? params.baselineKey : null,
     }).messages : [];
     return json({ value: { ...start, messages } });

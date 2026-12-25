@@ -18,7 +18,7 @@
  *   calls, withdrawn on DELETE) so browser tabs show the live agent badge and resolve its name
  *   in Room Chat.
  */
-import { bindApplicationSession, type ApplicationDefinition } from '@chronolog/peer-session';
+import { bindApplicationSession, deviceSubjectOf, principalOfSubject, type ApplicationDefinition } from '@chronolog/peer-session';
 import {
   MemoryBytesStore,
   createLogIdentity,
@@ -336,7 +336,7 @@ async function guestWaitAnswer(t: Tendril, guest: PublicGuestSession, wait: Gues
     waited: { ...found, elapsedSeconds, ...(found.ownerWrote ? {} : { timedOut: true }) },
     readFeed: guestPage(t, guest).readFeed,
     baselineKey: wait.baselineKey,
-    selfKeys: [guest.publicKeyHex],
+    selfKeys: [guest.publicKeyHex, ...(guest.publicKeyHex.length === 3904 ? [principalOfSubject(deviceSubjectOf(guest.publicKeyHex))] : [])],
     onLatestKey: (latest) => {
       guest.meta.lastFeedKey = latest;
       saveSessionMeta(t, guest.id, guest.meta);

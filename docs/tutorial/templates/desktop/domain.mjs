@@ -1296,7 +1296,7 @@ export default {
     const updates = tx.updates;
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
         tx.updateIndex !== 1 || updates.length !== 2 || updates[0].topic !== ctx.config.topic ||
-        typeof row?.opId !== 'string') return {ok:false,code:'journal:unmatched'};
+        typeof row?.opId !== 'string' || !row.opId || (row.factId !== undefined && row.factId !== tx.factId)) return {ok:false,code:'journal:unmatched'};
     // A program started in a terminal is recorded by its words: the line that would start it
     const word = value => /^[\\w./:=@%+,-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\\\''") + "'";
     const line = typeof row.command?.cmd === 'string' ? row.command.cmd

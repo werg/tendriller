@@ -1,7 +1,7 @@
 // Automatic retry of a failed browser-owner open: which failures retry, and how long to wait.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createOpenWatchdog, openBrowserOwner, transientOpenError } from '../../session/browser.mjs';
+import { createOpenWatchdog, openBrowserOwner, TAB_OWNER_PROTOCOL, transientOpenError } from '../../session/browser.mjs';
 import { fake } from './helpers/fake.mjs';
 
 const coded = (code, message = code) => Object.assign(new Error(message), { code });
@@ -42,12 +42,12 @@ function slowWorker({ beatMs, aliveMs }) {
   });
   worker.postMessage = message => {
     worker.posted.push(message?.type);
-    if (message?.type === 'retire') { queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', { data: { protocol: 'tendriller/tab-owner', type: 'retired', id: message.id } }))); return; }
+    if (message?.type === 'retire') { queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', { data: { protocol: TAB_OWNER_PROTOCOL, type: 'retired', id: message.id } }))); return; }
     if (message?.type !== 'boot') return;
     const started = Date.now();
     const timer = setInterval(() => {
       if (Date.now() - started > aliveMs) { clearInterval(timer); return; }
-      worker.dispatchEvent(new MessageEvent('message', { data: { protocol: 'tendriller/tab-owner', type: 'alive', elapsedMs: Date.now() - started } }));
+      worker.dispatchEvent(new MessageEvent('message', { data: { protocol: TAB_OWNER_PROTOCOL, type: 'alive', elapsedMs: Date.now() - started } }));
     }, beatMs);
     worker.stop = () => clearInterval(timer);
   };

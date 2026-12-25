@@ -1,4 +1,4 @@
-import { isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-session/worker';
+import { CHRONOLOG_PROTOCOL, isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-session/worker';
 import { createWorkerRtcEndpoint } from './browser-rtc.mjs';
 import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
@@ -18,7 +18,7 @@ import { mark, onTimeline, span, timeline } from './timeline.mjs';
  * }) & { readonly scope?: BrowserOwnerScope }} ServeBrowserOwnerOptions
  */
 
-const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
+export const TAB_OWNER_PROTOCOL = `tendriller/tab-owner/${CHRONOLOG_PROTOCOL}`;
 const NAMESPACE = 'tendriller';
 /** While it opens, the Worker tells the tab it is alive this often (`{ type: 'alive' }`). */
 export const OPEN_HEARTBEAT_MS = 5_000;

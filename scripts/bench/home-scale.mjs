@@ -40,6 +40,7 @@ import {
   createLog,
   createLogIdentity,
   createLogServiceHandler,
+  decodeLogValue,
   encodeLogWire,
   generateEpochKey,
   groupEpoch,
@@ -214,7 +215,7 @@ async function pageOpen() {
     if (path.startsWith('roster/')) return rosterRoute(request);
     // Home's seal comes with the request that makes the log
     const res = await handler(await seal.request(request));
-    if (path === 'openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+    if (path === 'openLog' && res.ok) logId = /** @type {{ result?: { logId?: string } }} */ (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())))?.result?.logId ?? logId;
     return res;
   };
   const store = new MemoryBytesStore();
