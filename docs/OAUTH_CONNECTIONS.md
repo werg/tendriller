@@ -180,7 +180,7 @@ Any admitted page member (including org-admitted guests) reads `K_conn` via `ses
 
 ### Recipe 4: Hosted MCP Assistant Access (Zero Browser UI & Zero Local Agent)
 
-When a user links ChatGPT or Claude Desktop via Hosted `/mcp`, the assistant can connect and query external services 24/7 even when the user has no browser open and no `tendril agent run` running — while still storing **zero plaintext OAuth tokens and zero plaintext `K_conn` keys** at rest in D1:
+When a user links ChatGPT via Hosted `/mcp`, the assistant can connect and query external services 24/7 even when the user has no browser open and no `tendril agent run` running — while still storing **zero plaintext OAuth tokens and zero plaintext `K_conn` keys** at rest in D1. These three tools are listed once the assistant has signed in. Claude is not offered them: its connector directory takes only connectors that call their maker's own service, and Claude has connectors of its own for these providers.
 
 1. Call `list_external_connections` to inspect configured providers, actions, and existing connections (`mcp_callable: true`).
 2. Call `connect_external_provider({ provider: "google", scopes: ["https://www.googleapis.com/auth/calendar.readonly"] })` and share `authorize_url` with the user in chat.

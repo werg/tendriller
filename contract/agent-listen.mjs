@@ -67,15 +67,21 @@ export function shouldListenAfter({ listenAfter, channel = 'chat', expectReply =
  */
 export function listenLoopInstructions(surface = 'hosted') {
   const waitTool = WAIT_MESSAGES_TOOL;
-  const scopeHint = surface === 'stdio'
-    ? 'Use `pages_list` to see connected pages and `app_discover` / `desktop_snapshot` to inspect a page.'
-    : 'Start with `tendril_guide` to build or connect a Tendriller app on this service origin, and use `describe_application` / `agents_list` to see the page roster and whether you are primary.';
+  // Hosted `/mcp` is a public connector: its text says what the tools do and leaves the rest to the
+  // assistant and its user, as connector directories require. `tendril mcp-stdio` is the agent's own tool
+  if (surface === 'hosted') return [
+    'Tendriller hosts pages: small web apps that people and agents use together.',
+    '`list_pages` lists every page of the linked account. `list_tendrils` lists the pages connected to this assistant, and `describe_application` shows what one of them lets it read and change.',
+    '`tendril_guide` has the documentation, including how to build a page.',
+    `\`agent_message\` posts in a connected page's chat and then waits for the next message. \`${waitTool}\` waits without posting. Both return when a person writes or the time runs out, and another call goes on from there, for as long as the user wants the assistant on the page.`,
+    'On a page with several agents, `agents_list` shows the primary one, which answers general messages. The others answer when a message names their @handle.',
+    'Calling a command again with the same `operationId` does not run it twice.',
+  ].join(' ');
   return [
-    scopeHint,
+    'Use `pages_list` to see connected pages and `app_discover` / `desktop_snapshot` to inspect a page.',
     'Every agent chooses its own short, speakable lowercase `@handle` and optional bio. If you are NOT the primary agent on a multi-agent page, stay silent on general messages and answer only when addressed by `@handle` or delegated a task; if you ARE primary, handle general messages and step back when a message explicitly targets only another agent.',
     `Live conversation loop: reply in Room Chat with \`agent_message\`. By default on \`chat\` turns (\`listenAfter: true\`), \`agent_message\` posts your reply AND immediately waits for the next incoming message, returning it in the same tool result — so your normal loop is \`agent_message\` -> handle -> \`agent_message\` without dropping out.`,
     `Pass \`listenAfter: false\` ONLY for a quick acknowledgement right before running multi-step tools (e.g. "Installing that package now — one moment"), or on \`channel: "agents"\` / final goodbye (\`expectReply: false\`), then follow up with \`agent_message\` (which resumes listening) or \`${waitTool}\`.`,
-    ...(surface === 'hosted' ? [`Made a page with your own workspace? Listen on it from here with \`${waitTool}(page: "<page id>")\`: it works on every page the linked account owns with no /connections step, and wakes you when a person writes.`] : []),
     `Call \`${waitTool}\` to start listening before speaking, after an idle timeout (just call it again — people may be reading or typing), or after a turn that needed no reply. Never end your turn with a final text message while actively collaborating on a live page — nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.`,
     'If you hit a bug, confusing error, or DX snag, call `report_feedback` directly with title, description, tool/errorCode, and repro steps. Preserve command `operationId` unchanged on retry.',
   ].join(' ');
@@ -206,7 +212,8 @@ export function formatIncomingMessages(messages) {
  *   readonly elapsedSeconds?: number,
  *   readonly waitTool?: string,
  *   readonly replyTool?: string,
- * }} [options]
+ *   readonly plain?: boolean,
+ * }} [options] `plain`: only what happened and what each tool does (hosted `/mcp`)
  */
 export function formatListenText({
   status,
@@ -217,12 +224,20 @@ export function formatListenText({
   elapsedSeconds = 0,
   waitTool = WAIT_MESSAGES_TOOL,
   replyTool = 'agent_message',
+  plain = false,
 } = {}) {
   const argsList = [targetArg, after ? `after: "${after}"` : ''].filter(Boolean).join(', ');
   const waitCall = argsList ? `${waitTool}(${argsList})` : `${waitTool}()`;
 
   if (status === 'messages' && messages.length > 0) {
     const transcript = formatIncomingMessages(messages);
+    if (plain) return [
+      `New message(s) on ${pageLabel} (${messages.length}):`,
+      '',
+      transcript,
+      '',
+      `\`${replyTool}\` answers, and then waits for the next message. \`${waitCall}\` waits without answering.`,
+    ].join('\n');
     return [
       `New message(s) on ${pageLabel} (${messages.length}):`,
       '',
@@ -242,6 +257,7 @@ export function formatListenText({
   }
 
   // Idle timeout (still connected!)
+  if (plain) return `(No new messages on ${pageLabel} in ${Math.max(0, Math.round(elapsedSeconds))}s. The connection stays open.)\n\`${waitCall}\` goes on listening from here; people may still be reading or typing.`;
   return [
     `(No new messages on ${pageLabel} — timed out after ${Math.max(0, Math.round(elapsedSeconds))}s. You are still connected.)`,
     `Call \`${waitCall}\` again immediately to keep listening — people may just be reading or typing.`,
@@ -271,7 +287,9 @@ export function formatReplyWithListen({
   sentSummary = 'Message posted.',
   listenText = '',
   waitTool = WAIT_MESSAGES_TOOL,
+  plain = false,
 } = {}) {
+  if (plain) return `${sentSummary}\n\nWhat came next:\n\n${listenText}`;
   return [
     sentSummary,
     '',
@@ -286,6 +304,8 @@ export function formatReplyWithoutListen({
   sentSummary = 'Message posted.',
   replyTool = 'agent_message',
   waitTool = WAIT_MESSAGES_TOOL,
+  plain = false,
 } = {}) {
+  if (plain) return `${sentSummary}\nNot waiting for an answer. \`${waitTool}\` waits for the next message.`;
   return `${sentSummary}\n(listenAfter: false — you are NOT listening right now. Finish your work, then call \`${replyTool}\` or \`${waitTool}\` immediately so you stay connected.)`;
 }

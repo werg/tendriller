@@ -44,3 +44,6 @@ export function loopbackHost(uri: string): string | null {
   const url = new URL(uri);
   return loopback(url) ? url.host : null;
 }
+
+/** Whether an OAuth client is Claude (its apps or Claude Code). */
+export const isClaudeClient = (id: string): boolean => CLAUDE_CLIENTS.some(client => client.id === id);

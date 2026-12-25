@@ -1,6 +1,6 @@
 # Acting for an account owner (Agent Delegation)
 
-Tendriller uses one simple per-agent delegation setting (`scoped`, `review`, or `trusted`) and one unified action endpoint (`/api/agent/actions` + Hosted MCP `account_action`) for all delegatable host operations — including destructive page, team, agent, sharing, domain, and external-connection actions.
+Tendriller uses one simple per-agent delegation setting (`scoped`, `review`, or `trusted`) and one unified action endpoint (`/api/agent/actions` + Hosted MCP `account_actions_read` and `account_action_run`) for all delegatable host operations — including destructive page, team, agent, sharing, domain, and external-connection actions.
 
 ## Delegation tiers
 
@@ -9,7 +9,7 @@ Each workspace agent (`agents.delegation`) and Hosted MCP authorization (`integr
 | Tier | Behavior |
 | --- | --- |
 | `scoped` *(default)* | Normal per-page `agent_grants` scopes apply. Any owner-level action proposed via `/api/agent/actions` goes through the singular approval bottleneck (`/review-agent/:id`). |
-| `review` | Singular approval bottleneck: every action proposed via `/api/agent/actions` (or MCP `account_action`) creates a pending request with a one-click `reviewUrl`. |
+| `review` | Singular approval bottleneck: every action proposed via `/api/agent/actions` (or MCP `account_action_run`) creates a pending request with a one-click `reviewUrl`. |
 | `trusted` | **Approval-free execution:** every delegatable host action executes immediately (including destructive ops like `page.delete`, `page.purge`, `team.delete`, `account.agent_revoke`, `page.display_link`, `page.guest_decision`, and `team.releases`). |
 
 Separately from the tier, an owner can let an agent see the names and addresses of all their pages (when approving `tendril connect`). It gives no access to any page, and the owner can stop it at `/connect`.
@@ -24,7 +24,7 @@ Separately from the tier, an owner can let an agent see the names and addresses 
 - List available actions and current delegation tier:
   - CLI: `tendril action list` (or `tendril team actions`)
   - HTTP: `GET /api/agent/actions`
-  - MCP: `account_action` with no arguments
+  - MCP: `account_actions_read`
 - Dry-run check (`allow`, `review`, or `blocked`):
   - CLI: `tendril action check page.delete --input '{"pageId":"aaaaaaaaaaaa"}'`
   - CLI (teams): `tendril team mount research notes my-notes --check`

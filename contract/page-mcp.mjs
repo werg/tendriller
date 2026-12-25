@@ -332,14 +332,15 @@ export function buildAgentMessageInput(args, { defaultHandle = null, requireText
  *   readonly targetArg?: string,
  *   readonly waitTool?: string,
  *   readonly replyTool?: string,
- * }} options
+ *   readonly plain?: boolean,
+ * }} options `plain` as in `formatListenText`
  * @returns {ListenResult}
  */
-export function listenOutcome({ waited, messages, pageLabel, targetArg = '', waitTool = WAIT_MESSAGES_TOOL, replyTool = 'agent_message' }) {
+export function listenOutcome({ waited, messages, pageLabel, targetArg = '', waitTool = WAIT_MESSAGES_TOOL, replyTool = 'agent_message', plain = false }) {
   const nextAfter = waited.next ?? waited.after;
   const status = waited.ownerWrote ? (messages.length > 0 ? 'messages' : 'activity') : 'timeout';
   const listenText = formatListenText({
-    status, pageLabel, targetArg, messages, after: nextAfter, elapsedSeconds: waited.elapsedSeconds, waitTool, replyTool,
+    status, pageLabel, targetArg, messages, after: nextAfter, elapsedSeconds: waited.elapsedSeconds, waitTool, replyTool, plain,
   });
   return {
     messages,

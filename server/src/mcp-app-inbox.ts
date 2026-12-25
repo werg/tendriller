@@ -150,10 +150,10 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
 <div class="grid">
   <section class="card" aria-labelledby="apps-h">
     <h2 id="apps-h">Connected Pages</h2>
-    <div class="apps" id="apps"><p class="empty">Loading connected Tendriller apps…</p></div>
+    <div class="apps" id="apps"><p class="empty">Loading connected pages…</p></div>
   </section>
   <section class="card" id="feed-card" style="display:none" aria-labelledby="feed-h">
-    <h2 id="feed-h">Agent Feed</h2>
+    <h2 id="feed-h">Latest messages</h2>
     <div class="msg-list" id="feed"></div>
   </section>
 </div>
@@ -170,6 +170,8 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
   let apps = [];
   let selectedAppId = null;
   let hostCapabilities = {};
+  // Only a host that can open a second conversation gets the button for it; Claude posts to the current one
+  let opensConversations = true;
 
   function setStatus(text, isErr = false) {
     statusEl.textContent = text;
@@ -195,7 +197,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
   }
 
   function reportSize() {
-    const height = Math.min(800, Math.max(220, document.documentElement.scrollHeight + 8));
+    const height = Math.min(800, Math.max(220, document.body.offsetHeight + 8));
     notifyHost('ui/notifications/size-changed', { height });
   }
 
@@ -246,12 +248,17 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     }
   }
 
+  const labelOf = (appId) => {
+    const app = apps.find((item) => (item.applicationId || item.id) === appId);
+    return (app && (app.label || app.name)) || appId.slice(0, 12);
+  };
+
   function renderApps() {
     appsEl.innerHTML = '';
     if (!apps.length) {
       const p = document.createElement('p');
       p.className = 'empty';
-      p.textContent = 'No Tendriller pages are opted into hosted MCP yet. Connect a page via Page options → Agents & MCP → Hosted MCP, or ask your assistant to build one.';
+      p.textContent = 'No pages are connected yet. Open a page and connect this assistant under Page options → Agents & MCP → Hosted MCP.';
       appsEl.appendChild(p);
       feedCard.style.display = 'none';
       reportSize();
@@ -296,7 +303,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     if (!recent.length) {
       const p = document.createElement('p');
       p.className = 'empty';
-      p.textContent = 'No messages in agentFeed yet.';
+      p.textContent = 'No messages on this page yet.';
       feedEl.appendChild(p);
       reportSize();
       return;
@@ -313,7 +320,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       const statusLabel = answered.has(key) ? ' · Answered' : receiptByKey.has(key) ? ' · ' + receiptByKey.get(key) : '';
       who.textContent = authorLabel + statusLabel;
       const when = document.createElement('span');
-      when.textContent = m.atMs ? new Date(m.atMs).toLocaleTimeString() : '';
+      when.textContent = m.atMs ? new Date(m.atMs).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
       head.append(who, when);
 
       const body = document.createElement('p');
@@ -321,9 +328,9 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       body.textContent = String(m.text || '');
 
       box.append(head, body);
-      if (canMessage && selectedAppId && m.author && m.operationId) {
-        const ref = JSON.stringify({ applicationId: selectedAppId, messageAuthor: m.author, messageOperationId: m.operationId });
-        const prompt = 'Inspect Tendriller application ' + selectedAppId + ' via agent_feed, match ' + ref + ', save an agentReceipt if unanswered, handle it under existing user authorization, and reply via agent_message with inReplyTo.';
+      const own = m.authorHandle && apps.some((item) => (item.applicationId || item.id) === selectedAppId && item.handle === m.authorHandle);
+      if (canMessage && selectedAppId && m.author && m.operationId && !own && !answered.has(key)) {
+        const prompt = 'Please answer a message on my Tendriller page "' + labelOf(selectedAppId) + '" (applicationId ' + selectedAppId + '). Read the page chat with agent_feed, find the message with operationId ' + m.operationId + ' by author ' + m.author + ', and reply with agent_message, inReplyTo that message.';
         const actions = document.createElement('div');
         actions.className = 'row';
         const btnHere = document.createElement('button');
@@ -337,7 +344,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
         btnNew.textContent = 'New conversation';
         btnNew.addEventListener('click', () => { void sendToAgent(prompt, true); });
 
-        actions.append(btnHere, btnNew);
+        actions.append(btnHere, ...(opensConversations ? [btnNew] : []));
         box.appendChild(actions);
       }
       feedEl.appendChild(box);
@@ -348,13 +355,13 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
   async function loadFeed(appId) {
     selectedAppId = appId;
     renderApps();
-    setStatus('Loading agent_feed for ' + appId.slice(0, 12) + '…');
+    setStatus('Loading messages from ' + labelOf(appId) + '…');
     try {
       const feed = await callTool('agent_feed', { applicationId: appId });
       renderFeed(feed);
-      setStatus('Showing latest messages for ' + appId.slice(0, 12) + '.');
+      setStatus('Showing the latest messages from ' + labelOf(appId) + '.');
     } catch (err) {
-      setStatus('Could not load agent_feed: ' + err.message, true);
+      setStatus('Could not load the messages: ' + err.message, true);
     }
   }
 
@@ -367,7 +374,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       if (!selectedAppId && apps.length) selectedAppId = apps[0].applicationId || apps[0].id || null;
       renderApps();
       if (selectedAppId) await loadFeed(selectedAppId);
-      else setStatus('Connected. No opted-in Tendriller apps yet.');
+      else setStatus('No pages are connected yet.');
     } catch (err) {
       setStatus('Refresh failed: ' + err.message, true);
     } finally {
@@ -385,6 +392,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
         protocolVersion: '2026-01-26',
       });
       hostCapabilities = init?.hostCapabilities || {};
+      opensConversations = !/claude/i.test(init?.hostInfo?.name || '');
       notifyHost('ui/notifications/initialized', {});
       await refreshAll();
     } catch (err) {

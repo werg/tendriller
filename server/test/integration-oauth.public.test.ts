@@ -860,6 +860,23 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   expect(content.text).toContain('com.google.antigravity/message');
 });
 
+it('the tools that replaced a mixed one keep to their half, and a refused argument is named', async () => {
+  const f = await hostFixture(), issued = await tokens(f), call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, args);
+  const actions = await call('account_actions_read');
+  expect(actions.value).toMatchObject({ delegation: 'scoped', mode: 'review' });
+  const asked = await call('account_action_run', { action: 'page.archive', params: { pageId: f.page.id } });
+  expect(asked.value.reviewUrl, JSON.stringify(asked.body)).toContain(ISSUER);
+  expect((await call('account_actions_read', { request_id: asked.value.request_id ?? asked.value.id })).result.isError, JSON.stringify(asked.value)).not.toBe(true);
+  // The old name still answers a client that saved it
+  expect((await call('account_action')).value).toMatchObject({ delegation: 'scoped' });
+  expect((await call('account_action_run')).value).toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining('action') });
+  expect((await call('list_pages', { limit: 'many' })).result.isError).not.toBe(true);
+  expect((await call('list_tendrils', { cursor: 5 })).value).toMatchObject({ code: 'invalid_arguments', message: 'cursor: Expected string' });
+  expect((await call('archive_page', { page: 'aaaaaaaaaaaa' })).value).toMatchObject({ code: 'not_found', message: 'No such page' });
+  expect((await call('list_pages', { colour: 'red' })).value.message).toContain('colour');
+  expect((await call('no_such_tool')).value.message).toContain('tools/list');
+});
+
 it('hosted MCP discovers approved process routes, previews and commits a single delivery', async t => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
