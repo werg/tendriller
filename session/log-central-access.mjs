@@ -46,7 +46,8 @@ const offered = offer => KEY.test(offer?.keyring ?? '') && WRAP_KEY.test(offer?.
 export function firstCentralAccess(offer) {
   if (!offered(offer)) return null;
   const { keyring, wrapKey } = offer;
-  return { keyring, wrapKey, assertions: [...admitKeyringAs(keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: principalOfSubject(deviceSubjectOf(keyring)), wrapKeyHex: wrapKey }] };
+  const principalHex = principalOfSubject(deviceSubjectOf(keyring));
+  return { keyring, wrapKey, assertions: [...admitKeyringAs(principalHex, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex, wrapKeyHex: wrapKey }] };
 }
 
 /**

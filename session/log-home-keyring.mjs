@@ -73,8 +73,9 @@ export async function firstHomeKeyring(homeInbox, logId) {
     identity = await homeKeyringIdentity(secret, logId);
     const keyring = identity.publicKeyHex, wrapKey = bytesToHex(identity.wrapPublicKey);
     const [inbox, box] = await Promise.all([homeInboxId(homeInbox), sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyring))]);
+    const principalHex = principalOfSubject(deviceSubjectOf(keyring));
     return { keyring, wrapKey, seal: { keyring, inbox, box },
-      assertions: [...admitKeyringAs(keyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false), { relation: 'member_wrap_key', principalHex: keyring, wrapKeyHex: wrapKey }] };
+      assertions: [...admitKeyringAs(principalHex, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false), { relation: 'member_wrap_key', principalHex, wrapKeyHex: wrapKey }] };
   } finally {
     secret.fill(0);
     if (identity) wipe(identity);
