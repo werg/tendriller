@@ -14,6 +14,7 @@ import { createProcOutbox, planProcOperation } from '../../docs/tutorial/shared/
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
+import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -41,9 +42,9 @@ async function room(t) {
   await bindPageTopics(ada, { cas: ada.cas, topics, imports });
   for (const subject of ['@anyone', '@signed-in']) await setGrant(ada, subject, subject === '@anyone' ? 'writer' : null, 'domain:os');
   const std = await seedStandardModules(ada.cas);
-  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const bytes = new Uint8Array(await readFile(resolveWasmArtifact('pi.continuation.wasm')));
   const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
-  const program = await putWasmContinuationProgram(ada.cas, { ...manifest, bytes }, 'public');
+  const program = await putWasmContinuationProgram(ada.cas, readContinuationFile(manifest, bytes, 'pi'), 'public');
   const descriptorRef = await putWasiProcV3Descriptor(ada.cas, { format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program, maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000 });
   assert.equal((await ada.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(ada.cas), imports: std, config: { derive: { descriptors: [descriptorRef] } } })).ok, true);
   assert.equal((await submit(ada, [update('procs', 'spawn', { pid: 'pi', descriptorRef, lifecycle: 'resident', argv: ['pi'],

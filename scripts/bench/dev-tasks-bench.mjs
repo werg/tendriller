@@ -58,6 +58,7 @@ async function putDriveFileList(cas, entries, /** @type {import('@chronolog/peer
 
 const wasmOsDir = join(ROOT, 'node_modules/@chronolog/wasm-os');
 const osMod = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+const { readContinuationFile } = await import('@chronolog/wasm-os/continuation-file');
 const httpMod = await import(pathToFileURL(join(wasmOsDir, 'src/http.mjs')).href);
 const procTreeMod = await import(pathToFileURL(join(wasmOsDir, 'src/proc-tree.mjs')).href);
 const { createOsBridge } = await import(pathToFileURL(join(ROOT, 'session/os-bridge.mjs')).href);
@@ -134,9 +135,9 @@ async function bootSandbox() {
   await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'os', imports: defaultRuntimeImportmap() });
 
   // Bind procs with chronolog-tools.continuation.wasm for real WASI npm benchmark!
-  const toolsWasm = readFileSync(resolveWasmArtifact('chronolog-tools.continuation.wasm'));
+  const toolsWasm = new Uint8Array(readFileSync(resolveWasmArtifact('chronolog-tools.continuation.wasm')));
   const toolsManifest = JSON.parse(readFileSync(resolveWasmArtifact('chronolog-tools.continuation.json'), 'utf8'));
-  const toolsProg = await putWasmContinuationProgram(app.cas, { ...toolsManifest, bytes: toolsWasm }, 'public');
+  const toolsProg = await putWasmContinuationProgram(app.cas, readContinuationFile(toolsManifest, toolsWasm, 'chronolog-tools'), 'public');
   const toolsDesc = await putWasiProcV3Descriptor(app.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
     profile: WASI_PROC_V3_PROFILE,

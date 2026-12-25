@@ -24,6 +24,7 @@ import {
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
 import { standardProgramStanding } from '@chronolog/peer-session/log-service';
+import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import { sharedOsImage } from './shared-os-image.mjs';
 import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds, withImageJob } from './kit-content.mjs';
 
@@ -578,9 +579,7 @@ export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = nu
   const wasmPath = locate(`${name}.continuation.wasm`);
   const jsonPath = locate(`${name}.continuation.json`);
   if (!wasmPath || !jsonPath || !existsSync(wasmPath) || !existsSync(jsonPath)) return null;
-  const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
-  const bytes = new Uint8Array(readFileSync(wasmPath));
-  return { ...manifest, bytes };
+  return readContinuationFile(JSON.parse(readFileSync(jsonPath, 'utf8')), new Uint8Array(readFileSync(wasmPath)), name);
 }
 
 /**

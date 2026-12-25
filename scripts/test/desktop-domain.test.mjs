@@ -21,6 +21,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHan
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
+import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
@@ -187,9 +188,9 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
 test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', async t => {
   const { owner, open, host } = await newFixture(t);
   const std = await seedStandardModules(owner.cas);
-  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const bytes = new Uint8Array(await readFile(resolveWasmArtifact('pi.continuation.wasm')));
   const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
-  const program = await putWasmContinuationProgram(owner.cas, { ...manifest, bytes }, 'public');
+  const program = await putWasmContinuationProgram(owner.cas, readContinuationFile(manifest, bytes, 'pi'), 'public');
   const descriptorRef = await putWasiProcV3Descriptor(owner.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
     maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
@@ -338,9 +339,9 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
 test('closing a shared program window ends its process for everyone and the ended record stays for forks', async t => {
   const { owner, open } = await newFixture(t);
   const std = await seedStandardModules(owner.cas);
-  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const bytes = new Uint8Array(await readFile(resolveWasmArtifact('pi.continuation.wasm')));
   const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
-  const program = await putWasmContinuationProgram(owner.cas, { ...manifest, bytes }, 'public');
+  const program = await putWasmContinuationProgram(owner.cas, readContinuationFile(manifest, bytes, 'pi'), 'public');
   const descriptorRef = await putWasiProcV3Descriptor(owner.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
     maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,

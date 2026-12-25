@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { publicNames } from '@chronolog/peer-session';
+import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import {
   ContentAddressedStore,
   MemoryBytesStore,
@@ -75,16 +76,13 @@ export const putToolWasm = async (/** @type {Cas} */ cas, /** @type {Uint8Array}
 export const putToolLib = async (/** @type {Cas} */ cas, /** @type {Uint8Array} */ zipBytes) => hashOf((await putTreeDag(cas, extractLibZip(zipBytes), 'public')).ref);
 export const putAppProgram = async (/** @type {Cas} */ cas, /** @type {Parameters<typeof putWasmContinuationProgram>[1]} */ program) => hashOf(await putWasmContinuationProgram(cas, program, 'public'));
 
-/** A pre-instrumented Asyncify continuation (`<name>.continuation.{wasm,json}`) in `dir`, or null. * @param {string} dir
+/** A pre-instrumented continuation (`<name>.continuation.{wasm,json}`) in `dir`, or null. * @param {string} dir
  * @param {string} name
  */
 export function readContinuation(dir, name) {
-  const wasmPath = join(dir, `${name}.continuation.wasm`), jsonPath = join(dir, `${name}.continuation.json`), preparedPath = join(dir, `${name}.continuation.prepared.wasm`);
+  const wasmPath = join(dir, `${name}.continuation.wasm`), jsonPath = join(dir, `${name}.continuation.json`);
   if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
-  const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
-  const bytes = new Uint8Array(readFileSync(wasmPath));
-  const prepared = existsSync(preparedPath) ? new Uint8Array(readFileSync(preparedPath)) : bytes;
-  return { ...manifest, bytes, prepared, preparedHash: manifest.preparedHash ?? manifest.moduleHash };
+  return readContinuationFile(JSON.parse(readFileSync(jsonPath, 'utf8')), new Uint8Array(readFileSync(wasmPath)), name);
 }
 
 /**

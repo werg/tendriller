@@ -8,6 +8,7 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
+import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import { createProvisionalProcController, buildProcUpdates, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { readDesktopProcessBasis } from '../../docs/tutorial/templates/desktop/startup.mjs';
@@ -70,10 +71,10 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
   if (piAgent || nano) {
     const artifact = ext => nano ? new URL(import.meta.resolve('@chronolog/wasm-os-nixpkgs/jobs/nano-nano.continuation.' + ext))
       : resolveWasmArtifact('pi.continuation.' + ext);
-    const bytes = await readFile(artifact('wasm'));
+    const bytes = new Uint8Array(await readFile(artifact('wasm')));
     const manifest = JSON.parse(await readFile(artifact('json'), 'utf8'));
     const maxFuel = nano ? 400_000_000 : 30_000_000;
-    const program = await putWasmContinuationProgram(app.cas, { ...manifest, bytes }, 'public');
+    const program = await putWasmContinuationProgram(app.cas, readContinuationFile(manifest, bytes, nano ? 'nano' : 'pi'), 'public');
     const descriptorRef = await putWasiProcV3Descriptor(app.cas, {
       format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
       maxMemoryBytes: manifest.maxMemoryBytes, maxFuel,
