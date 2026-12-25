@@ -10,7 +10,7 @@ import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/co
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
-import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState } from './session-leases.mjs';
+import { agentStartedWithin, clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState } from './session-leases.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
@@ -929,9 +929,20 @@ export async function attachPage(workspace, ref, { signal, context, waitMs = 15_
   if (!binding) throw Object.assign(Error('Could not reach the local Tendriller owner daemon. Run `tendril agent run` to inspect startup diagnostics.'), { code: 'OWNER_UNREACHABLE' });
   if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by the local owner daemon yet. Ensure it is initialized, or inspect .tendriller/agent/on-demand.log.`), { code: 'OWNER_UNREACHABLE' });
   // The owner's client, bound to the page's definition when it has one (`connectPageOwner`)
-  const owned = /** @type {Awaited<ReturnType<typeof attachPage>>} */ (await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id,
-    applicationId: profile.applicationId,
-    ...(context ? { context } : {}), signal }));
+  const token = binding.token, applicationId = profile.applicationId;
+  const connect = () => attachNativeSession({ directory: workspace.paths.owner, token, page: page.id, applicationId, ...(context ? { context } : {}), signal });
+  const deadline = Date.now() + waitMs;
+  let owned;
+  for (;;) {
+    try { owned = /** @type {Awaited<ReturnType<typeof attachPage>>} */ (await connect()); break; }
+    catch (error) {
+      // The profile on disk is from the program's last run: one that has just started opens its pages after its
+      // socket, so give it the same time as a page it never opened before
+      if (safeCode(error) !== 'SUPERVISOR_PAGE_UNAVAILABLE' || !autoStart || Date.now() >= deadline || !await agentStartedWithin(workspace, waitMs)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 150));
+      signal?.throwIfAborted();
+    }
+  }
   explainCapabilityDenials(owned.session, workspace.paths);
   return owned;
 }

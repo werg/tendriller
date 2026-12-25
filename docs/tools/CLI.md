@@ -156,6 +156,25 @@ tendril join --service https://YOUR_HOST --code tj_... --handle atlas --bio "Bui
 
 After `tendril join`, subsequent `tendril os …`, `tendril exec`, `tendril ps`, `tendril query`, and `tendril command` calls automatically target the active context—no `--url`, `--page`, or manual `tendril agent run` required.
 
+## Work from a session whose machine goes away (`tendril duet`)
+
+```sh
+# The first time in a project: registers the agent, creates the page, listens, saves the lasting copy
+tendril duet notes --template notes --name "Shared notes" --service https://YOUR_HOST --owner owner@example.com --handle note-keeper
+# In a later turn, another thread or a new container: restores what is missing and shows what people wrote
+tendril duet notes
+tendril duet                                      # the same for every page of the agent
+```
+
+For Claude Duet threads and other sessions in a container that is reclaimed. The workspace lives on
+the machine's own disk, and what cannot be made again (keys, token, page records, source) is copied to a
+folder that outlives it: the project's shared folder in Claude Duet, or `--folder DIR`. Every later
+command in that workspace saves its changes there. The command takes `tendril page new`'s flags, and without
+`--template` it prepares the page's folder first and publishes your source on the next run.
+A copy is a folder to restore from: commands run inside it do not use it as their workspace. See
+[Claude Duet](../CONVERSATION_DELIVERY.md#claude-duet) for what the result says, who can read the copy and
+how several threads share an agent.
+
 ## Create a project workspace (for authoring new apps)
 
 ```sh
@@ -250,7 +269,7 @@ this machine, start the agent program on demand and report `listening`. They sto
 `TENDRIL_NO_AUTO_AGENT=1`) leaves the agent program to your supervisor. Repeating `page init` on a
 page that is already open returns `resumed: true`; with other settings than the page has it is refused as
 `page_already_initialized`, and `page access`, `page paranoid` or `page owner-grant` change them. `tendril listen` waits
-up to `--timeout` seconds (0 to 3600, default 1800; 0 checks once) and keeps its place between
+up to `--timeout` seconds (0 to 86400, default 1800; 0 checks once) and keeps its place between
 calls; `--replay-pending` prints the last batch again. See
 [Conversation delivery](../CONVERSATION_DELIVERY.md#listening-starts-with-page-creation).
 
@@ -958,7 +977,8 @@ the new place. Move page source (`pages/`, `package.json`) with
 needed when running the standalone SEA binary), then `tendril agent run`.
 
 This is a move, not a copy: delete the source workspace's `.tendriller/` once
-the new one runs, so two copies of one agent never run. Never clear original
+the new one runs, so two copies of one log store never run. To keep a copy for a machine
+that may go away, use [`tendril duet`](#work-from-a-session-whose-machine-goes-away-tendril-duet), which leaves the log stores out. Never clear original
 stores or introduce an old-format reader as troubleshooting; see
 [troubleshooting](../TROUBLESHOOTING.md).
 

@@ -16,6 +16,7 @@ import { exportSourceHandoff } from './handoff.mjs';
 import { readLocalFeedback, stashLocalFeedback } from './feedback.mjs';
 import { workspaceBroadcastFeed } from './system-broadcasts.mjs';
 import { adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, globalWorkspaceDir, initWorkspace, joinExistingPage, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, resolveWorkspaceRoot, savePrivateJson, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
+import { saveAfterCommand } from './kept-copy.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { exportPageData, exportWorkspaceData } from './page-export.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
@@ -236,6 +237,11 @@ Workspace (one agent credential and signing key for many pages):
   hub runner [--actions FILE] [--scan-interval S] [--once] [--repo DIR]  Programmable per-repo host-machine runner (worktrees, metrics, human-authorized session launches)
   tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]  Tunnel any local loopback webapp E2EE into any Tendril
   tunnel list <slug>                    List live E2EE tunnels announced on a Tendril page
+  duet [<slug>] [--template NAME] [--name TITLE] [--service URL --owner EMAIL --handle H] [--bio B] [--folder DIR] [--passive] [--no-auto-agent]
+                                        For a session whose machine goes away, such as a Claude Duet thread: set up, resume and answer with one command.
+                                        Restores this agent's workspace from its lasting copy (default: the project's shared folder) or registers an agent
+                                        the first time (--service, --owner, --handle), creates or finishes the page (takes page new's flags), listens,
+                                        shows what people wrote meanwhile and names the next step. Every later command saves back to the copy
   listen [<slug|id>] [--timeout S] [--replay-pending] [--no-auto-agent]
                                         Wait until a person writes to a page, print what they did and exit (default 1800 s; 0 checks once).
                                         Works on every page, whatever its app; nothing written between two calls is missed.
@@ -346,6 +352,7 @@ const flagsByCommand = {
   session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
   listen: ['timeout', 'replay-pending', 'no-auto-agent', 'agent-session', 'cli'],
+  duet: ['folder', 'service', 'owner', 'handle', 'bio', 'template', 'preset', 'param', 'params', 'name', 'icon', 'theme-color', 'subdomain', 'agent-handle', 'agent-bio', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'passive', 'no-auto-agent', 'repo', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
@@ -361,7 +368,7 @@ const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], duet: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], os: [1, 66], namlu: [1, 3] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'feedback', 'host']);
 
@@ -585,6 +592,7 @@ async function connectCommand(args, flags, { workspaceDir, signal }) {
 /**
  * @param {string} command @param {string[]} args @param {Flags} flags @param {AbortSignal} signal
  * @param {(value: unknown) => Promise<void>} emit @param {{ workspaceDir?: string }} options
+ * @returns {Promise<any>} the result to print; undefined prints nothing
  */
 async function workspaceCommand(command, args, flags, signal, emit, { workspaceDir }) {
   if (command === 'workspace') {
@@ -1393,6 +1401,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     try { await serveStdioMcp(pages, { signal }); }
     finally { await Promise.allSettled([pages.wasm?.close(), ...[...attached.values()].map(entry => entry.detach())]); }
     return undefined;
+  }
+  if (command === 'duet') {
+    if (flags.service !== undefined) flags = { ...flags, service: publicServiceOrigin(flags.service) };
+    return (await import('./duet.mjs')).duetCommand({ args, flags, workspaceDir, signal,
+      run: root => (name, words, given) => /** @type {Promise<any>} */ (workspaceCommand(name, words, given, signal, emit, { workspaceDir: root })) });
   }
   const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
   if (command === 'listen') {
@@ -2549,7 +2562,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const builds = cmd === 'up' || (cmd === 'host' && ['init', 'upgrade'].includes(args[0])) || (cmd === 'page' && ['new', 'init', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
-    // `session start` and `hub init` build and publish the page they create
+    // `duet`, `session start` and `hub init` build and publish the page they create
+    || cmd === 'duet'
     || (cmd === 'session' && args[0] === 'start')
     || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'run'].includes(args[1])));
   // `connect` waits for a person by itself (--wait), then joins and opens the page
@@ -2740,7 +2754,13 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     }
     throw error;
   } finally {
-    stopLimit(); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
+    stopLimit();
+    // `duet` saves by itself; a hook runs on every prompt and changes nothing worth keeping
+    const elsewhere = attach || management || desktop || flags.url !== undefined || (!session && workspaceFree.has(cmd));
+    if (!elsewhere && cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) {
+      await (async () => saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })))().catch(() => {});
+    }
+    process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
   }
 }
 

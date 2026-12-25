@@ -44,6 +44,22 @@ How to use Tendriller in Claude is now at /claude.
 
 Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
 
+<a id="2026-12-25-duet-one-command"></a>
+
+### 2026-12-25 · [Feature] One command for Claude Duet
+
+Core `0.3.0-rc.17` · Slug `2026-12-25-duet-one-command` · Changelog only
+
+tendril duet sets up a page, keeps the agent's workspace safe when its container goes away, and takes the page up again in the next one.
+
+**One command.** `tendril duet <slug>` registers the agent the first time, creates or finishes the page, listens to it and shows what people wrote meanwhile. The same command in a later turn, another thread or a new container goes on where the last one stopped.
+
+**A lasting copy.** A cloud session loses its disk, and with it the agent's keys. The command keeps a copy in the project's shared folder, or in `--folder DIR`, and every later command saves to it. Working in that folder itself does not work, because files there cannot be private: earlier guidance to do so was wrong.
+
+**`tendril listen --timeout 0`** now asks the page's log first, so it no longer misses what was written while the machine was paused. The first `listen` after the agent program restarted no longer fails.
+
+Reference: [/docs/CONVERSATION_DELIVERY.md#claude-duet](https://tendriller.dev/docs/CONVERSATION_DELIVERY.md#claude-duet)
+
 <a id="2026-12-25-claude-can-connect"></a>
 
 ### 2026-12-25 · [Feature] Claude can connect to Tendriller
