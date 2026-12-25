@@ -25,12 +25,15 @@ import { KEPT_FILE, WORKSPACE_FILE, withWorkspaceConfigLock, workspacePaths } fr
 /** What one exchange with the kept copy did. @typedef {{ folder: string, read: number, written: number, conflicts: string[], skipped: string[] }} KeptResult */
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const SHARED_LOCK = '.kept-copy.lock';
+const SHARED_LOCK_STALE_MS = 60_000;
+const SHARED_LOCK_WAIT_MS = 30_000;
 const LINK = ['.tendriller', 'agent', 'kept.json'];
 const KEYS = new Set(['.tendriller/agent/signing-key.json', '.tendriller/agent/wrap-key.json', '.tendriller/agent/credential.json']);
 // Of this machine only: the agent program's socket, locks and logs, stores the service holds too, launchers
 // with this machine's paths, and tokens of other services, which `tendril connection pull` fetches again
 const MACHINE = [
-  /(?:^|\/)(?:node_modules|\.git)(?:\/|$)/u, /\.tmp$/u,
+  /(?:^|\/)(?:node_modules|\.git)(?:\/|$)/u, /\.tmp$/u, /^\.kept-copy\.lock$/u,
   /^\.tendriller\/(?:bin|connections|sessions\/leases|agent\/owner)(?:\/|$)/u,
   /^\.tendriller\/agent\/(?:attach|daemon|health|kept)\.json$/u, /^\.tendriller\/agent\/spawn\.lock$/u,
   /^\.tendriller\/.*\.(?:log|jsonl|sqlite(?:-[a-z]+)?)$/u,
@@ -127,10 +130,40 @@ export async function readKeptConfig(folder) {
   return config?.schemaVersion === 1 && typeof config.agent?.id === 'string' ? config : null;
 }
 
+/**
+ * Serialize writes against the shared copy folder across containers and network mounts using an atomic
+ * lock file (`wx` create, which stays atomic on NFS/FUSE/9p mounts where SQLite locks do not).
+ * @template T
+ * @param {string} kept @param {() => Promise<T>} fn @returns {Promise<T>}
+ */
+async function withSharedLock(kept, fn) {
+  await mkdir(kept, { recursive: true });
+  const lockPath = join(kept, SHARED_LOCK);
+  const deadline = Date.now() + SHARED_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await writeFile(lockPath, text({ pid: process.pid, at: Date.now() }), { flag: 'wx' });
+      break;
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error)?.code !== 'EEXIST') throw error;
+      const info = await lstat(lockPath).catch(() => null);
+      if (info && Date.now() - info.mtimeMs > SHARED_LOCK_STALE_MS) {
+        await rm(lockPath, { force: true }).catch(() => {});
+        continue;
+      }
+      if (Date.now() >= deadline) throw fail('kept_copy_busy', `${kept} is still being written by another session. Wait a moment and try again.`);
+      await new Promise(resolve => setTimeout(resolve, 25 + Math.floor(Math.random() * 50)));
+    }
+  }
+  try { return await fn(); }
+  finally { await rm(lockPath, { force: true }).catch(() => {}); }
+}
+
 const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
 /**
  * One `tendriller.json` out of two: every page either side registered. An entry this side changed since
- * they last met wins, a page this side removed goes, and a slug that names two pages is a clash.
+ * they last met wins, a page either side removed (while the other left it untouched) goes, and a slug
+ * that names two pages is a clash.
  * @param {WorkspaceConfig} mine @param {WorkspaceConfig} theirs @param {Record<string, PageEntry>} met
  */
 export function joinConfigs(mine, theirs, met) {
@@ -140,14 +173,14 @@ export function joinConfigs(mine, theirs, met) {
   for (const [slug, entry] of Object.entries(mine.pages ?? {})) {
     const other = pages[slug];
     if (other && other.id !== entry.id) clashes.push(slug);
-    else if (!other || !same(entry, met[slug])) pages[slug] = entry;
+    else if ((!other && !met[slug]) || !same(entry, met[slug])) pages[slug] = entry;
   }
   for (const slug of Object.keys(met)) if (!mine.pages?.[slug] && same(pages[slug], met[slug])) delete pages[slug];
   return { pages, clashes };
 }
 
 /**
- * Exchange changes with the kept copy, under this workspace's lock.
+ * Exchange changes with the kept copy, under this workspace's lock (and the shared folder's lock on write).
  * @param {string} root @param {string} folder
  * @param {{ read: boolean, write: boolean }} direction
  * @returns {Promise<KeptResult>}
@@ -155,7 +188,7 @@ export function joinConfigs(mine, theirs, met) {
 async function exchange(root, folder, { read, write }) {
   const kept = realFolder(folder), paths = workspacePaths(root);
   if (isWithin(root, kept) || isWithin(kept, root)) throw fail('kept_folder_invalid', `Keep the copy outside the workspace itself: ${kept} and ${root} are one inside the other.`);
-  return withWorkspaceConfigLock(paths, async () => {
+  const run = async () => {
     const saved = await readKeptLink(root), theirs = await readKeptConfig(kept);
     // A folder that was emptied, or another one than before, has seen nothing yet
     const link = saved && saved.folder === kept && theirs ? saved : { schemaVersion: /** @type {const} */ (1), folder: kept, files: {}, pages: {} };
@@ -195,14 +228,16 @@ async function exchange(root, folder, { read, write }) {
           if (!isPrivate(path)) conflict(path);
         }
       }
+      /** @type {Set<string>} */
+      const readClashes = new Set();
       if (mine) {
         await withWorkspaceConfigLock(paths, async () => {
           const now = /** @type {WorkspaceConfig} */ (await readJson(paths.config)), joined = joinConfigs(now, theirs, link.pages);
-          for (const slug of joined.clashes) { joined.pages[slug] = /** @type {Record<string, PageEntry>} */ (now.pages)[slug]; conflict(`${WORKSPACE_FILE} (${slug})`); }
+          for (const slug of joined.clashes) { readClashes.add(slug); joined.pages[slug] = /** @type {Record<string, PageEntry>} */ (now.pages)[slug]; conflict(`${WORKSPACE_FILE} (${slug})`); }
           if (!same(joined.pages, now.pages ?? {})) { await place(root, WORKSPACE_FILE, text({ ...now, pages: joined.pages })); result.read++; }
         });
       } else { await place(root, WORKSPACE_FILE, text(theirs)); result.read++; }
-      link.pages = theirs.pages ?? {};
+      link.pages = Object.fromEntries(Object.entries(theirs.pages ?? {}).filter(([slug]) => !readClashes.has(slug)));
     }
 
     if (write) {
@@ -219,17 +254,23 @@ async function exchange(root, folder, { read, write }) {
         else if (KEYS.has(path)) throw fail('kept_copy_differs', `${at(kept, path)} is not this agent's. Nothing was replaced; inspect both before you go on.`);
         else conflict(path);
       }
-      const now = /** @type {WorkspaceConfig} */ (await readJson(paths.config)), latest = await readKeptConfig(kept);
-      const { pages, clashes } = latest ? joinConfigs(now, latest, link.pages) : { pages: now.pages ?? {}, clashes: [] };
-      for (const slug of clashes) conflict(`${WORKSPACE_FILE} (${slug})`);
-      if (!latest || !same({ ...now, pages }, latest)) { await place(kept, WORKSPACE_FILE, text({ ...now, pages })); result.written++; }
-      link.pages = pages;
-      if (result.written || !existsSync(join(kept, KEPT_FILE))) await place(kept, KEPT_FILE, text({ schemaVersion: 1, agent: now.agent.id, savedAt: new Date().toISOString(),
-        note: 'The lasting copy of a Tendriller workspace, with its private keys. Not a folder to work in: `tendril duet` restores it.' }));
+      const now = /** @type {WorkspaceConfig | null} */ (await readJson(paths.config));
+      if (now) {
+        const latest = await readKeptConfig(kept);
+        const { pages, clashes } = latest ? joinConfigs(now, latest, link.pages) : { pages: now.pages ?? {}, clashes: [] };
+        const clashSet = new Set(clashes);
+        for (const slug of clashes) conflict(`${WORKSPACE_FILE} (${slug})`);
+        if (!latest || !same({ ...now, pages }, latest)) { await place(kept, WORKSPACE_FILE, text({ ...now, pages })); result.written++; }
+        // Only record pages this workspace actually holds; pages only in `latest` must not look locally deleted on the next write
+        link.pages = Object.fromEntries(Object.entries(pages).filter(([slug]) => Object.hasOwn(now.pages ?? {}, slug) && !clashSet.has(slug)));
+        if (result.written || !existsSync(join(kept, KEPT_FILE))) await place(kept, KEPT_FILE, text({ schemaVersion: 1, agent: now.agent.id, savedAt: new Date().toISOString(),
+          note: 'The lasting copy of a Tendriller workspace, with its private keys. Not a folder to work in: `tendril duet` restores it.' }));
+      }
     }
     await place(root, LINK.join('/'), text(link));
     return result;
-  }, 'kept.lock.sqlite');
+  };
+  return withWorkspaceConfigLock(paths, () => write ? withSharedLock(kept, run) : run(), 'kept.lock.sqlite');
 }
 
 /** Take what other sessions saved, and restore the whole workspace where `root` has none. */

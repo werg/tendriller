@@ -2747,7 +2747,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       try { result = await workspaceCommand(cmd, args, flags, lifetime.signal, emit, { workspaceDir }); }
       finally {
         // `duet` saves by itself; a hook runs on every prompt and changes nothing worth keeping
-        if (cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) await saveAfterCommand(workspaceDir ?? resolveWorkspaceRoot()).catch(() => {});
+        if (cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) await saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })).catch(() => {});
       }
       if (result !== undefined) await emit(result);
     }

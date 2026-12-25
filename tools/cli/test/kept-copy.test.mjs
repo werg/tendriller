@@ -119,11 +119,30 @@ test('no command works in the copy itself', async t => {
   await assert.rejects(openWorkspace({ root: folder }), { code: 'workspace_is_a_copy', message: /tendril duet --folder/u });
 });
 
-test('page registrations join: an own change wins, an own removal goes, one slug for two pages is a clash', () => {
-  const met = { a: page('p1'), b: page('p2'), c: page('p3') };
-  const { pages, clashes } = joinConfigs(config({ a: page('p1', 'renamed'), c: page('p3'), new: page('p4'), both: page('p5') }), config({ ...met, c: page('p3', 'theirs'), both: page('p6') }), met);
+test('page registrations join: an own change wins, a removal on either side goes, one slug for two pages is a clash', () => {
+  const met = { a: page('p1'), b: page('p2'), c: page('p3'), d: page('p7') };
+  const { pages, clashes } = joinConfigs(
+    config({ a: page('p1', 'renamed'), c: page('p3'), d: page('p7'), new: page('p4'), both: page('p5') }),
+    config({ a: page('p1'), b: page('p2'), c: page('p3', 'theirs'), both: page('p6') }),
+    met,
+  );
   assert.deepEqual(pages, { a: page('p1', 'renamed'), c: page('p3', 'theirs'), new: page('p4'), both: page('p6') });
   assert.deepEqual(clashes, ['both']);
+});
+
+test('concurrent saves from two sessions and repeated saves before reading keep every session’s pages', async t => {
+  const one = await session(t), folder = join(tempDir(t, 'kept-folder-'), 'copy'), two = join(tempDir(t, 'kept-copy-'), 'live');
+  await writeKeptCopy(one, folder);
+  await readKeptCopy(two, folder);
+  // Concurrent writes from two containers registering different pages
+  await put(one, { 'tendriller.json': config({ notes: page('p1'), list: page('p2') }), 'pages/list/page.mjs': 'list\n' });
+  await put(two, { 'tendriller.json': config({ notes: page('p1'), plan: page('p3') }), 'pages/plan/page.mjs': 'plan\n' });
+  await Promise.all([writeKeptCopy(one, folder), writeKeptCopy(two, folder)]);
+  assert.deepEqual(Object.keys(JSON.parse(await read(folder, 'tendriller.json')).pages).sort(), ['list', 'notes', 'plan']);
+  // Session two writes again before ever reading session one's `list`: `list` must not be treated as locally removed
+  await put(two, { 'tendriller.json': config({ notes: page('p1'), plan: page('p3'), draft: page('p4') }), 'pages/draft/page.mjs': 'draft\n' });
+  await writeKeptCopy(two, folder);
+  assert.deepEqual(Object.keys(JSON.parse(await read(folder, 'tendriller.json')).pages).sort(), ['draft', 'list', 'notes', 'plan']);
 });
 
 test('a folder on an ordinary disk can hold private files', async t => {

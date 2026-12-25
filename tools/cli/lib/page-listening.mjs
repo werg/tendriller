@@ -308,8 +308,16 @@ async function readHeard(/** @type {AttachedSession} */ session, /** @type {stri
 async function catchUp(/** @type {AttachedSession} */ session, /** @type {AbortSignal} */ signal) {
   const { sync } = /** @type {{ sync?(): Promise<unknown> }} */ (session);
   if (typeof sync !== 'function') return true; // an owner that has nothing to ask
-  try { await Promise.race([sync.call(session), new Promise((_, reject) => { AbortSignal.any([signal, AbortSignal.timeout(20_000)]).addEventListener('abort', () => reject(Error('no answer')), { once: true }); })]); return true; }
-  catch { signal.throwIfAborted(); return false; }
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), 20_000);
+  timer.unref?.();
+  try {
+    await Promise.race([sync.call(session), new Promise((_, reject) => {
+      AbortSignal.any([signal, limit.signal]).addEventListener('abort', () => reject(Error('no answer')), { once: true });
+    })]);
+    return true;
+  } catch { signal.throwIfAborted(); return false; }
+  finally { clearTimeout(timer); }
 }
 
 /**
