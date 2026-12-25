@@ -2,7 +2,12 @@ import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interfac
 import { MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/peer-session/browser';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
-const signerKeySchema = { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 };
+const signerKeySchema = {
+  anyOf: [
+    { type: 'string', minLength: 64, maxLength: 64 },
+    { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 },
+  ],
+};
 const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };
 
 // These schemas are embedded in the pinned program and used by generated clients.
@@ -75,7 +80,7 @@ input: {
 };
 
 const inventoryProgramSource = `import { sqlDatabaseComponent as sql } from 'chronolog/sql';
-const isSigningPublicKeyHex = value => typeof value === 'string' && /^[0-9a-f]{__KEY_LENGTH__}$/.test(value);
+const isSigningPublicKeyHex = value => typeof value === 'string' && /^(?:[0-9a-f]{64}|[0-9a-f]{__KEY_LENGTH__})$/.test(value);
 const commands = {
 initialize: () => ({
           action: 'migrate',

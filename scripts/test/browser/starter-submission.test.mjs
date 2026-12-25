@@ -41,7 +41,7 @@ async function bundles() {
       builder.onResolve({ filter: /^@chronolog\/peer-session(\/browser)?$/ }, args => ({ path: args.path, namespace: 'fixture-session' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({ resolveDir: root, contents:
         `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
-         export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
+         export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ resolveDir: root, contents: `
         import { wipeBrowserProfile } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};
         export async function openBrowserOwner({ context, profileId }) {

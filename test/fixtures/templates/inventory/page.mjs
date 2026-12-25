@@ -494,7 +494,7 @@ $('#add-labels').addEventListener('click', () => void command('addLabels', null)
 $('#initialize').addEventListener('click', () => void command('initialize', null));
 $('#sql-grant').addEventListener('click', () => {
   const key = $('#sql-grantee').value.trim().toLowerCase();
-  if (!isSigningPublicKeyHex(key)) { toast('Pick someone above, or paste their complete device key.', { tone: 'danger' }); return; }
+  if (!/^[0-9a-f]{64}$/.test(key) && !isSigningPublicKeyHex(key)) { toast('Pick someone above, or paste their complete device key.', { tone: 'danger' }); return; }
   void command('grantBinWrites', { publicKey: key }).then(ok => { if (ok) toast('They can change counts now.'); });
 });
 renderOutbox();

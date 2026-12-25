@@ -1333,9 +1333,21 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     const toRestore = pageLogToRestore(tendril);
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
+    let genesisWire: string | null = null;
+    if (logId !== null) {
+      const cached = cachedGenesisWire.get(tendril);
+      if (cached && cached.logId === logId) {
+        genesisWire = cached.wire;
+      } else {
+        try {
+          genesisWire = encodeLogWire(await cachedGenesis(logServiceHost(tendril).service, logId));
+          cachedGenesisWire.set(tendril, { logId, wire: genesisWire });
+        } catch { /* restoreLogId / missing store handled downstream */ }
+      }
+    }
     const about = owner || agent.manage ? await knownPageOwner(tendril) : null;
     return json({
-      logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
+      logId, ...(genesisWire ? { genesisWire } : {}), ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
       // Where this agent reaches the log when its network does not reach the page's own host
       agentLogUrls: agentLogUrls(tendril.env, tendril.tid),
       // An agent appears under its handle on the page, with no prompt

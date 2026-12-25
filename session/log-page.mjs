@@ -569,6 +569,18 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   const roleChanges = (/** @type {readonly AuthorityAssertion[]} */ list) => list.map(a => ('role' in a && 'subject' in a ? `${a.relation} ${a.subject} ${a.role}` : a.relation)).sort().join('\n');
   const waiting = new Set(proposed.length ? app.proposals().map(p => roleChanges(p.assertions)) : []);
   for (const changes of proposed) if (!waiting.has(roleChanges(changes))) await app.propose(changes);
+  // Confirm already-joined devices of host-approved managing agents when no admin quorum gates them,
+  // so Chronolog's sign-in cap does not withhold `admit`/`bind` after the owner grants `host:manage`.
+  const currentRegs = registersOf(app);
+  if (!app.quorum?.gated.includes('anchor')) {
+    for (const member of await app.members()) {
+      if (!member.accountId || !AGENT_ACCOUNT.test(member.accountId)) continue;
+      if (!want.get(member.accountId)?.includes('admin')) continue;
+      if (currentRegs?.settledJoins.get(member.principalHex) === false) {
+        await app.confirmDevice(member.principalHex).catch(() => {});
+      }
+    }
+  }
   let removed = 0;
   for (const member of await app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
@@ -589,13 +601,19 @@ export async function syncAgentRoles(app, agents, hosted = []) {
  */
 export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError = () => {} } = {}) {
   let /** @type {ReturnType<typeof setTimeout> | null} */ timer = null, stopped = false;
-  // Each account without a role is asked about once (a guest's account keeps the default role)
+  // Each account without a role (or unconfirmed managing-agent device) is asked about once
   const asked = new Set();
+  const askedDevices = new Set();
   const unroled = async () => {
-    const roles = accountRoles(registersOf(app));
-    const fresh = (await app.members()).filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
+    const regs = registersOf(app);
+    const roles = accountRoles(regs);
+    const members = await app.members();
+    const fresh = members.filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
     for (const m of fresh) asked.add(m.accountId);
-    return fresh.length > 0;
+    const unconfirmedAgents = members.filter(m => m.accountId && AGENT_ACCOUNT.test(m.accountId)
+      && roles.get(m.accountId) === 'admin' && regs?.settledJoins.get(m.principalHex) === false && !askedDevices.has(m.principalHex));
+    for (const m of unconfirmedAgents) askedDevices.add(m.principalHex);
+    return fresh.length > 0 || unconfirmedAgents.length > 0;
   };
   const schedule = () => {
     if (stopped || timer || !app.can('admit')) return;

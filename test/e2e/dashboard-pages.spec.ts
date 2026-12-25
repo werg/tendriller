@@ -209,25 +209,37 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await expect(second.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await expect(second.locator('body')).toContainText(note, {timeout:60_000});
     await expect(second.locator('[data-state="waiting-keys"]')).toHaveCount(0);
-    // The owner turns it off: the host forgets its secret and this device removes the keyring from
-    // the log as it reopens, replacing the page keys
+    await second.getByRole('button', {name:'More'}).click();
+    await second.getByRole('menuitem', {name:/Devices/}).click();
+    await expect(second.getByText('Opens this page on your new devices')).toBeVisible({timeout:60_000});
+    await expect(second.getByText('Opens this page on your new devices')).toHaveCount(1);
+    await expect(second.getByText('Central access (host)')).toBeVisible();
+    await second.close();
+
+    // The owner turns central access off from a confirmed owner device (Chronolog 0.4.1 withholds
+    // administrative capabilities from a host-attested-only device until confirmed): the host
+    // forgets its secret and the confirmed device removes the keyring from the log as it reopens,
+    // replacing the page keys.
+    const owner = await page.context().newPage();
+    await owner.goto(url);
+    await expect(owner.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     const devices = async () => {
-      await second.getByRole('button', {name:'More'}).click();
-      await second.getByRole('menuitem', {name:/Devices/}).click();
-      await expect(second.getByText('Opens this page on your new devices')).toBeVisible({timeout:60_000});
-      await expect(second.getByText('Opens this page on your new devices')).toHaveCount(1);
-      await expect(second.getByRole('button', {name:'Disconnect from Home'})).toHaveCount(1);
+      await owner.getByRole('button', {name:'More'}).click();
+      await owner.getByRole('menuitem', {name:/Devices/}).click();
+      await expect(owner.getByText('Opens this page on your new devices')).toBeVisible({timeout:60_000});
+      await expect(owner.getByText('Opens this page on your new devices')).toHaveCount(1);
+      await expect(owner.getByRole('button', {name:'Disconnect from Home'})).toHaveCount(1);
     };
     await devices();
-    await expect(second.getByText('Central access (host)')).toBeVisible();
+    await expect(owner.getByText('Central access (host)')).toBeVisible();
     const central = new URL('_tendril/log/central-access', url).href;
-    expect((await (await second.request.delete(central)).json()).state).toBe('off');
-    await second.goto(url);
-    await expect(second.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
+    expect((await (await owner.request.delete(central)).json()).state).toBe('off');
+    await owner.goto(url);
+    await expect(owner.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await devices();
-    await expect(second.getByText('Central access (host)')).toHaveCount(0, {timeout:30_000});
-    await expect.poll(async () => second.evaluate(() => (globalThis as any).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
-    await second.close();
+    await expect(owner.getByText('Central access (host)')).toHaveCount(0, {timeout:30_000});
+    await expect.poll(async () => owner.evaluate(() => (globalThis as any).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
+    await owner.close();
 
     // A new device now waits for keys, and Home opens the page for it
     const mobile = await phone.newPage();

@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QUALIFICATION_SOCKET_ENV, qualificationSocketPath, connectQualificationPeer, qualificationPageSource } from './first-app-peer.mjs';
 import { createSignalQualification, qualifyFirstAppSignals } from './first-app-signals.mjs';
 import {qualifyFirstAppMedia} from './first-app-media.mjs';
@@ -68,7 +69,8 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
   // Save through the composer, then read the operation where a person finds it: the note's receipt.
   const receiptOf = async (page, text) => { await page.locator('#notes a.ds-item').filter({ hasText: text }).first().click(); await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({ timeout: 30000 }); const id = await page.locator('#receipt').getAttribute('data-operation-id'); await page.keyboard.press('Escape'); return id; };
   const save = async (page, text) => { if (await page.locator('#new').isVisible()) await page.locator('#new').click(); await page.locator('#note').fill(text); await page.locator('#submit').click(); await expect(page.locator('#note')).toHaveValue(''); await expect(page.locator('#notes')).toContainText(text); return receiptOf(page, text); };
-  const opened = async (item, width = 390) => { const value = await profile({ width, height: 844 }); await value.page.goto(item.page_url); await expect(value.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60000 }); await expect(value.page.locator('#submit')).toBeEnabled({ timeout: 60000 }); return value; };
+  const opened = async (item, width = 390) => { const value = await profile({ width, height: 844 }); await value.page.goto(item.page_url); await expect(value.page.locator('#public-key')).toHaveValue(/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/, { timeout: 60000 }); await expect(value.page.locator('#submit')).toBeEnabled({ timeout: 60000 }); return value; };
+  const agentId = principalOfSubject(deviceSubjectOf(publicKey));
   try {
     checkpoint('optional workspace: ONE native hub; the browser-created page admits the agent from its signed grant');
     // Other browser data links would invalidate single-link network evidence.
@@ -81,7 +83,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     await admittedAgent(program, primary.id, 'browser-first page');
     // The grant's attestation exists from page creation, so the open browser may admit the agent before it
     // runs; the signed member list (not an ephemeral notice) is the evidence.
-    await expect(first.page.locator('#devices .admission-members')).toContainText(`agent · key ${publicKey.slice(0, 8)}…${publicKey.slice(-4)}`, { timeout: 30000 });
+    await expect(first.page.locator('#devices .admission-members')).toContainText(`agent · key ${agentId.slice(0, 8)}…${agentId.slice(-4)}`, { timeout: 30000 });
     // The agent-first journal page opened with its own creator keys.
     await admittedAgent(program, journal.id, 'agent-first page');
     peer = connectQualificationPeer(qualificationSocketPath(socketDirectory, slug));
@@ -109,7 +111,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     checkpoint('optional workspace: agent-first page; the owner browser is admitted by the running agent');
     journalProfile = await opened(journal); await save(journalProfile.page, 'Journal browser operation');
     // The signed membership names the agent as the page creator; the browser joined without any copied artifact.
-    await expect(journalProfile.page.locator('#devices .admission-members')).toContainText(`agent · created this page · key ${publicKey.slice(0, 8)}…${publicKey.slice(-4)}`, { timeout: 30000 });
+    await expect(journalProfile.page.locator('#devices .admission-members')).toContainText(`agent · created this page · key ${agentId.slice(0, 8)}…${agentId.slice(-4)}`, { timeout: 30000 });
     await expect(journalProfile.page.locator('#devices .admission-members')).toContainText('this device');
     assert.equal((await tendril(['--page', 'journal', 'self'])).identity.publicKey, publicKey);
     assert.notEqual((await notes(['self'])).applicationId, (await tendril(['--page', 'journal', 'self'])).applicationId);
@@ -181,7 +183,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       report.media_qualification=await qualifyFirstAppMedia({page:first.page,peer,expect,evidencePng:EVIDENCE_PNG,publicKey:browserKey,sha256});
       checkpoint('optional feedback: resident signed publication, authentic freshness rejects, live durable continuity');
       report.publication_qualification = await qualifyFirstAppPublication({ page: first.page, pageUrl: primary.page_url, peer, expect, workspace: app, slug, pageDirectory: join(app, 'pages', slug, 'dist'), preload, cli, node });
-      report.signal_qualification = await qualifyFirstAppSignals({ page: first.page, peer, expect, agentKey: publicKey });
+      report.signal_qualification = await qualifyFirstAppSignals({ page: first.page, peer, expect, agentKey: agentId });
     }
     report.optional_workspace = { passed: true, sharedSigner: publicKey, pages: [primary.id, journal.id], latePageOpenedWithoutRestart: true, browserSavedWithProgramStopped: offline, exactRetryProposal: firstCommand.opId, events };
     report.native_checks = 'passed';

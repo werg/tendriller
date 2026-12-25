@@ -82,7 +82,7 @@ p{margin:0;color:#4f5954;font-size:17px}
         builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({
           resolveDir: root,
           contents: `export * from ${JSON.stringify(sessionPkg)}; export const createApplicationBackend = () => ({});
-            export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
+            export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,

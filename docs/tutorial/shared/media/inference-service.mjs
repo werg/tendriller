@@ -48,6 +48,7 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
   const lifetime = signal ? AbortSignal.any([stopped.signal, signal]) : stopped.signal;
   let admitted = 0, cancellationOverflow = false;
   /** @type {string | undefined} */ let workerFingerprint;
+  /** @type {string | undefined} */ let workerPrincipalFingerprint;
   const status = () => ({ admitted, remaining: Math.max(0, maxRequests - admitted), active: jobs.size, stopped: lifetime.aborted });
   const notify = () => onStatus(status());
   const reply = async (/** @type {InferenceReply | null} */ value, replySignal = lifetime) => {
@@ -94,8 +95,11 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
         if (envelope.scope !== session.applicationId || !callerDevice) continue;
         const input = /** @type {{ workerFingerprint?: unknown, requestId?: unknown } | null | undefined} */ (envelope.payload);
         workerFingerprint ??= await deviceFingerprint(session.identity.publicKey);
+        workerPrincipalFingerprint ??= await deviceFingerprint(await devicePrincipalId(session.identity.publicKey));
         lifetime.throwIfAborted();
-        if (!input || input.workerFingerprint !== workerFingerprint || !validId(input.requestId)) continue;
+        const matchedWorkerFingerprint = input?.workerFingerprint === workerFingerprint ? workerFingerprint
+          : input?.workerFingerprint === workerPrincipalFingerprint ? workerPrincipalFingerprint : null;
+        if (!input || !matchedWorkerFingerprint || !validId(input.requestId)) continue;
         const key = `${callerDevice}/${input.requestId}`;
         if (envelope.topic === INFERENCE_TOPICS.cancel) {
           if (Object.keys(input).sort().join(',') !== 'requestId,workerFingerprint') continue;
@@ -108,7 +112,7 @@ export function servePeerInference({ session, allowedDevices, maxRequests = 1, m
         try {
           // A content reference names the store it lives in: on a page log, the log
           request = validRequest(jsonCopy(input, INFERENCE_LIMITS.wireBytes), { applicationId: session.logId ?? session.applicationId,
-            workerFingerprint, maxEvidenceBytes });
+            workerFingerprint: matchedWorkerFingerprint, maxEvidenceBytes });
         } catch { continue; }
         const responseBase = { recipientFingerprint: await deviceFingerprint(callerDevice), requestId: request.requestId,
           candidateId: request.candidateId, sha256: request.sha256, contentId: request.reference.id };

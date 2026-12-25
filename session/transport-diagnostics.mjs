@@ -16,7 +16,7 @@
 export const TRANSPORT_DIAGNOSTIC_PROTOCOL = 'tendriller.transport-diagnostics.v2';
 export const TRANSPORT_DIAGNOSTIC_LIMIT = 64;
 /** @param {unknown} value @returns {value is string} */
-const peer = value => typeof value === 'string' && /^[0-9a-f]{3904}$/.test(value);
+const peer = value => typeof value === 'string' && /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/.test(value);
 /** @param {unknown} value */
 const handle = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/.test(value) ? value : null;
 /** @param {unknown} value */

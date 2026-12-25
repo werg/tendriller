@@ -164,10 +164,7 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     // Devices & access lives in a sheet (⋯ → Devices & access, `#/system/devices`).
     await ownerPage.evaluate(() => { location.hash = '#/system/devices'; });
     await expect(ownerPage.locator('dialog[open] #devices')).toBeVisible({ timeout: 30_000 });
-    const collabKey = await collabPage.evaluate(async () => {
-      const backend = (window as any).tendril?.application?.backend;
-      return backend?.devicePublicKey ?? backend?.identity?.publicKey ?? null;
-    });
+    const collabKey = await collabPage.locator('#public-key').inputValue().catch(() => null);
     const removeBtn = collabKey
       ? ownerPage.locator(`.admission-members li[data-key="${collabKey}"] button[data-action="remove"]`)
       : ownerPage.locator('.admission-members li button[data-action="remove"]').last();

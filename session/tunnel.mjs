@@ -10,6 +10,7 @@
  *   names the authenticated sender of; the service sees only the envelope.
  */
 
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
 
 /** @typedef {import('./tunnel-types.mjs').TunnelSession} TunnelSession */
@@ -308,6 +309,7 @@ const selfKey = (/** @type {TunnelSession} */ session) => /** @type {{ readonly 
 /** @param {TunnelSession} session @param {string} tunnelId */
 function relayEndpoint(session, tunnelId) {
   const author = selfKey(session);
+  const principal = typeof author === 'string' && /^[0-9a-f]{3904}$/u.test(author) ? principalOfSubject(deviceSubjectOf(author)) : null;
   let /** @type {Promise<{ readonly publicKey: string, readonly privateKey: Uint8Array }> | undefined} */ localKeys, closed = false;
   const local = async () => {
     if (closed) throw fail('TUNNEL_CLOSED');
@@ -320,6 +322,8 @@ function relayEndpoint(session, tunnelId) {
   const domain = 'tendriller-tunnel-relay/v1/ML-KEM-768';
   const fingerprint = async (/** @type {string} */ value) => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
   const authorHash = fingerprint(author ?? '');
+  const principalHash = principal ? fingerprint(principal) : null;
+  const selfHashFor = (/** @type {string} */ peerId) => (principalHash && /^[0-9a-f]{64}$/u.test(peerId) ? principalHash : authorHash);
   /** @param {unknown} key @returns {key is string} */
   const validKey = key => typeof key === 'string' && /^[0-9a-f]{2368}$/u.test(key);
   const context = (/** @type {string} */ topic, /** @type {string} */ sender, /** @type {string} */ recipient, /** @type {string} */ fromKey, /** @type {string} */ toKey) =>
@@ -331,7 +335,7 @@ function relayEndpoint(session, tunnelId) {
     async seal(topic, to, toKey, frame, body) {
       if (!author || !to || !validKey(toKey)) throw fail('TUNNEL_RELAY_KEY_REQUIRED');
       const fromKey = (await local()).publicKey;
-      const [sender, recipient, fromHash, toHash] = await Promise.all([authorHash, fingerprint(to), fingerprint(fromKey), fingerprint(toKey)]);
+      const [sender, recipient, fromHash, toHash] = await Promise.all([selfHashFor(to), fingerprint(to), fingerprint(fromKey), fingerprint(toKey)]);
       const plaintext = encodeTunnelBinaryFrame(frame, body);
       let envelope;
       try { envelope = await sealKeyBytes(toKey, plaintext, domain, context(topic, sender, recipient, fromHash, toHash)); }
@@ -348,14 +352,15 @@ function relayEndpoint(session, tunnelId) {
     async open(topic, signed, expectedPeer = null, expectedKey = null) {
       const { authorId: from } = signed;
       const packet = /** @type {TunnelPacket | null | undefined} */ (signed.payload); // Checked here, then by the envelope
-      if (!packet || packet.v !== 1 || packet.tid !== tunnelId || packet.to !== await authorHash || !from
+      const recipientHash = await selfHashFor(from ?? '');
+      if (!packet || packet.v !== 1 || packet.tid !== tunnelId || packet.to !== recipientHash || !from
         || (expectedPeer && from !== expectedPeer) || (expectedKey && packet.fromKey !== expectedKey)
         || !validKey(packet.fromKey) || encoder.encode(JSON.stringify(packet)).length > 10_000) return null;
       try {
         const current = await local(), [sender, fromHash, toHash] = await Promise.all([fingerprint(from), fingerprint(packet.fromKey), fingerprint(current.publicKey)]);
         if (packet.toKey !== toHash) return null;
         const bytes = await openKeyBytes(current.privateKey, current.publicKey, packet.envelope,
-          domain, context(topic, sender, await authorHash, fromHash, toHash));
+          domain, context(topic, sender, recipientHash, fromHash, toHash));
         try {
           const decoded = decodeTunnelBinaryFrame(bytes);
           return { header: decoded.header, body: Uint8Array.from(decoded.body), remoteKey: packet.fromKey };

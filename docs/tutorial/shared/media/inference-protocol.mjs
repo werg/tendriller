@@ -25,7 +25,7 @@ export function normalizeEvidenceType(type) {
 export function isEvidenceType(type) { return normalizeEvidenceType(type) !== null; }
 export const digestPattern = /^[a-f0-9]{64}$/u;
 /** @type {(value: unknown) => value is string} */
-export const validDeviceId = /** @returns {value is string} */ value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
+export const validDeviceId = /** @returns {value is string} */ value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u.test(value);
 export const validId = /** @returns {value is string} */ (/** @type {unknown} */ value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value);
 /** @param {string} code */
 export function inferenceError(code) {
@@ -52,9 +52,10 @@ const PRINCIPAL_HEAD = new Uint8Array([
   ...new TextEncoder().encode('chronolog/principal/v2'),
   0x82, 0x69, ...new TextEncoder().encode('ml-dsa-65'), 0x59, 0x07, 0xa0,
 ]);
-/** Chronolog 0.4.0 64-hex PrincipalId derived from a 3904-hex ML-DSA-65 public key. @param {unknown} publicKey */
+/** Chronolog 0.4.0 64-hex PrincipalId derived from a 3904-hex ML-DSA-65 public key (or returned as-is when already a 64-hex PrincipalId). @param {unknown} publicKey */
 export async function devicePrincipalId(publicKey) {
   if (!validDeviceId(publicKey)) throw inferenceError('invalid');
+  if (publicKey.length === 64) return publicKey;
   const keyBytes = Uint8Array.from(/** @type {RegExpMatchArray} */ (publicKey.match(/../gu)), value => Number.parseInt(value, 16));
   const combined = new Uint8Array(PRINCIPAL_HEAD.length + keyBytes.length);
   combined.set(PRINCIPAL_HEAD, 0);

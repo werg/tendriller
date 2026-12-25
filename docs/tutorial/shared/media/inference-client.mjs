@@ -98,6 +98,7 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
       /** @type {string | undefined} */ let workerFingerprint;
       /** @type {string | undefined} */ let workerPrincipalId;
       /** @type {string | undefined} */ let recipientFingerprint;
+      /** @type {string | undefined} */ let recipientPrincipalFingerprint;
       const cancelRemote = () => {
         if (!dispatched) return;
         void session.signals.send(INFERENCE_TOPICS.cancel, { workerFingerprint: /** @type {string} */ (workerFingerprint), requestId }, // set before dispatch
@@ -119,7 +120,7 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
             if ((item.authorId !== workerDeviceId && item.authorId !== workerPrincipalId) || item.scope !== session.applicationId) continue;
             /** @type {{ recipientFingerprint?: unknown, requestId?: unknown, candidateId?: unknown, sha256?: unknown, contentId?: unknown, kind?: unknown, code?: string, suggestion?: unknown } | null} */ let reply;
             try { reply = jsonCopy(item.payload, INFERENCE_LIMITS.wireBytes); } catch { continue; }
-            if (!reply || reply.recipientFingerprint !== recipientFingerprint
+            if (!reply || (reply.recipientFingerprint !== recipientFingerprint && reply.recipientFingerprint !== recipientPrincipalFingerprint)
               || reply.requestId !== requestId || reply.candidateId !== captured.id || reply.sha256 !== captured.sha256
               || !reference || reply.contentId !== /** @type {EvidenceReference} */ (reference).id) continue;
             if (reply.kind === 'error') throw inferenceError(/** @type {string} */ (reply.code)); // an unknown code has the generic message
@@ -130,8 +131,9 @@ export function createPeerInferenceClient({ session, workerDeviceId, prompt,
         // A subscription failure while staging must not become an unhandled
         // rejection; the same promise is still awaited for its actual outcome.
         response.catch(() => {});
-        [workerFingerprint, workerPrincipalId, recipientFingerprint] = await abortable(Promise.all([
+        [workerFingerprint, workerPrincipalId, recipientFingerprint, recipientPrincipalFingerprint] = await abortable(Promise.all([
           deviceFingerprint(workerDeviceId), devicePrincipalId(workerDeviceId), deviceFingerprint(session.identity.publicKey),
+          devicePrincipalId(session.identity.publicKey).then(id => deviceFingerprint(id)),
         ]), lifetime);
         const bytes = new Uint8Array(await abortable(captured.blob.arrayBuffer(), lifetime));
         if (await abortable(sha256(bytes), lifetime) !== captured.sha256) throw inferenceError('source');

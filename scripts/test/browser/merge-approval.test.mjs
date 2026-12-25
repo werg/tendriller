@@ -1,129 +1,93 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createHash, randomBytes } from 'node:crypto';
-import { build } from '../../lib/esbuild.mjs';
-import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { canonicalJson } from '@chronolog/peer-session';
 import { readFile } from 'node:fs/promises';
-import { signMLDSA65Sync, verifyMLDSA65Sync } from '@chronolog/peer-session/signing';
-import { approvalService } from '../../../server/approval-service.mjs';
+import { testApprovalWindow, testPasskey } from '@chronolog/peer-session/testing';
 import { createSourceRepo } from '../../../contract/source.mjs';
 import { sourceExtensions } from '../../../session/log-source.mjs';
 import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { createServer } from 'node:http';
 
-test('a separate origin verifies a passkey for one exact merge and consumes the challenge', async t => {
-  const open = async server => {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(() => server.close());
-    return 'http://localhost:' + server.address().port;
-  };
-  const pageOrigin = await open(createServer((_req, res) => res.end('<!doctype html>Home')));
-  const probe = createServer();
-  const origin = await open(probe);
-  await new Promise(resolve => probe.close(resolve));
-  const port = Number(new URL(origin).port);
+test('Chronolog 0.4.1 passkey approval guards main merges by verified Git objects and rejects unapproved or stale writes', async t => {
+  const origin = 'https://home.example';
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }] });
+  const passkey = createLogIdentity({ signingSeed: await testPasskey(1).derive(['approve', owner.id]) });
+  const genesis = await createLog(host, {
+    creator: owner,
+    signers: { proofs: { [passkey.id]: 'passkey' } },
+    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }],
+  });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => app.close());
   await app.sync();
   const { methods } = sourceExtensions(app);
-  const repo = createSourceRepo({ identity: { publicKey: owner.publicKeyHex }, content: (app.content),
-    query: app.query.bind(app), submit: app.submit.bind(app), extensions: { call: async (name, args) => methods[name](...args) },
-  }, { topic: 'repo.admin' });
-  const config = { pageOrigin, origin, logId: genesis.logId, topics: ['repo.admin'], seed: randomBytes(32).toString('hex') };
-  const start = async options => {
-    const service = approvalService(options);
-    service.listen(port, '127.0.0.1');
-    await once(service, 'listening');
-    t.after(() => service.close());
-    return service;
-  };
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const context = await browser.newContext();
-  const home = await context.newPage();
-  await home.goto(pageOrigin);
-  // Keep the virtual authenticator attached to one tab for enrollment and use.
-  const opened = context.waitForEvent('page');
-  await home.evaluate(() => {
-    const open = window.open.bind(window);
-    window.testApproval = open('about:blank', 'test-approval');
-    window.open = url => { window.testApproval.location.href = url; return window.testApproval; };
+  const repo = createSourceRepo({
+    identity: { publicKey: owner.publicKeyHex },
+    content: app.content,
+    query: app.query.bind(app),
+    submit: app.submit.bind(app),
+    extensions: { call: async (name, args) => methods[name](...args) },
+  }, { topic: 'source' });
+
+  await repo.init();
+  const proposed = await repo.commit({ ref: 'review', files: { 'README.md': 'Proposed text' }, message: 'Propose' });
+  const head = proposed.sha;
+  assert.equal(await repo.resolve('main'), null);
+
+  await app.setApproval({ origin, on: ['topic:source'] });
+
+  // Unapproved merge into main is refused by chronolog/source
+  const unapproved = await (await app.submit({
+    updates: [{ topic: 'source', command: 'push', input: { action: 'push', ref: 'refs/heads/main', newSha: head, expectedOldSha: null, expectedRevision: null, cas: true } }],
+  })).materialized();
+  assert.equal(unapproved.outcome, 'rejected');
+  assert.match(String(unapproved.rejectionCode ?? ''), /source:approval_required/u);
+  assert.equal(await repo.resolve('main'), null);
+
+  // Collect verified Git objects for the approval window to inspect
+  const gitObjects = new Map();
+  await repo.exportGit({
+    tips: [head],
+    write: async (_type, sha, raw) => { gitObjects.set(sha, raw); },
   });
-  const page = await opened;
-  const client = await context.newCDPSession(page);
-  await client.send('WebAuthn.enable');
-  await client.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal',
-    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-  const register = await start(config);
-  await page.goto(origin);
-  const click = async label => {
-    const result = page.waitForResponse(r => r.url().endsWith('/finish'), { timeout: 10000 });
-    await page.getByText(label, { exact: true }).click({ timeout: 10000 });
-    return result;
-  };
-  const enrollment = await (await click('Create passkey')).json();
-  register.closeAllConnections();
-  await new Promise(resolve => register.close(resolve));
-  await start({ ...config, credential: enrollment.credential });
-  const sha = value => createHash('sha256').update(value).digest('hex');
-  const offline = createLogIdentity();
-  await repo.protectMain({ mode: 'dual', server: enrollment.server, recovery: offline.publicKeyHex });
-  await repo.commit({ ref: 'review', files: { 'README.md': 'Proposed text' }, message: 'Propose' });
-  const review = await repo.mergeReview('review');
-  const { body } = review;
-  assert.equal(body.server, sha(enrollment.server));
-  await page.goto(pageOrigin);
-  const bundle = await build({ entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/home/repositories.mjs', import.meta.url))],
-    alias: { '@tendriller/core/source': fileURLToPath(new URL('../../../contract/source.mjs', import.meta.url)) },
-    bundle: true, write: false, format: 'iife', globalName: 'HomePanel' });
-  await home.addScriptTag({ content: bundle.outputFiles[0].text });
-  await home.exposeFunction('ownerCall', (name, args) => methods[name](...args));
-  await home.exposeFunction('readTopic', (topic, query) => app.query(topic, query));
-  await home.exposeFunction('getContent', async ref => [...await app.content.get(ref)]);
-  await home.exposeFunction('submitMerge', async input => (await app.submit(input)).materialized());
-  await home.evaluate(publicKey => window.HomePanel.renderRepositories(document.body, {
-    identity: { publicKey }, extensions: { call: window.ownerCall }, query: window.readTopic,
-    content: { get: async ref => Uint8Array.from(await window.getContent(ref)) },
-    submit: async input => ({ materialized: () => window.submitMerge(input) }),
-  }), owner.publicKeyHex);
-  home.setDefaultTimeout(5000);
-  await home.locator('select').first().selectOption('repo.admin');
-  await home.getByLabel('Approval origin').fill(origin);
-  await home.getByText('Review changes').click();
-  await home.getByText(/added +README.md/u).waitFor();
-  await home.getByText('Confirm merge', { exact: true }).click();
-  const response = await click('Confirm merge with passkey');
-  const receipt = await response.json();
-  assert.equal(receipt.message, 'chronolog/source/merge/v1:' + sha(canonicalJson(body)));
-  assert.equal(verifyMLDSA65Sync(Buffer.from(enrollment.server, 'hex'), Buffer.from(receipt.message + ':' + receipt.issued), Buffer.from(receipt.signature, 'hex')), true);
-  assert.equal(receipt.message, review.message);
-  await home.getByText(/Merge accepted for/u).waitFor();
-  assert.equal(await repo.resolve('main'), review.head);
-  const post = (path, data) => page.evaluate(async ([path, data]) => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: data })).status, [path, data]);
-  assert.equal(await post('/finish', response.request().postData()), 403);
-  assert.equal(await post('/begin', JSON.stringify({ ...body, topic: 'repo.other' })), 403);
-  await home.getByText('Recover or rotate keys').click();
-  const next = createLogIdentity().publicKeyHex;
-  await home.getByLabel('New offline recovery public key').fill(next);
-  const download = home.waitForEvent('download');
-  await home.getByText('Download recovery request').click();
-  const request = JSON.parse(await readFile(await (await download).path(), 'utf8'));
-  assert.equal(request.body.recovery, sha(next));
-  assert.equal(request.message, 'chronolog/source/recover/v1:' + sha(canonicalJson(request.body)));
-  const proof = signMLDSA65Sync(offline.signingSeed, Buffer.from(request.message));
-  await home.getByLabel('Offline signature').fill(Buffer.from(proof).toString('hex'));
-  home.once('dialog', dialog => dialog.accept());
-  await home.getByText('Apply recovery').click();
-  await home.getByText(/Recovery accepted locally/u).waitFor();
-  assert.equal((await repo.mainApproval()).recovery, next);
-  assert.equal(await repo.resolve('main'), review.head);
+  const object = async what => ('git' in what ? gitObjects.get(what.sha) ?? null : app.approvalObject(what));
+
+  // Wrong asking origin is refused
+  const wrongOrigin = testApprovalWindow({ origin: 'https://other.example', object, passkey: 1 });
+  const badOrigin = await (await app.submit({
+    updates: [{ topic: 'source', command: 'push', input: { action: 'push', ref: 'refs/heads/main', newSha: head, expectedOldSha: null, expectedRevision: null, cas: true } }],
+    approved: wrongOrigin.approver,
+  })).materialized();
+  assert.equal(badOrigin.outcome, 'rejected');
+  assert.match(String(badOrigin.rejectionCode ?? ''), /source:approval_required/u);
+  assert.equal(await repo.resolve('main'), null);
+
+  // Separate approval window inspects the verified Git commit/tree/blob and signs the merge
+  const win = testApprovalWindow({ origin, object, passkey: 1 });
+  const accepted = await (await app.submit({
+    updates: [{ topic: 'source', command: 'push', input: { action: 'push', ref: 'refs/heads/main', newSha: head, expectedOldSha: null, expectedRevision: null, cas: true } }],
+    approved: win.approver,
+  })).materialized();
+  assert.equal(accepted.outcome, 'accepted');
+  assert.equal(await repo.resolve('main'), head);
+  assert.equal(win.shown.at(-1)?.yes, 'Merge into main');
+  const readme = win.shown.at(-1)?.writes?.[0]?.changes?.find(c => c.name === 'README.md');
+  assert.ok(readme);
+  assert.equal(new TextDecoder().decode((await readme.open()).after), 'Proposed text');
+
+  // Replaying with stale expectedRevision (null instead of current tip op_id) is refused
+  const second = await repo.commit({ ref: 'review', files: { 'README.md': 'Updated text' }, message: 'Follow-up' });
+  await repo.exportGit({
+    tips: [second.sha],
+    write: async (_type, sha, raw) => { gitObjects.set(sha, raw); },
+  });
+  const stale = await (await app.submit({
+    updates: [{ topic: 'source', command: 'push', input: { action: 'push', ref: 'refs/heads/main', newSha: second.sha, expectedOldSha: head, expectedRevision: '0'.repeat(64), cas: true } }],
+    approved: win.approver,
+  })).materialized();
+  assert.equal(stale.outcome, 'rejected');
+  assert.match(String(stale.rejectionCode ?? ''), /source:review_changed/u);
+  assert.equal(await repo.resolve('main'), head);
 });
 
 test('Team Home enables, pauses and rotates hosted releases using only the team endpoint', async t => {

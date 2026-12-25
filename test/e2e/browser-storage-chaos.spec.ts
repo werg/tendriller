@@ -55,7 +55,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const genesis = await L.createLog(api, {
           creator: alice,
           domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
-          initialGroups: [L.groupEpoch(group, key1, 1)],
+          initialGroups: [L.groupEpoch(group, key1)],
         });
         const box = (who: any, epochKey: Uint8Array, epoch: number) => L.sealGroupLockbox({
           logId: genesis.logId, group, epoch, epochKey, recipientPublicKeyHex: who.publicKeyHex, recipientWrapPublicKey: who.wrapPublicKey,
@@ -97,7 +97,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { bob, carol } = L.decodeLogWire(setup);
         const key2 = L.generateEpochKey();
         const rotated = await L.removeMemberAndRotateGroup(api, genesis.logId, {
-          remover: alice, removedPrincipalHex: carol.publicKeyHex, next: L.groupEpoch(group, key2, 2),
+          remover: alice, removedPrincipalHex: carol.publicKeyHex, next: L.groupEpoch(group, key2),
           newLockboxes: [await box(alice, key2, 2), await box(bob, key2, 2)],
         });
         const notes = (0, eval)(program);

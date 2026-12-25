@@ -4,6 +4,7 @@ import { link, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/prom
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 
 const error = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 export const HUB_CHECK_IN_TIMEOUT_MS = 45_000;
@@ -24,10 +25,11 @@ export async function localHubRunner(/** @type {string} */ publicKey, directory 
     finally { await unlink(temporary); }
     hostId = await readFile(identity, 'utf8');
   }
-  if (!/^[a-f0-9]{32}$/.test(hostId) || !/^[a-f0-9]{3904}$/.test(publicKey)) {
+  if (!/^[a-f0-9]{32}$/.test(hostId) || !/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(publicKey)) {
     throw error('hub_runner_identity_invalid', 'The local Hub runner identity is invalid.');
   }
-  return { id: `runner-${createHash('sha256').update(publicKey).digest('hex')}-${hostId}`, directory };
+  const principal = publicKey.length === 3904 ? principalOfSubject(deviceSubjectOf(publicKey)) : publicKey;
+  return { id: `runner-${createHash('sha256').update(principal).digest('hex')}-${hostId}`, directory };
 }
 
 /** Filesystem exclusion also covers a restarted or replaying runner on this machine. */

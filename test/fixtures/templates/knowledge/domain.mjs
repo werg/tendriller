@@ -3,7 +3,12 @@ import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interfac
 import { DEFAULT_EMBED_DIMS, HYBRID_MEMORY_REDUCER_SOURCE } from '@tendriller/kit/helpers/hybrid-memory';
 
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
-const signerKeySchema = { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 };
+const signerKeySchema = {
+  anyOf: [
+    { type: 'string', minLength: 64, maxLength: 64 },
+    { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 },
+  ],
+};
 const dims = DEFAULT_EMBED_DIMS;
 const commands = {
   initialize: {
@@ -90,7 +95,7 @@ const program = pinApplicationInterface(`import memory from '@app/memory-core';
 const applicationProgram = {
   reduce(state, tx, ctx) {
     const { command, arguments: input } = tx.payload ?? {};
-    if (command === 'grantMemoryWrites' && !/^[0-9a-f]{__KEY_LENGTH__}$/.test(input.publicKey)) return { ok: false, code: 'invalid_recipient' };
+    if (command === 'grantMemoryWrites' && !/^(?:[0-9a-f]{64}|[0-9a-f]{__KEY_LENGTH__})$/.test(input.publicKey)) return { ok: false, code: 'invalid_recipient' };
     return memory.reduce(state, { ...tx, payload: { ...(input ?? {}), action: command } }, ctx);
   },
   query(state, request, ctx) {

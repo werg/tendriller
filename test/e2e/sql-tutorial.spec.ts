@@ -1,6 +1,7 @@
 // Real tutorial qualification. No specimen UI/domain, injected application
 // backend, mocked command, preseeded browser key, or substitute transport.
 import { test, expect, type Page } from '@playwright/test';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { deletePage, openClaimed, signInFixture } from './local-helpers';
 import { prepareSqlTutorial } from './sql-tutorial-fixture';
 
@@ -61,8 +62,9 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     await publishedGraph(page, app);
     await expect(page.locator('#initialize')).toBeEnabled({ timeout: 60_000 });
     const browserKey = await page.locator('#public-key').inputValue();
-    expect(browserKey).toMatch(/^[a-f0-9]{3904}$/);
-    expect(app.nativePublicKey).not.toBe(browserKey);
+    expect(browserKey).toMatch(/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/);
+    const nativePrincipalId = principalOfSubject(deviceSubjectOf(app.nativePublicKey));
+    expect(nativePrincipalId).not.toBe(browserKey);
     await expect(page.locator('#summary')).not.toContainText('Loading', { timeout: 30_000 });
 
     await devTools(page); await page.locator('#initialize').click();
@@ -75,7 +77,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
 
     await test.step('explicit SQL grant for the native key through the starter\'s ordinary permission transaction', async () => {
       const previous = await proposalOf(page);
-      await page.locator('#sql-grantee').fill(app.nativePublicKey);
+      await page.locator('#sql-grantee').fill(nativePrincipalId);
       await page.locator('#sql-grant').click();
       await expect.poll(() => proposalOf(page), { timeout: 30_000 }).not.toBe(previous);
       await expect(page.locator('#result')).toContainText('Stored locally: true', { timeout: 30_000 });
@@ -86,7 +88,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     expect(native.identity.publicKey).toBe(app.nativePublicKey);
     await test.step('the online browser admits the agent from its signed grant and wraps the page keys (nothing copied)', async () => {
       await expect.poll(() => native.status.canAuthor, { timeout: 60_000 }).toBe(true);
-      const key = app.nativePublicKey;
+      const key = nativePrincipalId;
       await expect(page.locator('#devices .admission-members')).toContainText(`agent · key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });
     });
     await expect.poll(() => nativeStock(native), { timeout: 30_000 })

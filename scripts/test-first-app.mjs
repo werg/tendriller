@@ -358,7 +358,7 @@ try {
   };
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   // The device key shows once the admission state reaches the page, which may follow the save button.
-  await expect(page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
+  await expect(page.locator('#public-key')).toHaveValue(/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/, { timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue();
   // A write may not be dated before the log's creation (AUTHOR_TIME_BEFORE_GENESIS). The late, earlier
   // writes below are dated from this moment: the page is open (its log created, this device admitted)
@@ -490,7 +490,7 @@ try {
 
   checkpoint('second profile signs in and is admitted automatically by the first browser');
   const second = await profile({ width: 320, height: 800 });
-  await expect(second.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
+  await expect(second.page.locator('#public-key')).toHaveValue(/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/, { timeout: 60_000 });
   const secondKey = await second.page.locator('#public-key').inputValue(); assert.notEqual(secondKey, firstKey);
   await screenshot(second.page, 'phone-before-admission');
   // Plain sign-in only: the online first browser verifies the host attestation against the pinned key
