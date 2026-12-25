@@ -7,7 +7,6 @@
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import {
   IndexedDbBytesStore,
   createBuiltinRuntime,
@@ -66,7 +65,7 @@ const FOLLOW_INTERVAL_MS = 60_000, FOLLOW_IDLE_MS = 10 * 60_000;
  * @property {OpenedLogPage['names']} names
  * @property {string} base
  * @property {PageConfiguration} configuration
- * @property {QuickJsSandbox} sandbox
+ * @property {import('@chronolog/peer-session/kernel').QuickJsSandbox} sandbox
  * @property {ReturnType<typeof createBuiltinRuntime>} builtins
  * @property {() => unknown} warmRunLane
  */
@@ -419,7 +418,7 @@ export function servePageWorker({
           });
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          const [store, quickJsWasm] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise]);
+          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/kernel')]);
           try {
             const builtins = workerBuiltins();
             // Each log has one of its own: a session disposes its sandbox when it closes

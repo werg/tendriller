@@ -72,7 +72,7 @@ test('build modes matrix: declarative tendril.json public bundle is verifiable',
   });
   const plan = await inspectPageBuildPlan(workspace, 'std-public');
   assert.equal(plan.mode, 'bundle');
-  rmSync(join(workspace.root, 'node_modules/esbuild'));
+  rmSync(join(workspace.root, 'node_modules/esbuild'), { recursive: true, force: true });
   const res = await buildWorkspacePage(workspace, 'std-public');
   assert.equal(res.build.mode, 'bundle');
   assert.equal(res.build.engine, 'tendril-build.wasm');
