@@ -4,7 +4,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { liveViewKey, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
+import { liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';
@@ -2289,7 +2289,7 @@ async function connect() {
     live = createLiveView(session, /** @type {Parameters<typeof createLiveView>[1]} a read view answers `query` */ (/** @type {unknown} */ (deriveHubView)), {
       onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
     });
-    live.subscribe(renderSnapshot);
+    live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderSnapshot(snapshot); });
     if (session.signals?.subscribe) {
       signalAbort = new AbortController();
       tunnelWatcher = watchTunnels(session, {

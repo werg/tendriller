@@ -13,6 +13,7 @@ import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
 import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
 import { callParticipants, presenceOf } from '../helpers/presence.mjs';
 import { createSfuTransport, pageSfuApi } from './sfu-transport.mjs';
+import { devicePrincipalId } from './inference-protocol.mjs';
 
 /** @typedef {import('../helpers/presence.mjs').CallParticipant} CallParticipant */
 /** @typedef {import('./sfu-transport.mjs').SfuTransport} SfuTransport */
@@ -261,7 +262,11 @@ export function createMediaRoom({
   if (!session) throw Error('createMediaRoom requires a Chronolog session');
   const stop = new AbortController();
   const lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([stop.signal, session.signal].filter(Boolean)));
-  const myKey = session.identity?.publicKey ?? '';
+  const rawMyKey = session.identity?.publicKey ?? '';
+  let myKey = rawMyKey;
+  const myKeyReady = /^[0-9a-f]{3904}$/u.test(rawMyKey)
+    ? devicePrincipalId(rawMyKey).then(id => { myKey = id; readParticipants(); emitChange(); return id; }).catch(() => rawMyKey)
+    : Promise.resolve(rawMyKey);
   const presence = presenceOf(session);
 
   let joined = false;
@@ -867,6 +872,7 @@ export function createMediaRoom({
    * @param {{ audio?: boolean, video?: boolean, deviceIds?: { audio?: string, video?: string } | null }} [options]
    */
   const join = async (event, { audio = true, video = true, deviceIds } = {}) => {
+    await myKeyReady;
     if (!allowSyntheticGesture && event && event.isTrusted !== true) {
       throw Error('Joining a call with camera/microphone requires a trusted user gesture.');
     }

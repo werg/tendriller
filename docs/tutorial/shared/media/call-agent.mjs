@@ -8,6 +8,7 @@
 // The agent is in the call through the page's one presence (its `call` section, read by the room
 // with helpers/presence.mjs `callParticipants`), and reads who else is in it the same way.
 import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
+import { devicePrincipalId } from './inference-protocol.mjs';
 import { parseAddressing, shouldAgentRespond } from '../helpers/agent-requests.mjs';
 import { createRtpAudioPublisher, createRtpAudioReceiver } from './native-audio.mjs';
 import { callParticipants, presenceOf } from '../helpers/presence.mjs';
@@ -71,7 +72,9 @@ export function followCall(session, {
 
   const stop = new AbortController();
   const lifetime = AbortSignal.any(/** @type {AbortSignal[]} */ ([stop.signal, signal, session.signal].filter(Boolean)));
-  const myKey = session.identity?.publicKey ?? '';
+  const rawMyKey = session.identity?.publicKey ?? '';
+  let myKey = rawMyKey;
+  if (/^[0-9a-f]{3904}$/u.test(rawMyKey)) void devicePrincipalId(rawMyKey).then(id => { myKey = id; }).catch(() => {});
 
   /** @type {Map<string, Readonly<CallParticipant>>} */
   let participants = new Map(); // by peer id

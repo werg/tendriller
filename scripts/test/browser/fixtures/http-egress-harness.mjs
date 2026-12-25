@@ -27,7 +27,9 @@ const session = {
     for (const { input } of updates) {
       const { pid, kind, data, fence } = input.arguments;
       const proc = procs[pid];
-      if (input.command !== 'deliver' || kind !== 'http' || !proc || proc.status !== 'waiting' || fence.consumedStepId !== proc.pendingContinuation.stepId) {
+      if (input.command !== 'deliver' || kind !== 'http' || !proc || proc.status !== 'waiting'
+        || (fence.consumedStepId !== undefined && fence.consumedStepId !== proc.pendingContinuation.stepId)
+        || (fence.incarnation !== undefined && fence.incarnation !== proc.pendingContinuation.incarnation)) {
         return { materialized: async () => ({ outcome: 'rejected', rejectionCode: 'proc:continuation_fenced' }) };
       }
       proc.status = 'running';

@@ -1045,6 +1045,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
         const gained = await app.unlockWith(keyring);
         if (gained === 0 && needsKeys(app)) throw refused('KEYRING_KEYS_MISSING', 'This passkey holds no page key yet; an administrator device will add it on its next visit.');
+        if (!app.can('admit')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
         if (gained > 0) await app.caughtUp();
         return { unlocked: true, keys: gained, state: await state() };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }

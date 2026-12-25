@@ -57,11 +57,11 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
           domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
           initialGroups: [L.groupEpoch(group, key1)],
         });
-        const box = (who: any, epochKey: Uint8Array, epoch: number) => L.sealGroupLockbox({
-          logId: genesis.logId, group, epoch, epochKey, recipientPublicKeyHex: who.publicKeyHex, recipientWrapPublicKey: who.wrapPublicKey,
+        const box = (who: any, epochKey: Uint8Array) => L.sealGroupLockbox({
+          logId: genesis.logId, group, epochKey, recipientHex: who.publicKeyHex, recipientWrapPublicKey: who.wrapPublicKey,
         });
         for (const who of [bob, carol]) {
-          await L.admitPrincipal(api, genesis.logId, { admitter: alice, principalHex: who.publicKeyHex, role: 'writer', lockboxes: [await box(who, key1, 1)] });
+          await L.admitPrincipal(api, genesis.logId, { admitter: alice, principalHex: who.publicKeyHex, role: 'writer', lockboxes: [await box(who, key1)] });
         }
         (window as any).__state = { api, alice, group, key1, genesis, box };
         return L.encodeLogWire({ genesis, bob, carol, group });
@@ -98,7 +98,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const key2 = L.generateEpochKey();
         const rotated = await L.removeMemberAndRotateGroup(api, genesis.logId, {
           remover: alice, removedPrincipalHex: carol.publicKeyHex, next: L.groupEpoch(group, key2),
-          newLockboxes: [await box(alice, key2, 2), await box(bob, key2, 2)],
+          newLockboxes: [await box(alice, key2), await box(bob, key2)],
         });
         const notes = (0, eval)(program);
         const session = new L.LogSession({

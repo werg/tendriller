@@ -4,7 +4,8 @@ import { link, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/prom
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+
+const PRINCIPAL_HEAD = Buffer.concat([Buffer.from('chronolog/principal/v2'), Buffer.from([0x82, 0x69]), Buffer.from('ml-dsa-65'), Buffer.from([0x59, 0x07, 0xa0])]);
 
 const error = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
 export const HUB_CHECK_IN_TIMEOUT_MS = 45_000;
@@ -28,7 +29,9 @@ export async function localHubRunner(/** @type {string} */ publicKey, directory 
   if (!/^[a-f0-9]{32}$/.test(hostId) || !/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(publicKey)) {
     throw error('hub_runner_identity_invalid', 'The local Hub runner identity is invalid.');
   }
-  const principal = publicKey.length === 3904 ? principalOfSubject(deviceSubjectOf(publicKey)) : publicKey;
+  const principal = publicKey.length === 3904
+    ? createHash('sha256').update(PRINCIPAL_HEAD).update(Buffer.from(publicKey, 'hex')).digest('hex')
+    : publicKey;
   return { id: `runner-${createHash('sha256').update(principal).digest('hex')}-${hostId}`, directory };
 }
 

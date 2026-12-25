@@ -87,7 +87,7 @@ test('inference identities require the complete signing key and routing hashes i
   assert.notEqual(browserFingerprint, strangerFingerprint);
   assert.notEqual(nativeFingerprint, await deviceFingerprint(workerLookalike));
   const net = network();
-  for (const invalid of ['a'.repeat(64), browser.slice(0, -2), browser.toUpperCase(), browser.slice(0, -1) + 'z']) {
+  for (const invalid of ['a'.repeat(62), browser.slice(0, -2), browser.toUpperCase(), browser.slice(0, -1) + 'z']) {
     assert.throws(() => createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: invalid, prompt: 'Describe.' }), { code: 'invalid' });
     assert.throws(() => servePeerInference({ session: net.endpoint(native), allowedDevices: [invalid], infer: async () => ({}) }), { code: 'invalid' });
   }

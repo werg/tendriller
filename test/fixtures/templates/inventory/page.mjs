@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/u
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.mjs';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
@@ -546,7 +546,7 @@ try {
     if (!snapshot) collection.setItems([]);
   };
   live = createLiveView(reads, deriveInventory, { watchTopics: ['inventory'], onError: onViewError });
-  live.subscribe(render);
+  live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); render(snapshot); });
   try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { onViewError(error); }
   window.tendril.ready();
   // Retained intents from an earlier visit: check each one's fate once.

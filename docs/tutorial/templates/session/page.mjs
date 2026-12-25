@@ -10,7 +10,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
@@ -242,7 +242,7 @@ async function connect() {
     pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
     // The cast: these reads announce a change with no arguments, which the live view does not read
     live = createLiveView(/** @type {Parameters<typeof createLiveView<SessionView>>[0]} */ (/** @type {unknown} */ (current)), /** @type {Parameters<typeof createLiveView<SessionView>>[1]} a read view answers `query` */ (/** @type {unknown} */ (createSessionReader())), { pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${/** @type {Error} */ (error).message}. The last snapshot stays on screen.`; } });
-    live.subscribe(render);
+    live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); render(snapshot); });
     watchPresence(session);
     await mountChat();
     route();

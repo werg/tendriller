@@ -10,7 +10,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -697,7 +697,7 @@ async function connect() {
     const source = /** @type {import('@chronolog/peer-session').ReactiveSession<import('@chronolog/peer-session').LogReadView, import('@chronolog/peer-session').ReactiveStatus>} */ (/** @type {unknown} */ (reads));
     const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError });
     live = liveView;
-    liveView.subscribe(renderNotes);
+    liveView.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderNotes(snapshot); });
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
       getContext: () => liveView.snapshot ? { revision: liveView.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
       blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,

@@ -42,11 +42,15 @@ const snapshotStores = /** @type {Map<string, SnapshotStorage>} */ (new Map());
  * @returns {SnapshotStorage}
  */
 /** Open this profile's IndexedDB snapshot database (`chronolog-views:<profileId>`). */
-function openViewsDb(/** @type {string} */ profileId) {
+function openViewsDb(/** @type {string} */ profileId, /** @type {() => void} */ onClose) {
   return new Promise((/** @type {(db: IDBDatabase) => void} */ resolve, reject) => {
     const req = indexedDB.open(`chronolog-views:${profileId}`, 1);
     req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('snapshots')) req.result.createObjectStore('snapshots'); };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => { db.close(); onClose(); };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('SNAPSHOT_DB_OPEN_FAILED'));
   });
 }
@@ -56,10 +60,12 @@ export function liveViewStorage(profileId, { runtime = /** @type {{ tendril?: St
   let store = snapshotStores.get(profileId);
   if (!store) {
     let inner = /** @type {Promise<IDBDatabase> | undefined} */ (undefined);
+    const drop = () => { inner = undefined; };
     const database = async () => {
       if (localDataClosed(runtime) || typeof indexedDB === 'undefined') return null;
-      const kept = await (inner ??= openViewsDb(profileId));
-      return localDataClosed(runtime) ? null : kept;
+      const kept = await (inner ??= openViewsDb(profileId, drop));
+      if (localDataClosed(runtime)) { kept.close(); drop(); return null; }
+      return kept;
     };
     store = Object.freeze({
       async getItem(/** @type {string} */ key) {
@@ -101,6 +107,19 @@ export async function persistedSnapshot(key, profileId) {
     if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
+}
+
+/**
+ * Save a current derived snapshot to `liveViewStorage(profileId)` for stale-while-revalidate first paint. Never throws.
+ * @param {string} key
+ * @param {string} profileId
+ * @param {{ readonly revision?: { readonly digest?: string }, readonly value?: unknown, readonly stale?: boolean } | null | undefined} snapshot
+ */
+export async function savePersistedSnapshot(key, profileId, snapshot) {
+  if (!snapshot || snapshot.stale === true || typeof snapshot.revision?.digest !== 'string') return;
+  try {
+    await liveViewStorage(profileId).setItem(key, JSON.stringify({ revision: snapshot.revision, value: snapshot.value }));
+  } catch { /* storage closed or full */ }
 }
 
 /** What of a session's status says whether a read is current. @typedef {{ pendingOperations?: number, extensions?: { history?: unknown } | null }} ReadStatus */

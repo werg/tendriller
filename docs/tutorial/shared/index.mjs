@@ -6,4 +6,4 @@ export { pageElement, untilLocalOpen } from './helpers/page-element.mjs';
 export { openPageStorage } from './helpers/page-storage.mjs';
 export { loadPublicConfiguration } from './helpers/boot-fetch.mjs';
 export { browserProfileId } from './helpers/browser-profile.mjs';
-export { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.mjs';
+export { liveViewKey, liveViewStorage, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.mjs';

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -119,7 +120,7 @@ export async function qualifyFirstAppPublication({ page, pageUrl, peer, expect, 
     assert.notEqual(first.treeRoot, releaseBefore?.treeRoot);
     const firstRelease = await release();
     assert.equal(firstRelease.treeRoot, first.treeRoot, 'The release settled on the page log before publish returned');
-    assert.equal(firstRelease.author, ownerBefore.identity.publicKey, 'The agent signed the release');
+    assert.equal(firstRelease.author, principalOfSubject(deviceSubjectOf(ownerBefore.identity.publicKey)), 'The agent signed the release');
     assert.equal(firstRelease.files['resident-publication-proof.txt']?.size, proof.length);
     // The same bytes name the same release tree
     assert.equal((await publish()).treeRoot, first.treeRoot);

@@ -10,7 +10,6 @@
  *   names the authenticated sender of; the service sees only the envelope.
  */
 
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
 
 /** @typedef {import('./tunnel-types.mjs').TunnelSession} TunnelSession */
@@ -306,10 +305,14 @@ const selfKey = (/** @type {TunnelSession} */ session) => /** @type {{ readonly 
 // keep tunnel traffic private from other admitted application members. Each frame
 // has a fresh encapsulation; endpoint identities, key fingerprints, topic and page
 // are authenticated as HPKE context. There is no classical-only tunnel suite.
+const PRINCIPAL_HEAD = new Uint8Array([
+  ...encoder.encode('chronolog/principal/v2'),
+  0x82, 0x69, ...encoder.encode('ml-dsa-65'), 0x59, 0x07, 0xa0,
+]);
+
 /** @param {TunnelSession} session @param {string} tunnelId */
 function relayEndpoint(session, tunnelId) {
   const author = selfKey(session);
-  const principal = typeof author === 'string' && /^[0-9a-f]{3904}$/u.test(author) ? principalOfSubject(deviceSubjectOf(author)) : null;
   let /** @type {Promise<{ readonly publicKey: string, readonly privateKey: Uint8Array }> | undefined} */ localKeys, closed = false;
   const local = async () => {
     if (closed) throw fail('TUNNEL_CLOSED');
@@ -322,7 +325,14 @@ function relayEndpoint(session, tunnelId) {
   const domain = 'tendriller-tunnel-relay/v1/ML-KEM-768';
   const fingerprint = async (/** @type {string} */ value) => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
   const authorHash = fingerprint(author ?? '');
-  const principalHash = principal ? fingerprint(principal) : null;
+  const principalHash = typeof author === 'string' && /^[0-9a-f]{3904}$/u.test(author)
+    ? (async () => {
+      const combined = new Uint8Array(PRINCIPAL_HEAD.length + 1952);
+      combined.set(PRINCIPAL_HEAD, 0);
+      for (let i = 0; i < 1952; i++) combined[PRINCIPAL_HEAD.length + i] = Number.parseInt(author.slice(i * 2, i * 2 + 2), 16);
+      return fingerprint(bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', combined))));
+    })()
+    : null;
   const selfHashFor = (/** @type {string} */ peerId) => (principalHash && /^[0-9a-f]{64}$/u.test(peerId) ? principalHash : authorHash);
   /** @param {unknown} key @returns {key is string} */
   const validKey = key => typeof key === 'string' && /^[0-9a-f]{2368}$/u.test(key);
