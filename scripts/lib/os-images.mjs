@@ -20,26 +20,25 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 
-export const OS_IMAGE_PROFILES = Object.freeze([undefined, 'wasm-eh-v1']);
+export const OS_IMAGE_PROFILES = Object.freeze([undefined]);
 /** Bumped when what the cache holds, or how its digest is taken, changes. */
-const CACHE_FORMAT = 'tendriller-shared-roots-cache/v5';
+const CACHE_FORMAT = 'tendriller-shared-roots-cache/v6';
 const KIT_CONTENT_MODULE = new URL('../../docs/tutorial/shared/helpers/kit-content.mjs', import.meta.url);
 
 /**
- * The image's nodes and root for one profile, stored in a fresh in-memory CAS (the fill step's
- * input), and the roots of the builds its packages pin (`builds`; none from a wasm-os that names
- * none).
+ * The image's nodes and root, stored in a fresh in-memory CAS (the fill step's input), and the
+ * roots of the builds its packages pin (`builds`; none from a wasm-os that names none).
  */
-export async function osImage(/** @type {{ exceptions?: string }} */ { exceptions } = {}) {
+export async function osImage() {
   const os = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
   if (typeof os.osImageRoot !== 'function') return null;
   const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   try {
-    const root = await os.osImageRoot(cas, { exceptions });
+    const root = await os.osImageRoot(cas);
     // The coding tools' and Clang's prebuilt builds the root pins are pinned, not stored, by image
     // preparation: store them here so the fill step can send them (a wasm-os without it has none).
-    await os.storeOsImageBuilds?.(cas, { exceptions });
+    await os.storeOsImageBuilds?.(cas);
     return { cas, ref: root.ref, builds: Array.isArray(root.builds) ? root.builds : [] };
   } catch (error) {
     if (String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) return null;
@@ -158,12 +157,10 @@ async function computeSharedRoots() {
   if (typeof os.osImageRoot !== 'function')
     throw unavailable('no OS image roots', `the installed @chronolog/wasm-os ${version} (${wasmOsDir}) has no osImageRoot, so it is older than the release's`);
   const osImages = [], builds = new Set();
-  for (const exceptions of OS_IMAGE_PROFILES) {
-    const image = await osImage({ exceptions });
-    if (image === null) throw unavailable(`no ${exceptions ?? 'base'} OS image root`, `@chronolog/wasm-os-nixpkgs is not installed beside @chronolog/wasm-os ${version} (${wasmOsDir})`);
-    osImages.push(image.ref.slice('cas:sha256-'.length));
-    for (const build of image.builds) builds.add(build);
-  }
+  const image = await osImage();
+  if (image === null) throw unavailable('no OS image root', `@chronolog/wasm-os-nixpkgs is not installed beside @chronolog/wasm-os ${version} (${wasmOsDir})`);
+  osImages.push(image.ref.slice('cas:sha256-'.length));
+  for (const build of image.builds) builds.add(build);
   const kit = await kitContent();
   if (kit === null) throw unavailable('no kit content root', `neither @chronolog/wasm-os-tools nor @chronolog/wasm-os-apps has artifacts beside ${wasmOsDir}`);
   const catalogue = await nixCatalogue();
@@ -202,10 +199,8 @@ export async function releaseSharedRoots(root, { compute = computeSharedRoots, k
 }
 
 /** The identity a page bound to a shared release image will report. */
-export async function releaseOsImageDigest(root, exceptions) {
-  const profile = OS_IMAGE_PROFILES.indexOf(exceptions);
-  if (profile < 0) throw new Error('Unsupported Desktop OS profile ' + exceptions);
+export async function releaseOsImageDigest(root) {
   const { osImages } = await releaseSharedRoots(root);
   const { osImageDigest } = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
-  return osImageDigest({ image: 'cas:sha256-' + osImages[profile], exceptions });
+  return osImageDigest({ image: 'cas:sha256-' + osImages[0] });
 }

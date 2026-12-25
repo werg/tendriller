@@ -91,7 +91,6 @@ const traceSpan = /** @type {<T>(name: string, run: () => T) => T} */ ((name, ru
  * @property {PackageOptions['sdkReleaseChannel']} [sdkReleaseChannel]
  * @property {boolean} [claimedAccounts]
  * @property {string} [anonymousNames]
- * @property {string} [exceptions]
  * @property {string} [sudo] the topic whose passed votes run a command as root (`pkg add` in the terminal)
  * @property {{ readonly guests?: string }} [derivationDeciders]
  */
@@ -321,39 +320,38 @@ function resolveSandboxDomain(/** @type {App} */ app, /** @type {string | null |
  * owner or administrator device). Returns `{ upgraded: false }` when the OS is not bound or is
  * already current, and submits nothing then.
  *
- * With `host` (a page context's), the OS names the host's shared image root of its exceptions
- * profile (`sharedOsImage`, as setup does), so a device without the image package upgrades too.
- * When neither the host nor this device has the image, nothing changes: `{ upgraded: false,
- * skipped }` says why, and the OS keeps its image.
+ * With `host` (a page context's), the OS names the host's shared image root (`sharedOsImage`, as
+ * setup does), so a device without the image package upgrades too. When neither the host nor this
+ * device has the image, nothing changes: `{ upgraded: false, skipped }` says why, and the OS keeps
+ * its image.
  *
  * With `sudo`, an OS bound before root votes ran anything names that topic too.
  *
  * @param {App} app
- * @param {{ name?: string, domain?: string | null, drive?: string, exceptions?: string, sudo?: string }} [options]
+ * @param {{ name?: string, domain?: string | null, drive?: string, sudo?: string }} [options]
  * @param {{ callerDir?: string | null, host?: SharedImageHost | null }} [options2]
  * @returns {Promise<{ upgraded: boolean, skipped?: string, procTreeDescriptorsAdded?: number }>}
  */
-export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', exceptions, sudo } = {}, { callerDir = null, host = null } = {}) {
+export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', sudo } = {}, { callerDir = null, host = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = /** @type {Os} */ (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href));
   const osTopicName = os.osTopic(name);
   if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
   const resolvedDomain = resolveSandboxDomain(app, domain, drive, osTopicName);
-  const profile = exceptions ? { exceptions } : {};
   let image = null;
   try {
     // An upgrade never waits for a host still receiving its image: the next start picks it up
-    image = await sharedOsImage(app, os, host, { ...profile, waitMs: 0, log: () => {} });
+    image = await sharedOsImage(app, os, host, { waitMs: 0, log: () => {} });
   } catch (error) {
     if (/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(/** @type {Error} */ (error)?.message))) return { upgraded: false, skipped: /** @type {Error} */ (error).message };
     throw error;
   }
   let result;
   if (image !== null) {
-    result = await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain: resolvedDomain, image, ...profile });
+    result = await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain: resolvedDomain, image });
   } else {
     try {
-      result = await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain: resolvedDomain, ...profile });
+      result = await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain: resolvedDomain });
     } catch (error) {
       if (!String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
       return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
@@ -370,14 +368,14 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
     await app.sync?.();
     result = { ...result, upgraded: true };
   }
-  // Ensure prefix-bound `proc-tree/` (stored under authority topic `proc-tree`) grants every job
-  // descriptor currently configured on `os/<name>` so interactive programs (`python3`, `nano`,
-  // `sqlite3`, etc.) never fail with `proc:no_descriptor` after an OS image upgrade.
+  // Ensure prefix-bound `proc-tree/*` grants every job descriptor currently configured on
+  // `os/<name>` so interactive programs (`python3`, `nano`, `sqlite3`, etc.) never fail with
+  // `proc:no_descriptor` after an OS image upgrade.
   const bindings = app.session.authority?.latest().registers.bindings;
   const osBinding = bindings?.get(osTopicName);
   const osConfig = /** @type {BindingConfig | undefined} */ (osBinding?.config);
   const procs = osConfig?.procs ?? 'procs';
-  const procTarget = typeof procs === 'string' && procs.endsWith('/') ? procs.slice(0, -1) : procs;
+  const procTarget = typeof procs === 'string' && procs.endsWith('/') ? procs + '*' : procs;
   const tree = typeof procTarget === 'string' ? bindings?.get(procTarget) : null;
   if (tree && osConfig?.jobs && typeof osConfig.jobs === 'object') {
     const treeConfig = /** @type {BindingConfig | undefined} */ (tree.config);
@@ -464,7 +462,7 @@ async function preparePackages(/** @type {App} */ app, /** @type {string} */ was
 
 /**
  * @param {App} app
- * @param {{ name?: string, procs?: string, domain?: string, drive?: string, claimedAccounts?: boolean, anonymousNames?: string, installBuilder?: boolean, installSdk?: boolean, sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'], tools?: readonly ToolRequest[], exceptions?: string, sudo?: string | null, callerDir?: string | null, host?: SharedImageHost | null, allowMinimalShell?: boolean, alsoBind?: ((config: OsConfig) => BindTopicParams[] | Promise<BindTopicParams[]>) | null, policy?: import('@chronolog/wasm-os/shapes').OsPolicy }} options
+ * @param {{ name?: string, procs?: string, domain?: string, drive?: string, claimedAccounts?: boolean, anonymousNames?: string, installBuilder?: boolean, installSdk?: boolean, sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'], tools?: readonly ToolRequest[], sudo?: string | null, callerDir?: string | null, host?: SharedImageHost | null, allowMinimalShell?: boolean, alsoBind?: ((config: OsConfig) => BindTopicParams[] | Promise<BindTopicParams[]>) | null, policy?: import('@chronolog/wasm-os/shapes').OsPolicy }} options
  * @param {{ preparedPackages?: PackageInput[], preparedImage?: string | null }} [options2]
  */
 async function prepareWasmOsTopic(app, {
@@ -477,7 +475,6 @@ async function prepareWasmOsTopic(app, {
   installSdk = true,
   sdkReleaseChannel = null,
   tools = [],
-  exceptions,
   sudo = null,
   callerDir = null,
   host = null,
@@ -493,7 +490,7 @@ async function prepareWasmOsTopic(app, {
   let image = preparedImage;
   if (image === undefined) {
     try {
-      image = await sharedOsImage(app, os, host, { exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) });
+      image = await sharedOsImage(app, os, host, { ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) });
     } catch (error) {
       if (!allowMinimalShell || !/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(/** @type {Error} */ (error)?.message))) throw error;
       image = null;
@@ -510,7 +507,7 @@ async function prepareWasmOsTopic(app, {
       await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
     } else {
       try {
-        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
+        await createOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, ...(image ? { image } : {}),
           ...(alsoBind ? { alsoBind } : {}) });
       } catch (error) {
         if (!allowMinimalShell || !String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
@@ -520,9 +517,9 @@ async function prepareWasmOsTopic(app, {
     }
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
-    await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, image, ...(exceptions ? { exceptions } : {}) });
+    await os.upgradeOs(app, { name: /** @type {string} `osTopic` refused any other */ (name), domain, image });
   } else if (!allowMinimalShell) {
-    await upgradeWasmOsTopic(app, { name, domain, exceptions, ...(sudo ? { sudo } : {}) }, { callerDir });
+    await upgradeWasmOsTopic(app, { name, domain, ...(sudo ? { sudo } : {}) }, { callerDir });
   }
   // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
   // shares them holds them for the page, and this device sends only their package nodes
@@ -617,7 +614,7 @@ const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });
 const PROC_TREE = 'chronolog/proc-tree';
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding(/** @type {{ topic: string, domain: string, module: string, std: Record<string, string>, descriptors: string[], allowPublicWrite: boolean }} */ { topic, domain, module, std, descriptors, allowPublicWrite }) {
-  return { domain, topic, module, imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree' ? { instanceCommands: ['spawn', 'start'] } : {}), derive: { descriptors } } : {}) } };
+  return { domain, topic, module, imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK, ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start'] } : {}), derive: { descriptors } } : {}) } };
 }
 
 /**
@@ -791,9 +788,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   //    descriptors are stored first, so a new OS binds it in its own fact (`alsoBind`), given the
   //    OS's config; step 6 binds or updates it otherwise.
   const apps = Array.isArray(spec.apps) ? spec.apps : [];
-  const treeFamily = declaredTopics.includes('proc-tree');
+  const treeFamily = declaredTopics.includes('proc-tree') || declaredTopics.includes('proc-tree/*');
   const procOptions = {
-    topic: treeFamily ? 'proc-tree' : 'procs',
+    topic: treeFamily ? 'proc-tree/*' : 'procs',
     domain,
     apps,
     wasmOsDir,
@@ -816,7 +813,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   // Keep `app.cas` writes serialized across proc-tree/image/package prep so optimistic CAS retention never contends.
   const prepared = creating && !bindings()?.has(procOptions.topic) && (procDomain === domain || (procDomain === undefined && wantsProcs([])))
     ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
-  const preparedImage = await sharedOsImage(app, os, host, { exceptions: spec.exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
+  const preparedImage = await sharedOsImage(app, os, host, { ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
     .catch(error => {
       if (allowMinimalShell && /^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) return null;
       throw error;
@@ -843,7 +840,6 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     claimedAccounts: Boolean(spec.claimedAccounts),
     anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',
     ...packageOptions,
-    ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     sudo: spec.sudo ?? null,
     callerDir,
     host,

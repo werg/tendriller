@@ -90,8 +90,8 @@ export interface OpenLogPageOptions {
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: PageTopics;
   readonly privateLog?: boolean;
-  /** Initial governed main track. Reopening always uses the existing signed page policy. */
-  readonly track?: 'none' | Parameters<typeof import('@chronolog/peer-session').defaultTrackRule>[0];
+  /** @deprecated Governed tracks were removed in Chronolog 0.4; ignored. */
+  readonly track?: unknown;
   /** Public logs only. Seeds the builders topic when first bound by an administrator. */
   readonly builders?: { readonly builders: readonly string[]; readonly threshold?: number;
     readonly verifiers?: readonly string[]; readonly auditors?: readonly string[]; readonly requireAudit?: boolean };

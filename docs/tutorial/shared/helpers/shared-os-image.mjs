@@ -57,18 +57,17 @@ export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
 
 /**
  * The OS image root to create an OS from, through the page's host (`host.request`, a setup
- * context's), for the exceptions profile the OS asks for: the image this device ships, sent once
- * to a host that admits it and lacks it, or, on a device without the image package, the root the
- * host holds for that profile (read from the root itself, `readOsImageRoot`). A host still
- * receiving its images is waited for, with a progress line, at most `waitMs`. Null when the OS
- * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
- * host's release does not admit.
+ * context's): the image this device ships, sent once to a host that admits it and lacks it, or,
+ * on a device without the image package, the root the host holds (checked with `readOsImageRoot`).
+ * A host still receiving its image is waited for, with a progress line, at most `waitMs`. Null
+ * when the OS should pin its image in the page as before: no host, an older wasm-os or host, or
+ * an image the host's release does not admit.
  * @param {import('@chronolog/peer-session').LogApplicationSession} app
  * @param {Partial<Pick<typeof import('@chronolog/wasm-os'), 'osImageRoot' | 'readOsImageRoot'>>} os
  * @param {SharedImageHost | null} host
- * @param {{ exceptions?: string, preferHost?: boolean, upload?: boolean, waitMs?: number, pollMs?: number, log?: (message: string) => unknown }} [options]
+ * @param {{ preferHost?: boolean, upload?: boolean, waitMs?: number, pollMs?: number, log?: (message: string) => unknown }} [options]
  */
-export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', upload = true, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
+export async function sharedOsImage(app, os, host, { preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', upload = true, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
   const list = async () => /** @type {{ images?: { root: string, state: string }[] }} */ (await host.request('/shared-images')).images;
   let images;
@@ -78,7 +77,7 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
   // A managed local fixture already filled its own release's image. Ancestor
   // node_modules must not cause another image to be installed in the page.
   if (!preferHost) {
-    try { local = await os.osImageRoot(app.cas, { exceptions }); }
+    try { local = await os.osImageRoot(app.cas); }
     catch (error) { if (!String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
   }
   if (local !== null) {
@@ -90,33 +89,30 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
     }
     return local.ref;
   }
-  // No image here: the host's root of this profile. A root says its own profile; it is read alone
-  const profile = exceptions ?? null;
+  // No image here: the host's root. Each candidate root is verified alone (`readOsImageRoot`).
   const fetchNode = (/** @type {string} */ hash) => app.session.fetchContent([hash], undefined, { links: false });
-  const profiles = new Map();
-  const profileOf = async (/** @type {string} */ root) => {
-    if (!profiles.has(root)) {
-      try { profiles.set(root, (await /** @type {typeof import('@chronolog/wasm-os')} */ (os).readOsImageRoot(app.cas, `cas:sha256-${root}`, { fetchNode })).exceptions ?? null); }
-      catch { return undefined; }
+  const checked = new Map();
+  const isOsImage = async (/** @type {string} */ root) => {
+    if (!checked.has(root)) {
+      if (typeof os.readOsImageRoot !== 'function') { checked.set(root, true); }
+      else {
+        try { await os.readOsImageRoot(app.cas, `cas:sha256-${root}`, { fetchNode }); checked.set(root, true); }
+        catch { return false; }
+      }
     }
-    return profiles.get(root);
+    return checked.get(root) === true;
   };
   const started = Date.now();
   let shown = started;
   for (;;) {
-    for (const image of images) if (image.state === 'complete' && await profileOf(image.root) === profile) return `cas:sha256-${image.root}`;
+    for (const image of images) if (image.state === 'complete' && await isOsImage(image.root)) return `cas:sha256-${image.root}`;
     const filling = images.some(image => image.state === 'filling');
     if (!filling || Date.now() - started >= waitMs) {
-      const held = [];
-      for (const image of images) if (image.state === 'complete') held.push(String(await profileOf(image.root) ?? 'base'));
       throw new Error(filling
         ? `OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after ${Math.round((Date.now() - started) / 1000)} s; run the setup again once it has it`
-        : held.length > 0
-          ? `OS_IMAGE_UNAVAILABLE: the host holds the OS image only for exceptions profile ${held.join(', ')}, and this OS asks for ${profile ?? 'base'}; `
-            + 'install @chronolog/wasm-os-nixpkgs in this workspace, or use a host whose release admits that profile'
-          : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
-            + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
-            + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
+        : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
+          + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
+          + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
     }
     if (Date.now() - shown >= 15_000 || shown === started) {
       log(`Waiting for the host to finish receiving its OS image (${Math.round((Date.now() - started) / 1000)} s, at most ${Math.round(waitMs / 1000)} s)…`);

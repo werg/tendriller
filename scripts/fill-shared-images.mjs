@@ -15,7 +15,7 @@
 //
 // Each run reports how long it took, and adds it to the GitHub step summary when there is one.
 import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
-import { OS_IMAGE_PROFILES, kitContent, nixCatalogue, osImage } from './lib/os-images.mjs';
+import { kitContent, nixCatalogue, osImage } from './lib/os-images.mjs';
 
 /** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node body (server/src/shared-content-http.ts). */
 export function encodeSharedFrames(nodes) {
@@ -176,39 +176,41 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
       failed.push({ root: catalogueRoot, error: /** @type {Error} */ (error).message });
     }
   }
-  for (const exceptions of filled.length + failed.length < lacking.length ? OS_IMAGE_PROFILES : []) {
-    if (filled.length + failed.length === lacking.length) break;
+  if (filled.length + failed.length < lacking.length) {
     const hashing = Date.now();
-    log(`Hashing this checkout's ${exceptions ?? 'base'} OS image…`);
-    const image = await imageOf({ exceptions });
-    if (image !== null) log(`Hashed the ${exceptions ?? 'base'} OS image in ${Math.round((Date.now() - hashing) / 1000)} s`);
-    if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); break; }
-    const root = image.ref.slice('cas:sha256-'.length);
-    const unfilled = hash => lacking.includes(hash) && !filled.some(f => f.root === hash) && !failed.some(f => f.root === hash);
-    if (unfilled(root)) {
-      log(`${root} (${exceptions ?? 'base'}): filling`);
-      filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
-    }
-    // The builds its packages pin, which its closure does not carry: several at once
-    const pending = (image.builds ?? []).filter(unfilled);
-    if (pending.length === 0) continue;
-    const started = Date.now(), tally = { nodes: 0, bytes: 0 };
-    let next = 0, done = 0;
-    await Promise.all(Array.from({ length: Math.min(BUILD_FILL_CONCURRENCY, pending.length) }, async () => {
-      while (next < pending.length) {
-        const build = pending[next++];
-        // Each call is retried (FILL_ATTEMPTS, logged with the root); one that still fails fails its root alone
-        try {
-          filled.push({ root: build, build: true, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log, tally, quiet: true }) });
-          done++;
-        } catch (error) {
-          log(`${build}: a build the ${exceptions ?? 'base'} OS image pins failed: ${/** @type {Error} */ (error).message}`);
-          failed.push({ root: build, error: /** @type {Error} */ (error).message });
-        }
+    log("Hashing this checkout's OS image…");
+    const image = await imageOf();
+    if (image !== null) log(`Hashed the OS image in ${Math.round((Date.now() - hashing) / 1000)} s`);
+    if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); }
+    else {
+      const root = image.ref.slice('cas:sha256-'.length);
+      const unfilled = hash => lacking.includes(hash) && !filled.some(f => f.root === hash) && !failed.some(f => f.root === hash);
+      if (unfilled(root)) {
+        log(`${root} (OS image): filling`);
+        filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
       }
-    }));
-    log(`Builds the ${exceptions ?? 'base'} OS image pins: ${done} filled${done < pending.length ? `, ${pending.length - done} failed` : ''}, ` +
-      `${tally.nodes} nodes (${(tally.bytes / 1048576).toFixed(1)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      // The builds its packages pin, which its closure does not carry: several at once
+      const pending = (image.builds ?? []).filter(unfilled);
+      if (pending.length > 0) {
+        const started = Date.now(), tally = { nodes: 0, bytes: 0 };
+        let next = 0, done = 0;
+        await Promise.all(Array.from({ length: Math.min(BUILD_FILL_CONCURRENCY, pending.length) }, async () => {
+          while (next < pending.length) {
+            const build = pending[next++];
+            // Each call is retried (FILL_ATTEMPTS, logged with the root); one that still fails fails its root alone
+            try {
+              filled.push({ root: build, build: true, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log, tally, quiet: true }) });
+              done++;
+            } catch (error) {
+              log(`${build}: a build the OS image pins failed: ${/** @type {Error} */ (error).message}`);
+              failed.push({ root: build, error: /** @type {Error} */ (error).message });
+            }
+          }
+        }));
+        log(`Builds the OS image pins: ${done} filled${done < pending.length ? `, ${pending.length - done} failed` : ''}, ` +
+          `${tally.nodes} nodes (${(tally.bytes / 1048576).toFixed(1)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      }
+    }
   }
   return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)), failed };
 }

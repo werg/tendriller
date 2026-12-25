@@ -67,9 +67,9 @@ function fakeHost({ admitted, held = new Map(), answerNodes = 64 }) {
 }
 
 /** @returns {NonNullable<Parameters<typeof sharedOsImage>[1]>} */
-const osOf = (_cas, ref, profiles = {}) => fake({
+const osOf = (_cas, ref) => fake({
   osImageRoot: async () => { if (ref === null) throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); return { ref }; },
-  readOsImageRoot: async (_cas, rootRef) => ({ exceptions: profiles[rootRef] ?? null }),
+  readOsImageRoot: async () => ({ format: 'chronolog-os-image-root/v1' }),
 });
 
 test('a device with the image fills a host that admits and lacks it, once, and names it; a device without it names the host\'s copy', async () => {
@@ -222,7 +222,7 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
     }
     return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
-  const profile = extra => async ({ exceptions = undefined } = {}) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, ...extra } : null;
+  const profile = extra => async () => ({ cas, ref: `cas:sha256-${root}`, ...extra });
   const admitted = [root, ...builds];
   const timing = { now: () => 0, sleep: async () => {}, boundMs: 0 };
 
@@ -274,7 +274,7 @@ test('a build root whose calls fail is retried alone and logged by root and atte
   };
   const logged = [];
   const result = await fillHostImages('https://host.test', { fetch, log: line => (logged.push(line)),
-    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
+    osImage: async () => ({ cas, ref: `cas:sha256-${root}`, builds }) });
   // The flaky root is filled after two retries, each logged with its root and attempt
   assert.ok(result.filled.some(f => f.root === flaky), 'a root that fails twice is filled');
   assert.deepEqual(logged.filter(line => line.startsWith(flaky)), [`${flaky}: HTTP 503; retrying (1/${FILL_ATTEMPTS})`, `${flaky}: HTTP 503; retrying (2/${FILL_ATTEMPTS})`]);
@@ -282,10 +282,10 @@ test('a build root whose calls fail is retried alone and logged by root and atte
   assert.equal(refusals.get(broken), FILL_ATTEMPTS);
   assert.deepEqual(result.failed, [{ root: broken, error: `SHARED_IMAGE_REFUSED:${broken}:503` }]);
   assert.deepEqual(result.missing, [broken]);
-  assert.ok(logged.includes(`${broken}: a build the base OS image pins failed: SHARED_IMAGE_REFUSED:${broken}:503`));
+  assert.ok(logged.includes(`${broken}: a build the OS image pins failed: SHARED_IMAGE_REFUSED:${broken}:503`));
   // The others are unaffected: filled whole
   for (const build of builds.filter(b => b !== broken)) assert.equal(host.held.get(build) instanceof Uint8Array, true, `the host holds ${build}`);
-  assert.ok(logged.some(line => /^Builds the base OS image pins: 4 filled, 1 failed, \d+ nodes /u.test(line)), 'the summary counts the failed build');
+  assert.ok(logged.some(line => /^Builds the OS image pins: 4 filled, 1 failed, \d+ nodes /u.test(line)), 'the summary counts the failed build');
 });
 
 test('a fill call a busy host, a restarting one or one of the release before answers is sent again; a refusal fails at once', async () => {
@@ -405,15 +405,15 @@ test('a host that answers more than 1024 missing nodes at once still gets at mos
   for (const hash of [root, ...chunks]) assert.ok(wide.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
 });
 
-/** Two image roots as a release admits them, base and wasm-eh-v1, in a host's store. */
-async function profiledRoots() {
+/** One image root as a release admits it, plus a non-image root, in a host's store. */
+async function storedRoots() {
   const store = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const leaf = async text => `cas:sha256-${await store.put(utf8(text), [], 'public')}`;
   const parts = { image: await leaf('image'), shell: await leaf('shell'), descriptor: await leaf('descriptor') };
-  const base = await putOsImageRoot(store, parts);
-  const eh = await putOsImageRoot(store, { ...parts, descriptor: await leaf('descriptor eh'), exceptions: 'wasm-eh-v1' });
+  const imageRoot = await putOsImageRoot(store, parts);
+  const other = `cas:sha256-${await store.put(utf8('not an os image root'), [], 'public')}`;
   const hex = ref => ref.slice('cas:sha256-'.length);
-  return { store, base, eh, hex };
+  return { store, imageRoot, other, hex };
 }
 
 /** A device without the image: its page session fetches a node alone from the host's store. */
@@ -433,39 +433,36 @@ function bareDevice(store) {
 const noImage = { osImageRoot: async () => { throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); }, readOsImageRoot };
 const listing = states => ({ async request(path) { assert.equal(path, '/shared-images'); return { images: states() }; } });
 
-test('a device without the image names the host\'s root of the profile the OS asks for, read from the root itself', async () => {
-  const { store, base, eh, hex } = await profiledRoots();
-  const host = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: 'complete' }]);
-  for (const [exceptions, expected] of [[undefined, base], ['wasm-eh-v1', eh]]) {
-    const { app, fetched } = bareDevice(store);
-    assert.equal(await sharedOsImage(app, noImage, host, { exceptions }), expected, `profile ${exceptions ?? 'base'}`);
-    assert.ok(fetched.every(hash => hash === hex(base) || hash === hex(eh)), 'only roots are read');
-  }
+test('a device without the image names the host\'s verified OS image root, skipping non-image roots', async () => {
+  const { store, imageRoot, other, hex } = await storedRoots();
+  const host = listing(() => [{ root: hex(other), admitted: true, state: 'complete' }, { root: hex(imageRoot), admitted: true, state: 'complete' }]);
+  const { app, fetched } = bareDevice(store);
+  assert.equal(await sharedOsImage(app, noImage, host), imageRoot);
+  assert.ok(fetched.every(hash => hash === hex(other) || hash === hex(imageRoot)), 'only roots are read');
 });
 
-test('a host holding only another profile\'s image says so; one still receiving it is waited for, at most the bound', async () => {
-  const { store, base, eh, hex } = await profiledRoots();
-  const onlyBase = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: null }]);
-  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, onlyBase, { exceptions: 'wasm-eh-v1' }),
-    /OS_IMAGE_UNAVAILABLE: the host holds the OS image only for exceptions profile base, and this OS asks for wasm-eh-v1/);
+test('a host still receiving its image is waited for, at most the bound', async () => {
+  const { store, imageRoot, other, hex } = await storedRoots();
+  const onlyOther = listing(() => [{ root: hex(other), admitted: true, state: 'complete' }]);
+  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, onlyOther), /OS_IMAGE_UNAVAILABLE/);
 
   let polls = 0;
   const lines = [];
-  const finishing = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: ++polls < 3 ? 'filling' : 'complete' }]);
-  assert.equal(await sharedOsImage(bareDevice(store).app, noImage, finishing, { exceptions: 'wasm-eh-v1', pollMs: 10, log: line => lines.push(line) }), eh);
+  const finishing = listing(() => [{ root: hex(imageRoot), admitted: true, state: ++polls < 3 ? 'filling' : 'complete' }]);
+  assert.equal(await sharedOsImage(bareDevice(store).app, noImage, finishing, { pollMs: 10, log: line => lines.push(line) }), imageRoot);
   assert.equal(polls, 3);
   assert.match(lines[0], /Waiting for the host to finish receiving its OS image/);
 
-  const stuck = listing(() => [{ root: hex(eh), admitted: true, state: 'filling' }]);
-  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, stuck, { exceptions: 'wasm-eh-v1', waitMs: 50, pollMs: 10, log: () => {} }),
+  const stuck = listing(() => [{ root: hex(imageRoot), admitted: true, state: 'filling' }]);
+  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, stuck, { waitMs: 50, pollMs: 10, log: () => {} }),
     /OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after/);
 });
 
 test('a managed fixture uses its own filled image without importing a parent checkout image', async () => {
-  const {store,eh,base,hex} = await profiledRoots();
-  const os = {readOsImageRoot, osImageRoot:async()=>assert.fail('unexpected local image copy')};
-  const options = {exceptions:'wasm-eh-v1',preferHost:true};
-  const listingOf = ref => listing(()=>[{root:hex(ref),admitted:true,state:'complete'}]);
-  assert.equal(await sharedOsImage(bareDevice(store).app,os,listingOf(eh),options),eh);
-  await assert.rejects(sharedOsImage(bareDevice(store).app,os,listingOf(base),options),/OS_IMAGE_UNAVAILABLE/);
+  const { store, imageRoot, other, hex } = await storedRoots();
+  const os = { readOsImageRoot, osImageRoot: async () => assert.fail('unexpected local image copy') };
+  const options = { preferHost: true };
+  const listingOf = ref => listing(() => [{ root: hex(ref), admitted: true, state: 'complete' }]);
+  assert.equal(await sharedOsImage(bareDevice(store).app, os, listingOf(imageRoot), options), imageRoot);
+  await assert.rejects(sharedOsImage(bareDevice(store).app, os, listingOf(other), options), /OS_IMAGE_UNAVAILABLE/);
 });

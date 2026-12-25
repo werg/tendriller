@@ -1,6 +1,5 @@
 // The shapes verified observations take (see log-observations.mjs). Types only.
-import type { JsonValue } from '@chronolog/peer-session';
-import type { LogSource, LogSourceRule } from '@chronolog/peer-session/log-service';
+import type { JsonValue, LogSource, LogSourceRule } from '@chronolog/peer-session';
 
 /** What an export covers: one topic's state at a JSON path, its program's answer to a query, or a proved page program. */
 export type ObservationProjection =

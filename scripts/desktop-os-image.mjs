@@ -30,7 +30,7 @@ registerHooks({
 const { DESKTOP_SANDBOX } = await import('../docs/tutorial/templates/desktop/setup.mjs');
 
 const { osTopic } = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
-const image = await releaseOsImageDigest(ROOT, DESKTOP_SANDBOX.exceptions);
+const image = await releaseOsImageDigest(ROOT);
 const out = new URL('../docs/tutorial/templates/desktop/os-image.json', import.meta.url);
 writeFileSync(out, JSON.stringify({ format: 'chronolog-os-image/v1', topic: osTopic(DESKTOP_SANDBOX.name), image }, null, 2) + '\n');
 console.log(`${osTopic(DESKTOP_SANDBOX.name)}: ${image}`);

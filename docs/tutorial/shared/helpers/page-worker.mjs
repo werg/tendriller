@@ -178,22 +178,19 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
 
 // Inline copy of `@chronolog/wasm-os/browser` `osSettlement` so cold-booting a Worker with
 // `settlement: 'os'` never pulls in `/_tendril/sdk/kit-os-settlement.mjs` and its 50 shared SDK chunks.
-const OS_SETTLEMENT_WINDOW_MS = 120_000;
 const OS_OWNER_SETTLEMENT = Object.freeze({
   signers: Object.freeze({ roles: Object.freeze(/** @type {const} */ (['owner', 'admin'])) }),
   quorum: /** @type {const} */ ('majority'),
-  quietMs: OS_SETTLEMENT_WINDOW_MS,
-  intervalMs: 10_000,
 });
 /**
- * @param {{ anchorKeyHex?: string | null } | null | undefined} info
+ * @param {{ anchorKeyHex?: string | null, voterId?: string | null } | null | undefined} info
  * @param {Parameters<typeof notaryPolicy>[1]} [overrides]
  * @returns {import('@chronolog/peer-session/log-service').SettlementPolicy}
  */
 function defaultOsSettlement(info, overrides = {}) {
-  const key = info?.anchorKeyHex;
+  const key = info?.voterId || info?.anchorKeyHex;
   if (typeof key !== 'string' || !key) return Object.keys(overrides).length ? { ...OS_OWNER_SETTLEMENT, ...overrides } : OS_OWNER_SETTLEMENT;
-  return notaryPolicy(key, { quietMs: OS_SETTLEMENT_WINDOW_MS, intervalMs: 10_000, ...overrides });
+  return notaryPolicy(key, overrides);
 }
 
 /** @typedef {import('@tendriller/core/log-forks').ForkConfiguration} ForkConfiguration */

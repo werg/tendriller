@@ -1,5 +1,4 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
-import { foregroundProcess } from '@chronolog/wasm-os/typed-input';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { stepUpdate, stopUpdate } from './process-submit.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
@@ -69,7 +68,7 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
  * @param {(win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber} options.scrubberFor
  * @param {ControllerOptions['previewProvisional']} options.previewProvisional
  * @param {ControllerOptions['resolveConflict']} options.resolveConflict
- * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ outcomes?: readonly { outcome?: string, reason?: string | null, applies?: readonly { topic: string, commands: readonly unknown[] }[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
+ * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ outcomes?: readonly { outcome?: string, reason?: string | null, applies?: readonly import('@chronolog/wasm-os/shapes').SentCommands[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
  * @param {{ viewId: string, storage: Pick<Storage, 'getItem' | 'setItem'> }} options.processStorage the page's, open before any shared window
  * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  * @param {(win: ProcWindow, stepping: boolean) => unknown} [options.onStepping] a window begins, or ceases, to step its shared process
@@ -217,7 +216,7 @@ export function desktopProcessViews({
       signals: group?.signals ?? null,
       canWrite: () => Boolean(win.isLocal || canWrite()),
       getCommittedProc: () => procOf(win),
-      getInputProc: () => foregroundProcess(treeOf(win) ?? {}, win.pid),
+      getInputProc: () => procOf(win),
       getDraftReads: staged ? getDraftReads : null, draftPaths,
       stagedEditor: isNanoEditor(win.appName),
       previewProvisional,

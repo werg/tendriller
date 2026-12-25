@@ -69,7 +69,7 @@ async function typeInWindow(app, pid, text) {
   };
   const id = `proc.${crypto.randomUUID()}`;
   const task = await planProcOperation({ id, scope: app.applicationId, pid, expected: null, ordered: false,
-    updates: [typed(pid, text)], authorTimeMs: Date.now(), read, simulate: submission => app.simulate({ domain: 'os', ...submission }) });
+    updates: [typed(pid, text)], read, simulate: async submission => /** @type {import('@chronolog/wasm-os/proc-interactions').Simulated} */ (/** @type {unknown} */ (await app.simulate({ domain: 'os', ...submission }))) });
   const outbox = createProcOutbox({ storage: webStorage(), key: `process-input:${pid}`, scope: app.applicationId, author: app.publicKeyHex, pid,
     lookup: operationId => app.operations.get(operationId), retry: operationId => app.operations.retry(operationId),
     submit: async submission => {

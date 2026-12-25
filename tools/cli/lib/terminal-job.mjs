@@ -22,7 +22,7 @@ import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissi
  *   readView: import('@tendriller/core/native-owner').PageOwnerSession['readView'], operations: import('@tendriller/core/native-owner').PageOwnerSession['operations'],
  *   interests?: import('@tendriller/core/native-owner').PageOwnerSession['interests'],
  *   extensions: { call(name: string, args: unknown[]): Promise<unknown> },
- *   simulate(spec: Record<string, unknown>): ReturnType<NonNullable<Parameters<typeof prepareProcessSubmission>[0]['simulate']>> }} TerminalSession
+ *   simulate(spec: Record<string, unknown>): Promise<unknown> }} TerminalSession
  */
 /**
  * A window of the Desktop's `wm` topic.
@@ -113,8 +113,8 @@ async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPe
     signal?.throwIfAborted();
     try {
       return await prepareProcessSubmission({
-        updates:/** @type {Parameters<typeof prepareProcessSubmission>[0]['updates']} built by the kit's helpers or `update` */ (updates),pid,topic:procTopic,proc:/** @type {Process} a running job has one */ (anchor),guardInput,operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),
-        simulate:(/** @type {Record<string, unknown>} */ spec)=>session.simulate({...spec,domain:'os'}),
+        updates:/** @type {Parameters<typeof prepareProcessSubmission>[0]['updates']} built by the kit's helpers or `update` */ (updates),pid,topic:procTopic,proc:/** @type {Process} a running job has one */ (anchor),guardInput,operationId:'term.'+crypto.randomUUID(),
+        simulate:/** @type {NonNullable<Parameters<typeof prepareProcessSubmission>[0]['simulate']>} */ ((/** @type {Record<string, unknown>} */ spec)=>session.simulate({...spec,domain:'os'})),
       });
     } catch (error) {
       const { outcome, message } = /** @type {Error & { outcome?: string }} */ (error);

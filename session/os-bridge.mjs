@@ -831,7 +831,7 @@ export function createOsBridge(page, {
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   /** @param {readonly ProcUpdate[]} updates @param {ProcSubmitOptions} [options] */
-  const procSubmit = async (updates, { attest = true, operationId = null, expects = undefined, assumes = undefined, from = undefined, signal = undefined } = {}) => {
+  const procSubmit = async (updates, { attest = true, operationId = null, expects = undefined, from = undefined, signal = undefined } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await track(id, async () => {
       const submission = {
@@ -839,7 +839,7 @@ export function createOsBridge(page, {
         domain,
         operationId: id,
         ...(from !== undefined ? { from: /** @type {import('@chronolog/peer-session').LogSubmission['from']} */ (from) } : {}),
-        ...(expects !== undefined && expects.length > 0 ? { expects } : assumes !== undefined && assumes.length > 0 ? { expects: assumes } : {}),
+        ...(expects !== undefined && expects.length > 0 ? { expects } : {}),
         updates: /** @type {LogSubmission['updates']} */ (updates),
       };
       // Tried again under its id, a write that was sent answers as it did

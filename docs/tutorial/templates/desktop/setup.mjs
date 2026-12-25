@@ -72,8 +72,6 @@ export const DESKTOP_SANDBOX = Object.freeze({
   writes: ['proc-tree', 'source', 'db', 'wm', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
-  // The preinstalled /pkg image includes the programs built with Wasm exceptions (less, lua, diff).
-  exceptions: 'wasm-eh-v1',
   // A vote the page's members passed runs its command as root: `pkg add` in the terminal (root-runs.mjs)
   sudo: 'sudo',
   dirs: [

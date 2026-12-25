@@ -606,9 +606,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
     const isEnded = proc.status === 'exited' || proc.status === 'killed';
     const isHttp = waitingForHttp(proc);
-    const isPipe = proc.status === 'waiting' && proc.waitReason === 'pipe';
     const isYielded = proc.status === 'yielded';
-    const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : 'idle';
+    const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isYielded ? 'yielded' : 'idle';
     const waitingForOtherOwner = Boolean(isHttp && typeof myKey === 'string' && myKey && ownerKey && ownerKey !== myKey);
     let waiting = null;
     if (isHttp) {
@@ -618,7 +617,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? /** @type {string} */ (lastFetch.url));
       }
     }
-    const { streams, activeCell } = (isYielded || isHttp || isPipe) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
+    const { streams, activeCell } = (isYielded || isHttp) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
     const localCoop = mode === 'shared' && coprocessors.get(found)?.active ? { by: 'this device' } : null;
     const remoteLease = mode === 'shared' && remoteLeases.get(found);
     const activeRemoteCoop = remoteLease && remoteLease.step === basis?.step && now() < remoteLease.leaseUntil

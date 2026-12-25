@@ -12,7 +12,7 @@ import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry
 import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
-import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
+import { osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 import { ownedTempDir } from './helpers/temp-dir.mjs';
 import { fake } from './helpers/fake.mjs';
 import { present } from './helpers/present.mjs';
@@ -51,97 +51,90 @@ const TTY = { cols: 80, rows: 24 };
 /** @param {LogApplicationSession} app */
 const desktop = async app => /** @type {{ packages?: Record<string, unknown> }} */ (await app.query('os/desktop', null));
 
-for (const exceptions of OS_IMAGE_PROFILES) {
-  test(`a Desktop's OS from the ${exceptions ?? 'base'} image root binds programs that fit their descriptors, and runs a command and a job`, { timeout: 600_000 }, async () => {
-    const image = await osImage({ exceptions });
-    assert.ok(image, 'this checkout has the OS image');
-    const root = image.ref.slice('cas:sha256-'.length);
-    // The host holds the root whole: the setup names it and uploads nothing
-    const host = {
-      async request(path, { method = 'GET' } = {}) {
-        assert.equal(method, 'GET', `the setup sent the host nothing: ${method} ${path}`);
-        assert.equal(path, '/shared-images');
-        return { images: [{ root, admitted: true, state: 'complete' }] };
-      },
-    };
-    const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-    const owner = createLogIdentity();
-    const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
-    const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-      derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
-    try {
-      await app.sync();
-      /** @type {Omit<typeof DESKTOP_SANDBOX, 'exceptions'> & { exceptions?: string }} */
-      const spec = { ...DESKTOP_SANDBOX };
-      if (exceptions === undefined) delete spec.exceptions;
-      else spec.exceptions = exceptions;
-      // The Desktop's own options: its tools, its process tree and its apps (pi)
-      const installs = [];
-      const batches = [];
-      let rejectInstall = exceptions === undefined;
-      const submit = app.submit.bind(app);
-      app.submit = async request => {
-        const names = request.updates?.filter(u => u.command === 'installPackage').map(u => /** @type {{ name: string }} */ (u.input).name);
-        if (names?.length && rejectInstall) {
-          rejectInstall = false;
-          return fake({ materialized: async () => ({ outcome: /** @type {const} */ ('rejected'), rejectionCode: 'test_refusal' }) });
-        }
-        if (names?.length) installs.push(names);
-        batches.push(request.updates.map(u => u.command));
-        return submit(request);
-      };
-      const options = { callerDir: DESKTOP_DIR, host, setupUpdates: apps => {
-        assert.ok(apps.some(a => a.name === 'pi'));
-        return { updates: [{ topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path: '/registered' } } }],
-          content: apps.map(a => a.descriptorRef.slice('cas:sha256-'.length)) };
-      } };
-      if (rejectInstall) {
-        await assert.rejects(provisionDeclarativeSandbox(app, spec, options), /SANDBOX_PACKAGES_FAILED:test_refusal/);
-        assert.equal((await desktop(app)).packages?.['tendril-build'], undefined);
-        assert.ok(!await app.query('vfs', { query: 'stat', arguments: { path: spec.seed[0].path } }), 'a refused Desktop setup leaves no starter files');
+test("a Desktop's OS from the image root binds programs that fit their descriptors, and runs a command and a job", { timeout: 600_000 }, async () => {
+  const image = await osImage();
+  assert.ok(image, 'this checkout has the OS image');
+  const root = image.ref.slice('cas:sha256-'.length);
+  // The host holds the root whole: the setup names it and uploads nothing
+  const host = {
+    async request(path, { method = 'GET' } = {}) {
+      assert.equal(method, 'GET', `the setup sent the host nothing: ${method} ${path}`);
+      assert.equal(path, '/shared-images');
+      return { images: [{ root, admitted: true, state: 'complete' }] };
+    },
+  };
+  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity();
+  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const app = (await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) }));
+  try {
+    await app.sync();
+    const spec = { ...DESKTOP_SANDBOX };
+    // The Desktop's own options: its tools, its process tree and its apps (pi)
+    const installs = [];
+    const batches = [];
+    let rejectInstall = true;
+    const submit = app.submit.bind(app);
+    app.submit = async request => {
+      const names = request.updates?.filter(u => u.command === 'installPackage').map(u => /** @type {{ name: string }} */ (u.input).name);
+      if (names?.length && rejectInstall) {
+        rejectInstall = false;
+        return fake({ materialized: async () => ({ outcome: /** @type {const} */ ('rejected'), rejectionCode: 'test_refusal' }) });
       }
-      const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, options));
-      assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
-      assert.ok(batches.some(commands => commands.includes('mkdir') && commands.includes('writeFile')), 'seed directories and files together');
-      assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir') && commands.includes('writeFile')), 'install packages, policy and app updates together');
-      await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
-      assert.equal(installs.length, 1, 'a repeated setup installs nothing');
-      const config = /** @type {OsBinding} */ (present(app.session.authority.latest().registers.bindings.get('os/desktop'))).config;
-      assert.equal(await releaseOsImageDigest(ROOT, exceptions), await app.query('os/desktop', { query: 'image' }),
-        'the advertised release digest must match the shared image bound at setup');
-      assert.equal(config.osImage, image.ref, 'the OS names the root');
-      assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
+      if (names?.length) installs.push(names);
+      batches.push(request.updates.map(u => u.command));
+      return submit(request);
+    };
+    const options = { callerDir: DESKTOP_DIR, host, setupUpdates: apps => {
+      assert.ok(apps.some(a => a.name === 'pi'));
+      return { updates: [{ topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path: '/registered' } } }],
+        content: apps.map(a => a.descriptorRef.slice('cas:sha256-'.length)) };
+    } };
+    await assert.rejects(provisionDeclarativeSandbox(app, spec, options), /SANDBOX_PACKAGES_FAILED:test_refusal/);
+    assert.equal((await desktop(app)).packages?.['tendril-build'], undefined);
+    assert.ok(!await app.query('vfs', { query: 'stat', arguments: { path: spec.seed[0].path } }), 'a refused Desktop setup leaves no starter files');
+    const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, options));
+    assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
+    assert.ok(batches.some(commands => commands.includes('mkdir') && commands.includes('writeFile')), 'seed directories and files together');
+    assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir') && commands.includes('writeFile')), 'install packages, policy and app updates together');
+    await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
+    assert.equal(installs.length, 1, 'a repeated setup installs nothing');
+    const config = /** @type {OsBinding} */ (present(app.session.authority.latest().registers.bindings.get('os/desktop'))).config;
+    assert.equal(await releaseOsImageDigest(ROOT), await app.query('os/desktop', { query: 'image' }),
+      'the advertised release digest must match the shared image bound at setup');
+    assert.equal(config.osImage, image.ref, 'the OS names the root');
+    assert.ok(registeredApps.some(a => a.name === 'pi'), "the Desktop's app is registered");
 
-      const { runOnOs } = await importWasmOsModule('os.mjs');
-      const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo image-root-ok | rg -c ok' }));
-      assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
+    const { runOnOs } = await importWasmOsModule('os.mjs');
+    const run = await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo image-root-ok | rg -c ok' }));
+    assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
 
-      // A job, run as a process to its exit: the job build of a C program that both images have
-      const { execOnOs, processTreeTopic } = await importWasmOsModule('jobs.mjs');
-      const proc = async pid => app.query(processTreeTopic(pid), { query: 'get', arguments: { pid } });
-      const job = async (pid, argv) => {
-        const procTopic = processTreeTopic(pid);
-        let cur = await step(`${argv[0]} start`, () => execOnOs(app, { name: 'desktop', argv, pid, tty: TTY, cwd: '/mnt', procs: procTopic }));
-        let out = cur?.stdoutDelta ?? '';
-        for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
-          const c = cur.pendingContinuation;
-          const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
-          const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({ attest: true,
-            updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }] })).materialized());
-          assert.equal(done.outcome, 'accepted', done.rejectionCode);
-          await app.sync();
-          cur = await proc(pid);
-          out += cur?.stdoutDelta ?? '';
-        }
-        assert.equal(cur?.status, 'exited', JSON.stringify({ argv, status: cur?.status, exitCode: cur?.exitCode, out }));
-        return out;
-      };
-      assert.match(await job('job-sqlite', ['sqlite3', '--version']), /^3\./u);
-    } finally {
-      await app.close?.();
-    }
-  });
-}
+    // A job, run as a process to its exit: the job build of a C program in the image
+    const { execOnOs, processTreeTopic } = await importWasmOsModule('jobs.mjs');
+    const proc = async pid => app.query(processTreeTopic(pid), { query: 'get', arguments: { pid } });
+    const job = async (pid, argv) => {
+      const procTopic = processTreeTopic(pid);
+      let cur = await step(`${argv[0]} start`, () => execOnOs(app, { name: 'desktop', argv, pid, tty: TTY, cwd: '/mnt', procs: procTopic }));
+      let out = cur?.stdoutDelta ?? '';
+      for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
+        const c = cur.pendingContinuation;
+        const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
+        const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({ attest: true,
+          updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }] })).materialized());
+        assert.equal(done.outcome, 'accepted', done.rejectionCode);
+        await app.sync();
+        cur = await proc(pid);
+        out += cur?.stdoutDelta ?? '';
+      }
+      assert.equal(cur?.status, 'exited', JSON.stringify({ argv, status: cur?.status, exitCode: cur?.exitCode, out }));
+      return out;
+    };
+    assert.match(await job('job-sqlite', ['sqlite3', '--version']), /^3\./u);
+  } finally {
+    await app.close?.();
+  }
+});
 
 /**
  * A workspace as a user's: @chronolog/wasm-os and every other package, but not the image
@@ -166,8 +159,7 @@ function workspaceWithoutImage(directory) {
 }
 
 test('the Desktop agent\'s OS upgrade in a workspace without the image names the host\'s root, and with no image anywhere keeps the OS and says why', { timeout: 600_000 }, async () => {
-  const exceptions = DESKTOP_SANDBOX.exceptions;
-  const image = await osImage({ exceptions });
+  const image = await osImage();
   const root = image.ref.slice('cas:sha256-'.length);
   const hostWith = images => ({ async request(path, { method = 'GET' } = {}) {
     assert.equal(`${method} ${path}`, 'GET /shared-images', 'the upgrade sends the host nothing');
@@ -192,7 +184,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     process.env.TENDRIL_SANDBOX_ROOT = workspaceWithoutImage(directory);
     assert.equal(resolveWasmOsDir(), process.env.TENDRIL_SANDBOX_ROOT);
     const bare = await import(pathToFileURL(join(process.env.TENDRIL_SANDBOX_ROOT, 'src/os.mjs')).href);
-    await assert.rejects(bare.osImageRoot(app.cas, { exceptions }), /PREINSTALLED_IMAGE_MISSING/u);
+    await assert.rejects(bare.osImageRoot(app.cas), /PREINSTALLED_IMAGE_MISSING/u);
 
     // No image on the host, or no host: the OS keeps its binding, and the result says why
     for (const host of [hostWith([]), hostWith([{ root, admitted: true, state: 'filling' }]), null]) {
@@ -231,11 +223,10 @@ async function graph(cas, root) {
 }
 
 for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') + ' Desktop uses shared packages without uploading them and enforces the machine execution policy', { timeout: 600_000 }, async () => {
-  const exceptions = DESKTOP_SANDBOX.exceptions;
   // The host's shared store: the release's image root and kit root, held whole
   const store = new MemoryBytesStore(), shared = new ContentAddressedStore({ store });
   const os = await importWasmOsModule('os.mjs');
-  const image = (await os.osImageRoot(shared, { exceptions })).ref.slice('cas:sha256-'.length);
+  const image = (await os.osImageRoot(shared)).ref.slice('cas:sha256-'.length);
   const kit = await kitContentRoot(shared, { wasmOsDir: resolveWasmOsDir() });
   assert.ok(kit, 'this checkout has the kit\'s tools and apps');
   const kitNodes = await graph(shared, kit.ref.slice('cas:sha256-'.length));
@@ -273,7 +264,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     if (encrypted) assert.equal(kitProbes[0], 0, 'start preparing the shared tools before waiting for OS binding');
     if (encrypted) {
       assert.equal(groups.length, 1, 'one binding batch for the whole Desktop');
-      for (const topic of ['os/desktop', 'source', 'vfs', 'db', 'proc-tree']) {
+      for (const topic of ['os/desktop', 'source', 'vfs', 'db', 'proc-tree/*']) {
         assert.equal(groups[0].filter(t => t === topic).length, 1, topic);
       }
     }

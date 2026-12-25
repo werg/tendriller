@@ -27,7 +27,7 @@ try {
   writeFileSync(join(cwd, 'consumer.mts'), lines.join('\n') + '\n');
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   writeFileSync(join(cwd, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: { target: 'ES2024', module: 'NodeNext', lib: ['ESNext', 'DOM', 'DOM.Iterable', 'DOM.AsyncIterable'], strict: true, noEmit: true, types: ['node'] },
+    compilerOptions: { target: 'ES2024', module: 'NodeNext', lib: ['ES2024', 'DOM', 'DOM.Iterable', 'DOM.AsyncIterable'], strict: true, noEmit: true, types: ['node'] },
     files: ['consumer.mts'],
   }));
   status = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', cwd], { cwd, stdio: 'inherit' }).status ?? 1;

@@ -63,9 +63,9 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
 
     let computed = 0;
     const compute = roots => async () => { computed++; return roots; };
-    // The builds the images pin are roots of the release too; a wasm-os that names none gives none
-    const first = { osImages: ['a1'.repeat(32), 'b1'.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)], osImageBuilds: ['d1'.repeat(32)] };
-    const second = { osImages: ['a2'.repeat(32), 'b2'.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)] };
+    // The builds the image pins are roots of the release too; a wasm-os that names none gives none
+    const first = { osImages: ['a1'.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)], osImageBuilds: ['d1'.repeat(32)] };
+    const second = { osImages: ['a2'.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)] };
     const secondRoots = { ...second, osImageBuilds: [] };
 
     install('version one');
@@ -102,7 +102,7 @@ test('a build whose installed wasm-os cannot compute the image roots, or that ha
     const bare = join(directory, 'bare');
     const without = workspace(bare, ['peer-session']);
     writeFileSync(join(without, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
-export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas:sha256-' + (exceptions ? 'e' : 'b').repeat(64) }; }\n`);
+export async function osImageRoot(cas) { return { ref: 'cas:sha256-' + 'b'.repeat(64) }; }\n`);
     await withSandboxRoot(join(without, 'wasm-os'), () => assert.rejects(releaseSharedRoots(bare),
       (/** @type {Error & { code?: string }} */ error) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /no kit content root/u.test(error.message) && /run npm ci/u.test(error.message)));
     assert.equal(existsSync(join(bare, '.cache/os-images.json')), false, 'nothing is cached');
@@ -123,16 +123,16 @@ test('a host image stores the prebuilt tool builds its root pins, so the fill st
   try {
     const chronolog = workspace(directory, ['peer-session']);
     writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
-export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas:sha256-' + 'b'.repeat(64), builds: ['c'.repeat(64)] }; }
-export async function storeOsImageBuilds(cas, { exceptions } = {}) {
+export async function osImageRoot(cas) { return { ref: 'cas:sha256-' + 'b'.repeat(64), builds: ['c'.repeat(64)] }; }
+export async function storeOsImageBuilds(cas) {
   const hash = await cas.put(new TextEncoder().encode('a prebuilt tool build'), [], 'public');
-  globalThis.__toolBuildsStored = { exceptions, hash };
+  globalThis.__toolBuildsStored = { hash };
   return [hash];
 }\n`);
     await withSandboxRoot(join(chronolog, 'wasm-os'), async () => {
       const { osImage } = await import('../lib/os-images.mjs');
-      const image = await osImage({ exceptions: 'wasm-eh-v1' });
-      assert.equal(globalThis.__toolBuildsStored?.exceptions, 'wasm-eh-v1', 'the builds of the profile prepared are stored');
+      const image = await osImage();
+      assert.ok(globalThis.__toolBuildsStored?.hash, 'the builds of the image prepared are stored');
       assert.notEqual(await image.cas.get(globalThis.__toolBuildsStored.hash, 'public'), null, 'in the store the fill step sends from');
       assert.deepEqual(image.builds, ['c'.repeat(64)]);
     });
@@ -153,19 +153,19 @@ test('a Chronolog pin bump changes the key', async () => {
     cpSync(join(resolveWasmOsDir(), '..', 'peer-session'), peerSession, { recursive: true, dereference: true });
     const { packageDir, sharedRootsKey } = await import('../lib/os-images.mjs');
     let computed = 0;
-    const compute = n => async () => { computed++; return { osImages: [`a${n}`.repeat(32), `b${n}`.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)] }; };
+    const compute = n => async () => { computed++; return { osImages: [`a${n}`.repeat(32)], kitContent: ['c1'.repeat(32)], nixCatalogue: ['f1'.repeat(32)] }; };
     await withSandboxRoot(join(chronolog, 'wasm-os'), async () => {
       assert.equal(packageDir(join(chronolog, 'wasm-os'), '@chronolog/peer-session'), realpathSync(peerSession));
       assert.deepEqual((await sharedRootsKey()).missing, []);
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(1)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)]);
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a1'.repeat(32), 'b1'.repeat(32)], 'an unchanged install reuses its roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(1)) })).osImages, ['a1'.repeat(32)]);
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a1'.repeat(32)], 'an unchanged install reuses its roots');
       // A pin bump: another version of peer-session
       const manifest = JSON.parse(readFileSync(join(peerSession, 'package.json'), 'utf8'));
       writeFileSync(join(peerSession, 'package.json'), JSON.stringify({ ...manifest, version: `${manifest.version}-next` }));
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a2'.repeat(32), 'b2'.repeat(32)], 'a new peer-session version computes new roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(2)) })).osImages, ['a2'.repeat(32)], 'a new peer-session version computes new roots');
       // The same version with other contents (a local build swapped in)
       writeFileSync(join(peerSession, 'kernel-encoding.mjs'), 'export const format = 2;\n');
-      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(3)) })).osImages, ['a3'.repeat(32), 'b3'.repeat(32)], 'new peer-session contents compute new roots');
+      assert.deepEqual((await releaseSharedRoots(directory, { compute: fake(compute(3)) })).osImages, ['a3'.repeat(32)], 'new peer-session contents compute new roots');
       assert.equal(computed, 3);
     });
   } finally {

@@ -61,7 +61,7 @@ test('on a Desktop page: tests by path run, forks compare with a page build, and
   const imports = await seedStandardModules(app.cas);
   assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
   await app.sync();
-  await createOs(app, { name: 'desktop', domain: 'app', drive: 'vfs', exceptions: 'wasm-eh-v1' });
+  await createOs(app, { name: 'desktop', domain: 'app', drive: 'vfs' });
   const write = (path, text) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text, parents: true } } });
   const seeded = await app.submit({ operationId: 'seed.tests', updates: [
     write('/shared/lib.mjs', 'export const double = x => x * 2;\n'),

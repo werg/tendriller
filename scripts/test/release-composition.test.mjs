@@ -240,7 +240,7 @@ test('first-app composition rejects dirty or non-zero-native-build companion pac
   assert.throws(fixture(t, { sqlEngines: ['native'] }).prepare, /zero-native-build Chronolog session package/);
 });
 
-const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64), 'b'.repeat(64)], osImageBuilds: ['c'.repeat(64)], nixCatalogue: ['d'.repeat(64)] });
+const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64)], osImageBuilds: ['c'.repeat(64)], nixCatalogue: ['d'.repeat(64)] });
 
 test('deployment sealing restores all qualified bytes and rejects tampering and extra served files', async t => {
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
@@ -254,7 +254,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   writeFileSync(join(f.root, 'server/src/runtime-release.json'), runtimeRecord);
   const manifest = sealDeployment(f.root);
   assert.equal(manifest.os.archives[0].version, '0.7.0');
-  assert.equal(manifest.os.images['wasm-eh-v1'], 'b'.repeat(64));
+  assert.equal(manifest.os.images.default, 'a'.repeat(64));
   const expectedHash = digest(readFileSync(join(f.root, 'dist/manifest.json')));
   assert.equal(manifest.artifacts.at(-1).role, 'deployment');
   verifyReleaseArtifacts(f.root, manifest);

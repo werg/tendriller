@@ -138,6 +138,9 @@ async function read(app) {
 /** A process topic's state, as far as these tests read it. @typedef {Required<Pick<import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcState, 'procs'>>} Procs */
 /** @typedef {{ arguments: Record<string, unknown> }} ProcInput a process command's input */
 
+/** @param {unknown} value @returns {import('@chronolog/wasm-os/proc-interactions').Simulated} */
+const asSimulated = value => /** @type {import('@chronolog/wasm-os/proc-interactions').Simulated} */ (value);
+
 function outbox(app, storage, submit, onSettled) {
   return createProcOutbox({
     storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
@@ -153,10 +156,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   const simulations = [];
   const task = await planProcOperation({
     id: 'proc.enter', scope: app.applicationId, pid, expected: procBasis(first.proc),
-    updates: build('hello\n'), authorTimeMs: Date.now(), ordered: true, read: () => read(app),
+    updates: build('hello\n'), ordered: true, read: () => read(app),
     simulate: async submission => {
       simulations.push(structuredClone(submission));
-      return app.simulate(submission);
+      return asSimulated(await app.simulate(submission));
     },
   });
   assert.equal(simulations.length, 1);
@@ -164,7 +167,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]),
     [['procs', 'deliver']]);
   // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)
-  assert.deepEqual(task.intent.submission.assumes, []);
+  assert.deepEqual(task.intent.submission.expects, []);
 
   const queue = createProcOutbox({
     storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
@@ -205,8 +208,8 @@ test('missing receipt retries the identical prepared submission, which lands aft
   const storage = webStorage();
   const before = await read(app);
   const typedAt = Date.now();
-  const options = { scope: app.applicationId, pid, expected: procBasis(before.proc), authorTimeMs: typedAt,
-    ordered: true, read: () => read(app), simulate: submission => app.simulate(submission) };
+  const options = { scope: app.applicationId, pid, expected: procBasis(before.proc),
+    ordered: true, read: () => read(app), simulate: async submission => asSimulated(await app.simulate(submission)) };
   const first = await planProcOperation({ ...options, id: 'proc.old', updates: build('original\n') });
   const lost = outbox(app, storage, async () => { throw Error('offline before store'); });
   await assert.rejects(lost.send(first), /Process receipt is pending/);
@@ -338,11 +341,11 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
   const task = await planProcOperation({
     id: 'proc.pi-save', scope: app.applicationId, pid, ordered: true, expected: procBasis(first.proc),
     // A prompt writes the session to /mnt before Pi Agent waits for its model
-    updates: build('hello from pi\r'), authorTimeMs: Date.now(), read: () => read(app),
+    updates: build('hello from pi\r'), read: () => read(app),
     simulate: async submission => {
       const result = await app.simulate(submission);
       simulations.push(result);
-      return result;
+      return asSimulated(result);
     },
   });
   assert.equal(simulations.length, 1);
@@ -370,7 +373,7 @@ test('late receipt writes preserve another mounted controller’s pending operat
   const scope = 'private-room';
   const proc = { step: 0 };
   const make = id => planProcOperation({ scope, pid, id, updates: build(id), expected: procBasis(proc),
-    ordered: false, authorTimeMs: frozenNow, read: async () => ({ proc }) });
+    ordered: false, read: async () => ({ proc }) });
   const first = await make('proc.first');
   const second = await make('proc.second');
   const signed = new Map();
@@ -437,7 +440,7 @@ test('a quiet process settles once on its local outcome, never waiting for final
   const scope = 'room';
   for (const outcome of /** @type {const} */ (['accepted', 'rejected'])) {
     const task = await planProcOperation({scope,pid,id:`proc.idle.${outcome}`,updates:build('42'),
-      ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
+      ordered:false,read:async()=>({proc:{step:0}})});
     let calls = 0, waits = 0;
     const settled = [];
     const ref = /** @type {Receipt} */ (fake({
@@ -553,7 +556,7 @@ async function sharedTerminal(t, { interleave = null, now = undefined } = {}) {
       batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
     async prepareOperation(/** @type {Attempt} */ { operationId: id, ...attempt }) {
       const task = await planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
-        read: () => read(app), simulate: submission => app.simulate(submission) });
+        read: () => read(app), simulate: async submission => asSimulated(await app.simulate(submission)) });
       if (plans++ === 0) await interleave?.();
       return task;
     },
@@ -772,10 +775,10 @@ test('a private Pi window runs a command typed while the previous one commits, o
     getCommittedProc: () => procs[pid], refreshCommitted: async () => procs[pid],
     previewProvisional: async () => ({ proc: procs[pid] }),
     prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
-      read: async () => ({ proc: procs[pid] }), simulate: ({ updates, authorTimeMs }) => branch.simulate({ updates, authorTimeMs }) }),
-    commitUpdates: async (/** @type {Submitted} */ { updates, authorTimeMs, expected }) => {
+      read: async () => ({ proc: procs[pid] }), simulate: async ({ updates }) => asSimulated(await branch.simulate({ updates })) }),
+    commitUpdates: async (/** @type {Submitted} */ { updates, expected }) => {
       if (sent.length === 0) await gate;
-      const res = await branch.submit({ updates, authorTimeMs });
+      const res = await branch.submit({ updates });
       assert.equal(res.accepted, true);
       procs = /** @type {Procs} */ (res.states.procs).procs;
       sent.push(expected);
@@ -815,7 +818,7 @@ test('the pill hides only once typed input is durable here: a reopen from the st
     refreshCommitted: async () => (committed = (await read(app)).proc),
     previewProvisional: async ({ batches }) => ({ proc: committed, batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
     prepareOperation: async (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
-      read: () => read(app), simulate: submission => app.simulate(submission) }),
+      read: () => read(app), simulate: async submission => asSimulated(await app.simulate(submission)) }),
     onStatus: status => statuses.push(status),
   });
   t.after(() => ctrl.destroy());
@@ -859,11 +862,12 @@ async function nanoDraft(t, { root = false } = {}) {
   const { app } = await makeLog(t, { nano: (root ? 'root' : 'shared') });
   const read = async () => /** @type {Awaited<ReturnType<PlanOptions['read']>> & { proc: import('../../docs/tutorial/shared/helpers/local-sandbox.mjs').ProcRecord }} the drive's reads carry versions */ (await readDesktopProcessBasis(app, pid, {}, 'procs'));
   const original = await read();
+  const startedAt = Date.now();
   const options = { id: 'proc.nano', scope: app.applicationId, pid, expected: procBasis(original.proc),
-    conditional: true, expectedReads: original.reads, ordered: true, read, simulate: input => app.simulate(input),
-    authorTimeMs: Date.now(), updates: build('hello\x18y\r') };
+    conditional: true, expectedReads: original.reads, ordered: true, read, simulate: async input => asSimulated(await app.simulate(input)),
+    updates: build('hello\x18y\r') };
   const peer = async (updates, id = 'peer.write') => {
-    const ref = await app.submit({ operationId: id, updates, authorTimeMs: options.authorTimeMs - 1 });
+    const ref = await app.submit({ operationId: id, updates, authorTimeMs: startedAt - 1 });
     const receipt = await ref.materialized();
     assert.equal(receipt.outcome, 'accepted', receipt.rejectionCode);
   };
@@ -881,7 +885,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
 
   const task = await planProcOperation(options);
   const { submission } = task.intent;
-  assert.deepEqual(submission.assumes, []);
+  assert.deepEqual(submission.expects, []);
   assert.deepEqual(submission.updates.map(u => u.command), ['assertReads', 'deliver']);
   assert.equal(submission.updates[1].input.arguments.inputAfter, original.proc.lastInput ?? null);
   const guard = submission.updates[0].input.arguments;
@@ -898,7 +902,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const storage = webStorage();
   const offline = outbox(app, storage, async () => { throw Error('offline'); });
   const broad = structuredClone(task);
-  /** @type {unknown[]} */ (broad.intent.submission.assumes).push({topic:'vfs',lastOpId:null});
+  /** @type {unknown[]} */ (broad.intent.submission.expects).push({topic:'vfs',lastOpId:null});
   await assert.rejects(offline.send(broad), /scope mismatch/);
   const mkdir = structuredClone(task);
   const guardUpdate = mkdir.intent.submission.updates[0];
@@ -941,9 +945,9 @@ for (const race of ['input', 'target', 'directory']) test('conditional Nano reje
 test('root saves guard the destination and accept unrelated concurrent writes', async t => {
   const { app, options, peer } = await nanoDraft(t, { root: true });
   const question = await planProcOperation({ ...options, updates: build('hello\x18') });
-  assert.deepEqual(question.intent.submission.assumes, []);
+  assert.deepEqual(question.intent.submission.expects, []);
   const task = await planProcOperation(options);
-  assert.deepEqual(task.intent.submission.assumes, []);
+  assert.deepEqual(task.intent.submission.expects, []);
   assert.deepEqual(task.intent.submission.updates[0], vfsChange('assertReads', { basedOnReads: { '/saved.txt':null } }));
   await peer([vfsChange('writeFile', {path:'/other.txt', text:'peer'})], 'peer.unrelated');
   const preview = await app.simulate(task.intent.submission);
@@ -1098,7 +1102,7 @@ test('an immediate action displays the planned frame before submission without a
       previewProvisional: params => methods['sandbox.previewProvisional'](params),
       prepareOperation: (/** @type {Attempt} */ { operationId: id, ...attempt }) => planProcOperation({
         ...attempt, id, scope: 'log', pid, read: async () => ({ proc: current }),
-        simulate: input => methods['sandbox.simulate']({ mode, ...input, updates: [...input.updates] }),
+        simulate: async input => asSimulated(await methods['sandbox.simulate']({ mode, ...input, updates: [...input.updates] })),
       }),
       commitUpdates: async input => { submit.resolve(input); await release.promise; current = next; },
       onDisplayProc: (p, meta) => displays.push([p.stdout, meta.provisional]),
@@ -1248,7 +1252,7 @@ test('a guarded interaction prepares one fact without speculative RPCs or retypi
   ]}];
   const updates=buildProcUpdates(pid,ops);
   const plan=(/** @type {Omit<Partial<PlanOptions>, 'includePreview'>} */ overrides={})=>planProcOperation({id:'job.once',scope:'here',pid,expected:procBasis(proc),updates,
-    authorTimeMs:frozenNow,ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
+    ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
   const task=await plan();
   const result=/** @type {{ command: string, input: { arguments: { steps: { data: string }[], inputAfter: string, expectedProcess: { stateRoot: string } } } }[]} */ (/** @type {unknown} */ (task.intent.submission.updates));
   assert.deepEqual(result.map(u=>u.command),['interact']);
@@ -1266,11 +1270,11 @@ test('a process journal, guarded input and staged save all stay on the selected 
   const ops = [{ opKind: 'deliver', data: 'hi', kind: 'stdin' }];
   const updates = buildProcUpdates(pid, ops, { topic });
   const task = await planProcOperation({
-    id:'input.tree',scope,pid,topic,authorTimeMs:100,ordered:true,expected:procBasis(proc),
+    id:'input.tree',scope,pid,topic,ordered:true,expected:procBasis(proc),
     read:async()=>({proc,reads:{}}),updates,
     simulate:async spec=>({
-      outcomes: spec.updates.map(()=>({outcome:'accepted'})),
-      states:{[topic]:{procs:{[pid]:proc},driveOutput:{commands:[{command:'writeFile',arguments:{path:'/shared/foo'}}]}}},
+      outcomes: spec.updates.map(()=>({outcome:'accepted',applies:[{topic:'vfs',commands:[{command:'writeFile',arguments:{path:'/shared/foo'}}]}]})),
+      states:{[topic]:{procs:{[pid]:proc}}},
     }),
     conditional:true,expectedReads:{},
   });
@@ -1349,7 +1353,7 @@ test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit r
   // Pre-custody FOLD_INTERRUPTED inside createProcOutbox.send cleans up the prepared entry instead of marking Receipt unknown
   const storage = webStorage();
   const task = await planProcOperation({
-    id: 'proc.precustody', scope: 'app', pid, topic: 'procs', authorTimeMs: 200, ordered: true,
+    id: 'proc.precustody', scope: 'app', pid, topic: 'procs', ordered: true,
     expected: procBasis(base), read: async () => ({ proc: base }), updates: buildProcUpdates(pid, [{ opKind: 'stdin', data: 'y=2\r' }]),
     simulate: async spec => ({ outcomes: spec.updates.map(() => ({ outcome: 'accepted' })), states: { procs: { procs: { [pid]: { ...base, step: 2 } } } } }),
   });

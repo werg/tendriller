@@ -7,7 +7,6 @@ import { createEgressGateway, readHttpBody } from '@chronolog/wasm-os/http';
 import {
   approvalMemory, approvalText, createApprover, mountEgress,
 } from '../../docs/tutorial/templates/desktop/egress-approval.mjs';
-import { startHttpEgress } from '../../docs/tutorial/shared/helpers/http-egress.mjs';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { fake } from './helpers/fake.mjs';
 
@@ -248,8 +247,6 @@ for (const isPrivate of [true, false]) {
     await createOs(app, { name: 'desktop', domain: 'app', packages: {} });
 
     const gateways = {
-      kit: (/** @type {typeof fetch} */ fetchFn) => startHttpEgress({ session: fake(app), owner: 'acct-me', domain: 'app', prompt: async () => 'once',
-        origins: { has: () => false, allow() {} }, journal: fake({ get: async () => null, set: async () => {}, delete: async () => {}, keys: async () => [] }), fetchFn }),
       desktop: (/** @type {typeof fetch} */ fetchFn) => {
         const egress = mountEgress({ session: fake(app), storage: memoryStorage(), createEgressGateway, ask: async () => 'once',
           simulate: async (_, submission) => fake(await app.simulate(fake(submission))), gatewayOptions: { fetchFn } });

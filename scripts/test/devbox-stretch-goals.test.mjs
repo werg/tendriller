@@ -227,7 +227,7 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
     const imports = await seedStandardModules(app.cas);
     await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
     await app.sync();
-    await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs', exceptions: 'wasm-eh-v1' });
+    await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs' });
 
     // 1. Real in-log `node:test` + `node:assert/strict` execution inside QuickJS Wasm!
     const receipt = await runSandboxTestSuite(app, {
