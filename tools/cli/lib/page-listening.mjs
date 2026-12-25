@@ -375,7 +375,7 @@ export async function listenToPage(/** @type {Workspace} */ workspace, /** @type
       cursor = next;
       if (events.length) {
         await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before });
-        return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before,
+        return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before, ...(synced ? {} : { synced }),
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
       if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,

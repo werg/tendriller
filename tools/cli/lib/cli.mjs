@@ -2743,12 +2743,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       if (result !== undefined) await emit(result);
     }
     else {
-      let result;
-      try { result = await workspaceCommand(cmd, args, flags, lifetime.signal, emit, { workspaceDir }); }
-      finally {
-        // `duet` saves by itself; a hook runs on every prompt and changes nothing worth keeping
-        if (cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) await saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })).catch(() => {});
-      }
+      const result = await workspaceCommand(cmd, args, flags, lifetime.signal, emit, { workspaceDir });
       if (result !== undefined) await emit(result);
     }
   } catch (error) {
@@ -2759,7 +2754,13 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     }
     throw error;
   } finally {
-    stopLimit(); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
+    stopLimit();
+    // `duet` saves by itself; a hook runs on every prompt and changes nothing worth keeping
+    const elsewhere = attach || management || desktop || flags.url !== undefined || (!session && workspaceFree.has(cmd));
+    if (!elsewhere && cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) {
+      await (async () => saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })))().catch(() => {});
+    }
+    process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
   }
 }
 
