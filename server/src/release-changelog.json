@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-25-claude-can-connect",
+      "date": "2026-12-25",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Claude can connect to Tendriller",
+      "summary": "Add https://tendriller.dev/mcp as a custom connector in Claude, or with claude mcp add in Claude Code, and sign in. Until now the sign-in refused both.",
+      "body": "Tendriller only lets in assistants it knows, and Claude was not among them, so adding the connector ended in an error. Claude (web, desktop, mobile and Cowork) and Claude Code are now known to every host that offers hosted MCP, with nothing to configure.\n\nThe page where you allow an assistant now also says where you return to, and warns when that is a program on your own computer.\n\nIf you run your own host and want Claude left out, set `\"claudeClients\": false` in `OAUTH_CONFIG_JSON`.",
+      "docs_path": "/docs/INTEGRATION_OAUTH.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-24-teams-and-the-key-to-your-pages",
       "date": "2026-12-24",
       "category": "security",
