@@ -34,19 +34,6 @@ describe('a verified page', () => {
     expect(again.headers.get('Content-Security-Policy')).toBe(policy);
   });
 
-  it('has what others made in a document without origin or network, and in no other', async () => {
-    const h = await create();
-    await publish(h.id, VERIFIED);
-    const page = await req(h.page_url), origin = new URL(h.page_url).origin, widget = await req(`${origin}/_tendril/widget.html`);
-    await page.body?.cancel(); await widget.body?.cancel();
-    expect(page.headers.get('Content-Security-Policy')).toContain(`frame-src ${origin}/_tendril/widget.html;`);
-    expect(widget.status).toBe(200);
-    const policy = widget.headers.get('Content-Security-Policy')!;
-    expect(policy).toMatch(/^sandbox allow-scripts; default-src 'none';/u);
-    expect(policy).not.toContain('http');
-    expect(policy).not.toContain('allow-same-origin');
-  });
-
   it.each([['a script', { 'more.mjs': text('authored()', 'text/javascript') }], ['a drawing that can have scripts', { 'more.svg': CODE['drawing.svg'] }], ['another document', { 'more.html': CODE['index.html'] }]])
   ('can\'t be published with %s', async (_, more) => {
     const h = await create();

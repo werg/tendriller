@@ -32,11 +32,11 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 Core `0.3.0-rc.17` · Slug `2026-12-25-verified-pages` · Changelog only
 
-A page can be one app written in Lean. Its log takes a version only with a proof of what each change means, and no other code runs beside it. Parts made with any library run in a frame apart.
+A page can be one app written in Lean. Its log takes a version only with a proof of what each change means, and no other code runs on the page. It is drawn with React Aria or Material UI.
 
 `tendril page new board --template verified-board` makes one. For an app of your own, `pnpm ui page` of chronolog-ledger makes the folder, with `"verified"` in `tendril.json`.
 
-A verified page has no code of its own: Tendriller serves its document, script and Worker, and the app comes from the page's log. Components from other libraries go into a widget, a frame without origin, storage or network, whose words the app takes as input.
+A verified page has no code of its own: Tendriller serves its document, script and Worker, and the app comes from the page's log. `"components"` in `"verified"` names the library that draws it: `"aria"` or `"material"`. The proof is the same with either.
 
 Members, access and releases stay with the `tendril` program, and apps over a ledger can't be pages yet.
 

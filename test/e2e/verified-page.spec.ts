@@ -29,7 +29,7 @@ test.beforeAll(async () => {
   const created = await ws.tendril('page', 'new', 'board', '--template', 'verified-board', '--handle', `keeper-${process.pid}`, '--param', 'title=Our tasks');
   id = created.id ?? created.page?.id;
   url = await ws.patchPageUrl(id);
-  // From a folder that `ui page` made: an app whose stars are chosen in a widget, with Material UI
+  // From a folder that `ui page` made: an app that is drawn with Material UI
   await cp(new URL('./fixtures/verified-stars', import.meta.url), join(ws.app, 'pages/stars'), { recursive: true });
   const stars = await ws.tendril('page', 'new', 'stars', '--name', 'Stars', '--handle', `stars-${process.pid}`);
   starsId = stars.id ?? stars.page?.id;
@@ -105,25 +105,22 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
 }
 
 for (const [engine, launch] of Object.entries(ENGINES)) {
-  test(`a verified page has a part made with any library, apart from it, in ${engine}`, async () => {
+  test(`a proved app is drawn with Material UI in ${engine}`, async () => {
     test.setTimeout(120_000);
     const browser = await launch();
     try {
       const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1000, height: 700 } })).newPage(), n = Object.keys(ENGINES).indexOf(engine) + 3;
       await page.goto(starsUrl);
       await signIn(page);
-      const widget = page.frameLocator('iframe');
-      await widget.locator('label', { hasText: `${n} Stars` }).click({ timeout: 60_000 });
+      await page.locator('.MuiRating-root label', { hasText: `${n} of 5` }).click({ timeout: 60_000 });
       const give = page.getByRole('button', { name: `Give ${n} stars` });
       await expect(give).toBeEnabled();
-      await page.waitForTimeout(600);
       await give.click();
       // The same person each time, so it's one gift
       await expect(page.getByText(`${n} stars from 1`)).toBeVisible({ timeout: 30_000 });
-      // Nothing else can stand in that frame's place
-      const frame = page.frames().find(f => f.url().endsWith('/_tendril/widget.html'))!;
-      expect(await frame.evaluate(() => { try { return parent.document.title; } catch { return 'refused'; } })).toBe('refused');
-      expect(await frame.evaluate(() => fetch('/_tendril/widget.html').then(() => 'sent', () => 'refused'))).toBe('refused');
+      // The page has no other document in it, and can't have one
+      expect(page.frames().length).toBe(1);
+      expect(await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/'; return new Promise(done => { document.addEventListener('securitypolicyviolation', e => done(e.effectiveDirective), { once: true }); document.body.append(f); setTimeout(() => done('loaded'), 3000); }); })).toBe('frame-src');
     } finally { await browser.close(); }
   });
 }

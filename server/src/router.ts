@@ -1,5 +1,4 @@
-import { WIDGET_PLACE } from "../../docs/tutorial/shared/vendor/verified-app/widget.js";
-import { alsoAllowing, widgetDocument } from "./verified-page";
+import { alsoAllowing } from "./verified-page";
 import { brand, brandImgSrc, configureBrand } from "./brand";
 import { reviewAction } from './agent-actions';
 import { releaseRoute } from './team-releases';
@@ -387,7 +386,6 @@ async function routeInner(
     if (shared) return shared;
   }
   if (publicRead && rootRuntime) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
-  if (publicRead && path === WIDGET_PLACE) return widgetDocument(req);
   if (publicRead && rootSdk && !rootSdk[1].split("/").includes("..")) {
     const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
     if (res.ok) {

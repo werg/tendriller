@@ -34,13 +34,20 @@ The document, its script and the Worker are Tendriller's, and the page's Content
 Worker gives the tab only the app's own calls, so code in the tab can't write to a topic, bind one or change who is a member. It could still
 act as if somebody had pressed something, which is why no other script may run there.
 
-## Other libraries and components
+## Components and libraries
 
-They go into a widget: any code, in a frame at `/_tendril/widget.html` that has no origin, no storage and no network. It gets one
-text from the app and says texts back. The app decides what they mean, and only the app's own controls write. For half a second
-after a widget changed what is around it, those controls send nothing, so it can't swap a button under somebody's hand.
+An app is made of the components of a catalogue. Name the library that draws them in `tendril.json`:
 
-A widget can still show something wrong inside its own frame.
+```json
+"verified": { "module": "Board", "topic": "tasks", "releases": "app", "components": "material" }
+```
+
+`"aria"` is React Aria, and what a page has that names none. `"material"` is Material UI. The app and its proof are the same with either.
+
+The libraries are trusted. The code that joins them to the catalogue is in chronolog-ledger, where a check refuses it if it reaches
+the document, the network, another component or an event's element, makes code of a text, or says that somebody did something when
+nobody did. A page can't bring a library of its own: another one is added there, with that check and the tests in a browser.
+For a component of your own, put it together in Lean out of those in the catalogue.
 
 ## What it doesn't cover
 

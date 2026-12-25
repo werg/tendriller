@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-/** @typedef {{ module: string, topic: string, releases: string }} Verified */
+/** @typedef {{ module: string, topic: string, releases: string, components?: 'aria' | 'material' }} Verified */
 /** @typedef {import('./page-publish.mjs').PublishSession} PublishSession */
 const failure = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 const TOPIC = /^[a-z][a-z0-9/_-]{0,63}$/u;
@@ -20,13 +20,14 @@ const CODE = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs', 'domain.mjs', '
  */
 export function verifiedOf(manifest, directory) {
   if (manifest?.verified === undefined) return null;
-  const { module, topic, releases } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
+  const { module, topic, releases, components } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
   if (typeof module !== 'string' || !module || typeof topic !== 'string' || !TOPIC.test(topic) || typeof releases !== 'string' || !TOPIC.test(releases) || topic === releases) {
     throw failure('verified_invalid', 'tendril.json "verified" needs "module", the app\'s module in Lean, and "topic" and "releases", two topics: for its state, and for its releases.');
   }
+  if (components !== undefined && !['aria', 'material'].includes(components)) throw failure('verified_invalid', 'tendril.json "verified" has "components", the library that draws the page: "aria" (React Aria, if it says nothing) or "material" (Material UI).');
   const code = [...CODE.filter(name => existsSync(join(directory, name))), ...['worker', 'modules', 'copy', 'publication'].filter(name => /** @type {Record<string, unknown>} */ (manifest)[name] !== undefined).map(name => `"${name}" in tendril.json`)];
   if (code.length) throw failure('verified_code', `A verified page has no code of its own, but this one has ${code.join(', ')}. What it does belongs into the app.`);
-  return { module, topic, releases };
+  return { module, topic, releases, ...(components ? { components } : {}) };
 }
 
 /** The files that it publishes: which app it is, and nothing that runs. @param {string} output @param {Record<string, unknown>} configuration @param {Verified} verified */
