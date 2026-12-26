@@ -147,7 +147,7 @@ export class LocalWakeCapture {
       this.stop("error", "A previous microphone permission request is still pending. Dismiss it before starting again.");
       return false;
     }
-    const language = settings.lang.split("-")[0].toLowerCase();
+    const language = (settings.lang.split("-")[0] ?? "").toLowerCase();
     if (!LocalWakeCapture.supported() || !LANGUAGES.has(language) || !/[\p{L}\p{N}]/u.test(settings.phrase) || settings.phrase.length > 120) {
       this.stop("error", !LANGUAGES.has(language)
         ? "On-device wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type."

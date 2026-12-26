@@ -5,7 +5,7 @@ export function wordErrorRate(reference: string, actual: string): number {
   let previous = Array.from({ length: observed.length + 1 }, (_, index) => index);
   for (let i = 0; i < expected.length; i++) {
     const row = [i + 1];
-    for (let j = 0; j < observed.length; j++) row.push(Math.min(row[j] + 1, previous[j + 1] + 1, previous[j] + (expected[i] === observed[j] ? 0 : 1)));
+    for (let j = 0; j < observed.length; j++) row.push(Math.min((row[j] ?? 0) + 1, (previous[j + 1] ?? 0) + 1, (previous[j] ?? 0) + (expected[i] === observed[j] ? 0 : 1)));
     previous = row;
   }
   return expected.length ? previous.at(-1)! / expected.length : observed.length ? Infinity : 0;

@@ -6,7 +6,7 @@ import type { TendrilConfig } from "./types";
 export function createPageHost(cfg: TendrilConfig): HostServices {
   const request: HostServices["request"] = async (path, options = {}) => {
     let decoded: string;
-    try { decoded = decodeURIComponent(path.split("?", 1)[0]); } catch { throw new TypeError("Invalid service path"); }
+    try { decoded = decodeURIComponent(path.split("?", 1)[0] ?? ""); } catch { throw new TypeError("Invalid service path"); }
     if (!decoded || path.includes("#") || /[?#\\]/.test(decoded) || decoded.startsWith("/") ||
         decoded.split("/").some(part => !part || part === "." || part === "..") || /^[a-z]+:/i.test(decoded))
       throw new TypeError("Service requests require a relative path");

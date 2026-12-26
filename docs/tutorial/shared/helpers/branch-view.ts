@@ -1,6 +1,7 @@
 // Helpers for reading the active published branch (`window.tendril.identity.branch`)
 // and optionally mounting a lightweight branch switcher for multi-branch pages.
 
+import type { TypedPageExtensions } from '@tendriller/core/page-session';
 import type { BuildAttestation } from '@tendriller/core/sandbox-package';
 
 export type { BuildAttestation };
@@ -8,7 +9,7 @@ export type { BuildAttestation };
 /** The page session, when the page has one. */
 export interface BranchSession {
   identity?: { publicKey?: string | Uint8Array | null } | null;
-  extensions?: { call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null;
+  extensions?: TypedPageExtensions | { call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null;
 }
 
 /** A published encrypted release, as `privatePub.list` states it. */
@@ -96,20 +97,19 @@ export async function ensurePersonalBranch(
   let routed = false;
 
   if (typeof session?.extensions?.call === 'function') {
-    const listed = (await session.extensions.call('privatePub.list', []).catch(() => null)) as {
-      publicationsByGroup?: Record<string, { branches?: Record<string, { current?: ReleaseRecord } | undefined> } | undefined>;
-    } | null;
+    const extensions = session.extensions as TypedPageExtensions;
+    const listed = await extensions.call('privatePub.list', []).catch(() => null);
     const branches = listed?.publicationsByGroup?.[group]?.branches ?? null;
     if (branches) {
       const baseRec = branches[baseBranch]?.current;
       if (!branches[branch]?.current && baseRec) {
-        const opened = (await session.extensions.call('privatePub.open', [{ release: baseRec }])) as OpenedRelease;
+        const opened = await extensions.call('privatePub.open', [{ release: baseRec }]);
         const files = (opened.files ?? []).map((f) => ({
           path: f.path,
           bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes),
           type: f.type,
         }));
-        await session.extensions.call('privatePub.publish', [{
+        await extensions.call('privatePub.publish', [{
           files,
           entry: opened.entry ?? baseRec.entry,
           css: opened.css ?? baseRec.css ?? [],
@@ -121,7 +121,7 @@ export async function ensurePersonalBranch(
         created = true;
       }
       if (routeKey) {
-        await session.extensions.call('privatePub.route', [{ target: routeKey, branch, group }]).then(() => { routed = true; }).catch(() => {});
+        await extensions.call('privatePub.route', [{ target: routeKey, branch, group }]).then(() => { routed = true; }).catch(() => {});
       }
       return {
         branch,
@@ -133,7 +133,7 @@ export async function ensurePersonalBranch(
       };
     }
     if (routeKey) {
-      await session.extensions.call('branches.route', [routeKey, branch]).then(() => { routed = true; }).catch(() => {});
+      await extensions.call('branches.route', [routeKey, branch]).then(() => { routed = true; }).catch(() => {});
     }
   }
   return {

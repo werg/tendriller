@@ -1,4 +1,5 @@
 // Page building, initialization, /src seeding, and public/encrypted release publishing.
+import { parseJsonObject } from '../../../contract/json.ts';
 import { handInVerifiedApp, releaseVerifiedApp, verifiedOf, writeVerifiedPage, type Verified } from './verified-page.ts';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
@@ -21,7 +22,7 @@ import { traceSpan } from './trace.ts';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.ts';
 export { declarePassive, pageListening } from './page-listening.ts';
 import type { ListenPage, Listening } from './page-listening.ts';
-import { checkReducerModule, liveReducerState, logBindings, publishReducers } from './reducer-publish.ts';
+import { checkReducerModule, liveReducerState, logBindings, publishReducers, type LogBinding } from './reducer-publish.ts';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.ts';
 import type { Workspace, PageContext } from './workspace.ts';
 import type { BuildFiles, CollectInputs } from './page-derivation.ts';
@@ -601,7 +602,7 @@ async function initializePageSource(
   // (`vfs` + `procs` + `/pkg/tendril-build` + `/pkg/tendriller-sdk`) by default unless it opts out
   // with `"sandbox": false` (e.g. Home) or declares its own `os/*` topic (e.g. Desktop / Commons).
   const manifestPath = join(resolved.directory, 'tendril.json');
-  const manifest = existsSync(manifestPath) ? JSON.parse(await readFile(manifestPath, 'utf8')) as PageManifest : null;
+  const manifest = existsSync(manifestPath) ? parseJsonObject(await readFile(manifestPath, 'utf8'), 'tendril.json') as PageManifest : null;
   const hasCustomOsTopic = Object.keys(domain?.topics ?? {}).some(t => t.startsWith('os/'));
   let resolvedSandbox: false | Record<string, unknown> | null = null;
   if (genesis?.sandbox === false || manifest?.sandbox === false || manifest?.verified !== undefined || resolved.template?.name === 'home') {
@@ -1960,19 +1961,27 @@ async function syncReducers(
       ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== standard[specifier]).sort()
       : [];
     const extra = staleStandard.length ? { standardModules: staleStandard } : {};
-    const topics = staleStandard.length
+    const topics: Record<string, LogBinding> = staleStandard.length
       ? { ...live.topics, ...declaredTopics }
-      : Object.fromEntries(changedTopics.map(topic => [topic, declaredTopics[topic]]));
+      : Object.fromEntries(changedTopics.flatMap(topic => {
+        const binding = declaredTopics[topic];
+        return binding ? [[topic, binding]] : [];
+      }));
     for (const name of reserved) delete topics[name];
     if (!Object.keys(topics).length) return { action: 'current', ...extra };
     for (const specifier of changedImports) {
-      const checked = await checkReducerModule({ specifier, source: imports[specifier] });
+      const source = imports[specifier];
+      if (source === undefined) continue;
+      const checked = await checkReducerModule({ specifier, source });
       if (checked.ok === false) {
         throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${checked.error}. Nothing was published.`, 1);
       }
     }
     const { bound } = await publishReducers(owned.session, {
-      sources: Object.fromEntries(changedImports.map(specifier => [specifier, imports[specifier]])),
+      sources: Object.fromEntries(changedImports.flatMap(specifier => {
+        const source = imports[specifier];
+        return source !== undefined ? [[specifier, source]] : [];
+      })),
       topics,
     });
     return { action: bound > 0 ? 'published' : 'current', imports: changedImports, topics: changedTopics, bound, ...extra };

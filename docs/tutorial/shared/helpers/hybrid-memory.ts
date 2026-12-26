@@ -37,7 +37,7 @@ export function embedTextLocal(text: unknown, dims: number = DEFAULT_EMBED_DIMS)
     const h = fnv1a32(feat);
     const idx = h % d;
     const sign = (h & 0x80000000) ? -1 : 1;
-    vec[idx] += sign * weight;
+    vec[idx] = (vec[idx] ?? 0) + sign * weight;
   };
   for (const tok of tokens) {
     addFeature(`w:${tok}`, 2.0);
@@ -48,11 +48,14 @@ export function embedTextLocal(text: unknown, dims: number = DEFAULT_EMBED_DIMS)
     }
   }
   let normSq = 0;
-  for (let i = 0; i < d; i++) normSq += vec[i] * vec[i];
+  for (let i = 0; i < d; i++) {
+    const v = vec[i] ?? 0;
+    normSq += v * v;
+  }
   const norm = normSq > 0 ? Math.sqrt(normSq) : 1;
   const out: number[] = new Array(d);
   for (let i = 0; i < d; i++) {
-    out[i] = Math.round((vec[i] / norm) * 1_000_000) / 1_000_000;
+    out[i] = Math.round(((vec[i] ?? 0) / norm) * 1_000_000) / 1_000_000;
   }
   return out;
 }

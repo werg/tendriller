@@ -166,7 +166,7 @@ export async function buildNixWasiPackage(
       if (info?.isDirectory()) {
         const found = await findWasmFiles(outPath);
         if (found.length) {
-          wasmPath = found.find(p => name && basename(p, '.wasm') === name) ?? found[0];
+          wasmPath = found.find(p => name && basename(p, '.wasm') === name) ?? found[0] ?? null;
           break;
         }
       }

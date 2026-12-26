@@ -328,7 +328,9 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
         },
       }],
     });
-    output.set(groupPath(group), result.outputFiles[0].text);
+    const outFile = result.outputFiles[0];
+    if (!outFile) throw Error(`Group chunk build produced no output for ${groupPath(group)}`);
+    output.set(groupPath(group), outFile.text);
   }
   for (const [file, module] of modules) {
     if (!member.has(file)) output.set(pathOf(file), rewrite(module, pathOf(file)));

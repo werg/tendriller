@@ -133,21 +133,26 @@ function placeCells<Cell extends { order?: unknown }>(cells: Cell[]): (Cell & { 
     let high = tails.length;
     while (low < high) {
       const mid = (low + high) >> 1;
-      if ((keys[tails[mid]] as string) < key) low = mid + 1; // only keyed cells are kept
+      const tail = tails[mid];
+      if (tail !== undefined && (keys[tail] as string) < key) low = mid + 1; // only keyed cells are kept
       else high = mid;
     }
-    previous[i] = low ? tails[low - 1] : -1;
+    previous[i] = low ? (tails[low - 1] ?? -1) : -1;
     tails[low] = i;
   });
   const keep = new Set<number>();
-  for (let i = tails.at(-1) ?? -1; i >= 0; i = previous[i]) keep.add(i);
+  for (let i = tails.at(-1) ?? -1; i >= 0; i = previous[i] ?? -1) keep.add(i);
   const out: (Cell & { order?: unknown })[] = [];
   for (let i = 0; i < cells.length;) {
-    if (keep.has(i)) { out.push(cells[i]); i++; continue; }
+    const cell = cells[i];
+    if (keep.has(i)) { if (cell) out.push(cell); i++; continue; }
     let j = i;
     while (j < cells.length && !keep.has(j)) j++;
-    const fresh = keysBetween((out.at(-1)?.order as string | undefined) ?? null, j < cells.length ? keys[j] : null, j - i);
-    for (let k = i; k < j; k++) out.push({ ...cells[k], order: fresh[k - i] });
+    const fresh = keysBetween((out.at(-1)?.order as string | undefined) ?? null, j < cells.length ? (keys[j] ?? null) : null, j - i);
+    for (let k = i; k < j; k++) {
+      const current = cells[k];
+      if (current) out.push({ ...current, order: fresh[k - i] });
+    }
     i = j;
   }
   return out;
@@ -267,20 +272,23 @@ export function describeNotebookChange(before: NotebookDocument | null | undefin
     if (numbers) numbers.push(number);
     else groups.set(verb, [number]);
   };
-  for (const id of delta.added) note('Added', position(after, id));
-  for (const id of delta.removed) note('Deleted', position(before, id));
-  const edited = new Set();
-  for (const [id, names] of delta.changed) {
-    // A new order key alone is a move, named below.
-    const changed = new Set([...names].filter(field => field !== 'order'));
-    if (!changed.size) continue;
-    edited.add(id);
-    const number = position(after, id);
-    const ran = [...changed].some(field => runFields.has(field));
-    if (changed.has('cell_type')) note('Changed the type of', number);
-    else if (changed.has('source') && ran) note('Edited and ran', number);
-    else if (ran) note(after.cells[number - 1].outputs?.length || after.cells[number - 1].execution_count !== null ? 'Ran' : 'Cleared', number);
-    else note('Edited', number);
+  const edited = new Set<unknown>();
+  if (delta) {
+    for (const id of delta.added) note('Added', position(after, id));
+    for (const id of delta.removed) note('Deleted', position(before, id));
+    for (const [id, names] of delta.changed) {
+      // A new order key alone is a move, named below.
+      const changed = new Set([...names].filter(field => field !== 'order'));
+      if (!changed.size) continue;
+      edited.add(id);
+      const number = position(after, id);
+      const cell = after.cells[number - 1];
+      const ran = [...changed].some(field => runFields.has(field));
+      if (changed.has('cell_type')) note('Changed the type of', number);
+      else if (changed.has('source') && ran) note('Edited and ran', number);
+      else if (ran) note(cell?.outputs?.length || cell?.execution_count !== null ? 'Ran' : 'Cleared', number);
+      else note('Edited', number);
+    }
   }
   const kept = new Set(before.cells.map(cell => cell.id).filter(id => after.cells.some(cell => cell.id === id)));
   const order = (doc: NotebookDocument) => doc.cells.map(cell => cell.id).filter(id => kept.has(id));
@@ -301,7 +309,7 @@ export function describeNotebookChange(before: NotebookDocument | null | undefin
   }
   if (fields.has('metadata')) clauses.push('Changed notebook settings');
   if (!clauses.length) return describeChange(ipynbLens, before, after);
-  const text = clauses.slice(0, 3).map((clause, i) => i ? clause[0].toLowerCase() + clause.slice(1) : clause).join(', ');
+  const text = clauses.slice(0, 3).map((clause, i) => i && clause[0] ? clause[0].toLowerCase() + clause.slice(1) : clause).join(', ');
   return clauses.length > 3 ? text + ', …' : text;
 }
 

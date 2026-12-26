@@ -188,7 +188,7 @@ side.append(composer);
 // Phones show a one-line composer until you use it. It folds back only once focus has left and any press is
 // released, so nothing jumps under your finger mid-tap.
 let pressing = false, foldLater = false;
-const FULL_HINT = noteInput.placeholder, SHORT_HINT = FULL_HINT.split('\n')[0];
+const FULL_HINT = noteInput.placeholder, SHORT_HINT = FULL_HINT.split('\n')[0] ?? FULL_HINT;
 const narrow = matchMedia('(max-width: 860px)');
 const hint = () => { noteInput.placeholder = narrow.matches && !composer.classList.contains('open') ? SHORT_HINT : FULL_HINT; };
 const fold = () => { foldLater = false; if (!composer.contains(document.activeElement) && !noteInput.value.trim() && editor.isNew) composer.classList.remove('open'); hint(); };
@@ -331,7 +331,7 @@ const system = mountSheet({
   render(id, body, sheet) {
     const node = parked(id);
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
-    sheet.setSubtitle(SYSTEM[id][1]);
+    sheet.setSubtitle(SYSTEM[id]?.[1] ?? '');
     body.append(node);
     if (id === 'forks') void pageForks?.refresh().catch(() => {});
     return () => $('#parking')?.append(node);

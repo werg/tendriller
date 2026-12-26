@@ -218,7 +218,7 @@ export function guardSession<S extends object>(
 export function momentAt(moments: readonly { atMs?: number | null }[], atMs: number): number {
   let found = -1;
   for (let i = 0; i < moments.length; i++) {
-    const at = moments[i].atMs;
+    const at = moments[i]?.atMs;
     if (typeof at === 'number' && Number.isFinite(at) && at <= atMs) found = i;
   }
   return found;

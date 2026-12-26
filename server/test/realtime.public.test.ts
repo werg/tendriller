@@ -34,8 +34,22 @@ function setClock(h: Handle, at: number) {
   return inDO(h.id, t => { t.now = () => at; t.skew = at - Date.now(); });
 }
 
+interface FakeTrack {
+  mid?: string;
+  trackName?: string;
+  sessionId?: string;
+  location?: string;
+}
+
+interface FakeCallBody {
+  customIdentifier?: string;
+  tracks?: FakeTrack[];
+  force?: boolean;
+  variables?: { accountTag?: string; keyId?: string; end: string };
+}
+
 interface FakeCloudflare {
-  calls: Array<{ method: string; url: string; body: any }>;
+  calls: Array<{ method: string; url: string; body: FakeCallBody | undefined }>;
   closes: () => Array<{ session: string; mids: string[]; force: boolean }>;
   failClose: boolean;
 }
@@ -46,26 +60,26 @@ function fakeCloudflare(): FakeCloudflare {
     calls: [],
     failClose: false,
     closes: () => fake.calls.filter(call => call.url.endsWith("/tracks/close")).map(call => ({
-      session: call.url.split("/sessions/")[1]!.split("/")[0]!, mids: call.body.tracks.map((tr: any) => tr.mid), force: call.body.force,
+      session: call.url.split("/sessions/")[1]!.split("/")[0]!, mids: (call.body?.tracks ?? []).map(tr => tr.mid ?? ""), force: Boolean(call.body?.force),
     })),
   };
   let sessions = 0, mids = 100;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input), method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as FakeCallBody : undefined;
     fake.calls.push({ method, url, body });
     if (url.includes("/turn/keys/turn_key_1/credentials/generate-ice-servers")) {
       return new Response(JSON.stringify({ iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }, {
-        urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: `u_${body.customIdentifier}`, credential: "c_dynamic",
+        urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: `u_${body?.customIdentifier}`, credential: "c_dynamic",
       }] }), { status: 201 });
     }
     if (url.includes("/turn/keys/turn_key_1/credentials/") && url.endsWith("/revoke")) return new Response(null, { status: 204 });
     if (url.endsWith("/apps/app_sfu_1/sessions/new")) return new Response(JSON.stringify({ sessionId: `cf_sess_${++sessions}` }), { status: 201 });
     if (url.endsWith("/tracks/new")) {
-      const tracks = body.tracks.map((tr: any) => tr.location === "local"
+      const tracks = (body?.tracks ?? []).map(tr => tr.location === "local"
         ? { mid: tr.mid, trackName: tr.trackName }
         : { mid: String(++mids), trackName: tr.trackName, sessionId: tr.sessionId });
-      const local = body.tracks.some((tr: any) => tr.location === "local");
+      const local = (body?.tracks ?? []).some(tr => tr.location === "local");
       return new Response(JSON.stringify(local
         ? { sessionDescription: { type: "answer", sdp: ANSWER }, tracks }
         : { requiresImmediateRenegotiation: true, sessionDescription: { type: "offer", sdp: OFFER }, tracks }), { status: 200 });
@@ -89,12 +103,21 @@ function sfu(h: Handle) {
         ...(body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
       }), url, action, agentPrincipal(t, h));
     });
-    return { status: res.status, body: await res.json() as any };
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
   };
 }
 
+interface IceResponse {
+  turnEnabled: boolean;
+  sfuAvailable?: boolean;
+  turnUnavailable: { reason: string };
+  mediaQuota: { limitBytes: number; exhausted: boolean };
+  iceServers: Array<{ urls: string | string[]; username?: string }>;
+  expiresAtMs: number;
+}
+
 function ice(h: Handle) {
-  return inDO(h.id, async t => (await handleRealtimeIce(t, new Request("https://tendril.internal/peers/ice", { method: "POST" }), agentPrincipal(t, h))).json() as Promise<any>);
+  return inDO(h.id, async t => (await handleRealtimeIce(t, new Request("https://tendril.internal/peers/ice", { method: "POST" }), agentPrincipal(t, h))).json() as Promise<IceResponse>);
 }
 
 const mediaBytes = async (h: Handle) => (await getAccountEntitlements(env, h.account!)).usage.mediaBytes;
@@ -137,11 +160,11 @@ describe("TURN credentials for direct links", () => {
     expect(free.expiresAtMs).toBeGreaterThan(Date.now() + 50 * 60_000);
     expect(free.mediaQuota.limitBytes).toBe(2 * GB);
     const mint = fake.calls.find(call => call.url.includes("generate-ice-servers"))!;
-    expect(mint.body.customIdentifier).toMatch(/^[0-9a-f]{32}$/);
-    const row = await env.ACCOUNTS!.prepare("SELECT account_id, page_id, usernames FROM turn_credentials WHERE ident = ?").bind(mint.body.customIdentifier).first<any>();
+    expect(mint.body?.customIdentifier).toMatch(/^[0-9a-f]{32}$/);
+    const row = await env.ACCOUNTS!.prepare("SELECT account_id, page_id, usernames FROM turn_credentials WHERE ident = ?").bind(mint.body!.customIdentifier).first<{ account_id: string; page_id: string; usernames: string }>();
     expect(row).toMatchObject({ account_id: h.account, page_id: h.id });
-    expect(JSON.parse(row.usernames)).toEqual([`u_${mint.body.customIdentifier}`]);
-    expect(free.iceServers.some((s: any) => s.username === `u_${mint.body.customIdentifier}`)).toBe(true);
+    expect(JSON.parse(row!.usernames)).toEqual([`u_${mint.body!.customIdentifier}`]);
+    expect(free.iceServers.some(s => s.username === `u_${mint.body!.customIdentifier}`)).toBe(true);
 
     // The page's peers share the credential set: no second mint, no second record
     await ice(h);
@@ -173,19 +196,19 @@ describe("TURN credentials for direct links", () => {
     const fake = fakeCloudflare();
     await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...METERING_ENV }; });
     expect((await ice(h)).turnEnabled).toBe(true);
-    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body.customIdentifier;
+    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body!.customIdentifier!;
     const issued = (await env.ACCOUNTS!.prepare("SELECT issued_at FROM turn_credentials WHERE ident = ?").bind(ident).first<{ issued_at: number }>())!.issued_at;
     await env.ACCOUNTS!.prepare("DELETE FROM turn_usage_reconciled").run();
     await env.ACCOUNTS!.prepare("UPDATE turn_credentials SET issued_at = ? WHERE ident != ?").bind(issued, ident).run();
 
-    const analytics: any[] = [];
+    const analytics: Array<FakeCallBody> = [];
     const meteringEnv = { ...env, ...TURN_ENV, ...METERING_ENV };
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
       const url = String(input);
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as FakeCallBody : undefined;
       fake.calls.push({ method: init?.method ?? "GET", url, body });
       if (url === METERING_ENV.CF_ANALYTICS_API_BASE) {
-        analytics.push(body);
+        if (body) analytics.push(body);
         return new Response(JSON.stringify({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [
           { dimensions: { customIdentifier: ident }, sum: { egressBytes: 3 * GB } },
           { dimensions: { customIdentifier: "not-ours" }, sum: { egressBytes: 5 } },
@@ -198,12 +221,12 @@ describe("TURN credentials for direct links", () => {
     const now = issued + TURN_USAGE_LAG_MS + 5 * 60_000;
     const first = await reconcileTurnUsage(meteringEnv, now);
     expect(first).toMatchObject({ chargedBytes: 3 * GB, unattributedBytes: 5, accounts: 1, revoked: 1 });
-    expect(analytics[0].variables).toMatchObject({ accountTag: "cf_account_1", keyId: "turn_key_1" });
-    expect(Date.parse(analytics[0].variables.end)).toBe(first!.windowEnd);
+    expect(analytics[0]!.variables).toMatchObject({ accountTag: "cf_account_1", keyId: "turn_key_1" });
+    expect(Date.parse(analytics[0]!.variables!.end)).toBe(first!.windowEnd);
     expect(await mediaBytes(h)).toBe(3 * GB);
     // The free owner is now over its 2 GB: its outstanding credential is revoked at Cloudflare
     expect(fake.calls.some(call => call.url.endsWith(`/credentials/u_${ident}/revoke`))).toBe(true);
-    expect((await env.ACCOUNTS!.prepare("SELECT revoked_at FROM turn_credentials WHERE ident = ?").bind(ident).first<any>()).revoked_at).toBe(now);
+    expect((await env.ACCOUNTS!.prepare("SELECT revoked_at FROM turn_credentials WHERE ident = ?").bind(ident).first<{ revoked_at: number | null }>())!.revoked_at).toBe(now);
 
     // The same window is never charged twice
     expect(await reconcileTurnUsage(meteringEnv, now)).toBeNull();
@@ -218,7 +241,7 @@ describe("TURN credentials for direct links", () => {
     await applyPlanToAccount(env, h.account!, "unlimited");
     await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...METERING_ENV }; });
     expect((await ice(h)).turnEnabled).toBe(true);
-    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body.customIdentifier;
+    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body!.customIdentifier!;
     const issued = (await env.ACCOUNTS!.prepare("SELECT issued_at FROM turn_credentials WHERE ident = ?").bind(ident).first<{ issued_at: number }>())!.issued_at;
     await env.ACCOUNTS!.prepare("DELETE FROM turn_usage_reconciled").run();
     await env.ACCOUNTS!.prepare("UPDATE turn_credentials SET issued_at = ? WHERE ident != ?").bind(issued, ident).run();
@@ -281,7 +304,7 @@ describe("Call SFU metering", () => {
       t.env = realtime ? { ...prevEnv, ...SFU_ENV } : prevEnv;
       try {
         const url = new URL("https://tendril.internal/peers/ice");
-        return await (await handlePeers(t, new Request(url, { method: "POST" }), url, "peers/ice", agentPrincipal(t, h))).json() as any;
+        return await (await handlePeers(t, new Request(url, { method: "POST" }), url, "peers/ice", agentPrincipal(t, h))).json() as IceResponse;
       } finally { t.env = prevEnv; }
     });
     expect((await peersIce(false)).sfuAvailable).toBe(false);
@@ -302,9 +325,10 @@ describe("Call SFU metering", () => {
 
     const { run, a, b, published } = await callWithPull(h, t0);
     // The host caps the publisher's answer at what it charges
-    expect(published.body.sessionDescription.sdp).toContain(`m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\nb=AS:${PRO_VIDEO_BPS / 1000}\r\nb=TIAS:${PRO_VIDEO_BPS}\r\n`);
-    expect(published.body.sessionDescription.sdp).toContain(`b=AS:${SFU_AUDIO_CEILING_BPS / 1000}`);
-    expect(published.body.sessionDescription.sdp).not.toContain("b=AS:9999");
+    const sdp = (published.body.sessionDescription as { sdp: string }).sdp;
+    expect(sdp).toContain(`m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\nb=AS:${PRO_VIDEO_BPS / 1000}\r\nb=TIAS:${PRO_VIDEO_BPS}\r\n`);
+    expect(sdp).toContain(`b=AS:${SFU_AUDIO_CEILING_BPS / 1000}`);
+    expect(sdp).not.toContain("b=AS:9999");
     // Kinds come from the publisher's offer, not from the client's track names
     const stored = await inDO(h.id, t => loadSfuSessions(t));
     expect(stored.find(s => s.sessionId === a)!.published.map(tr => [tr.trackName, tr.kind])).toEqual([["a-mic", "audio"], ["a-cam", "video"]]);

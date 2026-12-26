@@ -38,8 +38,8 @@ function environment({ scriptHash, modelSize }: { scriptHash?: string; modelSize
     UTF8ToString() { return JSON.stringify({ text }); },
   };
   class WorkerURL extends URL {
-    static createObjectURL(blob: Blob) { assert.equal(blob.type, 'text/javascript'); return 'blob:verified-fixture'; }
-    static revokeObjectURL(value: string) { revoked.push(value); }
+    static override createObjectURL(blob: Blob) { assert.equal(blob.type, 'text/javascript'); return 'blob:verified-fixture'; }
+    static override revokeObjectURL(value: string) { revoked.push(value); }
   }
   const self: {
     location: { href: string };

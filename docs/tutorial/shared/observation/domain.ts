@@ -1,6 +1,6 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
-import validationSource from '../helpers/programs/reviewed-observation-validation.source.ts';
+import reviewedObservationReducerSource from '../helpers/programs/reviewed-observation.reducer.source.ts';
 import { RETAINED_FEED_IMPORTS } from '../helpers/retained-feed.ts';
 
 export interface ReviewedObservationFix {
@@ -71,22 +71,6 @@ export const definition = defineApplication({
   },
 });
 
-export const REVIEWED_OBSERVATION_REDUCER_SOURCE = String.raw`
-import { appendEvents, collectEvents } from 'tendriller/retained-feed';
-${validationSource}
-export default {
-  reduce(state, tx, ctx) {
-    if (tx.payload?.command !== 'retainObservation') return { ok: false, code: 'unknown_command' };
-    const input = tx.payload.arguments;
-    if (!Program.validRetentionInput(input)) return { ok: false, code: 'INVALID_REVIEWED_OBSERVATION' };
-    // Review is recorded; replay neither certifies sensor truth nor consults a clock.
-    return appendEvents(state, tx, ctx, [{ topic: 'reviewed-observation', payload: input }]);
-  },
-  query(state, request) {
-    if (request?.query !== 'observations') throw Error('unknown_query');
-    return collectEvents(state).map(event => ({ ...event.payload, author: event.author, operationId: event.operationId, opId: event.opId }));
-  },
-};
-`;
+export const REVIEWED_OBSERVATION_REDUCER_SOURCE: string = reviewedObservationReducerSource;
 export const imports = Object.freeze({ ...RETAINED_FEED_IMPORTS, 'app/reviewed-observation': REVIEWED_OBSERVATION_REDUCER_SOURCE });
 export const topics = Object.freeze({ 'reviewed-observation': Object.freeze({ module: 'app/reviewed-observation' }) });

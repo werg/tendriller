@@ -52,7 +52,7 @@ export function parseDuration(text: string | undefined): number {
   if (text === undefined) return Infinity;
   const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(String(text).trim());
   if (!match) throw Error(`Invalid duration: ${text}`);
-  return Math.round(Number(match[1]) * DURATION_UNITS[match[2] ?? 'ms']);
+  return Math.round(Number(match[1]) * (DURATION_UNITS[match[2] ?? 'ms'] ?? 1));
 }
 
 const positive = (name: string, text: string | undefined): number => {
@@ -306,7 +306,7 @@ try {
 
   // Replaying a failed report whose failure is timing-dependent may pass once; shrink its recorded failure anyway.
   const shrinkFrom = (report.status === 'failed' ? report : replayed?.status === 'failed' ? replayed : null) as { violations: Array<{ invariant: string }> } | null;
-  if (values.shrink && shrinkFrom) {
+  if (values.shrink && shrinkFrom && shrinkFrom.violations[0]) {
     const signature = shrinkFrom.violations[0].invariant;
     const candidates = replayEntries(report) as Parameters<typeof applicableEntries>[0];
     console.log(`chaos shrink: ddmin over ${candidates.length} entries for invariant ${signature} (budget ${values['shrink-budget']} trials)`);

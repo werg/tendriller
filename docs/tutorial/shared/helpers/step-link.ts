@@ -25,7 +25,10 @@ interface WasmReader {
 function reader(input: Uint8Array | readonly number[]): WasmReader {
   const data = input as Uint8Array;
   let pos = 0;
-  const byte = (): number => (pos < data.length ? data[pos++] : fail());
+  const byte = (): number => {
+    const value = data[pos++];
+    return value !== undefined ? value : fail();
+  };
   function num(): number {
     let n = 0;
     for (let i = 0; i < 5; i++) {
@@ -132,15 +135,16 @@ export function linkStep(module: Uint8Array<ArrayBuffer>, length: number): Uint8
   }
   if (step === undefined) return fail();
   const stepIndex: number = step;
-  const types = reader(s[1]);
+  const types = reader(s[1] ?? []);
   const nt = types.num();
-  const extra = reader(a[1]);
+  const extra = reader(a[1] ?? []);
   const added = extra.num();
-  const funcs = reader(s[3]);
+  const funcs = reader(s[3] ?? []);
   const nf = funcs.num();
-  const code = reader(s[10]);
-  const wrap = reader(a[10]);
+  const code = reader(s[10] ?? []);
+  const wrap = reader(a[10] ?? []);
   if (code.num() !== nf || wrap.num() !== 1) fail();
+  if (!s.header) return fail();
   const parts: (Uint8Array | number[])[] = [s.header];
   const emit = (id: number, ...chunks: (Uint8Array | number[])[]): void => {
     parts.push([id, ...enc(chunks.reduce((n, c) => n + c.length, 0))], ...chunks);
@@ -149,7 +153,7 @@ export function linkStep(module: Uint8Array<ArrayBuffer>, length: number): Uint8
   const wasi = (field: string): number[] => [...str('wasi_snapshot_preview1'), ...str(field), 0, ...enc(nt)];
   emit(2, [2, ...wasi('fd_read'), ...wasi('fd_write')]);
   emit(3, enc(nf + 1), funcs.rest(), enc(nt + 2));
-  emit(5, a[5]);
+  emit(5, a[5] ?? []);
   if (s[6]) emit(6, s[6]);
   emit(7, [2, ...str('memory'), 2, 0, ...str('_start'), 0, ...enc(nf + 2)]);
   if (s[12]) emit(12, s[12]);

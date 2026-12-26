@@ -67,7 +67,9 @@ async function start(): Promise<Page> {
   lifetime.signal.throwIfAborted();
   running.browser!.setDefaultTimeout(8000);
   running.browser!.setDefaultNavigationTimeout(8000);
-  return running.browser!.pages()[0];
+  const firstPage = running.browser!.pages()[0];
+  if (!firstPage) throw new Error('Expected dev host browser to open an initial page');
+  return firstPage;
 }
 
 // The preload stays in the native subprocess: its local-only dispatcher must

@@ -158,7 +158,7 @@ export function requestHomeUnlock(
   let asked: Promise<HomeRequest>;
   if (HEX64.test(logId ?? '')) {
     try { asked = Promise.resolve(ask(logId)); } catch (error) { asked = Promise.reject(error); }
-  } else asked = session.extensions.call('admission.state', []).then(state => ask((state as AdmissionState).logId));
+  } else asked = session.extensions.call('admission.state', []).then(state => ask(state.logId));
   let current: HomeRequest | undefined;
   return {
     ready: asked.then(a => { current = a; return a.ready; }),
@@ -237,7 +237,7 @@ export function offerHomeConnection(
     const message = notice as { topic?: unknown; state: AdmissionState } | null;
     if (message?.topic === 'admission') { live = true; run(message.state); }
   });
-  void session.extensions.call('admission.state', []).then(value => { if (!live && !disposed) run(value as AdmissionState); }).catch(() => {});
+  void session.extensions.call('admission.state', []).then(value => { if (!live && !disposed) run(value); }).catch(() => {});
   win.addEventListener('online', () => { if (!panel && state) { attempted = false; run(state); } }, { signal: session.signal });
   session.signal?.addEventListener('abort', () => { disposed = true; stop?.(); asking?.close(); panel?.remove(); }, { once: true });
 }

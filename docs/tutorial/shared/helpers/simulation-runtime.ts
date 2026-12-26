@@ -250,7 +250,10 @@ export function ledgerProfile(spec: SimulationSpec | null | undefined): LedgerPr
 
 export function acceptsInput(profile: Pick<SimulationProfile, 'fields'>, vector: unknown): vector is SimVector {
   return Array.isArray(vector) && vector.length === profile.fields.length &&
-    vector.every((x, i) => Number.isSafeInteger(x) && x >= profile.fields[i][1] && x <= profile.fields[i][2]);
+    vector.every((x, i) => {
+      const f = profile.fields[i];
+      return f !== undefined && Number.isSafeInteger(x) && x >= f[1] && x <= f[2];
+    });
 }
 
 const same = (a: SimVector, b: SimVector): boolean => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
@@ -328,10 +331,10 @@ export function createRollback({
   ring.set(now, { bytes: engine.save(), digest: engine.stateDigest() });
 
   function fact(s: number, t: number): SimVector | undefined {
-    const d = durable[s].get(t);
+    const d = durable[s]?.get(t);
     if (d) return d;
     if (t < sealedTick) return neutral;
-    return live[s].get(t);
+    return live[s]?.get(t);
   }
   function inputAt(s: number, t: number): SimVector {
     const known = fact(s, t);
@@ -381,10 +384,12 @@ export function createRollback({
       const ticks = [...ring.keys()].sort((a, b) => a - b);
       const kept = ring.size;
       for (let i = 1; i < ticks.length / 2; i += 2) {
-        if (pass < 2 && ticks[i] % segment === 0) continue;
+        const key = ticks[i];
+        if (key === undefined) continue;
+        if (pass < 2 && key % segment === 0) continue;
         // a key of the ring
-        bytes -= (ring.get(ticks[i]) as { bytes: Uint8Array }).bytes.length;
-        ring.delete(ticks[i]);
+        bytes -= (ring.get(key) as { bytes: Uint8Array }).bytes.length;
+        ring.delete(key);
       }
       if (ring.size === kept) break;
     }
@@ -406,9 +411,10 @@ export function createRollback({
     },
     /** A live fact: the first value for (seat, tick) wins; sealed ticks only take the durable fold. */
     receive(seat: number, t: number, vector: unknown) {
-      if (!Number.isSafeInteger(seat) || seat < 0 || seat >= seats || !Number.isSafeInteger(t) ||
-          t < Math.max(sealedTick, origin) || t >= profile.limit || live[seat].has(t) || !acceptsInput(profile, vector)) return false;
-      live[seat].set(t, Object.freeze([...vector]));
+      const liveSeat = live[seat];
+      if (!liveSeat || !Number.isSafeInteger(seat) || seat < 0 || seat >= seats || !Number.isSafeInteger(t) ||
+          t < Math.max(sealedTick, origin) || t >= profile.limit || liveSeat.has(t) || !acceptsInput(profile, vector)) return false;
+      liveSeat.set(t, Object.freeze([...vector]));
       touch(t);
       return true;
     },
@@ -434,12 +440,14 @@ export function createRollback({
         for (let s = 0; s < seats; s++) {
           const runs = perSeat?.[s];
           const vectors = runs ? decodeRuns(profile, runs, segment) : null;
+          const durableSeat = durable[s];
+          if (!durableSeat) continue;
           for (let i = 0; i < segment; i++) {
             const t = from + i;
             if (t < origin) continue;
-            const prior = durable[s].get(t), next = vectors?.[i];
+            const prior = durableSeat.get(t), next = vectors?.[i];
             if (prior === next || (prior && next && same(prior, next))) continue;
-            if (next) durable[s].set(t, next); else durable[s].delete(t);
+            if (next) durableSeat.set(t, next); else durableSeat.delete(t);
             if (t < keepFrom) lost = true;
             touch(t);
           }
@@ -555,9 +563,13 @@ export function createLiveLink({
       try { vectors = decodeRuns(profile, packet.r, undefined); } catch { return []; }
       if (vectors.length > maxBatch * 2) return [];
       const at = now();
-      if (seat >= 0 && Array.isArray(packet.a) && Number.isSafeInteger(packet.a[seat]))
-        acks.set(authorId, { tick: Math.max(packet.a[seat], acks.get(authorId)?.tick ?? -1), at });
+      if (seat >= 0 && Array.isArray(packet.a)) {
+        const ackTick = packet.a[seat];
+        if (typeof ackTick === 'number' && Number.isSafeInteger(ackTick))
+          acks.set(authorId, { tick: Math.max(ackTick, acks.get(authorId)?.tick ?? -1), at });
+      }
       const h = heard[fromSeat];
+      if (!h) return [];
       h.remote = packet.n;
       h.at = at;
       if (h.base < 0 || packet.f < h.base) {
@@ -621,12 +633,14 @@ export function tapeMerge<R extends { from: number; to: number; level?: number }
 ) {
   if (records.length < at) return null;
   for (let i = 0; i < records.length;) {
+    const startLevel = records[i]?.level ?? 0;
     let j = i;
-    while (j + 1 < records.length && (records[j + 1].level ?? 0) === (records[i].level ?? 0)) j++;
+    while (j + 1 < records.length && (records[j + 1]?.level ?? 0) === startLevel) j++;
     if (j - i + 1 >= run) {
       const picked = records.slice(i, Math.min(j + 1, i + most));
-      // `run` of them or more
-      return { from: picked[0].from, to: (picked.at(-1) as R).to, records: picked };
+      const firstPicked = picked[0];
+      const lastPicked = picked.at(-1);
+      if (firstPicked && lastPicked) return { from: firstPicked.from, to: lastPicked.to, records: picked };
     }
     i = j + 1;
   }
@@ -704,7 +718,10 @@ export function simulationLedger(
     let count = 0;
     for (const run of runs) {
       if (!Array.isArray(run) || run.length !== 2 || !int(run[0]) || run[0] < 1 || !Array.isArray(run[1]) ||
-          run[1].length !== p.bounds.length || !run[1].every((x, i) => int(x) && x >= p.bounds[i][0] && x <= p.bounds[i][1]))
+          run[1].length !== p.bounds.length || !run[1].every((x, i) => {
+            const b = p.bounds[i];
+            return b !== undefined && int(x) && x >= b[0] && x <= b[1];
+          }))
         return false;
       count += run[0];
     }
@@ -870,8 +887,10 @@ export function simulationLedger(
     while (snaps.length > SNAPS_MAX) {
       // Thin evenly: drop the snapshot whose neighbours are closest, never the first or the last
       let drop = 1;
-      for (let i = 2; i < snaps.length - 1; i++)
-        if (snaps[i + 1].tick - snaps[i - 1].tick < snaps[drop + 1].tick - snaps[drop - 1].tick) drop = i;
+      for (let i = 2; i < snaps.length - 1; i++) {
+        const nextSnap = snaps[i + 1], prevSnap = snaps[i - 1], dropNext = snaps[drop + 1], dropPrev = snaps[drop - 1];
+        if (nextSnap && prevSnap && dropNext && dropPrev && nextSnap.tick - prevSnap.tick < dropNext.tick - dropPrev.tick) drop = i;
+      }
       snaps.splice(drop, 1);
     }
     return { ok: true, w: { ...w, sim: { ...sim, snaps } } };

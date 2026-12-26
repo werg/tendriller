@@ -52,7 +52,7 @@ async function recordCallDevice(runtime: ChaosRuntime, page: Page, profileId: st
 async function openCallTab(
   world: ChaosWorld,
   runtime: ChaosRuntime,
-  params: Record<string, any>,
+  params: { profile: string; slug: string; tab: string; rtc?: string },
   url = runtime.callEntry!.get(`${params.profile}/${params.slug}`) ?? mediaUrl(world, params.slug),
 ) {
   const handle = handleOf(runtime, params.profile);
@@ -76,7 +76,14 @@ async function click(page: Page, name: string): Promise<void> {
 }
 
 export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
-  async 'media.open'(world, runtime, params) { return openCallTab(world, runtime, params); },
+  async 'media.open'(world, runtime, params) {
+    return openCallTab(world, runtime, {
+      profile: String(params.profile),
+      slug: String(params.slug),
+      tab: String(params.tab),
+      ...(typeof params.rtc === 'string' ? { rtc: params.rtc } : {}),
+    });
+  },
 
   async 'media.join'(_world, runtime, params) {
     const page = callPage(runtime, params.profile);
@@ -101,7 +108,7 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     if (!page) throw Error(`No call tab for ${params.profile}`);
     await click(page, 'Leave call');
     await page.getByRole('button', { name: 'Join call' }).waitFor({ state: 'visible', timeout: 20_000 });
-    watchDeparture(runtime, model, params, 'leave');
+    watchDeparture(runtime, model, { profile: String(params.profile), slug: String(params.slug) }, 'leave');
     return {};
   },
 
@@ -136,7 +143,7 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     const wasJoined = (await page.getByRole('button', { name: 'Leave call' }).count()) > 0;
     await page.reload({ timeout: 60_000 });
     await waitLobby(page);
-    if (wasJoined) watchDeparture(runtime, model, params, 'reload');
+    if (wasJoined) watchDeparture(runtime, model, { profile: String(params.profile), slug: String(params.slug) }, 'reload');
     return { wasJoined };
   },
 
@@ -144,7 +151,7 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     const handle = handleOf(runtime, params.profile);
     await handle.call?.close({ runBeforeUnload: false }).catch(() => {});
     handle.call = null;
-    watchDeparture(runtime, model, params, 'close');
+    watchDeparture(runtime, model, { profile: String(params.profile), slug: String(params.slug) }, 'close');
     return {};
   },
 
@@ -152,7 +159,12 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     const invite = await world.tendril<{ link?: string }>(['page', 'invite', params.slug, '--email', ACCOUNTS.friend.email, '--role', 'writer'], { timeoutMs: 60_000 });
     const context = await launchProfile(world, params.profile, { account: 'friend' });
     runtime.profiles.set(params.profile, { context, tabs: new Map() });
-    const opened = await openCallTab(world, runtime, params, invite.link);
+    const opened = await openCallTab(world, runtime, {
+      profile: String(params.profile),
+      slug: String(params.slug),
+      tab: String(params.tab),
+      ...(typeof params.rtc === 'string' ? { rtc: params.rtc } : {}),
+    }, invite.link);
     const entered = new URL(callPage(runtime, params.profile)!.url()); entered.hash = '';
     runtime.callEntry!.set(`${params.profile}/${params.slug}`, entered.href);
     const started = Date.now();
@@ -173,7 +185,7 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     await world.tendril(['page', 'remove-device', params.slug, key], { timeoutMs: 60_000 });
     runtime.callRemovals!.push({ profile: params.profile, slug: params.slug, device: key, at: Date.now(), step: runtime.step });
     sample(runtime, 'media.remove', Date.now() - started);
-    watchDeparture(runtime, model, params, 'removed');
+    watchDeparture(runtime, model, { profile: String(params.profile), slug: String(params.slug) }, 'removed');
     return { removed: true, device: key };
   },
 
@@ -246,7 +258,7 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
 };
 Object.assign(EXECUTORS, MEDIA_EXECUTORS);
 
-function watchDeparture(runtime: ChaosRuntime, model: Model | undefined, params: Record<string, any>, how: string): void {
+function watchDeparture(runtime: ChaosRuntime, model: Model | undefined, params: { profile: string; slug: string }, how: string): void {
   const name = participantKey(runtime, params.profile, params.slug);
   const observers = (model?.profiles ?? []).filter(profile => profile.id !== params.profile && profile.open && profile.call?.joined)
     .map(profile => ({ id: profile.id, page: callPage(runtime, profile.id) })).filter((item): item is { id: string; page: Page } => Boolean(item.page));

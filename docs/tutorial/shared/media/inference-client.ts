@@ -45,7 +45,7 @@ async function prepareInferenceContent(
       if (attempt === CACHE_BACKOFF_MS.length) {
         throw Object.assign(new Error('This device is still syncing photo storage. Nothing was sent for analysis. Try again in a moment.', { cause }), { code: 'CONTENT_CACHE_CONTENTION' });
       }
-      await cachePause(CACHE_BACKOFF_MS[attempt], signal);
+      await cachePause(CACHE_BACKOFF_MS[attempt] ?? 0, signal);
     }
   }
 }

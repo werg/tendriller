@@ -505,6 +505,8 @@ export function homeRemovalExtensions(
         return (s?.private ? 2 : 0) + (hasOthers ? 1 : 0);
       };
       const todo = ids.filter(id => at.summaries.has(id)).sort((a, b) => weight(b) - weight(a));
+      const activeRecord = record;
+      if (!activeRecord) return;
       await pool(todo, PAGES_AT_ONCE, async pageId => {
         set(pageId, { state: 'working' });
         try {
@@ -512,7 +514,7 @@ export function homeRemovalExtensions(
           set(
             pageId,
             await inStep(
-              async () => clean(record, pageId, at.summaries.get(pageId) as PageAccessSummary, known, homeDone && inboxSeed() !== null ? await presentInbox() : null),
+              async () => clean(activeRecord, pageId, at.summaries.get(pageId) as PageAccessSummary, known, homeDone && inboxSeed() !== null ? await presentInbox() : null),
               async () => { await app.sync(); at.summaries.set(pageId, await routes.json(pageId, 'access')); },
             ),
           );

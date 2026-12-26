@@ -146,6 +146,7 @@ export function mergeGuiText(base: string, mine: string, theirs: string, ordered
   if (theirs === base) return { value: mine, conflict: false };
   const spans = [splice(base, mine), splice(base, theirs)].sort((a, b) => a.start - b.start);
   const [first, second] = spans;
+  if (!first || !second) return { value: theirs, conflict: true };
   // Same range, same anchor. Keep both insertions in log order. For a
   // replacement, the later edit owns only that range.
   if (ordered && first.start === second.start && first.end === second.end) {
@@ -243,7 +244,7 @@ export async function guiSameCheckpoint(
       const shape = pngShape(pngBytes(a)), other = pngShape(pngBytes(b));
       if (!shape || !other || shape.width !== other.width || shape.height !== other.height) return false;
       const [x, y] = await Promise.all([a, b].map((url) => pixels.decode(url, shape.width, shape.height)));
-      return x.length === shape.width * shape.height * 4 && x.length === y.length && x.every((byte, i) => byte === y[i]);
+      return x !== undefined && y !== undefined && x.length === shape.width * shape.height * 4 && x.length === y.length && x.every((byte, i) => byte === y[i]);
     }
     const aw = embedded(a), bw = embedded(b);
     if ((aw === null) !== (bw === null)) return false;
@@ -279,8 +280,9 @@ async function mergePng(
   if (theirs === base) return { value: mine };
   const { width, height } = shape;
   const planes = await Promise.all([base, mine, theirs].map((url) => codec.decode(url, width, height)));
-  if (planes.some((plane) => plane.length !== width * height * 4)) return { conflict: 'Invalid raster data' };
-  const pixels = mergeGuiPixels(planes[0], planes[1], planes[2], ordered);
+  const [basePlane, minePlane, theirPlane] = planes;
+  if (!basePlane || !minePlane || !theirPlane || planes.some((plane) => plane.length !== width * height * 4)) return { conflict: 'Invalid raster data' };
+  const pixels = mergeGuiPixels(basePlane, minePlane, theirPlane, ordered);
   if (pixels.conflicts) return { conflict: `${pixels.conflicts} overlapping ${pixels.conflicts === 1 ? 'pixel' : 'pixels'}` };
   const value = await codec.encode(pixels.value, width, height);
   const output = pngShape(pngBytes(value));
@@ -314,7 +316,7 @@ async function mergeStructure(
       const id = identity.find((key) => b.length > 0 && b.every((item) => record(item) &&
         (Number.isSafeInteger(item[key]) || typeof item[key] === 'string' && item[key])));
       if (id && (new Set(b.map((item) => item[id])).size !== b.length ||
-          ![m, t].every((list) => list.every((item, i) => record(item) && item[id] === b[i][id]))))
+          ![m, t].every((list) => list.every((item, i) => record(item) && item[id] === (b[i] as Record<string, unknown>)[id]))))
         return reject(path, 'Collection identities changed', t);
       if (!id && b.length > 1 && !same(m, t) && !same(m, b) && !same(t, b))
         return reject(path, 'Collection has no stable item identities', t);
@@ -372,9 +374,9 @@ async function mergeStructure(
   const envelope = envelopes.every(Boolean);
   if (!envelope && envelopes.some(Boolean)) return { conflicts: ['Checkpoint envelope changed'] };
   const [was, ours, shared] = [base, mine, theirs] as { version?: unknown; project?: unknown }[];
-  if (envelope && (ours.version !== was.version || shared.version !== was.version))
+  if (envelope && (!was || !ours || !shared || ours.version !== was.version || shared.version !== was.version))
     return { conflicts: ['Checkpoint version changed'] };
-  const value = envelope ? { ...theirs, project: await visit(was.project, ours.project, shared.project, '/project', 0) } :
+  const value = envelope && was && ours && shared ? { ...theirs, project: await visit(was.project, ours.project, shared.project, '/project', 0) } :
     await visit(base, mine, theirs, '', 0);
   return { value, conflicts };
 }
@@ -393,6 +395,7 @@ export async function reconcileGuiCheckpoint(
     const values = (states as Parsed[]).map((item) => item.value);
     if (format === 'json') {
       const [was, ours, shared] = values as Item[];
+      if (!was || !ours || !shared) return { conflicts: ['Unsupported or changed checkpoint format'] };
       // A format lens document names its keyed collections: merge items by id.
       const lenses = values.map(keyedDescriptor);
       if (lenses.some(Boolean)) {
@@ -406,6 +409,7 @@ export async function reconcileGuiCheckpoint(
       return pack(encoder.encode(spelling(result.value)));
     }
     const [was, ours, shared] = values as string[];
+    if (was === undefined || ours === undefined || shared === undefined) return { conflicts: ['Unsupported or changed checkpoint format'] };
     if (format === 'text') {
       const result = mergeGuiText(was, ours, shared, ordered);
       return result.conflict ? { conflicts: ['Overlapping text'] } : pack(encoder.encode(result.value));

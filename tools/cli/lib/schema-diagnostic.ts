@@ -116,8 +116,8 @@ function hintForSchema(
     const found = descend('items', fields.get('items'));
     if (found) return found;
   }
-  const extra = [...fields.keys()].find(key => !['description', 'type', ...allowed[type]].includes(key));
-  if (extra) return bad(extra, `This keyword is not supported on a ${type} schema.`, `Keep only type, description${allowed[type].length ? `, and ${allowed[type].join(', ')}` : ''}.`);
+  const extra = [...fields.keys()].find(key => !['description', 'type', ...(allowed[type] ?? [])].includes(key));
+  if (extra) return bad(extra, `This keyword is not supported on a ${type} schema.`, `Keep only type, description${allowed[type]?.length ? `, and ${allowed[type]!.join(', ')}` : ''}.`);
   return undefined;
 }
 
@@ -140,7 +140,9 @@ async function sourceDetails(error: { stack?: string }, directory: string): Prom
     .map(line => /(?:\(|\s)(file:\/\/[^\s)]+):(\d+):(\d+)\)?$/u.exec(line))
     .filter((m): m is RegExpExecArray => Boolean(m));
   for (const match of matches) {
-    const file = await realpath(fileURLToPath(match[1])).catch(() => null);
+    const url = match[1];
+    if (!url) continue;
+    const file = await realpath(fileURLToPath(url)).catch(() => null);
     const sourcePath = file && relative(root, file);
     if (!sourcePath || isAbsolute(sourcePath) || sourcePath === '..' || sourcePath.startsWith(`..${sep}`) ||
       !/\.[cm]?js$/u.test(sourcePath) || sourcePath.split(sep).includes('node_modules')) continue;

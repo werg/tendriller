@@ -60,6 +60,7 @@ export function createNativeFrames(
     pumping = true;
     while (!closed && !socket.destroyed && outgoing.length) {
       const item = outgoing[0];
+      if (!item) break;
       const end = Math.min(item.payload.length, item.offset + maxFrame);
       const last = end === item.payload.length;
       const ok = socket.write(frameOf(item.payload.subarray(item.offset, end), !last));

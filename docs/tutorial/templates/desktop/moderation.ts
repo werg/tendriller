@@ -402,13 +402,13 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
     guests.length ? list : el('p', { class: 'mod-note', text: 'No guests right now.' })));
 
   // Who may use the page
-  const access = el('select', { 'aria-label': 'Who can use this page' }, ...ACCESS.map(([value, text]) => el('option', { value, text })));
+  const access = el('select', { 'aria-label': 'Who can use this page' }, ...ACCESS.map(([value = '', text = '']) => el('option', { value, text })));
   access.value = admission.access ?? '';
   const accessNote = el('small', { class: 'mod-note', text: ACCESS.find(a => a[0] === admission.access)?.[2] ?? '' });
   access.addEventListener('change', act('Page access', async () => {
     await call('admission.access', access.value);
     const chosen = ACCESS.find(a => a[0] === access.value);
-    return `Now: ${(chosen as string[])[1].toLowerCase()}.`;
+    return `Now: ${(chosen?.[1] ?? access.value).toLowerCase()}.`;
   }, refresh));
   const guestsOpen = admission.guests !== null && admission.guests !== undefined;
   const programs = guestsOpen && PROGRAM_TOPICS.every(t => mayWriteTopic(admission.guests, t));
@@ -468,7 +468,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
 
 function confirmBan(ctx: ModerationContext, guest: Guest, refresh: Refresh): void {
   const undo = el('select', { 'aria-label': 'Also undo their changes from' },
-    el('option', { value: '', text: 'Keep their changes' }), ...UNDO.map(([value, text]) => el('option', { value, text: `Undo their changes from ${text}` })));
+    el('option', { value: '', text: 'Keep their changes' }), ...UNDO.map(([value = '', text = '']) => el('option', { value, text: `Undo their changes from ${text}` })));
   undo.value = '600000';
   const { closed } = openDialog({
     title: `Ban ${guest.name}?`,

@@ -164,7 +164,7 @@ async function main(): Promise<void> {
   const identity = JSON.parse(wrangler('whoami', '--json')) as { loggedIn?: boolean; accounts?: Array<{ id: string }> };
   if (!identity.loggedIn) throw Error('Run npx wrangler login before provisioning');
   const accounts = identity.accounts ?? [];
-  const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? (accounts.length === 1 ? accounts[0].id : null);
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? (accounts.length === 1 ? accounts[0]?.id ?? null : null);
   if (!account || !accounts.some(value => value.id === account)) throw Error('Set CLOUDFLARE_ACCOUNT_ID to one of the accounts in npx wrangler whoami --json');
   const databaseId = provisionResources(plan, wrangler);
   await writeFile(plan.configPath, JSON.stringify(deploymentConfig(plan, databaseId, account), null, 2) + '\n');

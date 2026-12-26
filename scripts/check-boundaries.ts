@@ -98,6 +98,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
     const rel = relative(root, path);
     for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\(|require\s*\()\s*["']([^"']+)/g)) {
       const spec = match[1];
+      if (!spec) continue;
       const allowedChronolog =
         (authorityImports.has(rel) && portableAuthority.has(spec)) ||
         // Explicit key handoffs load the portable HPKE owner only when used.
@@ -119,9 +120,10 @@ for (const [directory, higher] of lowerLayers) {
     const rel = relative(root, path);
     if (!/\.(ts|mjs|mts)$/.test(rel) || /(?:^|\/)test\//.test(rel)) continue;
     for (const match of readFileSync(path, 'utf8').matchAll(importSpecifier)) {
-      if (!match[1].startsWith('.')) continue;
-      const target = relative(root, resolve(dirname(path), match[1])).replaceAll('\\', '/');
-      assert.ok(!higher.test(target), `${rel} imports ${match[1]}: ${directory} sits below that layer. Move the shared code into contract/.`);
+      const spec = match[1];
+      if (!spec || !spec.startsWith('.')) continue;
+      const target = relative(root, resolve(dirname(path), spec)).replaceAll('\\', '/');
+      assert.ok(!higher.test(target), `${rel} imports ${spec}: ${directory} sits below that layer. Move the shared code into contract/.`);
     }
   }
 }
@@ -141,6 +143,7 @@ while (sharingHelpers.length) {
     .replace(/^\s*import\s+type\b[^\n]*$/gmu, '');
   for (const match of runtimeSource.matchAll(/(?:from\s*|import\s*\(?)\s*["']([^"']+)/g)) {
     const spec = match[1];
+    if (!spec) continue;
     if (spec.startsWith('@chronolog/peer-session')) {
       assert.equal(spec, '@chronolog/peer-session/browser', `${relative(root, path)} loads an owner implementation in a main-window helper`);
     }

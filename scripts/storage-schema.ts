@@ -12,7 +12,9 @@ export async function requiredStorageSchema(): Promise<number> {
     write: false,
     logLevel: 'silent',
   });
-  const mod = (await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`)) as { STORAGE_SCHEMA_REVISION?: unknown };
+  const compiledFile = compiled.outputFiles[0];
+  if (!compiledFile) throw Error('Could not bundle server/src/db.ts.');
+  const mod = (await import(`data:text/javascript;base64,${Buffer.from(compiledFile.text).toString('base64')}`)) as { STORAGE_SCHEMA_REVISION?: unknown };
   const revision = mod.STORAGE_SCHEMA_REVISION;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) {
     throw Error('The server must export a positive storage schema revision.');

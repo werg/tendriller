@@ -1,6 +1,7 @@
 // HTTP helpers: JSON responses, consistent errors, CORS, bounded body reading.
 import { ContractError } from "../../contract/index.ts";
 import type { ErrorResponse } from "../../contract/index.ts";
+import { parseJson } from "../../contract/json.ts";
 
 export class HttpError extends Error {
   constructor(
@@ -114,7 +115,7 @@ export async function readJson<T = any>(req: Request, max = 1_000_000): Promise<
   const buf = await readBody(req, max, 30_000);
   if (buf.byteLength === 0) return {} as T;
   try {
-    return JSON.parse(new TextDecoder().decode(buf)) as T;
+    return parseJson(new TextDecoder().decode(buf)) as T;
   } catch {
     throw new HttpError(400, "bad_json", "Request body is not valid JSON");
   }

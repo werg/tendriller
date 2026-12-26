@@ -137,6 +137,7 @@ export function mountTouchWm({ desktop, swap, focus, doc = document, win = windo
     const at = tabs.findIndex(tab => tab.classList.contains('active'));
     if (at < 0 || tabs.length < 2) return;
     const to = tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length];
+    if (!to) return;
     // Focus its window: a click on a stacked button (two terminals) would open the stack's menu
     focus(to.dataset.tabWinId as string); // the selector asks for it
   }

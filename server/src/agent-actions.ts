@@ -1,4 +1,5 @@
 import { brand } from './brand';
+import { isJsonRecord, parseJson, parseJsonAs } from '../../contract/json.ts';
 import { missingIdentity } from './accounts/required-identity';
 import { serviceSession } from './accounts/auth';
 import { renderAuthControls } from './accounts/local-auth';
@@ -59,10 +60,68 @@ export interface ActionPrincipal {
   delegation: AgentDelegation;
 }
 
+type ActionParamValue = string | number | boolean | null | undefined;
+type ActionParams = Record<string, ActionParamValue>;
+type RawActionObject = { [key: string]: unknown };
+
+interface PageActionBody {
+  version?: ActionParamValue;
+  allow_member_agents?: ActionParamValue;
+  op?: ActionParamValue;
+  link_id?: ActionParamValue;
+  label?: ActionParamValue;
+  expires_in?: ActionParamValue;
+  account_id?: ActionParamValue;
+  decision?: ActionParamValue;
+  grant_id?: ActionParamValue;
+  by: string;
+}
+
+interface TeamInvitePayload {
+  invite_url: string;
+  id?: string;
+}
+
+interface TeamApiResult {
+  invite?: TeamInvitePayload;
+  pins?: unknown;
+  recoverable?: unknown;
+  enabled?: unknown;
+  policyChanged?: unknown;
+  base?: unknown;
+  [key: string]: unknown;
+}
+
+interface ActionSubmissionBody {
+  id?: string;
+  state?: string;
+  mode?: 'allow' | 'review' | 'blocked' | 'trusted';
+  reason?: string;
+  next?: string;
+  delegation: AgentDelegation;
+  action: string;
+  params: ActionParams;
+  expires?: number;
+  reviewUrl?: string;
+  managementUrl?: string;
+  result?: unknown;
+}
+
 export type ActionIntent = {
   action: string;
-  params: Record<string, unknown>;
+  params: ActionParams;
 };
+
+function isActionParamValue(value: unknown): value is ActionParamValue {
+  return value === null || value === undefined || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function isActionIntent(value: unknown): value is ActionIntent {
+  return isJsonRecord(value)
+    && typeof value.action === 'string'
+    && isJsonRecord(value.params)
+    && Object.values(value.params).every(isActionParamValue);
+}
 
 type ActionRow = {
   id: string;
@@ -83,12 +142,12 @@ type ActionExecution = {
 interface ActionSpec {
   description: string;
   fields: readonly string[];
-  parse(raw: Record<string, unknown>): Record<string, unknown>;
+  parse(raw: RawActionObject): ActionParams;
   execute(
     env: Env,
     accountId: string,
     actor: string,
-    params: Record<string, unknown>,
+    params: ActionParams,
     trusted: boolean,
   ): Promise<ActionExecution>;
 }
@@ -120,19 +179,19 @@ function reqBool(v: unknown, field = 'field'): boolean {
   return v;
 }
 
-function pageIdParam(raw: Record<string, unknown>, key = 'pageId'): string {
+function pageIdParam(raw: RawActionObject, key = 'pageId'): string {
   const id = str(raw[key], 12, key);
   if (!TENDRIL_ID_RE.test(id)) throw bad(`${key} must be a 12-character page ID.`);
   return id;
 }
 
-function agentIdParam(raw: Record<string, unknown>, key = 'agentId'): string {
+function agentIdParam(raw: RawActionObject, key = 'agentId'): string {
   const id = str(raw[key], 32, key);
   if (!AGENT_ID_RE.test(id)) throw bad(`${key} must be a valid agent ID.`);
   return id;
 }
 
-function checkAllowedKeys(raw: Record<string, unknown>, allowed: readonly string[]) {
+function checkAllowedKeys(raw: RawActionObject, allowed: readonly string[]) {
   for (const key of Object.keys(raw)) {
     if (!allowed.includes(key)) throw bad(`Unknown parameter: ${key}`);
   }
@@ -143,8 +202,8 @@ async function ownedPageCall(
   accountId: string,
   pageId: string,
   path: string,
-  body: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
+  body: PageActionBody,
+): Promise<unknown> {
   const owned = await env.ACCOUNTS.prepare('SELECT 1 FROM tendrils WHERE id = ? AND owner_account = ?')
     .bind(pageId, accountId)
     .first();
@@ -160,7 +219,7 @@ async function ownedPageCall(
     const err = await res.json<{ error?: { code?: string; message?: string } }>().catch(() => null);
     throw new HttpError(res.status, err?.error?.code || 'page_action_failed', err?.error?.message || 'Page action failed.');
   }
-  return res.json<Record<string, unknown>>();
+  return res.json<unknown>();
 }
 
 async function callTeamApi(
@@ -169,7 +228,7 @@ async function callTeamApi(
   path: string,
   method: string,
   data?: unknown,
-): Promise<Record<string, unknown>> {
+): Promise<TeamApiResult> {
   const res = await dispatchTeamsAction(
     env,
     new Request(publicBase(env) + '/api/' + path, {
@@ -191,7 +250,7 @@ async function callTeamApi(
       err?.error?.message || 'Check the team settings before retrying.',
     );
   }
-  return res.json<Record<string, unknown>>();
+  return res.json<TeamApiResult>();
 }
 
 const ACTIONS: Record<string, ActionSpec> = {
@@ -878,7 +937,7 @@ export function parseActionIntent(input: unknown): ActionIntent {
   if (!isPlainObject(input) || typeof input.action !== 'string') throw bad();
   const spec = ACTIONS[input.action];
   if (!spec) throw bad(`Unknown action: ${input.action}`);
-  let rawParams: Record<string, unknown>;
+  let rawParams: RawActionObject;
   if (input.params !== undefined) {
     if (!isPlainObject(input.params)) throw bad('params must be an object.');
     if (Object.keys(input).some(k => k !== 'action' && k !== 'params' && k !== 'check')) {
@@ -892,7 +951,7 @@ export function parseActionIntent(input: unknown): ActionIntent {
     }
   }
   const parsed = spec.parse(rawParams);
-  const sorted: Record<string, unknown> = {};
+  const sorted: ActionParams = {};
   for (const key of Object.keys(parsed).sort()) sorted[key] = parsed[key];
   return { action: input.action, params: sorted };
 }
@@ -960,7 +1019,7 @@ export async function listPendingActions(env: Env, accountId: string) {
   ).bind(accountId, now).all<Pick<ActionRow, 'id' | 'principal' | 'label' | 'intent' | 'expires'>>();
   const origin = publicBase(env);
   return rows.results.map(r => {
-    const intent = JSON.parse(r.intent) as ActionIntent;
+    const intent = parseJsonAs(r.intent, isActionIntent, 'action intent');
     return {
       id: r.id,
       principal: r.principal,
@@ -998,7 +1057,7 @@ export async function submitAgentAction(
   principal: ActionPrincipal,
   input: unknown,
   options: { check?: boolean; requestId?: string } = {},
-): Promise<{ status: number; body: Record<string, unknown> }> {
+): Promise<{ status: number; body: ActionSubmissionBody }> {
   const db = env.ACCOUNTS;
   const now = Date.now();
 
@@ -1010,7 +1069,7 @@ export async function submitAgentAction(
     const state = row.expires > now
       ? row.state
       : row.state === 'pending' ? 'expired' : row.state === 'running' ? 'unknown' : row.state;
-    const intent = JSON.parse(row.intent) as ActionIntent;
+    const intent = parseJsonAs(row.intent, isActionIntent, 'action intent');
     return {
       status: state === 'pending' ? 202 : 200,
       body: {
@@ -1020,7 +1079,7 @@ export async function submitAgentAction(
         expires: row.expires,
         ...intent,
         ...(state === 'pending' ? { reviewUrl: `${publicBase(env)}/review-agent/${row.id}` } : {}),
-        ...(row.receipt ? { result: JSON.parse(row.receipt) } : {}),
+        ...(row.receipt ? { result: parseJson(row.receipt) } : {}),
       },
     };
   }
@@ -1168,7 +1227,7 @@ export async function handleAgentActions(
   throw new HttpError(405, 'method_not_allowed');
 }
 
-function describeParams(params: Record<string, unknown>): string {
+function describeParams(params: ActionParams): string {
   const entries = Object.entries(params);
   if (!entries.length) return '';
   return entries
@@ -1298,7 +1357,7 @@ export async function reviewAction(env: Env, req: Request, url: URL): Promise<Re
   if (row.state !== 'pending') return page('Request status is ' + escape(row.state) + '.');
   if (row.expires <= Date.now()) return page('Request expired. Ask the agent for a new link.', 410);
 
-  const intent: ActionIntent = JSON.parse(row.intent);
+  const intent = parseJsonAs(row.intent, isActionIntent, 'action intent');
   const spec = ACTIONS[intent.action];
   if (!spec) return page('Unsupported action.', 400);
   const required = await missingIdentity(env, session.accountId, intent.action);

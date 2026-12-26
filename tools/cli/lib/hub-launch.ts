@@ -115,11 +115,12 @@ export async function resolveHubCheckout(
   const candidates = resolvedPaths.filter((wt): wt is typeof wt & { canonical: string } => wt.canonical !== null);
   const requestedPath = await realpath(resolve(path, target)).catch(() => null);
   const matches = candidates.filter(wt => (target && wt.branch === target) || wt.canonical === requestedPath);
-  if (matches.length !== 1) {
+  const chosen = matches[0];
+  if (matches.length !== 1 || !chosen) {
     const requested = target ? `“${target}”` : 'the configured checkout';
     throw error('worktree_unavailable', `Expected one checkout for ${requested} in ${payload.repo}. Select a branch checked out on this runner or its worktree path.`);
   }
-  return { cwd: matches[0].canonical, ...(matches[0].branch ? { branch: matches[0].branch } : {}) };
+  return { cwd: chosen.canonical, ...(chosen.branch ? { branch: chosen.branch } : {}) };
 }
 
 export async function launchHubHarness(

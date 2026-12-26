@@ -179,7 +179,7 @@ export function parseAgentDiagnosticLine(rawLine: unknown): DiagnosticLine | nul
   }
 
   const m = RAW_FAULT_RE.exec(line);
-  if (m) {
+  if (m?.[1]) {
     return { kind: 'fault', severity: 'critical', code: m[1], page: null, message: line };
   }
   return null;
@@ -212,7 +212,7 @@ export function createHealthAlertMonitor({
 
   const prune = (t: number) => {
     const cutoff = t - windowMs;
-    while (events.length && events[0].at < cutoff) events.shift();
+    while (events[0] && events[0].at < cutoff) events.shift();
   };
 
   const buildReport = (t: number): AlertReport => {

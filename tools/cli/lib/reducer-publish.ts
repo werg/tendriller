@@ -8,6 +8,7 @@
 // is bound into its default domain, and every device folds it from that binding on.
 
 import type { PackedNode, PackedPackage as CanonicalPackedPackage, PageTopicBinding } from '../../../session/log-bindings.ts';
+import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
 
 export type { PackedNode, PageTopicBinding };
 
@@ -15,7 +16,7 @@ const ownerUnreachable = () => Object.assign(Error('Publishing reducers needs th
 
 /** Each extension answers its own shape. */
 export interface OwnerSession {
-  extensions?: { call?: (name: string, args: unknown[]) => Promise<unknown> };
+  extensions?: TypedPageExtensions;
 }
 
 export type LogBinding = Omit<PageTopicBinding, 'module'> & {
@@ -40,7 +41,7 @@ export type PackedPackage = Omit<CanonicalPackedPackage, 'nodes'> & {
 /** The log's bindings as the owner serves them (`log.bindings`): `{ logId, domains, topics }`. */
 export async function logBindings(session: OwnerSession): Promise<LogBindings> {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
-  return (await session.extensions.call('log.bindings', [])) as LogBindings;
+  return await session.extensions.call('log.bindings', []);
 }
 
 /** Every topic the page's log has, bound or not. */
@@ -82,7 +83,7 @@ export async function publishReducers(
   const packages = pkg ? [{ specifier: pkg.specifier, ref: pkg.ref, nodes: (pkg.casNodes ?? pkg.nodes ?? []).map(n => ({ hash: n.hash, bytes: n.bytes })) }] : [];
   const bindings = Object.fromEntries(Object.entries(topics).map(([topic, binding]) =>
     [topic, { module: binding.module, ...(binding.config === undefined ? {} : { config: binding.config }), ...(binding.export ? { export: binding.export } : {}), ...(binding.initialState === undefined ? {} : { initialState: binding.initialState }) }]));
-  return (await session.extensions.call('log.bind', [{ sources, packages, topics: bindings }])) as { bound: number; topics?: unknown };
+  return await session.extensions.call('log.bind', [{ sources, packages, topics: bindings }]);
 }
 
 /**

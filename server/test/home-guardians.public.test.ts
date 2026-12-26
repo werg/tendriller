@@ -38,9 +38,18 @@ async function accountWithHome(email: string) {
   /** A request from the account's signed-in Home browser. */
   const fetcher = (input: string | URL | Request, init: RequestInit = {}) =>
     req(String(input instanceof Request ? input.url : input), { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), Cookie: cookie, Origin: origin } });
+  type GuardianApiBody = {
+    error: { code: string };
+    link: string;
+    contact: { id: string };
+    incoming: unknown[];
+    contacts: Array<{ email: string }>;
+    guarding: unknown[];
+    [key: string]: unknown;
+  };
   const api = async (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') => {
     const res = await fetcher(`${origin}/_tendril/account/${path}`, body === undefined && method === 'GET' ? {} : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
-    return { status: res.status, body: await res.json().catch(() => null) as any };
+    return { status: res.status, body: await res.json().catch(() => null) as GuardianApiBody };
   };
   return { accountId, email, home, origin, fetcher, api };
 }
@@ -87,7 +96,7 @@ describe('trusted contacts between Personal Homes', () => {
     await eve.api('guardian-key', { publicKeyHex: eveKey.publicKeyHex, wrapKeyHex: bytesToHex(eveKey.wrapPublicKey) }, 'PUT');
     expect((await eve.api('guardians/accept', { token: link.body.link.split('guardian-invite=')[1] })).status).toBe(200);
     expect((await eve.api('guardians/leave', { homeId: owner.home.id })).status).toBe(200);
-    expect((await owner.api('guardians')).body.contacts.map((c: any) => c.email)).toEqual([ana.email]);
+    expect((await owner.api('guardians')).body.contacts.map(c => c.email)).toEqual([ana.email]);
     expect((await owner.api('guardians/remove', { id: toAna.body.contact.id })).status).toBe(200);
     expect((await ana.api('guardians')).body.guarding).toEqual([]);
   });

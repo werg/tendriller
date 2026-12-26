@@ -275,7 +275,7 @@ export async function teamCommand(
   const readHome = action === 'list' || action === 'show';
   const homeId = readHome ? (await resolveWorkspaceHomes(workspace, { signal })).account?.id : undefined;
   if (readHome && !homeId) throw failure('home_not_configured', 'Team reads need host:read on Personal Home. Owner review requests work without that grant.');
-  if (action === 'request' && !/^[a-f0-9-]{36}$/.test(slug)) throw failure('invalid_arguments', usage);
+  if (action === 'request' && (!slug || !/^[a-f0-9-]{36}$/.test(slug))) throw failure('invalid_arguments', usage);
   const token = (await workspace.credential()).token;
   const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
   if (!token || !serviceOrigin) {
@@ -310,7 +310,7 @@ export async function teamCommand(
     return p.id;
   }
 
-  if (readHome) return callTeamApi(`pages/${encodeURIComponent(homeId as string)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug) : ''));
+  if (readHome) return callTeamApi(`pages/${encodeURIComponent(homeId as string)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug ?? '') : ''));
   if (action === 'actions') return callTeamApi('actions');
   if (action === 'request') return callTeamApi('actions/' + slug);
   if (!slug) throw failure('invalid_arguments', usage);
@@ -318,9 +318,18 @@ export async function teamCommand(
   if (action === 'setup-releases') return runAction('team.releases', { slug, op: 'setup' });
   if (action === 'create') return runAction('team.create', { slug, ...(flags.name !== undefined ? { name: flags.name } : {}), ...(flags.description !== undefined ? { description: flags.description } : {}) });
   if (action === 'invite') return runAction('team.invite', { slug, role: flags.role ?? 'member', ...(flags.email !== undefined ? { email: flags.email } : {}), ...(flags.label !== undefined ? { label: flags.label } : {}) });
-  if (action === 'mount') return runAction('team.mount', { slug, path: arg3, tendrilId: await resolvePageId(arg4), kind: flags.kind ?? 'page' });
-  if (action === 'unmount') return runAction('team.unmount', { slug, path: arg3 });
-  if (action === 'transfer') return runAction('team.transfer', { slug, pageId: await resolvePageId(arg3), ...(flags.path !== undefined ? { path: flags.path } : {}), kind: flags.kind ?? 'page' });
+  if (action === 'mount') {
+    if (!arg3 || !arg4) throw failure('invalid_arguments', usage);
+    return runAction('team.mount', { slug, path: arg3, tendrilId: await resolvePageId(arg4), kind: flags.kind ?? 'page' });
+  }
+  if (action === 'unmount') {
+    if (!arg3) throw failure('invalid_arguments', usage);
+    return runAction('team.unmount', { slug, path: arg3 });
+  }
+  if (action === 'transfer') {
+    if (!arg3) throw failure('invalid_arguments', usage);
+    return runAction('team.transfer', { slug, pageId: await resolvePageId(arg3), ...(flags.path !== undefined ? { path: flags.path } : {}), kind: flags.kind ?? 'page' });
+  }
   throw failure('invalid_arguments', usage);
 }
 

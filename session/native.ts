@@ -240,6 +240,7 @@ async function scopedOperations(
   const args = [...frame.args];
   if (Object.hasOwn(OWNER_OPERATION_OPTIONS, frame.method)) {
     const index = OWNER_OPERATION_OPTIONS[frame.method];
+    if (index === undefined) throw failure('SUPERVISOR_PROTOCOL_INVALID');
     const options = args[index] as { readonly operationId?: unknown } | null | undefined;
     args[index] = { ...options, operationId: operation(options?.operationId) };
   } else if (frame.method.startsWith('operation.')) {

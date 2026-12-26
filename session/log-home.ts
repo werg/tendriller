@@ -580,7 +580,7 @@ export function homeExtensions(
       } catch {
         throw refused('HOME_RECOVERY_CODE_STALE', 'This Home recovery code has expired or belongs to a different Home.');
       } finally {
-        probe.close?.();
+        void probe.close?.();
       }
       const regs = probe.authority?.latest().registers;
       if (regs) {

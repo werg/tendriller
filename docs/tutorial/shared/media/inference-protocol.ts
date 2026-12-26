@@ -55,7 +55,7 @@ export interface ValidRequestOptions {
 export function normalizeEvidenceType(type: unknown): string | null {
   if (typeof type !== 'string' || type.length > 128 || /[\x00-\x1f\x7f]/u.test(type)) return null;
   if (IMAGE_TYPES.includes(type)) return type;
-  const base = type.split(';', 1)[0].trim().toLowerCase();
+  const base = (type.split(';', 1)[0] ?? '').trim().toLowerCase();
   return AUDIO_TYPES.includes(base) ? base : null;
 }
 

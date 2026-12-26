@@ -155,7 +155,7 @@ test("a click before the later parts are there opens the window at once, and doe
     await page.waitForTimeout(6_000);
     await expect(page.locator("output")).toHaveText("");
     away.resolve();
-    await expect.poll(() => namlu.worker.filter((call: any) => call.name === "money.pay").length).toBeGreaterThan(0);
+    await expect.poll(() => namlu.worker.filter((call: { name?: string }) => call.name === "money.pay").length).toBeGreaterThan(0);
     // In a window, or where the browser opens none any more, on Namlu's own page and back
     await expect.poll(() => namlu.payments.get("order-1")?.status).toBe("accepted");
   } finally {

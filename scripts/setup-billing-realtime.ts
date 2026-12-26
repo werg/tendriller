@@ -283,7 +283,9 @@ if (secrets.size > 0) {
 
 // 4. Apply the D1 migrations
 if (!args["skip-migrate"] && cfToken) {
-  console.log(`\nApplying D1 migrations to ${wranglerCfg.d1_databases[0].database_name}...`);
+  const dbName = wranglerCfg.d1_databases[0]?.database_name;
+  if (!dbName) throw Error("No D1 database configured in wrangler config.");
+  console.log(`\nApplying D1 migrations to ${dbName}...`);
   execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "ACCOUNTS", "--remote", "--config", configPath], {
     env: wranglerEnv,
     stdio: "inherit",

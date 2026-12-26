@@ -100,7 +100,8 @@ function mountSplit(desktop: HTMLElement, wm: WindowManager): (value: number) =>
   };
   handle.addEventListener('keydown', event => {
     const keys: Record<string, number> = { ArrowLeft: -SPLIT_STEP, ArrowRight: SPLIT_STEP, ArrowDown: -SPLIT_STEP, ArrowUp: SPLIT_STEP };
-    if (keys[event.key]) set(nextSplit(splitPercent(desktop), keys[event.key]));
+    const delta = keys[event.key];
+    if (delta !== undefined) set(nextSplit(splitPercent(desktop), delta));
     else if (event.key === 'Home') set(SPLIT_MIN);
     else if (event.key === 'End') set(SPLIT_MAX);
     else if (event.key === 'Enter') set(50);
@@ -237,8 +238,8 @@ export function mountTablist(list: HTMLElement | null, doc: Document = document)
     const to = rovingTarget(event.key, all.indexOf(doc.activeElement as HTMLButtonElement), all.length, { orientation: list.getAttribute('aria-orientation') ?? 'horizontal' });
     if (to === null) return;
     event.preventDefault();
-    all[to].click();
-    all[to].focus();
+    all[to]?.click();
+    all[to]?.focus();
   });
   new MutationObserver(sync).observe(list, { subtree: true, attributes: true, attributeFilter: ['aria-selected', 'hidden', 'disabled'] });
   sync();
@@ -264,7 +265,7 @@ export function mountMenuKeys(menu: HTMLElement | null, doc: Document = document
     const to = rovingTarget(event.key, items.indexOf(doc.activeElement as HTMLButtonElement), items.length, { orientation: 'vertical' });
     if (to === null) return;
     event.preventDefault();
-    items[to].focus();
+    items[to]?.focus();
   });
   new MutationObserver(() => {
     if (!menu.hidden) return;
@@ -290,7 +291,7 @@ function mountTaskbarArrows(): void {
     const to = rovingTarget(event.key, at, buttons.length);
     if (to === null) return;
     event.preventDefault();
-    buttons[to].focus();
+    buttons[to]?.focus();
   });
 }
 
@@ -342,7 +343,7 @@ function mountPaletteModal(): void {
     // Tab cycles inside, also from a result a click focused
     event.preventDefault();
     const at = items.indexOf(document.activeElement as HTMLInputElement | HTMLButtonElement);
-    items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+    items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length]?.focus();
   });
 }
 
@@ -405,6 +406,7 @@ export function mountDesktopA11y(wm: WindowManager) {
     if (!list.length) { announce('No window is open'); return; }
     const at = list.findIndex(w => w.id === wm.focusedId());
     const next = list[(at + step + list.length) % list.length];
+    if (!next) return;
     wm.focus(next.id);
     announce(`${next.title}, window ${list.indexOf(next) + 1} of ${list.length}`);
   };

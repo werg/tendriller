@@ -214,9 +214,11 @@ async function latestNotes(view: NotesView, limit: number): Promise<Note[]> {
     pages.push(page);
     if (page.length < size) break;
     remaining -= page.length;
-    before = { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id };
+    const first = page[0];
+    if (!first) break;
+    before = { authorTimestampMs: first.authorTimestampMs, id: first.id };
   }
-  return pages.length === 1 ? pages[0] : pages.reverse().flat();
+  return pages.length === 1 ? (pages[0] ?? []) : pages.reverse().flat();
 }
 
 export async function readNotes(view: NotesView, { limit = NOTES_PAGE }: { limit?: number } = {}) {

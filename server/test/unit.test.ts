@@ -44,7 +44,7 @@ describe("helpers", () => {
   });
 
   it("keeps a published page's own web-app manifest", () => {
-    const cfg = { id: "x", base: "/b/", version: 1, documentPath: null, application: { id: "12".repeat(32) }, features: { speech: null, shared_by: "owner" } } as any;
+    const cfg: Parameters<typeof injectRuntime>[1] = { id: "x", base: "/b/", version: 1, documentPath: null, application: { id: "12".repeat(32) }, features: { speech: null, shared_by: "owner" } };
     const html = injectRuntime('<head><link rel="icon manifest" href="/b/my-app.webmanifest"></head><body></body>', cfg);
     expect(html).toContain('href="/b/my-app.webmanifest"');
     expect(html).not.toContain('_tendril/manifest.webmanifest');

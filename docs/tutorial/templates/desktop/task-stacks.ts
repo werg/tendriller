@@ -108,7 +108,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
   }
   // `more`: a row that opens another window ({ attribute, value, text, run }), or null
   const showStack = (key: string, anchor: HTMLElement, group: TaskWindow[], more: More | null = null, { refresh = false } = {}) => {
-    const terminal = group[0].kind === 'terminal';
+    const terminal = group[0]?.kind === 'terminal';
     const hadFocus = menu.contains(document.activeElement);
     // Rows are kept by what they stand for, so the one with focus keeps it
     const old = new Map([...menu.querySelectorAll('button')].map(row => [row.dataset.row, row]));
@@ -185,10 +185,10 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       if (to === null) return;
       event.preventDefault();
       event.stopPropagation();
-      buttons[to].focus();
+      buttons[to]?.focus();
     };
     // Opening focuses the first row; updating keeps focus, unless its row went with its window
-    if (!refresh || (hadFocus && !menu.contains(document.activeElement))) rows[0].focus({ preventScroll: true });
+    if (!refresh || (hadFocus && !menu.contains(document.activeElement))) rows[0]?.focus({ preventScroll: true });
   };
   // A stack its button can open: kept for the open menu's update
   const stack = (key: string, anchor: HTMLElement, group: TaskWindow[], more: More | null = null) => {
@@ -240,8 +240,9 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       launcherOf(pin)?.click();
     } : null;
     const group = pinned[index];
-    if (!group.length) { idlePin(pin); return; }
+    if (!group?.length) { idlePin(pin); return; }
     const win = pick(group);
+    if (!win) { idlePin(pin); return; }
     rememberPin(pin);
     const name = pin.dataset.pinTitle || displayTitle(win);
     const task = describe(group, win, name);
@@ -267,8 +268,9 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
 
   // The other apps' buttons, kept by their stack so a re-render reuses them
   const previous = new Map(([...tabBar.children] as HTMLButtonElement[]).filter(node => node.dataset.taskKey).map(node => [node.dataset.taskKey, node]));
-  const nodes = rest.map(group => {
+  const nodes = rest.flatMap(group => {
     const win = pick(group);
+    if (!win) return [];
     const key = stackKey(win);
     let tab = previous.get(key);
     if (!tab) {
@@ -290,7 +292,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
     if (reconnecting) unbindDrag(tab); else bindDrag(tab, win);
     const openStack = task.count ? stack('tab:' + key, tab, group) : null;
     tab.onclick = () => openStack ? openStack() : choose(win.id);
-    return tab;
+    return [tab];
   });
   let empty = tabBar.querySelector<HTMLElement>('.wtab-empty');
   if (!empty) {

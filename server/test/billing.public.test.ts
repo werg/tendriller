@@ -57,7 +57,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       headers: { Authorization: `Bearer ${h.token}` },
     });
     expect(res.status).toBe(200);
-    const data = await res.json() as { account: Record<string, any> };
+    const data = await res.json() as { account: Record<string, unknown> };
     expect(data.account).toMatchObject({
       claimed: true,
       plan: "free",
@@ -269,7 +269,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(html).toContain("uncapped");
 
     // Mock Polar API for checkout, portal, and /v1/events/ingest
-    const fetched: Array<{ url: string; body: any }> = [];
+    const fetched: Array<{ url: string; body: { events?: unknown[] } | null }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : null;
@@ -281,7 +281,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
         return new Response(JSON.stringify({ customer_portal_url: "https://polar.sh/portal/sess_1" }), { status: 201 });
       }
       if (url.endsWith("/v1/events/ingest")) {
-        return new Response(JSON.stringify({ inserted: body.events.length }), { status: 200 });
+        return new Response(JSON.stringify({ inserted: body?.events?.length ?? 0 }), { status: 200 });
       }
       return new Response("not found", { status: 404 });
     });
@@ -313,10 +313,10 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     });
     const synced = await reconcileBillingAndUsage(billingEnv);
     expect(synced.flushedEvents).toBe(2);
-    const ingestCall = fetched.find(f => f.url.endsWith("/v1/events/ingest"));
-    expect(ingestCall?.body.events).toHaveLength(2);
-    expect(ingestCall?.body.events[0]).toMatchObject({ name: "media_egress_gb", external_customer_id: h.account });
-    expect(ingestCall?.body.events[1]).toMatchObject({ name: "mcp_overage_calls", external_customer_id: h.account });
+    const ingestEvents = fetched.find(f => f.url.endsWith("/v1/events/ingest"))?.body?.events;
+    expect(ingestEvents).toHaveLength(2);
+    expect(ingestEvents?.[0]).toMatchObject({ name: "media_egress_gb", external_customer_id: h.account });
+    expect(ingestEvents?.[1]).toMatchObject({ name: "mcp_overage_calls", external_customer_id: h.account });
 
     // Second reconciliation emits 0 duplicate events
     const second = await reconcileBillingAndUsage(billingEnv);

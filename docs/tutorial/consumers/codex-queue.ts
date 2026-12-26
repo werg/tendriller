@@ -513,7 +513,7 @@ async function admitRequest(
     '--thread',
     selected.threadId,
     '--message',
-    (row.input as NonNullable<Delivery['input']>)[0].text,
+    (row.input as NonNullable<Delivery['input']>)[0]?.text ?? '',
     ...(route.resume ? ['--resume'] : []),
     '--remote',
     selected.remote,
@@ -1420,14 +1420,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const values = new Map<string, string>();
       const boolFlags = new Set<string>();
       for (let index = 0; index < args.length; ) {
-        if (args[index] === '--no-broadcasts' || args[index] === '--no-liveness' || args[index] === '--announce-liveness') {
-          boolFlags.add(args[index]);
+        const flag = args[index] ?? '';
+        const value = args[index + 1];
+        if (flag === '--no-broadcasts' || flag === '--no-liveness' || flag === '--announce-liveness') {
+          boolFlags.add(flag);
           index += 1;
           continue;
         }
-        if (!['--workspace', '--thread-cwd', '--pages', '--thread', '--topics', '--remote', '--state-dir', '--remote-auth-token-env', '--on-unsupported'].includes(args[index])
-          || !args[index + 1] || values.has(args[index])) throw Error(usage);
-        values.set(args[index], args[index + 1]);
+        if (!['--workspace', '--thread-cwd', '--pages', '--thread', '--topics', '--remote', '--state-dir', '--remote-auth-token-env', '--on-unsupported'].includes(flag)
+          || !value || values.has(flag)) throw Error(usage);
+        values.set(flag, value);
         index += 2;
       }
       for (const required of ['--workspace', '--pages', '--thread', '--topics']) if (!values.has(required)) throw Error(usage);

@@ -133,7 +133,7 @@ export async function putUnlessHostHolds<Hash extends string | null>(
   app: HeldContentApp,
   put: (cas: ContentAddressedStore) => Promise<Hash>,
 ): Promise<Hash> {
-  return (await putAllUnlessHostHolds(app, [put]))[0];
+  return (await putAllUnlessHostHolds(app, [put]))[0] as Hash;
 }
 
 /** The most hashes one `holdsContent` request asks about (the log service's limit). */
@@ -165,7 +165,10 @@ export async function putAllUnlessHostHolds<Hash extends string | null>(
   // Write sequentially into `app.cas` so parallel multi-chunk DAGs do not contend on CAS retention revision.
   const out: Hash[] = [];
   for (let i = 0; i < puts.length; i++) {
-    out.push(held.has(hashes[i]) ? hashes[i] : await puts[i](app.cas));
+    const hash = hashes[i];
+    const put = puts[i];
+    if (hash !== undefined && held.has(hash)) out.push(hash);
+    else if (put) out.push(await put(app.cas));
   }
   return out;
 }

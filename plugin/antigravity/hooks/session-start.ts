@@ -113,8 +113,8 @@ function inspectCachedAdvisories(root: string): string[] {
       (!a.match || Object.keys(a.match).length === 0) &&
       (a.kind === 'upgrade' || a.kind === 'security' || a.severity === 'critical' || a.severity === 'warning'),
   );
-  if (active.length > 0) {
-    const first = active[0];
+  const first = active[0];
+  if (first) {
     notices.push(`Tendriller workspace (${root}): ${active.length} verified release-channel advisor${active.length === 1 ? 'y' : 'ies'} (${first.title ?? first.id}${first.action ? `; next: \`${first.action}\`` : ''}).`);
   }
   const stale = Array.isArray(channelCache.staleChannels) ? [...channelCache.staleChannels] : [];

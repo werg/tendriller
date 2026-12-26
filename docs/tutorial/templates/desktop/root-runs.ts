@@ -42,7 +42,7 @@ export function packageChanges(argv: readonly string[]) {
   const args = argv.slice(3);
   if (argv[2] === 'remove') return args.map(name => ({ name, ref: null }));
   if (argv[2] !== 'install') return null;
-  const installs = args.map(arg => /^([^=]+)=(cas:sha256-[0-9a-f]{64})$/u.exec(arg)).flatMap(m => m ? [{ name: m[1], ref: m[2] }] : []);
+  const installs = args.map(arg => /^([^=]+)=(cas:sha256-[0-9a-f]{64})$/u.exec(arg)).flatMap(m => m?.[1] && m[2] ? [{ name: m[1], ref: m[2] }] : []);
   return installs.length === args.length ? installs : null;
 }
 

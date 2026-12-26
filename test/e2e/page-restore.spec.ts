@@ -29,9 +29,9 @@ test('an archived page whose host copy was deleted comes back from its running a
       env: { ...process.env, TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' } });
     return JSON.parse(stdout);
   };
-  const events: any[] = [];
+  const events: Array<Record<string, unknown>> = [];
   // A failed wait names what the agent program last reported.
-  const waitFor = (match: (event: any) => boolean, label: string, timeoutMs: number) => program!.waitFor(match, label, timeoutMs)
+  const waitFor = (match: (event: Record<string, unknown>) => boolean, label: string, timeoutMs: number) => program!.waitFor(match, label, timeoutMs)
     .catch((error: Error) => { throw Error(`${error.message.split('\n')[0]}\nLast agent events: ${JSON.stringify(events.slice(-20))}`); });
   let program: ReturnType<typeof startAgentProgram> | undefined, token: string | undefined, pageId: string | undefined, owners: BrowserContext | undefined;
   try {
@@ -90,7 +90,7 @@ test('an archived page whose host copy was deleted comes back from its running a
     const deleted = await (await http.post(`${SERVICE}/api/account/pages/bulk`, { headers: owner, data: { action: 'delete_host_data', ids: [pageId] } })).json();
     expect(deleted.results).toEqual([{ id: pageId, ok: true, lifecycle: 'host_data_deleted' }]);
     const tombstones = await tendril('pages', '--state', 'host_data_deleted');
-    expect(tombstones.pages.map((page: any) => [page.id, page.local])).toEqual([[pageId, true]]);
+    expect(tombstones.pages.map((page: { id: string; local: boolean }) => [page.id, page.local])).toEqual([[pageId, true]]);
     // The host has nothing left to serve: no publication and no page data.
     const listed = await (await http.get(`${SERVICE}/api/account/pages?state=host_data_deleted&search=${encodeURIComponent('Restore round trip')}`, { headers: owner })).json();
     expect(listed.pages).toEqual([expect.objectContaining({ id: pageId, bytes: 0 })]);
@@ -111,7 +111,7 @@ test('an archived page whose host copy was deleted comes back from its running a
     await again.goto(pageUrl);
     await expect(again.locator('#notes')).toContainText(NOTE, { timeout: 90_000 });
     await waitFor(e => e.page === pageId && e.state === 'running', 'the agent is online on the page again', 60_000);
-    expect((await tendril('pages')).pages.find((page: any) => page.id === pageId)).toMatchObject({ lifecycle: 'active' });
+    expect((await tendril('pages')).pages.find((page: { id: string }) => page.id === pageId)).toMatchObject({ lifecycle: 'active' });
     await tendril('command', 'putNote', JSON.stringify({ noteId: 'after', text: 'Written after the restore' }), '--operation', 'after-restore-note', '--page', SLUG, '--wait', 'materialized');
     await expect(again.locator('#notes')).toContainText('Written after the restore', { timeout: 60_000 });
 

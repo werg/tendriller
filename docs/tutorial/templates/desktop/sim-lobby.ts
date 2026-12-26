@@ -110,7 +110,7 @@ export function lobbyView({
     const you = holder.author === me?.author;
     const colour = seatColour(slot);
     return [Object.freeze({
-      slot, here, you, colour: colour.hex, colourName: colour.name,
+      slot, here, you, colour: colour?.hex ?? '', colourName: colour?.name ?? '',
       name: here ? 'You' : you ? 'You, in another tab' : personName(holder.author, labels),
       live: here || live.has(slot), away: !you && Boolean(stale(holder)), ready: Boolean(holder.ready),
     })];
@@ -124,7 +124,7 @@ export function lobbyView({
   const others = new Set(viewers.filter(device => device && device !== me?.author && !playing.has(device)));
   const watching = others.size + (role === 'spectator' ? 1 : 0);
   const count = present.length;
-  const headline = role === 'player' ? `You're playing in ${seatColour(seat).name}`
+  const headline = role === 'player' ? `You're playing in ${seatColour(seat)?.name ?? 'seat ' + (seat + 1)}`
     : 'Watching' + (count ? ` · ${count} ${count === 1 ? 'player' : 'players'}` : '') +
       (!canWrite ? ' · you can watch only' : place >= 0 ? ' · there is room to join' : ' · the game is full');
   // Before a gated match starts, a writer is asked to bring friends: as many as there is room for
@@ -272,13 +272,15 @@ export function lifeActivity({ seats = () => [], labels = () => null, limit = 8 
       let added = 0;
       for (const [seat, tick, vector] of facts) {
         const op = vector?.[0];
-        const what = op === 10 ? 'set the speed to ' + (LIFE_SPEEDS[vector[1]] ?? `one generation every ${vector[1]} ticks`)
+        if (op === undefined) continue;
+        const speedTick = vector[1] ?? 1;
+        const what = op === 10 ? 'set the speed to ' + (LIFE_SPEEDS[speedTick] ?? `one generation every ${speedTick} ticks`)
           : LIFE_EVENTS[op as keyof typeof LIFE_EVENTS];
         const key = seat + ':' + tick;
         if (!what || seen.has(key)) continue;
         const holder = seats()[seat];
         seen.set(key, Object.freeze({
-          seat, tick, op, colour: seatColour(seat).hex,
+          seat, tick, op, colour: seatColour(seat)?.hex ?? '',
           text: (holder ? personName(holder.author, labels()) : 'Someone') + ' ' + what,
         }));
         added++;
@@ -309,15 +311,17 @@ export function touchVector(
   const put = (name: string, amount: number) => {
     const i = index.get(name);
     if (i === undefined) return;
-    const [, min, max] = fields[i];
+    const field = fields[i];
+    if (!field) return;
+    const [, min, max] = field;
     const value = Math.round(amount >= 0 ? amount * max : -amount * min);
-    vector[i] = Math.max(min, Math.min(max, vector[i] + value));
+    vector[i] = Math.max(min, Math.min(max, (vector[i] ?? 0) + value));
   };
   const dead = touch?.dead ?? 0.2;
   const axis = (v: number) => (Math.abs(v) < dead ? 0 : Math.max(-1, Math.min(1, v)));
-  if (touch?.stick) {
-    put(touch.stick[0], axis(stick[0]));
-    put(touch.stick[1], -axis(stick[1]));
+  if (touch?.stick?.[0] !== undefined && touch.stick[1] !== undefined) {
+    put(touch.stick[0], axis(stick[0] ?? 0));
+    put(touch.stick[1], -axis(stick[1] ?? 0));
   }
   for (const [field, sign] of held) put(field, sign);
   return vector;
@@ -353,9 +357,9 @@ export function stampInput(name: string, x: number, y: number, facing: number, w
 /** The cells `stampInput(...)` brings to life, as [x, y] (null for the random soup). */
 export function stampCells(name: string, x: number, y: number, facing: number, width: number, height: number) {
   const stamp = LIFE_STAMPS[name] as LifeStamp; // stampInput refuses an unknown one
-  const [, ox, oy, a] = stampInput(name, x, y, facing, width, height);
+  const [, ox = 0, oy = 0, a = 0] = stampInput(name, x, y, facing, width, height);
   if (!stamp.cells) return null;
-  return stamp.cells.map(([dx, dy]) => [(ox + (a & 1 ? stamp.w - 1 - dx : dx)) % width, (oy + (a & 2 ? stamp.h - 1 - dy : dy)) % height]);
+  return stamp.cells.map(([dx = 0, dy = 0]) => [(ox + (a & 1 ? stamp.w - 1 - dx : dx)) % width, (oy + (a & 2 ? stamp.h - 1 - dy : dy)) % height]);
 }
 
 /**

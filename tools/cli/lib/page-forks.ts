@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import type { FamilyPlace } from '@tendriller/core/log-forks';
+import type { TypedPageExtensions } from '../../../session/page-session.ts';
 import type { ListenPage, Listening } from './page-listening.ts';
 import { pageSource, buildAndPublishWorkspacePage, importSharedKitModule, initializeWorkspacePage, INSTANCE_FORMAT } from './page-publish.ts';
-import type { Attach, GenesisOptions } from './page-publish.ts';
+import type { GenesisOptions, OwnedSession } from './page-publish.ts';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.ts';
 import { withSession } from './session.ts';
 import { savePrivateJson } from './workspace.ts';
@@ -97,6 +98,17 @@ export async function copyForkSource(workspace: Workspace, sourceSlug: string, t
   return { kind: source.kind === 'instance' ? INSTANCE_FORMAT : 'source', directory: destination };
 }
 
+export type ForkSession = Omit<OwnedSession['session'], 'extensions'> & {
+  extensions?: TypedPageExtensions;
+};
+
+export interface OwnedForkSession {
+  session: ForkSession;
+  detach(): Promise<unknown>;
+}
+
+export type ForkAttach = (slug: string, options?: { signal?: AbortSignal; autoStart?: boolean }) => Promise<OwnedForkSession>;
+
 export interface ForkWorkspacePageOptions {
   name?: string;
   description?: string;
@@ -106,7 +118,7 @@ export interface ForkWorkspacePageOptions {
   keepParentWriters?: boolean;
   publish?: boolean;
   signal?: AbortSignal;
-  attach?: Attach;
+  attach?: ForkAttach;
   agentHandle?: string;
   genesis?: GenesisOptions;
   listen?: ((page: ListenPage) => Promise<Listening>) | null;
@@ -130,7 +142,8 @@ export async function forkWorkspacePage(
   signal?.throwIfAborted();
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --clean.');
   if (starter === 'follow') starter = 'state';
-  if (!['state', 'clean'].includes(starter)) throw fail('invalid_fork_request', 'Choose --clean or the default copy of current data.');
+  if (starter !== 'state' && starter !== 'clean') throw fail('invalid_fork_request', 'Choose --clean or the default copy of current data.');
+  const normalizedStarter: 'state' | 'clean' = starter;
   if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers needs --follow-parent.');
   if (mode === 'open' && starter === 'clean') throw fail('invalid_fork_request', 'A copy that follows its parent starts from its current data: leave out --clean.');
   const sourcePage = await workspace.page(sourceRef);
@@ -153,15 +166,13 @@ export async function forkWorkspacePage(
     const { agentLogIdentity } = await importSharedKitModule<typeof import('@tendriller/kit/native-page')>(workspace.root, 'native-page');
     const identity = await agentLogIdentity(context);
     const requestId = `cli-fork-${digest(Buffer.from(`${sourcePage.id}:${page.id}`)).slice(0, 48)}`;
-    const { sealed, skipped, familyPlace } = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => {
+    const prepared = await withSession(options => attach(sourcePage.slug, options), ({ session: source }) => {
       if (typeof source.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', 'This needs the source page owner (tendril agent run).');
       return source.extensions.call('page.branch.prepare', [{ requestId, publicKey: identity.publicKeyHex,
-        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter, mode }]) as Promise<{
-        sealed: { ct: Uint8Array; [member: string]: unknown };
-        skipped: unknown;
-        familyPlace: unknown;
-      }>;
+        wrapKey: Buffer.from(identity.wrapPublicKey).toString('hex'), starter: normalizedStarter, mode }]);
     }, { signal });
+    if (!prepared) throw fail('OWNER_UNREACHABLE', 'The source page owner did not prepare a fork seed.');
+    const { sealed, skipped, familyPlace } = prepared;
     kept = { format: 'tendriller-page-fork-seed/v1', context: `${requestId}/${identity.publicKeyHex}`, skipped,
       sealed: { ...sealed, ct: Buffer.from(sealed.ct).toString('hex') } };
     await context.savePrivate('fork-seed.json', kept);
@@ -225,13 +236,13 @@ const MERGE_FILE = 'fork-merge.json';
 const FAMILY_PAGES = 4096;
 
 /** Read one page's family commands after `after`, page by page (`forks.familyFacts`). */
-async function* familyPages(attach: Attach, slug: string, after: FamilyPlace | undefined, signal: AbortSignal | undefined) {
+async function* familyPages(attach: ForkAttach, slug: string, after: FamilyPlace | undefined, signal: AbortSignal | undefined) {
   let place = after ?? {};
   for (let i = 0; i < FAMILY_PAGES; i++) {
     signal?.throwIfAborted();
     const page = await withSession(options => attach(slug, options), ({ session }) => {
       if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
-      return session.extensions.call('forks.familyFacts', [{ after: place }]) as Promise<{ facts: FamilyFact[]; next: FamilyPlace }>;
+      return session.extensions.call('forks.familyFacts', [{ after: place }]);
     }, { signal });
     if (!page.facts.length) return;
     yield { facts: page.facts, next: page.next };
@@ -240,10 +251,10 @@ async function* familyPages(attach: Attach, slug: string, after: FamilyPlace | u
 }
 
 /** Import encoded family commands into a page (`forks.importFamily`). */
-function importInto(attach: Attach, slug: string, facts: string[], admitAuthors: boolean, signal: AbortSignal | undefined): Promise<{ results: ImportResult[] }> {
+function importInto(attach: ForkAttach, slug: string, facts: string[], admitAuthors: boolean, signal: AbortSignal | undefined): Promise<{ results: ImportResult[] }> {
   return withSession(options => attach(slug, options), ({ session }) => {
     if (typeof session.extensions?.call !== 'function') throw fail('OWNER_UNREACHABLE', `This needs ${slug}'s page owner (tendril agent run).`);
-    return session.extensions.call('forks.importFamily', [{ facts, admitAuthors }]) as Promise<{ results: ImportResult[] }>;
+    return session.extensions.call('forks.importFamily', [{ facts, admitAuthors }]);
   }, { signal });
 }
 
@@ -262,7 +273,7 @@ const tally = (summary: Tally, results: ImportResult[]): void => {
 export async function followWorkspacePage(
   workspace: Workspace,
   copyRef: string,
-  { attach, dryRun = false, signal }: { attach?: Attach; dryRun?: boolean; signal?: AbortSignal } = {},
+  { attach, dryRun = false, signal }: { attach?: ForkAttach; dryRun?: boolean; signal?: AbortSignal } = {},
 ) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to follow a parent.');
   const copy = await workspace.page(copyRef);
@@ -290,7 +301,7 @@ export async function mergeWorkspacePages(
   workspace: Workspace,
   copyRef: string,
   targetRef: string,
-  { operations, dryRun = false, attach, signal }: { operations?: string; dryRun?: boolean; attach?: Attach; signal?: AbortSignal } = {},
+  { operations, dryRun = false, attach, signal }: { operations?: string; dryRun?: boolean; attach?: ForkAttach; signal?: AbortSignal } = {},
 ) {
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the page participants to merge.');
   const copy = await workspace.page(copyRef), target = await workspace.page(targetRef);

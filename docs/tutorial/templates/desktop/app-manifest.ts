@@ -88,7 +88,7 @@ export function appManifestOf(appName: unknown): DesktopAppManifest | null {
   const direct = MANIFEST_MAP.get(appName);
   if (direct) return direct;
   const base = appName.split('/').pop();
-  if (isNanoEditor(appName)) return PROCESS_MANIFESTS.nano;
+  if (isNanoEditor(appName)) return PROCESS_MANIFESTS.nano ?? null;
   return base ? (MANIFEST_MAP.get(base) ?? null) : null;
 }
 

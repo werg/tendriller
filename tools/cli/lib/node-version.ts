@@ -51,7 +51,7 @@ export function nodeVersionProblem(
   }: NodeVersionCheckOptions = {},
 ): NodeVersionProblem | null {
   if (otherRuntime) return null;
-  const major = Number.parseInt(String(version).replace(/^v/u, '').split('.')[0], 10);
+  const major = Number.parseInt(String(version).replace(/^v/u, '').split('.')[0] ?? '', 10);
   if (Number.isInteger(major) && major >= MINIMUM_NODE_MAJOR) return null;
   return {
     code: 'node_unsupported',

@@ -169,6 +169,7 @@ export const actions = {
     const usedIds = new Set<string>();
     for (let i = 0; i < rawPages.length; i++) {
       const p = rawPages[i];
+      if (!p) continue;
       const rawKey = p.id || p.slug || (p.path === '/' ? 'home' : String(p.path || p.label || `page-${i + 1}`).replace(/^\/+/, ''));
       const baseId = String(rawKey).replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || `page-${i + 1}`;
       let id = baseId;

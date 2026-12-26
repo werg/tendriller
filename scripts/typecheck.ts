@@ -28,7 +28,7 @@ if (hygiene.length > 0) {
 const tsc = join(root, 'node_modules/typescript/bin/tsc');
 // Emit composite declarations for shared multi-runtime `contract/` + `session/` so Workers-only
 // `server/tsconfig.json` type-checks cleanly against their real declarations without DOM globals.
-const coreRef = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.core-ref.json'], { cwd: root, stdio: 'inherit' });
+const coreRef = spawnSync(process.execPath, [tsc, '-b', 'tsconfig.core-ref.json'], { cwd: root, stdio: 'inherit' });
 if (coreRef.status !== 0) process.exit(coreRef.status ?? 1);
 
 const projects: readonly { readonly name: string; readonly config: string }[] = [

@@ -78,9 +78,9 @@ export async function agent(handle: PageHandle, path = '', method = 'GET', body?
     Authorization: `Bearer ${handle.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
   }, data: body === undefined ? undefined : JSON.stringify(body) });
   const raw = await response.text();
-  let data: any;
+  let data: unknown;
   try { data = JSON.parse(raw); } catch { data = raw; }
-  return { status: response.status(), data };
+  return { status: response.status(), data: data as Record<string, unknown> & { url?: string } };
 }
 
 export function publish(handle: Handle, body: string) {
@@ -119,8 +119,8 @@ export async function openClaimed(page: Page, handle: PageHandle) {
   await claim(page.context(), handle);
   await page.goto(localPageUrl(handle));
   await page.waitForURL(url => url.hostname.endsWith('.pages.localhost') && url.port === new URL(SERVICE).port, { timeout: 15_000 });
-  await page.waitForFunction(() => typeof (window as any).tendril?.ready === 'function');
-  await page.evaluate(() => (window as any).tendril.ready());
+  await page.waitForFunction(() => typeof (window as { tendril?: { ready?: () => unknown } }).tendril?.ready === 'function');
+  await page.evaluate(() => (window as { tendril?: { ready?: () => unknown } }).tendril!.ready!());
 }
 /** Deletes the page; revoking the agent too keeps the owner's unclaimed-agent capacity free. */
 export async function deletePage(handle: PageHandle, { revokeAgent = true } = {}) {

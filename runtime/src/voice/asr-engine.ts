@@ -117,7 +117,8 @@ export function startBrowserLocalStream(options: {
     let nextPending = "";
     for (let i = 0; i < (event.results?.length ?? 0); i++) {
       const result = event.results![i];
-      const transcript = String(result?.[0]?.transcript ?? "").trim();
+      if (!result) continue;
+      const transcript = String(result[0]?.transcript ?? "").trim();
       if (!transcript) continue;
       if (result.isFinal) nextConfirmed = nextConfirmed ? `${nextConfirmed} ${transcript}` : transcript;
       else nextPending = nextPending ? `${nextPending} ${transcript}` : transcript;

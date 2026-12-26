@@ -74,6 +74,10 @@ type TerminalWidgetsWindow = Window & typeof globalThis & {
   Views: {
     renderTerminalView: (host: Element, options: unknown) => unknown;
     createTerminalView?: (host: Element, options: unknown) => unknown;
+    desktopProcessViews: (options: unknown) => {
+      mountTuiBody: (win: unknown, body: Element) => { update: () => void; fit: () => void };
+    };
+    mountProcessScrubber: (body: Element, options: unknown) => unknown;
   };
   ran: string[];
   stopped: number;
@@ -835,14 +839,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
     const w = window as TerminalWidgetsWindow;
-    const Views = (window as unknown as {
-      Views: {
-        desktopProcessViews: (options: unknown) => {
-          mountTuiBody: (win: unknown, body: Element) => { update: () => void; fit: () => void };
-        };
-        mountProcessScrubber: (body: Element, options: unknown) => unknown;
-      };
-    }).Views;
+    const Views = w.Views;
     const body = document.querySelector('main')!;
     const proc: {
       pid: string;

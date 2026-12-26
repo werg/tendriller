@@ -116,7 +116,12 @@ function markdown({ plan, rows, problems }: { plan: PlanFile; rows: ReportRow[];
 function main(argv: string[]): number {
   const args: { plan?: string; reports?: string; store?: string; entries: string[] } = { entries: [] };
   for (let index = 0; index < argv.length; index++) {
-    const value = (): string => argv[++index];
+    const flag = argv[index];
+    const value = (): string => {
+      const next = argv[++index];
+      if (next === undefined) throw Error(`missing value for ${flag}`);
+      return next;
+    };
     if (argv[index] === '--plan') args.plan = value();
     else if (argv[index] === '--reports') args.reports = value();
     else if (argv[index] === '--store') args.store = value();

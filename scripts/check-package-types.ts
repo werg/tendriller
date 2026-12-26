@@ -48,6 +48,8 @@ try {
         module: 'NodeNext',
         lib: ['ES2024', 'DOM', 'DOM.Iterable', 'DOM.AsyncIterable'],
         strict: true,
+        // Catches cross-package `.d.mts` drift between `@chronolog/*` and `@tendriller/*` at build time.
+        skipLibCheck: false,
         noEmit: true,
         types: ['node'],
       },

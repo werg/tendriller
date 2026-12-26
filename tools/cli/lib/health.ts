@@ -309,7 +309,7 @@ export function createAgentHealthTracker({
 
   const prune = (t: number) => {
     const cutoff = t - windowMs;
-    while (events.length && events[0].at < cutoff) events.shift();
+    while (events.length && (events[0]?.at ?? Infinity) < cutoff) events.shift();
   };
 
   const buildReport = (t: number, severity: 'critical' | 'warn'): HealthAlert => {

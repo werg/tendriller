@@ -27,7 +27,7 @@ import {
   interpolateHtml,
   packageEncryptedSandboxBuild,
 } from '../contract/sandbox-package.ts';
-import type { BuildAttestation, PublicBranding, RuntimeImportmap } from '../contract/sandbox-package.ts';
+import type { BuildAttestation, PackageSandboxBuildOptions, PublicBranding, RuntimeImportmap } from '../contract/sandbox-package.ts';
 export type { BuildAttestation };
 import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.ts';
 import type {
@@ -222,10 +222,10 @@ export interface PublishSandboxBuildOptions {
   branch?: string;
   group?: string;
   encrypted?: boolean;
-  configuration?: Record<string, unknown>;
-  params?: Record<string, unknown>;
+  configuration?: PackageSandboxBuildOptions['configuration'];
+  params?: Exclude<PackageSandboxBuildOptions['params'], null>;
   pageName?: string;
-  publication?: Record<string, unknown>;
+  publication?: Exclude<PackageSandboxBuildOptions['publication'], null>;
   skipPublicShell?: boolean;
   sourceCommit?: string | null;
   sourceTreeHash?: string | null;
@@ -244,8 +244,8 @@ export interface ProposeUiBranchOptions {
   group?: string;
   publish?: boolean;
   request?: PageHostRequest;
-  configuration?: Record<string, unknown>;
-  params?: Record<string, unknown>;
+  configuration?: PackageSandboxBuildOptions['configuration'];
+  params?: Exclude<PackageSandboxBuildOptions['params'], null>;
   pageName?: string;
   pageUrl?: string | null;
   commitSource?: boolean;
@@ -260,10 +260,10 @@ export interface HandleOsPreviewOptions {
   signal?: AbortSignal;
   group?: string;
   allowDefaultBranch?: boolean;
-  configuration?: Record<string, unknown>;
-  params?: Record<string, unknown>;
+  configuration?: PackageSandboxBuildOptions['configuration'];
+  params?: Exclude<PackageSandboxBuildOptions['params'], null>;
   pageName?: string;
-  publication?: Record<string, unknown>;
+  publication?: Exclude<PackageSandboxBuildOptions['publication'], null>;
   skipPublicShell?: boolean;
 }
 
@@ -357,7 +357,7 @@ export async function installSandboxBuilder(
 async function sriSha256(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   let binary = '';
-  for (let i = 0; i < digest.length; i++) binary += String.fromCharCode(digest[i]);
+  for (let i = 0; i < digest.length; i++) binary += String.fromCharCode(digest[i] ?? 0);
   return `sha256-${globalThis.btoa(binary)}`;
 }
 
@@ -1208,7 +1208,10 @@ export async function handleOsPreview(
   const paths = Object.keys(staged.files);
   if (!privateLog) assertPublicSourceSafe(paths);
   if (paths.some((path) => /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path))) fail('preview_path_invalid');
-  const entries = paths.map((path) => ({ path, bytes: staged.files[path] }));
+  const entries = paths.flatMap((path) => {
+    const bytes = staged.files[path];
+    return bytes ? [{ path, bytes }] : [];
+  });
   const release = await preparePublication(entries);
   if (release.treeRoot !== staged.treeRoot || (treeRoot !== undefined && treeRoot !== release.treeRoot)) fail('preview_tree_mismatch');
   const summary = { branch, osName, treeRoot: release.treeRoot, files: release.files, encrypted: privateLog };

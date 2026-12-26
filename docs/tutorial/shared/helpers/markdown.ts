@@ -140,7 +140,7 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i];
+    const line = lines[i] ?? '';
     if (!line.trim()) { i++; continue; }
 
     // Fenced code block
@@ -149,8 +149,8 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
       const lang = fence[1] || '';
       const buf: string[] = [];
       i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
-        buf.push(lines[i]);
+      while (i < lines.length && !/^```\s*$/.test((lines[i] ?? '').trim())) {
+        buf.push(lines[i] ?? '');
         i++;
       }
       if (i < lines.length) i++;
@@ -181,10 +181,10 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
     // Heading
     const heading = /^(#{1,6})\s+(.+)$/.exec(line.trim());
     if (heading) {
-      const level = Math.min(6, Math.max(1, heading[1].length));
+      const level = Math.min(6, Math.max(1, (heading[1] ?? '#').length));
       const h = document.createElement(`h${options.compact ? Math.min(6, level + 2) : level}`);
       h.className = 'md-h';
-      h.append(renderInlineMarkdown(heading[2].trim(), options));
+      h.append(renderInlineMarkdown((heading[2] ?? '').trim(), options));
       frag.append(h);
       i++;
       continue;
@@ -193,8 +193,8 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
     // Blockquote
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+      while (i < lines.length && /^\s*>\s?/.test(lines[i] ?? '')) {
+        quoteLines.push((lines[i] ?? '').replace(/^\s*>\s?/, ''));
         i++;
       }
       const bq = document.createElement('blockquote');
@@ -205,13 +205,16 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
     }
 
     // Pipe table
-    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+    const nextLine = lines[i + 1];
+    if (line.includes('|') && nextLine !== undefined && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(nextLine)) {
       const splitRow = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
       const headers = splitRow(line);
       i += 2;
       const bodyRows: string[][] = [];
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-        bodyRows.push(splitRow(lines[i]));
+      while (i < lines.length) {
+        const rowLine = lines[i] ?? '';
+        if (!rowLine.includes('|') || !rowLine.trim()) break;
+        bodyRows.push(splitRow(rowLine));
         i++;
       }
       const wrap = document.createElement('div');
@@ -247,20 +250,20 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
     if (/^\s*[-*+]\s+/.test(line)) {
       const ul = document.createElement('ul');
       ul.className = 'md-list';
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        const body = lines[i].replace(/^\s*[-*+]\s+/, '');
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i] ?? '')) {
+        const body = (lines[i] ?? '').replace(/^\s*[-*+]\s+/, '');
         const li = document.createElement('li');
         const task = /^\[( |x|X)\]\s+(.*)$/.exec(body);
         if (task) {
           li.className = 'md-task';
-          const checked = task[1].toLowerCase() === 'x';
+          const checked = (task[1] ?? '').toLowerCase() === 'x';
           li.dataset.done = String(checked);
           const box = document.createElement('span');
           box.className = 'md-check';
           box.textContent = checked ? '✓' : '';
           box.setAttribute('aria-hidden', 'true');
           const txt = document.createElement('span');
-          txt.append(renderInlineMarkdown(task[2], options));
+          txt.append(renderInlineMarkdown(task[2] ?? '', options));
           li.append(box, txt);
         } else {
           li.append(renderInlineMarkdown(body, options));
@@ -276,9 +279,9 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
     if (/^\s*\d+\.\s+/.test(line)) {
       const ol = document.createElement('ol');
       ol.className = 'md-list';
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i] ?? '')) {
         const li = document.createElement('li');
-        li.append(renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ''), options));
+        li.append(renderInlineMarkdown((lines[i] ?? '').replace(/^\s*\d+\.\s+/, ''), options));
         ol.append(li);
         i++;
       }
@@ -288,17 +291,19 @@ export function renderMarkdown<Link extends MarkdownLink = MarkdownLink>(
 
     // Paragraph (join contiguous plain lines)
     const para: string[] = [];
-    while (
-      i < lines.length
-      && lines[i].trim()
-      && !/^```/.test(lines[i].trim())
-      && !/^#{1,6}\s+/.test(lines[i].trim())
-      && !/^\s*>\s?/.test(lines[i])
-      && !/^\s*[-*+]\s+/.test(lines[i])
-      && !/^\s*\d+\.\s+/.test(lines[i])
-      && !/^(?:---+|\*\*\*+|___+)\s*$/.test(lines[i].trim())
-    ) {
-      para.push(lines[i]);
+    while (i < lines.length) {
+      const current = lines[i] ?? '';
+      const trimmed = current.trim();
+      if (
+        !trimmed
+        || /^```/.test(trimmed)
+        || /^#{1,6}\s+/.test(trimmed)
+        || /^\s*>\s?/.test(current)
+        || /^\s*[-*+]\s+/.test(current)
+        || /^\s*\d+\.\s+/.test(current)
+        || /^(?:---+|\*\*\*+|___+)\s*$/.test(trimmed)
+      ) break;
+      para.push(current);
       i++;
     }
     const p = document.createElement('p');

@@ -41,17 +41,15 @@ export type Keyed = Record<string, CollectionSpec>;
 export type MergeRule = 'keys' | { latest: string };
 
 /**
- * The words of one collection's history labels. `any`: each lens states its own item and document
- * shapes, and a callback typed for one must fit here.
+ * The words of one collection's history labels. Method syntax lets each lens state its own item
+ * and document shapes while staying callable from `describeChange`.
  */
 export interface Labels {
   silent?: boolean;
   many?: string;
   plural?: (noun: string) => string | undefined;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  noun?: (item: any) => string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  name?: (item: any, doc: any) => unknown;
+  noun?(item: object): string;
+  name?(item: object, doc: object): unknown;
 }
 
 export type Verb = readonly [fields: readonly string[], verb: string];
@@ -204,12 +202,12 @@ function lineMatches(a: readonly string[], b: readonly string[]): number[] {
   if (!n || !m || n * m > 1 << 20) return map;
   const width = m + 1, table = new Uint32Array((n + 1) * width);
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
-    table[i * width + j] = a[start + i] === b[start + j] ? table[(i + 1) * width + j + 1] + 1
-      : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
+    table[i * width + j] = a[start + i] === b[start + j] ? (table[(i + 1) * width + j + 1] ?? 0) + 1
+      : Math.max(table[(i + 1) * width + j] ?? 0, table[i * width + j + 1] ?? 0);
   }
   for (let i = 0, j = 0; i < n && j < m;) {
     if (a[start + i] === b[start + j]) { map[start + i] = start + j; i++; j++; }
-    else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) i++;
+    else if ((table[(i + 1) * width + j] ?? 0) >= (table[i * width + j + 1] ?? 0)) i++;
     else j++;
   }
   return map;
@@ -224,7 +222,7 @@ function textSplice(base: string, text: string): { start: number; end: number; t
 }
 
 function bothInserted(x: string, y: string): string {
-  const [first, second] = [x, y].sort();
+  const [first = '', second = ''] = [x, y].sort();
   return first && second && !first.endsWith('\n') && !second.startsWith('\n') ? first + '\n' + second : first + second;
 }
 
@@ -232,7 +230,9 @@ function mergeHunk(b: string, m: string, t: string, ordered: boolean): { value: 
   if (m === b || m === t) return { value: t, conflict: false };
   if (t === b) return { value: m, conflict: false };
   if (!b) return { value: ordered ? t + m : bothInserted(m, t), conflict: false };
-  const [first, second] = [textSplice(b, m), textSplice(b, t)].sort((x, y) => x.start - y.start || x.end - y.end);
+  const sorted = [textSplice(b, m), textSplice(b, t)].sort((x, y) => x.start - y.start || x.end - y.end);
+  const first = sorted[0]!;
+  const second = sorted[1]!;
   if (first.start === first.end && second.start === second.end && first.start === second.start) {
     return {
       value: b.slice(0, first.start) + (ordered ? second.text + first.text : bothInserted(first.text, second.text)) +
@@ -267,12 +267,14 @@ export function mergeText(
     out.push(merged.value);
   };
   for (;;) {
-    while (i < B.length && toMine[i] === mi && toTheirs[i] === ti) { out.push(B[i]); i++; mi++; ti++; }
+    while (i < B.length && toMine[i] === mi && toTheirs[i] === ti) { out.push(B[i] ?? ''); i++; mi++; ti++; }
     let k = i;
-    while (k < B.length && (toMine[k] < 0 || toTheirs[k] < 0)) k++;
+    while (k < B.length && ((toMine[k] ?? -1) < 0 || (toTheirs[k] ?? -1) < 0)) k++;
     if (k >= B.length) { hunk(B.length, M.length, T.length); break; }
-    hunk(k, toMine[k], toTheirs[k]);
-    i = k; mi = toMine[k]; ti = toTheirs[k];
+    const nextMine = toMine[k] ?? mi;
+    const nextTheirs = toTheirs[k] ?? ti;
+    hunk(k, nextMine, nextTheirs);
+    i = k; mi = nextMine; ti = nextTheirs;
   }
   return { value: out.join(''), conflict };
 }
@@ -290,11 +292,11 @@ function midpoint(a: string, b: string | null): string {
     while ((a[n] || '0') === b[n]) n++;
     if (n > 0) return b.slice(0, n) + midpoint(a.slice(n), b.slice(n));
   }
-  const low = a ? DIGITS.indexOf(a[0]) : 0;
-  const high = b !== null ? DIGITS.indexOf(b[0]) : DIGITS.length;
-  if (high - low > 1) return DIGITS[Math.round((low + high) / 2)];
+  const low = a ? DIGITS.indexOf(a[0] ?? '') : 0;
+  const high = b !== null ? DIGITS.indexOf(b[0] ?? '') : DIGITS.length;
+  if (high - low > 1) return DIGITS[Math.round((low + high) / 2)] ?? '';
   if (b && b.length > 1) return b.slice(0, 1);
-  return DIGITS[low] + midpoint(a.slice(1), null);
+  return (DIGITS[low] ?? '') + midpoint(a.slice(1), null);
 }
 
 function integerLength(head: string): number {
@@ -304,7 +306,7 @@ function integerLength(head: string): number {
 }
 
 function integerPart(key: string): string {
-  const length = integerLength(key[0]);
+  const length = integerLength(key[0] ?? '');
   if (length > key.length) throw Error('Invalid order key.');
   return key.slice(0, length);
 }
@@ -318,13 +320,15 @@ export function validOrderKey(key: unknown): key is string {
 }
 
 function step(integer: string, up: boolean): string | null {
-  const [head, ...digits] = integer.split('');
+  const head = integer[0];
+  if (head === undefined) return null;
+  const digits = integer.slice(1).split('');
   let carry = true;
   for (let i = digits.length - 1; carry && i >= 0; i--) {
-    const d = DIGITS.indexOf(digits[i]) + (up ? 1 : -1);
+    const d = DIGITS.indexOf(digits[i] ?? '') + (up ? 1 : -1);
     if (d === DIGITS.length) digits[i] = '0';
     else if (d === -1) digits[i] = DIGITS.at(-1) as string;
-    else { digits[i] = DIGITS[d]; carry = false; }
+    else { digits[i] = DIGITS[d] ?? '0'; carry = false; }
   }
   if (!carry) return head + digits.join('');
   if (up) {
@@ -507,6 +511,7 @@ export function defineLens<Scene extends object = Item>({
       throw Error('This is not a ' + title.toLowerCase() + ' checkpoint.');
     for (const name of Object.keys(keyed)) {
       const spec = keyed[name];
+      if (!spec) continue;
       const items = (doc[name] ?? []) as Item[];
       if (!Array.isArray(items) || new Set(items.map(item => item?.[spec.key])).size !== items.length ||
           !items.every(item => record(item) && identity(item[spec.key])))
@@ -607,7 +612,7 @@ function setMerge(base: unknown, mine: unknown, theirs: unknown, key?: string): 
 // A derived group (spec.derived) moves whole from one side: see validDerived.
 function derivedGroup(b: Item, m: Item, t: Item, from: unknown, derived: Derived, ordered: boolean): Item {
   const pick = (side: Item): Item => Object.fromEntries(derived.fields.map(field => [field, side[field]]));
-  const [gb, gm, gt] = [b, m, t].map(pick);
+  const gb = pick(b), gm = pick(m), gt = pick(t);
   if (same(gm, gb) || same(gm, gt)) return gt;
   if (same(gt, gb)) return gm;
   if (ordered) return gm;
@@ -797,7 +802,7 @@ function orderByKey(items: Item[], spec: CollectionSpec, T: Map<unknown, Item>):
   const out: Item[] = [];
   let previous: string | null = null;
   for (let i = 0; i < sorted.length; i++) {
-    let item = sorted[i];
+    let item = sorted[i]!;
     if (previous !== null && keyOf(item) <= previous) {
       const after = previous;
       const next = sorted.slice(i + 1).map(keyOf).find(value => value > after) ?? null;
@@ -844,7 +849,9 @@ function orderByAnchor(
     if (order.includes(id) || !result.has(id)) continue;
     let anchor = -1;
     for (let i = position - 1; i >= 0; i--) {
-      const at = order.indexOf(mines[i][key]);
+      const prev = mines[i];
+      if (!prev) continue;
+      const at = order.indexOf(prev[key]);
       if (at >= 0) { anchor = at; break; }
     }
     order.splice(anchor + 1, 0, id);
@@ -877,8 +884,10 @@ export function mergeKeyedDocument(
   let overlapping = false, kept = false;
   for (const field of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)])) {
     if (Object.hasOwn(keyed, field)) {
+      const spec = keyed[field];
+      if (!spec) continue;
       const list = (doc: Item): Item[] => (doc[field] ?? []) as Item[];
-      const merged = mergeCollection(field, keyed[field], list(base), list(mine), list(theirs), ordered, reject);
+      const merged = mergeCollection(field, spec, list(base), list(mine), list(theirs), ordered, reject);
       value[field] = merged.value;
       if (merged.overlap.length) overlapping = true;
       if (merged.kept) kept = true;
@@ -890,7 +899,8 @@ export function mergeKeyedDocument(
     else if (same(t, b)) chosen = m;
     else {
       overlapping = true;
-      const ruled = Object.hasOwn(rules, field) ? mergeByRule(rules[field], b, m, t, ordered) : null;
+      const rule = Object.hasOwn(rules, field) ? rules[field] : undefined;
+      const ruled = rule !== undefined ? mergeByRule(rule, b, m, t, ordered) : null;
       if (ruled) chosen = ruled.value;
       else if (ordered) chosen = m;
       else { reject(field + ' · both changed'); chosen = t; }
@@ -920,7 +930,9 @@ export function commutation(base: Item, a: Item, b: Item): CommutationResult {
   const overlap: string[] = [];
   let fieldsOverlap = false;
   for (const name of Object.keys(keyed)) {
-    const ta = touched(da.collections[name]), tb = touched(db.collections[name]);
+    const colA = da.collections[name], colB = db.collections[name];
+    if (!colA || !colB) continue;
+    const ta = touched(colA), tb = touched(colB);
     for (const [id, fields] of ta) {
       if (!tb.has(id)) continue;
       overlap.push(name + ' ' + id);
@@ -946,8 +958,9 @@ export function commutation(base: Item, a: Item, b: Item): CommutationResult {
     return out;
   };
   const strip = (doc: Item): Item => Object.fromEntries(Object.entries(doc).map(([key, value]) => {
-    if (!Object.hasOwn(keyed, key)) return [key, value];
-    const spec = keyed[key], original = new Set(((base[key] ?? []) as Item[]).map(item => item[spec.key]));
+    const spec = Object.hasOwn(keyed, key) ? keyed[key] : undefined;
+    if (!spec) return [key, value];
+    const original = new Set(((base[key] ?? []) as Item[]).map(item => item[spec.key]));
     const items = value as Item[];
     return [key, {
       items: items.map(item => plain(item, spec)).sort((x, y) => compareKeys(x[spec.key], y[spec.key])),
@@ -972,19 +985,20 @@ export function describeChange(
   const delta = keyedDelta(lens.keyed, before, after);
   const clauses: string[] = [];
   const quote = (text: unknown): string => {
-    const line = String(text ?? '').trim().split('\n')[0].replace(/\s+/g, ' ');
+    const line = (String(text ?? '').trim().split('\n')[0] ?? '').replace(/\s+/g, ' ');
     if (!line) return '';
     return " '" + (line.length > 28 ? line.slice(0, 27) + '…' : line) + "'";
   };
   for (const [name, spec] of Object.entries(lens.keyed)) {
     const label = lens.labels[name] ?? {};
     if (label.silent) continue;
-    const noun = (item: Item | undefined): string => label.noun?.(item) ?? 'item';
+    const noun = (item: Item | undefined): string => (item ? label.noun?.(item) : undefined) ?? 'item';
     const plural = (word: string): string => label.plural?.(word) ?? word + 's';
-    const itemName = (item: Item | undefined, doc: Item): unknown => label.name?.(item, doc) ?? '';
+    const itemName = (item: Item | undefined, doc: Item): unknown => (item ? label.name?.(item, doc) : undefined) ?? '';
     const was = index((before[name] ?? []) as Item[], spec.key);
     const now = index((after[name] ?? []) as Item[], spec.key);
     const entry = delta.collections[name];
+    if (!entry) continue;
     const subjects = new Map<unknown, string>();
     const rank = (verb: string): number => {
       if (['Added', 'Deleted', 'Labeled', 'Removed the label of'].includes(verb)) return -1;
@@ -1026,10 +1040,12 @@ export function describeChange(
     }
     const first = (verb: string): number => (['Added', 'Deleted'].includes(verb) ? 0 : 1);
     for (const [verb, items] of [...groups].sort((x, y) => first(x[0]) - first(y[0]))) {
-      if (items.length === 1) clauses.push(verb + ' ' + items[0].noun + quote(items[0].name));
+      const firstItem = items[0];
+      if (!firstItem) continue;
+      if (items.length === 1) clauses.push(verb + ' ' + firstItem.noun + quote(firstItem.name));
       else {
         const nouns = new Set(items.map(item => item.noun));
-        clauses.push(verb + ' ' + items.length + ' ' + (nouns.size === 1 ? plural(items[0].noun) : label.many ?? 'items'));
+        clauses.push(verb + ' ' + items.length + ' ' + (nouns.size === 1 ? plural(firstItem.noun) : label.many ?? 'items'));
       }
     }
   }
@@ -1038,7 +1054,7 @@ export function describeChange(
     if (text !== null) clauses.push(text || 'Changed ' + field);
   }
   if (!clauses.length) return 'No changes';
-  const shown = clauses.slice(0, 3).map((clause, i) => i ? clause[0].toLowerCase() + clause.slice(1) : clause);
+  const shown = clauses.slice(0, 3).map((clause, i) => i && clause[0] ? clause[0].toLowerCase() + clause.slice(1) : clause);
   const text = shown.join(', ') + (clauses.length > 3 ? ', …' : '');
   return text.length > 100 ? text.slice(0, 99) + '…' : text;
 }

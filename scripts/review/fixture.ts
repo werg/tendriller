@@ -191,7 +191,7 @@ export async function cleanupFixturePage({
         cursor = body.next_cursor;
       }
       if (found.length > 1) return ['More than one page has the retained synthetic application ID; nothing was deleted'];
-      if (found.length === 1 && !(await removePage(origin + '/api/agent/pages/' + found[0].id))) {
+      if (found.length === 1 && found[0] && !(await removePage(origin + '/api/agent/pages/' + found[0].id))) {
         return ['Could not delete the qualification-owned synthetic page'];
       }
     }

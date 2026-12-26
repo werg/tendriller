@@ -1,3 +1,4 @@
+import { isJsonRecord, parseJson } from '../../../contract/json.ts';
 import type { Env } from '../env';
 import { errorResponse, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
@@ -7,9 +8,12 @@ import { servicePage } from './ui';
 
 export function testAccess(env: Env): { accountId: string; tokenSha256: string; expiresAt: number } | null {
   try {
-    const value = JSON.parse(env.TEST_ACCESS_JSON ?? 'null');
-    if (value && /^test_[a-f0-9]{32}$/.test(value.accountId) && /^[a-f0-9]{64}$/.test(value.tokenSha256) &&
-        Number.isSafeInteger(value.expiresAt) && value.expiresAt > Date.now()) return value;
+    const value = parseJson(env.TEST_ACCESS_JSON ?? 'null');
+    if (isJsonRecord(value) && typeof value.accountId === 'string' && /^test_[a-f0-9]{32}$/.test(value.accountId) &&
+        typeof value.tokenSha256 === 'string' && /^[a-f0-9]{64}$/.test(value.tokenSha256) &&
+        typeof value.expiresAt === 'number' && Number.isSafeInteger(value.expiresAt) && value.expiresAt > Date.now()) {
+      return { accountId: value.accountId, tokenSha256: value.tokenSha256, expiresAt: value.expiresAt };
+    }
   } catch { /* Missing, expired, or malformed configuration disables access. */ }
   return null;
 }

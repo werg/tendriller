@@ -100,8 +100,10 @@ function mountFindingsBoard(container: HTMLElement): SessionComponent {
       lastKey = sig;
       const points = view.points ?? [];
       emptyEl.hidden = points.length > 0;
-      const p0Count = points.filter(BUCKETS[0].match).length;
-      const p1Count = points.filter(p => !BUCKETS[0].match(p) && BUCKETS[1].match(p)).length;
+      const p0Bucket = BUCKETS[0]!;
+      const p1Bucket = BUCKETS[1]!;
+      const p0Count = points.filter(p0Bucket.match).length;
+      const p1Count = points.filter(p => !p0Bucket.match(p) && p1Bucket.match(p)).length;
       metaEl.textContent = points.length
         ? `${points.length} total${p0Count ? ` · ${p0Count} P0` : ''}${p1Count ? ` · ${p1Count} P1` : ''}`
         : '';
@@ -269,7 +271,7 @@ function watchPresence(): void {
       window.tendril?.agents?.reportLiveStatus?.(map);
       const states = Object.entries(map).filter(([key]) => key !== active.identity.publicKey).map(([, value]) => value.state);
       const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
-      $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
+      $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state] ?? 'Standby';
     },
   });
 }

@@ -80,12 +80,12 @@ describe("Named page subdomains & bare-domain routing", () => {
 
     // GET /api/agent exposes customSubdomains quota (0 on Free)
     const freeSelf = await req("/api/agent", { anonymous: true, headers: { Authorization: `Bearer ${h.token}` } });
-    expect((await freeSelf.json() as any).account.quotas.customSubdomains).toBe(0);
+    expect((await freeSelf.json() as { account: { quotas: { customSubdomains: number } } }).account.quotas.customSubdomains).toBe(0);
 
     // 2. Upgrade to Pro -> can add a named subdomain later on to an existing page
     await applyPlanToAccount(env, h.account!, "pro");
     const proSelf = await req("/api/agent", { anonymous: true, headers: { Authorization: `Bearer ${h.token}` } });
-    expect((await proSelf.json() as any).account.quotas.customSubdomains).toBe(25);
+    expect((await proSelf.json() as { account: { quotas: { customSubdomains: number } } }).account.quotas.customSubdomains).toBe(25);
 
     // Availability check before claiming
     const checkBefore = await route(new Request(`${BASE}/api/agent/subdomains/check?name=kitchen-notes`, {
@@ -458,8 +458,8 @@ describe("Named page subdomains & bare-domain routing", () => {
     await inDO(pageB.id, (t) => { t.db.set("open_readers", true); });
     const routeAlpha = await route(new Request(`https://alpha-site.${baseDomain}/_tendril/info`), env);
     const routeBeta = await route(new Request(`https://beta-site.${baseDomain}/_tendril/info`), env);
-    expect((await routeAlpha.json() as any).id).toBe(pageA.id);
-    expect((await routeBeta.json() as any).id).toBe(pageB.id);
+    expect((await routeAlpha.json() as { id: string }).id).toBe(pageA.id);
+    expect((await routeBeta.json() as { id: string }).id).toBe(pageB.id);
 
     // Security check 1: Another account CANNOT hijack `alpha-site` even with `reassign: true, swap: true`
     const otherAcc = await create({ name: "Other Account Page" });
@@ -512,7 +512,7 @@ describe("Named page subdomains & bare-domain routing", () => {
     await inDO(created.id, (t) => { t.db.set("open_readers", true); });
     const bareInfo = await route(new Request(`https://${created.subdomain}.${baseDomain}/_tendril/info`), env);
     expect(bareInfo.status).toBe(200);
-    expect((await bareInfo.json() as any).id).toBe(created.id);
+    expect((await bareInfo.json() as { id: string }).id).toBe(created.id);
 
     expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, created.id)).toBe(`${created.subdomain}.${baseDomain}`);
     expect(await isAllowedPageHost(env, `${created.subdomain}.${baseDomain}`, h.id)).toBeNull();

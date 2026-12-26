@@ -84,7 +84,10 @@ export async function saveRecording({ os, session = null, app, win, people = [],
   people?: string[];
   savedBy: string;
 }) {
-  const recording = await recordMatch({ os, session, app, profile: profiles[app.id], win, people, savedBy, savedAtMs: Date.now() });
+  const foundProfile = profiles[app.id];
+  if (!foundProfile) throw Error(`Unknown simulation app: ${app.id}`);
+  const profile = foundProfile;
+  const recording = await recordMatch({ os, session, app, profile, win, people, savedBy, savedAtMs: Date.now() });
   const path = `${RECORDINGS_DIR}/${fileName(app.id, recording.savedAtMs)}`;
   await os.writeFiles([{ path, text: JSON.stringify(recording), mediaType: 'application/json', expectedVersion: 0 }]);
   return { path, recording };
@@ -119,7 +122,9 @@ export function openRecordingPlayer({ os, session = null, app, recording, takeOv
   takeOver?: TakeOver | null;
   match?: SimWindow | null;
 }) {
-  const profile = profiles[app.id];
+  const foundProfile = profiles[app.id];
+  if (!foundProfile) throw Error(`Unknown simulation app: ${app.id}`);
+  const profile = foundProfile;
   const S = profile.segment;
   const doc = document;
   const canvas = doc.createElement('canvas');
@@ -274,8 +279,10 @@ export function recordingButtons({ os, session = null, app, current, fork, adopt
   save.addEventListener('click', async () => {
     save.disabled = true;
     try {
+      const profile = profiles[app.id];
+      if (!profile) throw Error(`Unknown simulation app: ${app.id}`);
       const { path, recording } = await saveRecording({ os, session, app, win: current(), people: people(), savedBy: savedBy() });
-      toast(`Saved ${recordingClock(profiles[app.id], recording.until - recording.base.tick)} of this match as a recording`, {
+      toast(`Saved ${recordingClock(profile, recording.until - recording.base.tick)} of this match as a recording`, {
         tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording), match: matchOf(recording) }) },
       });
       announce('Recording saved to ' + path);
@@ -290,7 +297,9 @@ export function recordingButtons({ os, session = null, app, current, fork, adopt
   const takeOverFor = (recording: Recording) => {
     if (!canWrite()) return null;
     if (recording.windowId === current().id) return (tick: number) => fork(tick);
-    return adopt && (async (tick: number) => adopt(await adoptRecording({ os, session, profile: profiles[app.id], recording, tick })));
+    const profile = profiles[app.id];
+    if (!profile) return null;
+    return adopt && (async (tick: number) => adopt(await adoptRecording({ os, session, profile, recording, tick })));
   };
   list.addEventListener('click', async () => {
     const files = await listRecordings(os, app.id);

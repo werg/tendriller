@@ -48,7 +48,7 @@ function as(h: Handle, cookie?: string) {
   const client: LogServiceApi = connectLogService(logBase(h), { fetch: fetcher });
   const json = async (path: string, init?: RequestInit) => {
     const res = await fetcher(`${logBase(h)}/${path}`, init);
-    return { status: res.status, body: await res.json().catch(() => null) as any };
+    return { status: res.status, body: await res.json().catch(() => null) as { issuerPublicKeyHex: string; [key: string]: unknown } };
   };
   return { client, json, fetcher };
 }

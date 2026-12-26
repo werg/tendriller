@@ -45,14 +45,16 @@ are disabled. Network commands never use cookies and never accept a token on arg
 `;
 
 export function parseAdminArgs(argv: string[]): { command: string; flags: Record<string, string> } {
-  if (!argv.length || (argv.length === 1 && ['help', '--help', '-h'].includes(argv[0]))) return { command: 'help', flags: {} };
+  if (!argv.length || (argv.length === 1 && argv[0] !== undefined && ['help', '--help', '-h'].includes(argv[0]))) return { command: 'help', flags: {} };
   const [command, ...args] = argv;
-  if (!Object.hasOwn(FLAGS, command)) throw new Error('Unknown admin command. Run with --help for usage.');
+  if (!command || !Object.hasOwn(FLAGS, command)) throw new Error('Unknown admin command. Run with --help for usage.');
   if (args.length === 1 && args[0] === '--help') return { command: 'help', flags: {} };
+  const allowedFlags = FLAGS[command]!;
   const flags: Record<string, string> = Object.create(null) as Record<string, string>;
   for (let i = 0; i < args.length; i += 2) {
-    const name = args[i]?.startsWith('--') ? args[i].slice(2) : '';
-    if (!FLAGS[command].includes(name)) throw new Error('Unknown or misplaced flag. Run with --help for usage.');
+    const raw = args[i];
+    const name = raw?.startsWith('--') ? raw.slice(2) : '';
+    if (!allowedFlags.includes(name)) throw new Error('Unknown or misplaced flag. Run with --help for usage.');
     if (Object.hasOwn(flags, name)) throw new Error(`Duplicate --${name}`);
     const value = args[i + 1];
     if (!value || value.startsWith('--')) throw new Error(`Missing value for --${name}`);
@@ -152,8 +154,9 @@ export async function generateCredentialFiles(
       created.push({ path, handle });
       await handle.chmod(0o600);
     }
-    await created[0].handle.writeFile(token + '\n', 'utf8');
-    await created[1].handle.writeFile(JSON.stringify([record], null, 2) + '\n', 'utf8');
+    const [tokenHandle, configHandle] = created;
+    await tokenHandle!.handle.writeFile(token + '\n', 'utf8');
+    await configHandle!.handle.writeFile(JSON.stringify([record], null, 2) + '\n', 'utf8');
     await Promise.all(created.map(({ handle }) => handle.sync()));
   } catch {
     await Promise.all(created.map(async ({ path, handle }) => {

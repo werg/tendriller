@@ -34,7 +34,9 @@ function recordNotices(files: Record<string, unknown>): void {
     const marker = absolute.lastIndexOf('/node_modules/');
     if (marker < 0) continue;
     const parts = absolute.slice(marker + 14).split('/');
-    const name = parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+    const firstPart = parts[0];
+    if (!firstPart) continue;
+    const name = firstPart.startsWith('@') ? parts.slice(0, 2).join('/') : firstPart;
     if (name.startsWith('@tendriller/')) continue;
     const directory = absolute.slice(0, marker) + '/node_modules/' + name;
     if (!existsSync(join(directory, 'package.json'))) continue;

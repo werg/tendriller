@@ -86,7 +86,7 @@ export function visibilityLabel(
         : member.agent
           ? member.owner ? 'the owner\'s agent' : 'an agent'
           : member.label && !/^(?:Browser device|Page creator)$/u.test(member.label) ? member.label : member.owner ? 'the owner' : 'someone';
-    people.set(key, name);
+    people.set(key, name ?? 'someone');
   }
   // People first, then agents.
   const others = [...people].sort(([a], [b]) => Number(a.startsWith('agent:')) - Number(b.startsWith('agent:'))).map(([, name]) => name);

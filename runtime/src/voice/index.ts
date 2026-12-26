@@ -269,7 +269,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       const session = begin("capture");
       try {
         if (await consent(captureDisclosure()) !== true || !current(session)) { if (input === session) end(session); return; }
-        if (!SPEECH_LANGUAGES.includes(language().split("-")[0].toLowerCase())) throw new Error("Choose a supported speech language or type instead.");
+        if (!SPEECH_LANGUAGES.includes((language().split("-")[0] ?? "").toLowerCase())) throw new Error("Choose a supported speech language or type instead.");
         reportCapture("working", "Preparing verified local transcription. Microphone is off.");
         const selected = await prepareCapture(session.abort.signal);
         if (!current(session)) return;
@@ -292,7 +292,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         const phrase = preferences.get().wakePhrase;
         wakeStatus = { state: "starting", message: "Review microphone consent.", phrase, mode: requested.mode };
         const model = requested.mode === "model";
-        if (model && !SPEECH_LANGUAGES.includes(requested.lang.split("-")[0].toLowerCase())) throw new Error("On-device wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type.");
+        if (model && !SPEECH_LANGUAGES.includes((requested.lang.split("-")[0] ?? "").toLowerCase())) throw new Error("On-device wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type.");
         const decision = consent({ purpose: "wake", engine: model ? "cactus-whistle" : requested.mode, phrase, language: requested.lang,
           ...(model ? { downloadBytes: SPEECH_DOWNLOAD_BYTES } : {}), maxSessionMs: 300_000,
           description: model

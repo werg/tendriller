@@ -58,11 +58,13 @@ export async function inspectPackage(bytes: Uint8Array) {
   const module = doc.recipe ? executableBytes(raw, doc.language, 'rgba-wasm') : raw;
   const compiled = await WebAssembly.compile(module);
   const imports = WebAssembly.Module.imports(compiled);
+  const firstImport = imports[0];
   if (
     imports.length !== 1 ||
-    imports[0].kind !== 'memory' ||
-    imports[0].module !== 'env' ||
-    imports[0].name !== 'memory' ||
+    !firstImport ||
+    firstImport.kind !== 'memory' ||
+    firstImport.module !== 'env' ||
+    firstImport.name !== 'memory' ||
     !WebAssembly.Module.exports(compiled).some((x) => x.kind === 'function' && x.name === 'step')
   )
     throw Error('Expected env.memory and a step export.');

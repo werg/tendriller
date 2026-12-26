@@ -104,15 +104,17 @@ export function useStyle(id: string | null, css: string | null, root: Document |
 }
 
 // ───────────────────────────────────────────────────────────── colour
-const rgbOf = (hex: unknown): number[] | null => {
+const rgbOf = (hex: unknown): [number, number, number] | null => {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex ?? '').trim());
-  if (!m) return null;
-  const h = m[1].length === 3 ? [...m[1]].map(c => c + c).join('') : m[1];
-  return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+  const raw = m?.[1];
+  if (!raw) return null;
+  const h = raw.length === 3 ? [...raw].map(c => c + c).join('') : raw;
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 };
 const hexOf = (rgb: number[]) => '#' + rgb.map(v => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('');
-const lum = (rgb: number[]) => rgb.map(v => v / 255).map(v => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4))
-  .reduce((s, v, i) => s + v * [.2126, .7152, .0722][i], 0);
+const lumWeights = [.2126, .7152, .0722] as const;
+const lum = (rgb: [number, number, number]) => rgb.map(v => v / 255).map(v => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4))
+  .reduce((s, v, i) => s + v * (lumWeights[i] ?? 0), 0);
 
 /** WCAG contrast ratio between two hex colours. */
 export function contrastRatio(a: string, b: string): number {
@@ -121,7 +123,9 @@ export function contrastRatio(a: string, b: string): number {
 }
 
 const hslOf = (hex: string): [number, number, number] => {
-  const [r, g, b] = rgbOf(hex)!.map(v => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const rgb = rgbOf(hex)!;
+  const r = rgb[0] / 255, g = rgb[1] / 255, b = rgb[2] / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   let h = 0; if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   const l = (max + min) / 2;
   return [(h * 60 + 360) % 360, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l];
@@ -176,7 +180,7 @@ export function adoptTokens(doc: Document = document, { accent, theme, page = tr
   const setAccent = (value: string | null | undefined) => {
     const p = accentPalette(value);
     if (!p) return;
-    for (const [k, v] of [['accent-l', p.light], ['on-accent-l', p.onLight], ['accent-d', p.dark], ['on-accent-d', p.onDark]]) root.style.setProperty('--ds-' + k, v);
+    for (const [k, v] of [['accent-l', p.light], ['on-accent-l', p.onLight], ['accent-d', p.dark], ['on-accent-d', p.onDark]] as const) root.style.setProperty('--ds-' + k, v);
   };
   setAccent(accent ?? doc.querySelector('meta[name=theme-color]')?.getAttribute('content'));
   const setTheme = (value: string) => {

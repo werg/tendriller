@@ -79,6 +79,7 @@ function readUleb128(bytes: Uint8Array, offset: number): { value: number; next: 
   let pos = offset;
   while (pos < bytes.length) {
     const byte = bytes[pos++];
+    if (byte === undefined) break;
     result |= (byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) return { value: result >>> 0, next: pos };
     shift += 7;
@@ -161,6 +162,7 @@ export function executableBytes(
   for (let i = 8; i < bytes.length; ) {
     const start = i,
       id = bytes[i++];
+    if (id === undefined) break;
     const { value: size, next } = readUleb128(bytes, i);
     i = next + size;
     if (id === 2) throw Error('Unexpected C imports');
@@ -192,11 +194,12 @@ export async function validateCompiledWasmAbi(wasmBytes: BufferSource, kind = 'r
   const imports = WebAssembly.Module.imports(mod);
   const exports = WebAssembly.Module.exports(mod);
   if (kind === 'rgba-wasm') {
+    const firstImport = imports[0];
     const okImport =
       imports.length === 1 &&
-      imports[0].module === 'env' &&
-      imports[0].name === 'memory' &&
-      imports[0].kind === 'memory';
+      firstImport?.module === 'env' &&
+      firstImport.name === 'memory' &&
+      firstImport.kind === 'memory';
     const hasStep = exports.some((e) => e.kind === 'function' && e.name === 'step');
     if (!okImport || !hasStep) {
       throw new Error(

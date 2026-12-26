@@ -101,7 +101,7 @@ export function mountProcesses(root: HTMLElement, session: ProcSession) {
     el('tree').replaceChildren(...children);
     el('empty').hidden = rows.length !== 0;
     form.hidden = !member || options.length === 1;
-    if (options.length !== pid.length || options.some((option, i) => option.value !== pid.options[i].value)) {
+    if (options.length !== pid.length || options.some((option, i) => option.value !== pid.options[i]?.value)) {
       pid.replaceChildren(...options);
       pid.value = selected;
       if (pid.value !== selected) value.value = '';

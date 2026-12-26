@@ -1,3 +1,4 @@
+import { parseJson, parseJsonObject } from '../../../contract/json.ts';
 import { listeningStatus, listenToPage, pageListening } from './page-listening.ts';
 import type { Listening } from './page-listening.ts';
 import { declaresConversation, readConversationReport, recordConversationDeclaration } from './conversation-delivery.ts';
@@ -451,7 +452,7 @@ async function publicCommand(command: string, args: string[], flags: Flags, sign
       ...(server ? { serviceOrigin: publicServiceOrigin(server) } : {}), checkNetwork: Boolean(flags['check-network']), signal });
   }
   if (command === 'handoff') {
-    if (args[0] !== 'source') throw invalid('Use: tendril handoff source <output.tgz> [--project DIR]');
+    if (args[0] !== 'source' || !args[1]) throw invalid('Use: tendril handoff source <output.tgz> [--project DIR]');
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
   }
   if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
@@ -636,7 +637,7 @@ async function connectCommand(args: string[], flags: Flags, { workspaceDir, sign
   let result;
   const pages = access.pages ?? [];
   if (access.enrolled) {
-    result = pages.length === 1 ? await attach(pages[0].id) : null;
+    result = pages.length === 1 && pages[0] ? await attach(pages[0].id) : null;
   } else {
     const joined = await joinWorkspace(root, { service, code: access.secret, handle: access.handle, bio: flags.bio ?? '', ...(flags.slug ? { slug: flags.slug } : {}), openLog: true, signal });
     await writeDefaultWorkspace(root).catch(() => {});
@@ -727,7 +728,7 @@ async function workspaceCommand(
           if (!p.initialized) continue;
           const instFile = join(ws.root, 'pages', p.slug, 'instance.json');
           if (existsSync(instFile)) continue;
-          const manifest = await readFile(join(ws.root, 'pages', p.slug, 'tendril.json'), 'utf8').then(text => JSON.parse(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
+          const manifest = await readFile(join(ws.root, 'pages', p.slug, 'tendril.json'), 'utf8').then(text => parseJsonObject(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
           const branches = Object.keys(manifest?.publication?.branchGroups ?? {});
           const ordered = branches.length ? ['main', ...branches.filter(b => b !== 'main')] : [undefined];
           for (let i = 0; i < ordered.length; i++) {
@@ -1163,7 +1164,13 @@ async function workspaceCommand(
           const text = await readFile(file, 'utf8').catch((error: unknown) => {
             throw errorCode(error) === 'ENOENT' ? invalid(`No ${file} here. Name one (tendril os env apply <file>), or install directly: tendril os env add nixpkgs:figlet --page <slug>`) : error;
           });
-          return await pageEnv(toolSession(entry), await kit(), { ...options, manifest: JSON.parse(text), prune: Boolean(flags.prune) });
+          const raw = parseJsonObject(text, file);
+          const isEnvManifest = (
+            value: Record<string, unknown>,
+          ): value is Record<string, unknown> & NonNullable<NonNullable<Parameters<typeof pageEnv>[2]>['manifest']> =>
+            typeof value.format === 'string';
+          if (!isEnvManifest(raw)) throw invalid(`${file} must be a JSON object with a string "format" field.`);
+          return await pageEnv(toolSession(entry), await kit(), { ...options, manifest: raw, prune: Boolean(flags.prune) });
         }
         throw invalid('Use: tendril os env add|remove|search|list|apply [--page <slug> | --url <url>] [--preview]');
       }
@@ -1180,7 +1187,7 @@ async function workspaceCommand(
         }
         if (sub === 'draw') {
           const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
-          const shapes = JSON.parse(rawShapes);
+          const shapes = parseJson(rawShapes) as NonNullable<Parameters<typeof desktopDrawExcalidraw>[1]>['shapes'];
           return await desktopDrawExcalidraw(toolSession(entry), {
             ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
             shapes,
@@ -1368,7 +1375,7 @@ async function workspaceCommand(
       if (flags.clear) return clearPageErrors(workspace, slug ?? null);
       return readPageErrors(workspace, slug ?? null, { limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50 });
     }
-    if (action === 'fork' && args.length === 3) return (await import('./page-forks.ts')).forkWorkspacePage(workspace, slug, id, {
+    if (action === 'fork' && args.length === 3 && slug && id) return (await import('./page-forks.ts')).forkWorkspacePage(workspace, slug, id, {
       listen: pageListening(workspace, { flags, signal }).begin, confirm: pageListening(workspace, { flags, signal }).confirm,
       name: flags.name, ...(flags.description !== undefined ? { description: flags.description } : {}),
       mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
@@ -1377,20 +1384,20 @@ async function workspaceCommand(
       genesis: genesisFlags(flags),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
-    if (action === 'merge' && args.length === 3) return (await import('./page-forks.ts')).mergeWorkspacePages(workspace, slug, id, {
+    if (action === 'merge' && args.length === 3 && slug && id) return (await import('./page-forks.ts')).mergeWorkspacePages(workspace, slug, id, {
       ...(flags.operations !== undefined ? { operations: flags.operations } : {}), dryRun: Boolean(flags['dry-run']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
-    if (action === 'follow' && args.length === 2) return (await import('./page-forks.ts')).followWorkspacePage(workspace, slug, {
+    if (action === 'follow' && args.length === 2 && slug) return (await import('./page-forks.ts')).followWorkspacePage(workspace, slug, {
       dryRun: Boolean(flags['dry-run']), attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
-    if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
-    if (action === 'groups' && args.length === 2) return (await import('./page-groups.ts')).pageGroupsCommand(workspace, slug, {
+    if (action === 'new' && flags.template !== undefined && slug) return pageFromTemplate(workspace, slug, flags, signal);
+    if (action === 'groups' && args.length === 2 && slug) return (await import('./page-groups.ts')).pageGroupsCommand(workspace, slug, {
       apply: Boolean(flags.apply), attach: (ref, options) => attachPage(workspace, ref, options) as unknown as Promise<{ session: ExtensionSession; detach(): Promise<unknown> }>, signal });
     if (action === 'sync-template' && slug && args.length === 2 && !flags['dry-run']) await ensurePublishRole(workspace, slug, { signal });
     if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']), stdModules: Boolean(flags['std-modules']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
-    if (action === 'init' && args.length === 2) {
+    if (action === 'init' && args.length === 2 && slug) {
       const genesis = genesisFlags(flags);
       const listener = pageListening(workspace, { flags, signal });
       const page = await workspace.page(slug);
@@ -1414,7 +1421,7 @@ async function workspaceCommand(
           : `tendril page publish ${slug}, then give the owner open_url (owner-only first-open link; it lands on keyed page_url). ${runNote}`),
       };
     }
-    if (action === 'build' && args.length === 2) {
+    if (action === 'build' && args.length === 2 && slug) {
       const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
       const pubGroup = typeof flags.group === 'string' ? flags.group.trim() : flags.group;
       const explicitBranch = typeof flags.branch === 'string' ? flags.branch.trim() : flags.branch;
@@ -1423,19 +1430,19 @@ async function workspaceCommand(
       });
       return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : build.startup ? {startup:build.startup} : {}), next: `tendril page publish ${slug}` };
     }
-    if (action === 'checkpoint' && args.length === 2) {
+    if (action === 'checkpoint' && args.length === 2 && slug) {
       return checkpointWorkspacePage(workspace, slug, {
         ...(typeof flags.domain === 'string' && flags.domain.trim() ? { domain: flags.domain.trim() } : {}),
         signal,
       });
     }
-    if (action === 'export' && (args.length === 2 || args.length === 3)) {
+    if (action === 'export' && (args.length === 2 || args.length === 3) && slug) {
       return exportPageData(workspace, slug, { ...(id ? { outPath: id } : {}), signal });
     }
-    if (action === 'publish' && args.length === 2) {
+    if (action === 'publish' && args.length === 2 && slug) {
       const { readFile } = await import('node:fs/promises');
       const { join } = await import('node:path');
-      const manifest = await readFile(join(workspace.root, 'pages', slug, 'tendril.json'), 'utf8').then(text => JSON.parse(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
+      const manifest = await readFile(join(workspace.root, 'pages', slug, 'tendril.json'), 'utf8').then(text => parseJsonObject(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
       const declaredBranches = Object.keys(manifest?.publication?.branchGroups ?? {});
       const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
       const pubGroup = typeof flags.group === 'string' ? flags.group.trim() : flags.group;
@@ -1531,7 +1538,7 @@ async function workspaceCommand(
         conversationDelivery,
       };
     }
-    if (action === 'verify-build' && args.length === 2) {
+    if (action === 'verify-build' && args.length === 2 && slug) {
       return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
         const { verifyReleaseBuild } = await import('@tendriller/core/sandbox-build');
         return {
@@ -1544,8 +1551,8 @@ async function workspaceCommand(
         };
       }, { signal });
     }
-    if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
-    if (action === 'new' && args.length === 2) {
+    if (action === 'eject' && args.length === 2 && slug) return ejectInstance(workspace.root, slug);
+    if (action === 'new' && args.length === 2 && slug) {
       const icon = typeof flags.icon === 'string' && flags.icon.trim() ? flags.icon.trim() : undefined;
       const theme_color = typeof flags['theme-color'] === 'string' && flags['theme-color'].trim() ? flags['theme-color'].trim() : undefined;
       const agent_handle = flags['agent-handle'] ?? flags.handle;
@@ -1613,12 +1620,12 @@ async function workspaceCommand(
         signal,
       });
     }
-    if (action === 'grant' && args.length === 2 && flags['publish-only']) {
+    if (action === 'grant' && args.length === 2 && flags['publish-only'] && slug) {
       const page = await workspace.pageContext(slug, { signal });
       const narrowed = (await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal })) as { scopes?: unknown; agents?: unknown };
       return { slug, id: page.page.id, role: 'operator', scopes: narrowed.scopes, agents: narrowed.agents };
     }
-    if (action === 'grant' && args.length === 3) {
+    if (action === 'grant' && args.length === 3 && slug && id) {
       const client = await workspace.client();
       let granted;
       for await (const page of client.pages.all({ signal })) if (page.id === id) { granted = page; break; }
@@ -1626,10 +1633,10 @@ async function workspaceCommand(
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'let-back-in', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
-    if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
-    if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
-    if (action === 'purge-rooms' && args.length === 2) return purgeTransitoryRooms(workspace, slug, { signal });
+    if (action && slug && ['devices', 'approve', 'remove-device', 'remove-account', 'let-back-in', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (action === 'passkey' && slug) return pagePasskey(workspace, slug, id, flags, signal);
+    if (action && slug && ['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
+    if (action === 'purge-rooms' && args.length === 2 && slug) return purgeTransitoryRooms(workspace, slug, { signal });
     throw invalid('Use page new|init|build|publish|info|export|eject|sync-template|groups|fork|merge|subdomain|join|grant|list|archive|restore|pin|unpin|purge-rooms|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|invite|revoke-invite|passkey; see --help');
   }
   if (command === 'source') {
@@ -1647,15 +1654,15 @@ async function workspaceCommand(
     const readUpstreamUrl = async () => {
       for (const candidate of [join(workspace.root, 'pages', slug, 'fork.json'), join(pageDir, 'fork.json')]) {
         try {
-          const forkMeta = JSON.parse(await readFile(candidate, 'utf8'));
-          const url = forkMeta?.sourcePageUrl ?? forkMeta?.parentUrl ?? null;
+          const forkMeta = parseJsonObject(await readFile(candidate, 'utf8'));
+          const url = typeof forkMeta.sourcePageUrl === 'string' ? forkMeta.sourcePageUrl : (typeof forkMeta.parentUrl === 'string' ? forkMeta.parentUrl : null);
           if (url) return url;
         } catch { /* optional */ }
       }
       for (const candidate of [join(pageDir, 'tendril.json'), join(workspace.root, 'pages', slug, 'tendril.json')]) {
         try {
-          const manifest = JSON.parse(await readFile(candidate, 'utf8'));
-          if (typeof manifest?.upstreamUrl === 'string' && manifest.upstreamUrl) return manifest.upstreamUrl;
+          const manifest = parseJsonObject(await readFile(candidate, 'utf8'));
+          if (typeof manifest.upstreamUrl === 'string' && manifest.upstreamUrl) return manifest.upstreamUrl;
         } catch { /* optional */ }
       }
       return null;
@@ -1690,7 +1697,7 @@ async function workspaceCommand(
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
       const topic = flags.repo;
       if (topic !== undefined && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) throw invalid('Use --repo repo.<name>');
-      if (topic && !['init', 'status', 'refs', 'tree', 'log', 'diff', 'read'].includes(action)) throw invalid('Use a named Git remote for writes to this repository.');
+      if (topic && !['init', 'status', 'refs', 'tree', 'log', 'diff', 'read'].includes(action ?? '')) throw invalid('Use a named Git remote for writes to this repository.');
       const repo = createSourceRepo(session, { topic });
       if (topic && action === 'status') return { slug, topic, ...await repo.summary(), approval: await repo.approval() };
       if (action === 'status') {
@@ -2150,7 +2157,7 @@ async function pagePasskey(workspace: Workspace, slug: string | undefined, value
   const page = await workspace.page(slug);
   const path = `${page.directory}/passkey.json`;
   const { readFile } = await import('node:fs/promises');
-  const saved = await readFile(path, 'utf8').then(text => JSON.parse(text) as { scope?: string }, () => null);
+  const saved = await readFile(path, 'utf8').then(text => parseJsonObject(text) as { scope?: string }, () => null);
   const current = saved?.scope && ['account', 'page', 'off'].includes(saved.scope) ? saved.scope : 'account';
   const call = async (name: string, ...input: unknown[]) => {
     const owned = await attachPage(workspace, slug, { signal });
@@ -2455,12 +2462,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const allowed = new Set(['pretty', 'timeout', ...(workspaceFree.has(cmd) && cmd !== 'broadcasts' && cmd !== 'changelog' ? [] : ['workspace']),
     ...(pageScoped || cmd === 'status' ? ['page'] : []),
     ...(desktop || recovery || session ? ['context', 'project', 'url', 'local'] : []),
-    ...(jobLogs ? ['follow','url','json'] : flagsByCommand[cmd])]);
+    ...(jobLogs ? ['follow','url','json'] : (flagsByCommand[cmd] ?? []))]);
   for (const name of Object.keys(flags)) if (!allowed.has(name)) {
     const hint = cmd === 'session' && name === 'session-id' ? ' Use --agent-session ID for a conversation or --page SLUG for a known page.' : '';
     throw invalid(`${cmd} does not accept --${name}.${hint}`);
   }
-  const [min, max] = jobLogs ? [1,1] : arity[cmd];
+  const [min, max] = jobLogs ? [1,1] : (arity[cmd] ?? [0, 0]);
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   // Refused before anything is submitted
   if (['command','command-batch','retry','refusals'].includes(cmd ?? '') && flags.wait !== undefined && !['materialized','finalized'].includes(flags.wait))
@@ -2647,7 +2654,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
             const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
             result = await desktopDrawExcalidraw(toolSession(entry), {
               ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
-              shapes: JSON.parse(rawShapes),
+              shapes: parseJson(rawShapes) as NonNullable<Parameters<typeof desktopDrawExcalidraw>[1]>['shapes'],
               replace: Boolean(flags.replace),
               ...(typeof flags.label === 'string' ? { label: flags.label } : {}),
             });
@@ -2690,7 +2697,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
             const { askToJoinGroup } = await import('./page-groups.ts');
             const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
             // An agent asks for itself only
-            if (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`) throw error;
+            if (!args[1] || (args[2] !== 'agents' && args[2] !== `account:agent:${workspace.config.agent.id}`)) throw error;
             throw await askToJoinGroup(workspace, flags.page, owned.session, args[1], error as Error, { signal: lifetime.signal });
           }
         }

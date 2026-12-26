@@ -100,7 +100,7 @@ export function mountDevTelemetry({
 
   const allowSend = () => {
     const now = Date.now();
-    while (windowStamps.length && now - windowStamps[0] > 60_000) windowStamps.shift();
+    while (windowStamps[0] !== undefined && now - windowStamps[0] > 60_000) windowStamps.shift();
     if (windowStamps.length >= maxPerMinute) return false;
     windowStamps.push(now);
     return true;

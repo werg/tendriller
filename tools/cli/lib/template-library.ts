@@ -270,6 +270,7 @@ export async function listSourceLibraryTemplates(repo: SourceRepo, { ref }: { re
   }[] = [];
   for (const item of manifests) {
     const name = item.path.split('/')[1];
+    if (!name) continue;
     const read = await repo.read(tree.commitSha as string, item.path);
     try {
       const manifest = validateManifest(JSON.parse(new TextDecoder().decode(read.bytes)), name);

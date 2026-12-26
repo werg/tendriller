@@ -96,7 +96,7 @@ function dom(doc: Document) {
       props = {};
     }
     const [name, ...classes] = tag.split('.');
-    const node = doc.createElement(name);
+    const node = doc.createElement(name ?? 'div');
     if (classes.length) node.className = classes.join(' ');
     for (const [key, value] of Object.entries((props ?? {}) as Record<string, unknown>)) {
       if (value === undefined || value === null || value === false) continue;
@@ -476,6 +476,7 @@ export function mountConnectedPageAccess(
       nodes.push(h('strong', 'Who can open it'));
       for (const [key, members] of byAccount) {
         const first = members[0];
+        if (!first) continue;
         const label = first.keyring ? KEYRING_WORDS[first.keyring] ?? 'Keyring' : first.accountId ?? 'Device without an account';
         const group = h(
           'div',

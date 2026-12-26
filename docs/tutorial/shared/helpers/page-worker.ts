@@ -370,7 +370,11 @@ function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local
   const methods = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [
     name,
     // Each method's own arguments, passed on to it
-    async (...args: unknown[]) => ((await ensure()).methods as unknown as Record<string, (...args: unknown[]) => unknown>)[name](...args),
+    async (...args: unknown[]) => {
+      const fn = Reflect.get((await ensure()).methods, name);
+      if (typeof fn !== 'function') throw new Error(`Sandbox method unavailable: ${name}`);
+      return fn(...args);
+    },
   ]));
   const access = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [name, 'read' as const]));
   return {
@@ -395,7 +399,11 @@ function lazyMoney(options: import('../vendor/namlu-money/worker.js').MoneyWorke
   return {
     methods: Object.fromEntries(Object.keys(MONEY_ACCESS).map(name => [
       name,
-      async (...args: unknown[]) => ((await open()).methods as Record<string, (...args: unknown[]) => unknown>)[name](...args),
+      async (...args: unknown[]) => {
+        const fn = ((await open()).methods as Record<string, ((...args: unknown[]) => unknown) | undefined>)[name];
+        if (typeof fn !== 'function') throw new Error(`Money method unavailable: ${name}`);
+        return fn(...args);
+      },
     ])),
     access: MONEY_ACCESS,
     async close(): Promise<void> { await (await instance)?.close(); },
@@ -621,7 +629,10 @@ export function servePageWorker({
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = configuration.upstreamStart as { log?: unknown } | undefined;
             if (upstreamStart?.log && opened.app.can('admin')) {
-              void provisioned.then(() => (page.methods as unknown as Record<string, (options: object) => Promise<unknown>>)['upstreams.start']({ ...upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }))
+              void provisioned.then(() => {
+                const start = Reflect.get(page.methods, 'upstreams.start') as ((options: object) => Promise<unknown>) | undefined;
+                return start ? start({ ...upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }) : { started: false };
+              })
                 .then(raw => { const result = raw as { started?: boolean; commitSha?: string }; if (result.started) mark('worker:upstream-started', { commitSha: result.commitSha }); })
                 .catch(error => mark('worker:upstream-start-failed', { error: error?.code ?? String(error?.message ?? error) }));
             }

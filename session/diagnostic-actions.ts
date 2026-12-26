@@ -452,12 +452,13 @@ export const OUTCOME_CODE = /^[a-z]{2,24}:[a-z0-9_]{1,64}$/u;
  * Never returns the generic "inspect the original error" text.
  */
 export function specificNextAction(code: unknown): string | null {
-  if (typeof code === 'string' && OUTCOME_CODE.test(code)) return Object.hasOwn(EXACT, code) ? EXACT[code] : null;
+  if (typeof code === 'string' && OUTCOME_CODE.test(code)) return Object.hasOwn(EXACT, code) ? (EXACT[code] ?? null) : null;
   if (typeof code !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(code)) return null;
-  if (Object.hasOwn(EXACT, code)) return EXACT[code];
+  if (Object.hasOwn(EXACT, code)) return EXACT[code] ?? null;
   for (const { pattern, text, broad } of FAMILIES) if (!broad && pattern.test(code)) return text(code);
   const cut = code.lastIndexOf('_'), suffix = code.slice(cut + 1);
-  if (cut > 0 && Object.hasOwn(SUFFIXES, suffix)) return SUFFIXES[suffix](words(code.slice(0, cut)));
+  const renderSuffix = cut > 0 && Object.hasOwn(SUFFIXES, suffix) ? SUFFIXES[suffix] : undefined;
+  if (renderSuffix) return renderSuffix(words(code.slice(0, cut)));
   for (const { pattern, text, broad } of FAMILIES) if (broad && pattern.test(code)) return text(code);
   return null;
 }

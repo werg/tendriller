@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 
 const partIndex = process.argv.indexOf("--part");
-const part = partIndex >= 0 ? process.argv[partIndex + 1] : "all";
+const part = (partIndex >= 0 ? process.argv[partIndex + 1] : "all") ?? "all";
 if (!["all", "1", "2"].includes(part)) {
   console.error(`Invalid --part "${part}" (expected 1, 2, or all)`);
   process.exit(2);
@@ -18,15 +18,16 @@ const part1Suites: string[][] = [
   ["runtime/test/app-helpers.playwright.config.ts"],
   // Call room: real two-peer WebRTC media, presence and stalled-renegotiation recovery.
   ["runtime/test/call-room.playwright.config.ts"],
-  ["tools/preview/test/preview.playwright.config.ts"],
 ];
+const previewSuite: string[] = ["tools/preview/test/preview.playwright.config.ts"];
 const part2Suites: string[][] = [
   ["test/e2e/playwright.config.ts"],
 ];
-const suites = part === "1" ? part1Suites : part === "2" ? part2Suites : [...part1Suites.slice(0, 5), ...part2Suites, part1Suites[5]];
+const suites = part === "1" ? [...part1Suites, previewSuite] : part === "2" ? part2Suites : [...part1Suites, ...part2Suites, previewSuite];
 
 const failed: string[] = [];
 for (const [config, ...files] of suites) {
+  if (!config) continue;
   const code = await new Promise<number>((resolveRun, reject) => {
     const child = spawn(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "--config", config, ...files], { stdio: "inherit" });
     child.once("error", reject);

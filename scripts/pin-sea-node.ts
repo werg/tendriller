@@ -29,7 +29,9 @@ export function verifySignature({ file, signature, keys }: { file: string; signa
     const valid = status.split('\n').find(line => line.startsWith('[GNUPG:] VALIDSIG '));
     if (!valid) throw Error('No valid signature on SHASUMS256.txt');
     const fields = valid.split(' ');
-    return fields[fields.length - 1];
+    const fingerprint = fields[fields.length - 1];
+    if (!fingerprint) throw Error('No signer fingerprint on VALIDSIG line');
+    return fingerprint;
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -37,7 +39,7 @@ export function verifySignature({ file, signature, keys }: { file: string; signa
 
 async function main(): Promise<void> {
   const [version, ...flags] = process.argv.slice(2);
-  if (!/^\d+\.\d+\.\d+$/u.test(version ?? '')) throw Error('Usage: node scripts/pin-sea-node.ts <node version, for example 24.24.0> [--refresh-signers]');
+  if (!version || !/^\d+\.\d+\.\d+$/u.test(version)) throw Error('Usage: node scripts/pin-sea-node.ts <node version, for example 24.24.0> [--refresh-signers]');
   let previous: Partial<SeaNodePin> = {};
   try { previous = JSON.parse(readFileSync(SEA_NODE_PIN_FILE, 'utf8')) as Partial<SeaNodePin>; } catch { /* first pin */ }
   let signers = previous.signers;
@@ -67,7 +69,11 @@ async function main(): Promise<void> {
     rmSync(directory, { recursive: true, force: true });
   }
   if (!signers.includes(signedBy)) throw Error(`SHASUMS256.txt is signed by ${signedBy}, which is not one of the committed Node release signers.`);
-  const lines = new Map(sums.toString('utf8').split('\n').map(line => line.trim().split(/\s+/u)).filter(parts => parts.length === 2).map(([hash, name]) => [name, hash]));
+  const lines = new Map<string, string>();
+  for (const line of sums.toString('utf8').split('\n')) {
+    const [hash, name] = line.trim().split(/\s+/u);
+    if (hash && name) lines.set(name, hash);
+  }
   const platforms: Record<string, SeaNodePlatformPin> = {};
   for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
     const archive = spec.archive(version);

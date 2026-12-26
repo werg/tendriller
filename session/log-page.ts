@@ -134,7 +134,7 @@ const hostLost = (error: Caught | null | undefined): boolean => /^LOG_NOT_FOUND/
 /** A caught error's code and message, bounded. */
 const failureOf = (error: unknown, fallback: string) => {
   const { code, message } = (error ?? {}) as NonNullable<Caught>;
-  return { code: String(code ?? message ?? fallback).split(':')[0].slice(0, 80), message: String(message ?? error).slice(0, 300) };
+  return { code: String(code ?? message ?? fallback).split(':')[0]?.slice(0, 80) ?? fallback, message: String(message ?? error).slice(0, 300) };
 };
 /** A sync error that is a write waiting for the page's new access keys: Chronolog keeps it and sends it once they exist. */
 const KEYS_UPDATING = /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u;
@@ -274,7 +274,7 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
   const topic = '$builders';
   const imports = await contentImports(app.cas, { 'page/builders': PAGE_BUILDERS_PROGRAM });
   const binding = app.session.authority?.latest().registers.bindings.get(topic);
-  if (binding?.module !== imports['page/builders'] || binding.exportName !== 'default' ||
+  if (!binding || binding.module !== imports['page/builders'] || binding.exportName !== 'default' ||
       !sameStringMap(imports, binding.imports) || !sameStringMap({}, binding.builtins)) throw new Error('PAGE_BUILDERS_BINDING');
   const result = await app.session.queryFinal(app.session.domainOfTopic(topic) as string, topic, {});
   if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
@@ -291,8 +291,11 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
   const eligible = (key: string): boolean => !Object.hasOwn(distrusted, key);
   const trustedSigners = new Set(builders.filter(eligible));
   const trustedAuditors = new Set(auditors.filter(eligible));
-  const disputed = new Set(Object.keys(challenges).filter(id => challenges[id].status !== 'claim-upheld'));
-  const disputedDerivations = new Set([...disputed].map(id => challenges[id].drvRef));
+  const disputed = new Set(Object.keys(challenges).filter(id => challenges[id]?.status !== 'claim-upheld'));
+  const disputedDerivations = new Set([...disputed].flatMap(id => {
+    const entry = challenges[id];
+    return entry ? [entry.drvRef] : [];
+  }));
   return { trustedSigners, trustedAuditors, disputed, disputedDerivations, threshold, requireAudit, quorum };
 }
 
@@ -348,10 +351,18 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   ])].sort();
   // A private page names its key group
   const privacy = { content: privateLog ? { group: group as string } : ('public' as const) };
+  const declaredDomains = declared.flatMap(decl => {
+    const groupId = groupIds[decl.label];
+    if (groupId === undefined) throw Object.assign(Error(`groups.${decl.label} is missing its key group id`), { code: 'PAGE_LOG_GROUP_ID_MISSING' });
+    return [{ domain: groupDomainName(decl.label), privacy: { content: { group: groupId } }, isDefaultDomain: false, topics: decl.topics }];
+  });
   return [
     { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
-    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort(), ...(fuel.has(domain) ? { factFuel: fuel.get(domain) } : {}) })),
-    ...declared.map(decl => ({ domain: groupDomainName(decl.label), privacy: { content: { group: groupIds[decl.label] } }, isDefaultDomain: false, topics: decl.topics })),
+    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => {
+      const domainFuel = fuel.get(domain);
+      return { domain, privacy, isDefaultDomain: false, topics: list.sort(), ...(domainFuel !== undefined ? { factFuel: domainFuel } : {}) };
+    }),
+    ...declaredDomains,
   ];
 }
 
@@ -376,7 +387,10 @@ export async function contentImports(cas: ContentAddressedStore, imports?: Reado
 export function sameStringMap(a: Readonly<Record<string, string>> | null | undefined, b: Readonly<Record<string, string>> | null | undefined): boolean {
   const entries = (r: Readonly<Record<string, string>> | null | undefined) => Object.entries(r ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
   const left = entries(a), right = entries(b);
-  return left.length === right.length && left.every(([k, v], i) => right[i][0] === k && right[i][1] === v);
+  return left.length === right.length && left.every(([k, v], i) => {
+    const r = right[i];
+    return r !== undefined && r[0] === k && r[1] === v;
+  });
 }
 
 /** JSON text with object keys sorted: equal configs, equal text. */
@@ -411,8 +425,10 @@ export function standardUpgrades(
     const imports = { ...have.imports };
     let module = have.module;
     for (const [specifier, ref] of stale) {
-      imports[specifier] = std[specifier];
-      if (have.module === ref) module = std[specifier];
+      const nextRef = std[specifier];
+      if (nextRef === undefined) continue;
+      imports[specifier] = nextRef;
+      if (have.module === ref) module = nextRef;
     }
     const domain = domainOf(topic);
     if (!domain) continue;
@@ -434,7 +450,7 @@ export async function bindPageTopics(app: LogApplicationSession, options: PageTo
   if (!binds.length) return 0;
   const results = await app.session.bindTopics(binds);
   for (const [i, res] of results.entries()) {
-    if (res.ok !== true) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
+    if (res.ok !== true) throw Object.assign(Error(`Binding ${binds[i]?.topic ?? ''} was refused: ${res.code}`), { code: res.code });
   }
   return binds.length;
 }
@@ -602,7 +618,7 @@ export async function syncAgentRoles(
   // so Chronolog's sign-in cap does not withhold `admit`/`bind`/`courier` after the owner grants access.
   const currentRegs = registersOf(app);
   if (!app.quorum?.gated.includes('anchor')) {
-    for (const member of await app.members()) {
+    for (const member of app.members()) {
       if (!member.accountId || !AGENT_ACCOUNT.test(member.accountId)) continue;
       const wantRoles = want.get(member.accountId);
       if (!wantRoles?.includes('admin') && !wantRoles?.includes('courier')) continue;
@@ -612,7 +628,7 @@ export async function syncAgentRoles(
     }
   }
   let removed = 0;
-  for (const member of await app.members()) {
+  for (const member of app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
     if (!AGENT_ACCOUNT.test(member.accountId) && !HOSTED_ACCOUNT.test(member.accountId)) continue;
     // One removal the log refuses (say, a device of a higher role) does not stop the others
@@ -638,7 +654,7 @@ export function watchAccountRoles(
   const confirmAgents = async (): Promise<void> => {
     if (stopped || !app.can('admit') || app.quorum?.gated.includes('anchor')) return;
     const regs = registersOf(app);
-    for (const m of await app.members()) {
+    for (const m of app.members()) {
       if (!m.accountId || !AGENT_ACCOUNT.test(m.accountId) || confirmed.has(m.principalHex)) continue;
       if (regs?.settledJoins.get(m.principalHex) !== false) continue;
       const grants = grantsTo(regs, accountSubject(m.accountId));
@@ -650,7 +666,7 @@ export function watchAccountRoles(
   const unroled = async (): Promise<boolean> => {
     const regs = registersOf(app);
     const roles = accountRoles(regs);
-    const fresh = (await app.members()).filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
+    const fresh = app.members().filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
     for (const m of fresh) if (m.accountId) asked.add(m.accountId);
     return fresh.length > 0;
   };
@@ -964,7 +980,11 @@ export async function openLogPage({
     ];
     const policies = layout
       ? layout.policies
-      : Object.values(groups).map(decl => ({ group: groupIds[decl.label], agents: decl.agents, policy: logGroupPolicy(decl, { pageGrants }) }));
+      : Object.values(groups).map(decl => {
+          const id = groupIds[decl.label];
+          if (id === undefined) throw Object.assign(Error(`Missing group id for ${decl.label}`), { code: 'PAGE_GROUP_MISSING' });
+          return { group: id, agents: decl.agents, policy: logGroupPolicy(decl, { pageGrants }) };
+        });
     const agentHoldsPolicy = (p: { readonly agents?: boolean; readonly policy: KeyGroupPolicy }): boolean => {
       if (p.agents === false) return false;
       if (p.policy === null) return true;
@@ -1163,7 +1183,7 @@ export async function openLogPage({
       clearTimeout(guestRenewal);
       app.writeAsGuest({ accountId: page.accountId, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
       const left = signedIn.expiresAtMs - Date.now();
-      guestRenewal = setTimeout(() => { renewGuest(); }, Math.max(30_000, left - 120_000));
+      guestRenewal = setTimeout(() => { void renewGuest().catch(() => {}); }, Math.max(30_000, left - 120_000));
       (guestRenewal as { unref?: () => void }).unref?.();
     };
     const account = page.accountId;

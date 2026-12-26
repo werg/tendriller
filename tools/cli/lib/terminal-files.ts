@@ -16,6 +16,7 @@ export async function copyFile(
   [from, to]: string[],
   { force }: { force?: boolean },
 ) {
+  if (!from || !to) throw Error('Use exactly two paths: <from> <to>');
   const upload = to.startsWith(':');
   if (upload === from.startsWith(':')) throw Error('Use exactly one Desktop path, for example :/mnt/shared/notes.txt');
   const remote = (upload ? to : from).slice(1);

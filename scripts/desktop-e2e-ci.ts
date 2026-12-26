@@ -96,7 +96,7 @@ export function parseTap(text: string): TapSummary | null {
     if (!match) return null;
     counts[name] = Number(match[1]);
   }
-  const passed = [...text.matchAll(/^ok \d+ - (.+?)(?: # .*)?$/gmu)].map(match => match[1].trim());
+  const passed = [...text.matchAll(/^ok \d+ - (.+?)(?: # .*)?$/gmu)].map(match => (match[1] ?? '').trim());
   return { ...counts, passed };
 }
 
@@ -134,13 +134,13 @@ export function verdict({ exit, signal = null, tap, declared, scenario = null }:
 export function failureOf(log: string): { step: string | null; message: string } {
   const test = /^\s*✖ (.+?)(?: \([\d.]+ms\))?$/mu.exec(log)?.[1];
   const failed = /^Failed at step "([^"\n]+)": ([^\n]*)/mu.exec(log);
-  if (failed) return { step: failed[1], message: failed[2].slice(0, 300) };
+  if (failed) return { step: failed[1] ?? null, message: (failed[2] ?? '').slice(0, 300) };
   const open: string[] = [];
   for (const [, began, ended] of log.matchAll(/^\[[\w-]+ \+[\d.]+ s\] (?:(.+?)…|(.+?): done in [\d.]+ s)$/gmu)) {
     if (ended) {
       const at = open.lastIndexOf(ended);
       if (at >= 0) open.splice(at, 1);
-    } else open.push(began);
+    } else if (began) open.push(began);
   }
   return { step: open.at(-1) ?? null, message: test ? `test failed: ${test}` : '' };
 }
@@ -195,7 +195,8 @@ export function renderSummary(
 }
 
 /** The environment a variant's run gets: no stray `DESKTOP_*` flag but its own (the test reads one), evidence under `out`. */
-export function runEnvironment(variant: string, out: string, base: NodeJS.ProcessEnv = process.env, spec: VariantSpec = VARIANTS[variant]): NodeJS.ProcessEnv {
+export function runEnvironment(variant: string, out: string, base: NodeJS.ProcessEnv = process.env, spec: VariantSpec | undefined = VARIANTS[variant]): NodeJS.ProcessEnv {
+  if (!spec) throw new Error(`Unknown variant: ${variant}`);
   const env: NodeJS.ProcessEnv = { GOMAXPROCS: '4', ...base };
   for (const key of Object.keys(env)) {
     if (key.startsWith('DESKTOP_') && !/^DESKTOP_(TEST_SESSION|E2E_PORT|CHAOS_(SEED|STEPS|ENTRIES))$/u.test(key)) delete env[key];
@@ -209,8 +210,9 @@ export function runEnvironment(variant: string, out: string, base: NodeJS.Proces
 }
 
 const variantOf = (name: string | undefined): VariantSpec => {
-  if (!name || !Object.hasOwn(VARIANTS, name)) throw new Error(`Choose a variant from ${Object.keys(VARIANTS).join(', ')}, not ${name}`);
-  return VARIANTS[name];
+  const spec = name && Object.hasOwn(VARIANTS, name) ? VARIANTS[name] : undefined;
+  if (!spec) throw new Error(`Choose a variant from ${Object.keys(VARIANTS).join(', ')}, not ${name}`);
+  return spec;
 };
 
 /**
@@ -341,18 +343,23 @@ async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const options: Record<string, string> = {};
   for (let i = 0; i < rest.length; i += 2) {
-    options[rest[i].replace(/^--/u, '').replace(/-(\w)/gu, (_, c: string) => c.toUpperCase())] = rest[i + 1];
+    const flag = rest[i];
+    const value = rest[i + 1];
+    if (flag !== undefined && value !== undefined) {
+      options[flag.replace(/^--/u, '').replace(/-(\w)/gu, (_, c: string) => c.toUpperCase())] = value;
+    }
   }
   if (options.out) options.out = resolve(options.out);
   if (options.results) options.results = resolve(options.results);
   const commands: Record<string, () => Promise<number>> = {
-    inputs: () => inputs({ variant: options.variant }),
-    run: () => run({ variant: options.variant, out: options.out }),
-    report: () => report({ variant: options.variant, out: options.out }),
-    summary: async () => summary({ results: options.results, matrixResult: options.matrixResult }),
+    inputs: () => inputs({ variant: options.variant ?? '' }),
+    run: () => run({ variant: options.variant ?? '', out: options.out ?? '' }),
+    report: () => report({ variant: options.variant ?? '', out: options.out ?? '' }),
+    summary: async () => summary({ results: options.results ?? '', matrixResult: options.matrixResult }),
   };
-  if (!command || !(command in commands)) throw new Error('Usage: desktop-e2e-ci.ts inputs|run|report|summary …');
-  return commands[command]();
+  const handler = command ? commands[command] : undefined;
+  if (!handler) throw new Error('Usage: desktop-e2e-ci.ts inputs|run|report|summary …');
+  return handler();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

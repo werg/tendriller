@@ -353,7 +353,7 @@ export async function runVerify({
       outcome: 'failed',
       verified: 0,
       overturned: 0,
-      fuel: spent.fuel,
+      fuel: spent.fuel ?? null,
       spent,
       differences: Object.freeze([]),
       error: String((error as { message?: unknown }).message ?? error),
@@ -390,7 +390,7 @@ export async function runVerify({
   const answered = session !== null && typeof session === 'object' && session.unavailable !== true;
   const unavailable = !answered && apps.every(app => !count(app?.verified) && !count(app?.overturned));
   const outcome = overturned > 0 ? 'overturned' : verified > 0 ? 'matched' : unavailable ? 'unavailable' : 'nothing';
-  return Object.freeze({ outcome, verified, overturned, fuel, spent, differences, error: null });
+  return Object.freeze({ outcome, verified, overturned, fuel: fuel ?? null, spent, differences, error: null });
 }
 
 /** Bytes for people: "0 B", "812 B", "14.2 KB", "1.2 MB". */
@@ -613,14 +613,17 @@ export function buildAgreement(
     const text = mine !== null && authors.includes(mine)
       ? `Your build matches ${namesText(others)}'s bit for bit`
       : `${namesText(authors.map(name))} built it bit for bit alike`;
-    return Object.freeze({ state: 'matches', text: `${text} (SHA-256 ${[...digests][0].slice(0, 12)}…).` });
+    const firstDigest = [...digests][0] ?? '';
+    return Object.freeze({ state: 'matches', text: `${text} (SHA-256 ${firstDigest.slice(0, 12)}…).` });
   }
   const byDigest = [...digests].map(d => `${namesText([...new Set(list.filter(r => r.digest === d).map(r => r.author === mine ? 'you' : name(r.author)))])}: ${d.slice(0, 12)}…`);
   return Object.freeze({ state: 'differs', text: `The builds differ: ${byDigest.join('; ')}.` });
 }
 
-const r0 = (list: BuildRecord[], mine: string | null, name: KeyName): string =>
-  list[0].author === mine ? 'you' : name(list[0].author);
+const r0 = (list: BuildRecord[], mine: string | null, name: KeyName): string => {
+  const first = list[0];
+  return !first ? '' : first.author === mine ? 'you' : name(first.author);
+};
 
 const HEX64 = /^[0-9a-f]{64}$/u;
 const bareHash = (value: unknown): string | null => {

@@ -339,7 +339,7 @@ export function createLivePreview(
     }
     const stats = await Promise.all(candidates.map(c => os.file(c).stat().catch(() => null)));
     const idx = stats.findIndex(Boolean);
-    return idx >= 0 ? candidates[idx] : '';
+    return idx >= 0 ? (candidates[idx] ?? '') : '';
   }
 
   const SRC_PREVIEW_OUT = '/shared/builds/src-preview';

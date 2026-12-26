@@ -29,8 +29,9 @@ export function npmManifest(root: string, commit: string): ChronologNpmManifest 
     const dir = join(root, id === 'pack' || id === 'peer-session' ? id :
       'standalone/' + (id === 'chronolog-db' ? 'sqlite-cas' : id));
     const files = readdirSync(dir).filter(file => file.endsWith('.tgz'));
-    if (files.length !== 1) throw Error('Expected one archive for ' + id);
-    const bytes = readFileSync(join(dir, files[0]));
+    const archiveFile = files[0];
+    if (files.length !== 1 || !archiveFile) throw Error('Expected one archive for ' + id);
+    const bytes = readFileSync(join(dir, archiveFile));
     const json = (file: string): Record<string, unknown> =>
       JSON.parse(execFileSync('tar', ['-xzOf', '-', 'package/' + file], { input: bytes, maxBuffer: 8 << 20 }).toString('utf8')) as Record<string, unknown>;
     const pkg = json('package.json');
@@ -53,18 +54,24 @@ export function npmManifest(root: string, commit: string): ChronologNpmManifest 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log(JSON.stringify(npmManifest(process.argv[2], process.argv[3]), null, 2));
+  const [, , rootArg, commitArg] = process.argv;
+  if (!rootArg || !commitArg) throw Error('Usage: node scripts/chronolog-npm.ts <root> <commit>');
+  console.log(JSON.stringify(npmManifest(rootArg, commitArg), null, 2));
 }
 
 export const npmKeys: string[] = packages.map((id: string) => 'shell/' + nameOf(id).replace('@chronolog/', 'chronolog-') + '/npm');
 
 export function npmFromChannel(rows: Map<string, ChannelReleaseRow>): ChronologNpmManifest {
-  const first = rows.get(npmKeys[0]);
+  const firstKey = npmKeys[0];
+  const first = firstKey ? rows.get(firstKey) : undefined;
   const manifest: ChronologNpmManifest = {
     format: 'chronolog-npm-release/v1',
     source_commit: first?.commitSha ?? '',
     version: first?.version ?? '',
-    artifacts: packages.map((id: string, i: number) => ({ name: nameOf(id), sha256: rows.get(npmKeys[i])?.sha256 ?? '' })),
+    artifacts: packages.map((id: string, i: number) => {
+      const key = npmKeys[i];
+      return { name: nameOf(id), sha256: (key ? rows.get(key)?.sha256 : undefined) ?? '' };
+    }),
   };
   for (const entry of npmEntries(manifest)) {
     const actual = rows.get(entry.key);

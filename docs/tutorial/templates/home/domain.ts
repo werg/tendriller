@@ -1,5 +1,6 @@
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 
 const homeProgramSource = `
 import { rowsToObjects, withDb } from 'chronolog/sqlite-helpers';
@@ -734,9 +735,93 @@ export const groups = {
   vault: { members: ['home-recovery'], agents: false, topics: ['homeVault'] },
 };
 
-const homeAccessId = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 } as const;
+const homeAccessId = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 } as const satisfies ApplicationInputSchema;
 
-const removedDevice = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 } as const;
+const removedDevice = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 } as const satisfies ApplicationInputSchema;
+
+export interface HomeAccessEntry {
+  logId: string;
+  pageId: string;
+  origin: string;
+  linkedAtMs: number;
+}
+
+export interface HomeVaultSummary {
+  version: number;
+  rollLogId: string;
+  seat: number;
+  accountId: string;
+  handle: string | null;
+  rotatedAtMs: number;
+  lastingGeneration: number;
+  recipientIds: string[];
+}
+
+export interface HomeFacetsRollSummary {
+  origin: string;
+  rollLogId: string;
+  signerPublicKeyHex: string;
+  lastSyncedAtMs: number;
+  publicSeatsBundle: Record<string, unknown> | null;
+}
+
+export interface HomeFacetsState {
+  roll: HomeFacetsRollSummary | null;
+  devices: Record<string, Record<string, unknown>>;
+  facets: Record<string, Record<string, unknown>>;
+  grants: Record<string, Record<string, unknown>>;
+  delegations: Record<string, Record<string, unknown>>;
+  deviceKeys: Record<string, Record<string, unknown>>;
+  recoveryKeyrings: string[];
+}
+
+export interface HomeLinkRow {
+  id: string;
+  slug: string;
+  title: string;
+  url: string;
+  origin: string;
+  log_id: string;
+  folder: string;
+  notes: string;
+  pinned: number;
+  updated_at: number;
+}
+
+export interface HomeDirectoryResult {
+  links: HomeLinkRow[];
+  folders: string[];
+}
+
+const homeAccessEntryInput = {
+  type: 'object',
+  properties: { logId: homeAccessId, origin: { type: 'string', maxLength: 256 } },
+  required: ['logId'],
+} as const satisfies ApplicationInputSchema;
+
+const homeAccessEntriesInput = {
+  type: 'object',
+  properties: {},
+} as const satisfies ApplicationInputSchema;
+
+const homeVaultSummaryInput = {
+  anyOf: [{ type: 'null' }, { type: 'object', properties: {} }],
+} as const satisfies ApplicationInputSchema;
+
+const homeFacetsStateInput = {
+  anyOf: [{ type: 'null' }, { type: 'object', properties: { includeSeats: { type: 'boolean' } } }],
+} as const satisfies ApplicationInputSchema;
+
+const homeDirectoryInput = {
+  anyOf: [
+    { type: 'null' },
+    {
+      type: 'object',
+      properties: { q: { type: 'string', maxLength: 200 }, folder: { type: 'string', maxLength: 64 } },
+      additionalProperties: false,
+    },
+  ],
+} as const satisfies ApplicationInputSchema;
 
 export const definition = defineApplication({
   id: 'home',
@@ -1078,28 +1163,29 @@ export const definition = defineApplication({
     }),
   },
   queries: {
-    homeAccessEntry: defineQuery({
+    homeAccessEntry: defineQuery<typeof homeAccessEntryInput, HomeAccessEntry | null>({
       description:'Read one linked page (never its secret), optionally matching its browser origin.',
       topic:'homeAccess',query:'entry',
-      input:{type:'object',properties:{logId:homeAccessId,origin:{type:'string',maxLength:256}},required:['logId']},
+      input: homeAccessEntryInput,
     }),
-    homeAccessEntries: defineQuery({
+    homeAccessEntries: defineQuery<typeof homeAccessEntriesInput, HomeAccessEntry[]>({
       description:'List linked pages without their secrets.',
-      topic:'homeAccess',query:'list',input:{type:'object',properties:{}},
+      topic:'homeAccess',query:'list',
+      input: homeAccessEntriesInput,
     }),
-    homeVaultSummary: defineQuery({
+    homeVaultSummary: defineQuery<typeof homeVaultSummaryInput, HomeVaultSummary | null>({
       description: 'Read vault metadata (never raw secrets).',
       topic: 'homeVault', query: 'summary',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {} }] },
+      input: homeVaultSummaryInput,
     }),
-    homeFacetsState: defineQuery({
+    homeFacetsState: defineQuery<typeof homeFacetsStateInput, HomeFacetsState>({
       description: 'Read Home facets, devices, grants, and seasonal delegation metadata.',
       topic: 'homeFacets', query: 'state',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { includeSeats: { type: 'boolean' } } }] },
+      input: homeFacetsStateInput,
     }),
-    directory: defineQuery({
+    directory: defineQuery<typeof homeDirectoryInput, HomeDirectoryResult>({
       description: 'Read the home page.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { q: { type: 'string', maxLength: 200 }, folder: { type: 'string', maxLength: 64 } }, additionalProperties: false }] },
+      input: homeDirectoryInput,
       topic: 'home', query: 'directory',
     }),
   },

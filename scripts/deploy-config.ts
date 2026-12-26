@@ -88,7 +88,7 @@ export function writeDeployConfig(
     ) {
       throw Error('Invalid release channel RPC URL');
     }
-    if (rpc.origin !== new URL(vars.PUBLIC_BASE).origin) throw Error(`${vars.PUBLIC_BASE} follows its own release logs, not ${logUrl}`);
+    if (!vars.PUBLIC_BASE || rpc.origin !== new URL(vars.PUBLIC_BASE).origin) throw Error(`${vars.PUBLIC_BASE} follows its own release logs, not ${logUrl}`);
     Object.assign(vars, {
       OFFICIAL_RELEASE_CHANNEL_LOG_ID: logId,
       OFFICIAL_RELEASE_CHANNEL_LOG_URL: logUrl,
@@ -103,15 +103,16 @@ export function writeDeployConfig(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  if (process.argv.length !== 3) throw Error('Usage: node scripts/deploy-config.ts server/wrangler.<name>.jsonc');
+  const configPath = process.argv[2];
+  if (process.argv.length !== 3 || !configPath) throw Error('Usage: node scripts/deploy-config.ts server/wrangler.<name>.jsonc');
   const expected = process.env.TENDRILLER_EXPECTED_RUNTIME_ID || undefined;
   const expectedIdentity = {
     sourceCommit: process.env.TENDRILLER_EXPECTED_SOURCE_COMMIT || undefined,
     compositionId: process.env.TENDRILLER_EXPECTED_COMPOSITION_ID || undefined,
   };
-  const isHosted = /^wrangler\.(staging|production)\.jsonc$/u.test(basename(process.argv[2]));
+  const isHosted = /^wrangler\.(staging|production)\.jsonc$/u.test(basename(configPath));
   const channel = isHosted && process.env.RELEASE_CHANNELS ? releasePins(process.env.RELEASE_CHANNELS).sources.host : undefined;
-  const { path, runtimeId, identity } = writeDeployConfig(process.argv[2], { expectedRuntimeId: expected, expectedIdentity, channel });
+  const { path, runtimeId, identity } = writeDeployConfig(configPath, { expectedRuntimeId: expected, expectedIdentity, channel });
   console.log(
     `Wrote ${path} routing runtime ${runtimeId} statically, for source ${identity.sourceCommit} and composition ${identity.compositionId}` +
       (channel ? ` (channel ${channel.logId.slice(0, 12)})` : ' (no RELEASE_CHANNELS pin)'),

@@ -376,7 +376,7 @@ function pageCardFallback(item: MergedPage): HTMLElement | SVGSVGElement {
   const seed = String(item.id || item.title || 'T');
   let h = 0;
   for (const ch of seed) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  const [a, b] = AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+  const [a = '#1f8c5e', b = '#145c3f'] = AVATAR_PALETTE[h % AVATAR_PALETTE.length] ?? [];
   const letter = ([...String(item.title || 'T').trim()][0] || 'T').toUpperCase();
   return el('span.home-avatar', { style: `--av1:${a};--av2:${b}` }, letter);
 }
@@ -1120,6 +1120,7 @@ for (const [id, label, ic] of [
   ['account', 'Account & billing', 'sliders'],
   ['feedback', 'Agent feedback', 'activity'],
 ]) {
+  if (!id || !label || !ic) continue;
   const btn = el('button.home-tab', {
     type: 'button',
     role: 'tab',
@@ -1208,7 +1209,7 @@ function renderHero() {
   const usage = acct?.usage ?? {};
 
   const rawEmail = String(acct?.email || '').trim();
-  const firstRaw = rawEmail ? rawEmail.split('@')[0].split(/[._+-]/)[0] : String(acct?.name || '').trim().split(/\s+/)[0];
+  const firstRaw = rawEmail ? rawEmail.split('@')[0]?.split(/[._+-]/)[0] : String(acct?.name || '').trim().split(/\s+/)[0];
   const firstName = firstRaw ? firstRaw.charAt(0).toUpperCase() + firstRaw.slice(1) : '';
   const isTeamHome = scopeParam.startsWith('team:');
   const teamSlug = teamOverview?.team?.slug || configuration?.params?.teamSlug || (isTeamHome ? scopeParam.slice('team:'.length) : '');
@@ -3247,13 +3248,13 @@ async function refreshAccountOverview() {
     finishHostKeys();
     activePagesCursor = accountOverview?.pagesNextCursor || null;
     archivedPagesCursor = accountOverview?.archivedNextCursor || null;
-    tabButtons.account.hidden = false;
+    if (tabButtons.account) tabButtons.account.hidden = false;
     if (!feedbackChecked) {
       feedbackChecked = true;
       const origin = serviceOriginUrl();
       if (origin && origin === location.origin) {
         fetch(`${origin}/api/admin/feedback?limit=1`, { method: 'HEAD', credentials: 'include' })
-          .then(r => { if (r.ok) tabButtons.feedback.hidden = false; })
+          .then(r => { if (r.ok && tabButtons.feedback) tabButtons.feedback.hidden = false; })
           .catch(() => {});
       }
     }
@@ -3570,7 +3571,7 @@ async function refreshTeamOverview() {
     const res = await fetch(pageApiUrl('./_tendril/team/overview'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     teamOverview = await res.json();
-    tabButtons.team.hidden = false;
+    if (tabButtons.team) tabButtons.team.hidden = false;
     if (teamOverview?.team?.name) {
       shell.setTitle?.(teamOverview.team.name);
       shell.setSubtitle(`${teamOverview.team.name} · Team Home (/@${teamOverview.team.slug})`);
@@ -3885,7 +3886,7 @@ try {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
   scopeParam = configuration?.params?.scope || 'account';
-  tabButtons.releases.hidden = !scopeParam.startsWith('team:');
+  if (tabButtons.releases) tabButtons.releases.hidden = !scopeParam.startsWith('team:');
   (document.getElementById('personal-home-recovery') as HTMLElement).hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');
   shell.setSubtitle(

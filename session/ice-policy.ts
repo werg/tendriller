@@ -60,9 +60,10 @@ export function parseIceAnswer(answer: unknown, _now: number = Date.now()): Read
   const iceServers = body.iceServers.map((server: Partial<Record<keyof RTCIceServer, unknown>> | null) => {
     const rawUrls: unknown[] = Array.isArray(server?.urls) ? server.urls : [server?.urls];
     const urls = rawUrls.filter((url): url is string => typeof url === 'string' && /^(stun|stuns|turn|turns):/u.test(url));
-    if (!rawUrls.length || rawUrls.length > 8 || urls.length !== rawUrls.length)
+    const firstUrl = urls[0];
+    if (!rawUrls.length || rawUrls.length > 8 || urls.length !== rawUrls.length || firstUrl === undefined)
       throw Object.assign(Error('The ICE policy answer names an ICE server that is not STUN or TURN'), { code: 'ICE_POLICY_INVALID' });
-    const entry: RTCIceServer = { urls: Array.isArray(server?.urls) ? [...urls] : urls[0] };
+    const entry: RTCIceServer = { urls: Array.isArray(server?.urls) ? [...urls] : firstUrl };
     if (typeof server?.username === 'string') entry.username = server.username;
     if (typeof server?.credential === 'string') entry.credential = server.credential;
     return entry;

@@ -70,7 +70,10 @@ export function keySequence(id: string, { ctrl = false, alt = false, appCursor =
   else if (Object.hasOwn(ARROWS, id)) {
     if (ctrl || alt) return `\x1b[1;${1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)}${ARROWS[id]}`;
     return (appCursor ? '\x1bO' : '\x1b[') + ARROWS[id];
-  } else if (Object.hasOwn(TEXT, id)) out = ctrl ? ctrlChar(TEXT[id]) : TEXT[id];
+  } else if (Object.hasOwn(TEXT, id)) {
+    const seq = TEXT[id] ?? '';
+    out = ctrl ? ctrlChar(seq) : seq;
+  }
   else throw new RangeError(`Unknown key bar key: ${id}`);
   return alt ? '\x1b' + out : out;
 }
@@ -78,7 +81,8 @@ export function keySequence(id: string, { ctrl = false, alt = false, appCursor =
 /** Typed text with latched modifiers: Ctrl applies to its first character, Alt prefixes Esc. */
 export function modifyText(text: string, { ctrl = false, alt = false }: { ctrl?: boolean; alt?: boolean } = {}): string {
   if (!text) return text;
-  const first = ctrl ? ctrlChar(text[0]) : text[0];
+  const head = text[0] ?? '';
+  const first = ctrl ? ctrlChar(head) : head;
   return (alt ? '\x1b' : '') + first + text.slice(1);
 }
 

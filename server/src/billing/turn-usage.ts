@@ -7,6 +7,7 @@
  * owner that is now over its media allowance. Direct peer-to-peer traffic never reaches TURN and
  * is never charged.
  */
+import { parseJson } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { realtimeBase, turnConfigured, turnMeteringConfigured } from "../realtime";
 import { accountUsageStatement, canConsumeMedia, getAccountEntitlements } from "./entitlements";
@@ -116,7 +117,7 @@ export async function revokeTurnCredentials(env: Env, accountId: string, now = D
   let revoked = 0;
   for (const row of rows.results) {
     let names: unknown;
-    try { names = JSON.parse(row.usernames); } catch { names = []; }
+    try { names = parseJson(row.usernames); } catch { names = []; }
     let ok = true;
     for (const name of Array.isArray(names) ? names : []) {
       if (typeof name !== "string") continue;

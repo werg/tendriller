@@ -76,6 +76,112 @@ export interface OsPageExtensionMethods {
     ];
     readonly result: { readonly name: string; readonly ref: string; readonly [key: string]: unknown };
   };
+  readonly 'worker.trimIdle': {
+    readonly args: readonly [];
+    readonly result: { readonly ok: boolean };
+  };
+}
+
+/** Local scratchpad / sandbox RPCs served by `localSandboxExtensions` (`docs/tutorial/shared/helpers/local-sandbox.ts`). */
+export interface SandboxPageExtensionMethods {
+  readonly 'sandbox.warm': {
+    readonly args: readonly [input?: { readonly domain?: string | null; readonly casRefs?: readonly unknown[] }];
+    readonly result: { readonly ok: boolean };
+  };
+  readonly 'sandbox.abort': {
+    readonly args: readonly [input?: { readonly abortToken?: string }];
+    readonly result: { readonly ok: boolean };
+  };
+  readonly 'sandbox.submit': {
+    readonly args: readonly [input?: Readonly<Record<string, unknown>>];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.simulate': {
+    readonly args: readonly [input?: Readonly<Record<string, unknown>>];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.previewProvisional': {
+    readonly args: readonly [input?: Readonly<Record<string, unknown>>];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.resolveConflict': {
+    readonly args: readonly [input?: Readonly<Record<string, unknown>>];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.query': {
+    readonly args: readonly [input?: { readonly domain?: string | null; readonly topic?: string; readonly input?: unknown }];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.topicState': {
+    readonly args: readonly [input?: { readonly domain?: string | null; readonly topic?: string }];
+    readonly result: unknown;
+  };
+  readonly 'sandbox.content': {
+    readonly args: readonly [input?: { readonly domain?: string | null; readonly hash?: string; readonly maxBytes?: number }];
+    readonly result: Uint8Array | null;
+  };
+  readonly 'sandbox.info': {
+    readonly args: readonly [input?: { readonly domain?: string | null }];
+    readonly result: { readonly persisted: boolean; readonly persistId: string | null; readonly pending: number };
+  };
+  readonly 'sandbox.reset': {
+    readonly args: readonly [input?: { readonly domain?: string | null }];
+    readonly result: { readonly ok: boolean };
+  };
+  readonly 'sandbox.shareDesktopProcess': {
+    readonly args: readonly [
+      input?: {
+        readonly sourcePid?: string;
+        readonly sourceTopic?: string;
+        readonly window?: { readonly pid: string; readonly kind: string; readonly appName?: string; readonly title?: string };
+        readonly control?: 'source' | 'room';
+      },
+    ];
+    readonly result: { readonly pid: string };
+  };
+}
+
+/** Portable WASI step-program RPCs served by Desktop's `worker-extensions.ts`. */
+export interface ComputePageExtensionMethods {
+  readonly 'compute.grant': {
+    readonly args: readonly [bytes: Uint8Array];
+    readonly result: unknown;
+  };
+  readonly 'compute.compare': {
+    readonly args: readonly [
+      input: {
+        readonly id: string;
+        readonly build: string;
+        readonly base: string;
+        readonly args?: unknown;
+        readonly head?: string;
+        readonly predict?: boolean;
+      },
+    ];
+    readonly result: {
+      readonly exact?: boolean;
+      readonly predicted?: boolean;
+      readonly head?: string;
+      readonly forward: { readonly exact: string; readonly visual?: string; readonly persistent?: string };
+      readonly reverse?: { readonly exact: string; readonly visual?: string; readonly persistent?: string };
+      readonly compared: number;
+      readonly total: number;
+      readonly cost?: number;
+      readonly equal?: readonly string[];
+      readonly counterexample?: string;
+      readonly labels?: readonly (string | undefined)[];
+      readonly plan?: unknown;
+      readonly [key: string]: unknown;
+    };
+  };
+  readonly 'compute.audit': {
+    readonly args: readonly [input: { readonly id: string; readonly point: string }];
+    readonly result: { readonly digest: string; readonly [key: string]: unknown };
+  };
+  readonly 'compute.enabled': {
+    readonly args: readonly [build: string];
+    readonly result: boolean;
+  };
 }
 
 /**
@@ -83,7 +189,7 @@ export interface OsPageExtensionMethods {
  * `privatePub.*`, `admission.*`, `releases.notices`, `governance.*`, `groups.*`, `branches.*`,
  * `forks.*`, `page.*`, `source.*`, `list.*`, `upstreams.*`, `peers.*`, `log.*`, `app.definition`,
  * `content.*`, `recovery.*`, `builtins.*`, `shown.*`, `refusals.*`, `name.*`, `hostKeys.*`,
- * `home*.*`, and `os.*`.
+ * `home*.*`, `os.*`, `worker.trimIdle`, `sandbox.*`, and `compute.*`.
  */
 export type PageExtensionMethods =
   & RpcMap<ReturnType<typeof privateReleaseExtensions>['methods']>
@@ -106,6 +212,8 @@ export type PageExtensionMethods =
   & RpcMap<ReturnType<typeof branchExtensions>['methods']>
   & RpcMap<HomeOnlyMethods>
   & OsPageExtensionMethods
+  & SandboxPageExtensionMethods
+  & ComputePageExtensionMethods
   & {
     readonly 'app.definition': {
       readonly args: readonly [];

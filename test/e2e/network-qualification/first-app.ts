@@ -12,8 +12,19 @@ import { progressWriter } from './idle-progress.ts';
 // and live signals (requests, photo analysis) are relayed by it. Each profile faults the
 // browser's way to the service; the work afterwards proves both devices converged through it.
 
+interface PeerReply {
+  value?: unknown;
+  outcome?: unknown;
+  programId?: unknown;
+  calls?: number;
+  finalized?: boolean;
+  source?: { sha256?: string };
+  after?: { ready: boolean };
+  [key: string]: unknown;
+}
+
 interface PeerClient {
-  request: (method: string, args?: Record<string, unknown>, timeoutMs?: number) => Promise<any>;
+  request: (method: string, args?: Record<string, unknown>, timeoutMs?: number) => Promise<PeerReply>;
 }
 
 interface NoteRow {
@@ -107,7 +118,7 @@ export async function qualifyFirstAppNetwork({
   let reopenProof: Record<string, unknown> | undefined;
   let backgroundProof: Record<string, unknown> | undefined;
   let hostTraffic: { observedAt: number; httpRequests: number; requestActivity?: HostCounters['requestActivity'] } | undefined;
-  let setupReadiness: { after: { ready: boolean } } | undefined;
+  let setupReadiness: { after?: { ready: boolean } } | undefined;
   let settleQuiet: Awaited<ReturnType<typeof waitForHostQuiet>> | undefined;
   const syncWaits: Array<Record<string, unknown>> = [];
   /** The agent's last write in the scenario so far. */
@@ -248,7 +259,7 @@ export async function qualifyFirstAppNetwork({
       await page.locator('#media-share').check();
       await page.locator('#media-analyze').click();
       try {
-        await expect.poll(async () => (await peer.request('inference-status')).calls, { timeout: 30_000 }).toBe(inferenceBefore.calls + 1);
+        await expect.poll(async () => (await peer.request('inference-status')).calls, { timeout: 30_000 }).toBe((inferenceBefore.calls ?? 0) + 1);
         await expect(page.locator('#media-suggestion')).toContainText('Suggested fixture observation', { timeout: 30_000 });
       } catch (cause) {
         // Name the stage that stopped: the browser's phase (preparing, staging, sending, awaiting-reply),
@@ -263,14 +274,14 @@ export async function qualifyFirstAppNetwork({
           peer.request('inference-status', {}, 1000).catch(() => null),
         ]);
         throw new Error(`Photo inference did not complete: ${JSON.stringify({
-          expectedCalls: inferenceBefore.calls + 1, observedCalls: inferenceStatus?.calls,
+          expectedCalls: (inferenceBefore.calls ?? 0) + 1, observedCalls: inferenceStatus?.calls,
           browserPhase, mediaStatus, mediaResult,
           nativeAdmittedBefore: inferenceBefore.admitted, nativeAdmittedAfter: inferenceStatus?.admitted,
           nativeActive: inferenceStatus?.active, nativeStopped: inferenceStatus?.stopped,
         })}`, { cause });
       }
       const inferenceAfter = await peer.request('inference-status');
-      assert.equal(inferenceAfter.source.sha256, sha256(evidencePng), 'Encrypted sensor bytes changed');
+      assert.equal(inferenceAfter.source?.sha256, sha256(evidencePng), 'Encrypted sensor bytes changed');
       assert.deepEqual(await nativeRows(), rows, 'Sensor analysis must not create a domain command');
       await page.locator('#media-cancel').click(); await page.keyboard.press('Escape');
       retained = { operationId, text, rows };
@@ -302,7 +313,7 @@ export async function qualifyFirstAppNetwork({
       await peer.request('query');
       // The optional native participant must still hold its local storage and key prerequisites.
       setupReadiness = await peer.request('setup-ready', {}, 60_000);
-      assert.equal(setupReadiness!.after.ready, true);
+      assert.equal(setupReadiness?.after?.ready, true);
       // The host signs what the last writes owe as their windows pass, and each open page fetches it:
       // the page is idle once its last write is final.
       assert.ok(lastOperation);

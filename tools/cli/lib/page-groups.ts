@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import type { PageTopicBinding } from '../../../session/log-page.ts';
+import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
 import { assertPageDomain } from './page-domain.ts';
 import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.ts';
@@ -25,7 +26,7 @@ export type TopicBinding = PageTopicBinding;
 
 /** An owner extension answers with the shape of its name. */
 export interface ExtensionSession {
-  extensions: { call(name: string, args: unknown[]): Promise<unknown> };
+  extensions: TypedPageExtensions;
 }
 
 /**
@@ -74,7 +75,7 @@ export async function reconcilePageGroups(
 ) {
   const results: { status?: string; [detail: string]: unknown }[] = [];
   for (const decl of Object.values(declared.groups)) {
-    results.push((await session.extensions.call('groups.declare', [decl, { apply }])) as { status?: string; [detail: string]: unknown });
+    results.push(await session.extensions.call('groups.declare', [{ ...decl }, { apply }]));
   }
   return results;
 }
@@ -88,20 +89,21 @@ export async function reconcilePageGroups(
 export async function askToJoinGroup(
   workspace: Workspace,
   slug: string,
-  session: ExtensionSession,
+  session: ExtensionSession | { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown> } },
   group: string,
   refusal: Error & { code?: string; request?: string },
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Error & { code?: string; request?: string }> {
   const saying = (text: string, request: string) => Object.assign(new Error(`${refusal.message} ${text}`, { cause: refusal }), { code: refusal.code, request });
   try {
+    const extensions = session.extensions as TypedPageExtensions;
     const page = await workspace.page(slug);
     const { groups } = await pageGroupDeclarations(workspace.root, page.slug);
-    const status = (await session.extensions.call('groups.status', [])) as { group: string; label: string }[];
+    const status = await extensions.call('groups.status', []);
     const label = status.find(g => g.group === group || g.label === group)?.label;
     const declaration = label === undefined ? undefined : groups[label];
     if (!declaration) return refusal;
-    const { status: request } = (await session.extensions.call('groups.ask', [declaration])) as { status: string };
+    const { status: request } = await extensions.call('groups.ask', [declaration]);
     if (request === 'held') return saying('The page\'s owner has let this agent in since: run the same command again.', request);
     if (request === 'declined') return saying('The page\'s owner declined this agent\'s request. They can still allow it in their Home, under Access to connected pages.', request);
     if (request === 'asked') {

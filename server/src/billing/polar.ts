@@ -3,6 +3,7 @@
  * Handles Checkout Sessions, Customer Portal Sessions, Standard Webhooks HMAC verification,
  * idempotent subscription sync, and PAYG metered usage ingestion (`/v1/events/ingest`).
  */
+import { parseJsonObject } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { HttpError, readBody } from "../http";
 import { safeEqual } from "../ids";
@@ -40,7 +41,7 @@ export function polarApiBase(env: Env): string {
 export function parsePolarProducts(env: Env): PolarProductCatalog {
   if (!env.POLAR_PRODUCTS_JSON) return {};
   try {
-    const parsed = JSON.parse(env.POLAR_PRODUCTS_JSON) as Record<string, unknown>;
+    const parsed = parseJsonObject(env.POLAR_PRODUCTS_JSON, "POLAR_PRODUCTS_JSON");
     const pick = (k: string) => (typeof parsed[k] === "string" && parsed[k] ? (parsed[k] as string) : undefined);
     return {
       pro_month: pick("pro_month"),
@@ -60,7 +61,7 @@ export function parsePolarMeters(env: Env): PolarMeterCatalog {
   };
   if (!env.POLAR_METERS_JSON) return fallback;
   try {
-    const parsed = JSON.parse(env.POLAR_METERS_JSON) as Record<string, unknown>;
+    const parsed = parseJsonObject(env.POLAR_METERS_JSON, "POLAR_METERS_JSON");
     return {
       media_egress_gb: typeof parsed.media_egress_gb === "string" && parsed.media_egress_gb ? parsed.media_egress_gb : fallback.media_egress_gb,
       mcp_overage_calls: typeof parsed.mcp_overage_calls === "string" && parsed.mcp_overage_calls ? parsed.mcp_overage_calls : fallback.mcp_overage_calls,
@@ -391,7 +392,7 @@ export async function processPolarWebhook(
 
   let event: { type?: unknown; data?: unknown; timestamp?: unknown };
   try {
-    event = JSON.parse(rawBody) as typeof event;
+    event = parseJsonObject(rawBody, "Polar webhook payload");
   } catch {
     throw new HttpError(400, "bad_json", "Webhook body must be valid JSON.");
   }

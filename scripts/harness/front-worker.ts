@@ -382,7 +382,9 @@ export function summarizeRequests(items: BenchRequestItem[]): RequestSummary {
     }
     if (item.error) errors++;
   }
-  const span = items.length > 1 ? items.at(-1)!.t - items[0].t : 0;
+  const firstItem = items[0];
+  const lastItem = items.at(-1);
+  const span = items.length > 1 && firstItem && lastItem ? lastItem.t - firstItem.t : 0;
   return {
     total: items.length,
     spanMs: span,

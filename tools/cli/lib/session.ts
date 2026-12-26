@@ -209,7 +209,7 @@ const topicCommand = (session: AttachedSession, topic: string, command: string, 
 
 const ownerCall = (session: AttachedSession, name: string, ...args: unknown[]): Promise<unknown> => {
   if (typeof session.extensions?.call !== 'function') throw Object.assign(Error('This needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
-  return session.extensions.call(name, args) as Promise<unknown>;
+  return session.extensions.call(name, args);
 };
 
 /**
@@ -447,6 +447,7 @@ export async function runSessionCommand(
           ...(options.verify ? { verify: true } : {}),
         });
         const entry = packed.entries[specifier];
+        if (!entry) throw Error(`Packed reducer missing entry for ${specifier}`);
         if (options.verify) {
           const verdict = entry.verifyResult?.verdict ?? null;
           if (verdict !== 'passed-bounded' && verdict !== 'proved') throw Error(`Packed reducer verification failed for ${specifier}: verdict=${String(verdict)}`);

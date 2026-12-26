@@ -37,7 +37,7 @@ export function compareDigests(expected: Record<string, string>, actual: Record<
   const problems: string[] = [];
   for (const [path, digest] of Object.entries(expected)) {
     if (!(path in actual)) problems.push(`missing from the fresh build: ${path}`);
-    else if (actual[path] !== digest) problems.push(`differs: ${path} (cached ${digest.slice(0, 16)}, fresh ${actual[path].slice(0, 16)})`);
+    else if (actual[path] !== digest) problems.push(`differs: ${path} (cached ${digest.slice(0, 16)}, fresh ${(actual[path] ?? '').slice(0, 16)})`);
   }
   for (const path of Object.keys(actual)) if (!(path in expected)) problems.push(`only in the fresh build: ${path}`);
   return problems;

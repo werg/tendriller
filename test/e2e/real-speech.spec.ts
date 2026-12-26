@@ -54,7 +54,8 @@ test("pinned Cactus WASM and Whistle model recognize silence and a known spoken 
     await page.goto(`http://127.0.0.1:${address.port}/`);
     const messages = await page.evaluate(async config => {
       const worker = new Worker(config.worker);
-      const terminal = (id: number) => new Promise<any>((resolve, reject) => {
+      type SpeechWorkerReply = { id: number; ready?: boolean; text?: string; matched?: boolean; command?: string; error?: string };
+      const terminal = (id: number) => new Promise<SpeechWorkerReply>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("speech worker timed out")), 75_000);
         worker.onmessage = event => { if (event.data.id === id && (event.data.ready || event.data.text !== undefined || event.data.matched !== undefined || event.data.error)) { clearTimeout(timer); resolve(event.data); } };
         worker.onerror = event => { clearTimeout(timer); reject(new Error(event.message)); };
@@ -177,7 +178,7 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
     simulateMissingModel = true;
     const missingErr = await page.evaluate(async ({ origin, prefix }) => {
       const voice = await import(`${origin}${prefix}/voice.mjs`);
-      const runtimeApi: any = {
+      const runtimeApi = {
         identity: { page: "test-page", base: `${origin}/` },
         assetUrl: (name: string) => `${origin}${prefix}/${name}`,
         on: () => () => {},
@@ -186,8 +187,8 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
       try {
         await voice.transcribeAudio(runtimeApi, wav, { language: "en-US" });
         return null;
-      } catch (err: any) {
-        return err?.message ?? String(err);
+      } catch (err: unknown) {
+        return err instanceof Error ? err.message : String(err);
       }
     }, { origin, prefix });
     expect(missingErr).toMatch(/404/);
@@ -197,7 +198,7 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
     simulateMissingModel = false;
     const result = await page.evaluate(async ({ origin, prefix }) => {
       const voice = await import(`${origin}${prefix}/voice.mjs`);
-      const runtimeApi: any = {
+      const runtimeApi = {
         identity: { page: "test-page", base: `${origin}/` },
         assetUrl: (name: string) => `${origin}${prefix}/${name}`,
         on: () => () => {},
@@ -206,7 +207,7 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
       return await voice.transcribeAudio(runtimeApi, wav, { language: "en-US" });
     }, { origin, prefix });
 
-    const transcript = typeof result === "string" ? result : String((result as any)?.text ?? "");
+    const transcript = typeof result === "string" ? result : String((result as { text?: unknown } | null)?.text ?? "");
     const errorRate = wordErrorRate(fixture.transcript, transcript);
     expect(transcript.trim()).toBeTruthy();
     expect(errorRate, `Expected '${fixture.transcript}', received '${transcript}'`).toBeLessThanOrEqual(fixture.max_word_error_rate);

@@ -439,7 +439,7 @@ export type TerminalJobUpdatesInput = Omit<TerminalJobUpdatesOptions, 'extraUpda
 export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd, tty, permissions, win, expectedPid }: TerminalJobUpdatesInput) {
   const extraUpdates = win
     ? [{ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
-      id: win.id, title: win.title, kind: 'terminal', pid, appName: argv[0].slice(0, 64),
+      id: win.id, title: win.title, kind: 'terminal', pid, appName: (argv[0] ?? '').slice(0, 64),
       ...(expectedPid !== undefined && { expectedPid }),
     } } }]
     : [];

@@ -25,8 +25,13 @@ async function main(argv: string[]): Promise<number> {
     console.error('usage: node scripts/private-tmp.ts [--strict] <command> [args...]');
     return 2;
   }
+  const [executable, ...args] = command;
+  if (!executable) {
+    console.error('usage: node scripts/private-tmp.ts [--strict] <command> [args...]');
+    return 2;
+  }
   const dir = privateTmpdir(RUN_PREFIX);
-  const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
+  const child = spawn(executable, args, { stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as NodeJS.Signals[]) process.on(signal, () => child.kill(signal));
   const code = await new Promise<number>(resolveRun => {
     child.once('error', error => { console.error(error.message); resolveRun(127); });

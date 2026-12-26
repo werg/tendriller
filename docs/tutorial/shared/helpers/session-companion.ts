@@ -532,6 +532,7 @@ export interface SessionQueryView {
 
 export async function deriveSessionView(view: SessionQueryView): Promise<SessionView> {
   const [summary, feed] = dashboardQueries;
+  if (!summary || !feed) throw Error('Session dashboard queries are unavailable.');
   return dashboard(await view.query(summary.topic, summary.input), await view.query(feed.topic, feed.input));
 }
 

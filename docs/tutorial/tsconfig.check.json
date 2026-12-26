@@ -24,7 +24,10 @@
     "noImplicitAny": true,
     "strictNullChecks": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": true
+    "noUnusedParameters": true,
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true
   },
   "include": ["**/*.ts", "**/*.d.ts", "**/*.d.mts"],
   // doom-engine.mjs is Emscripten output; shared/vendor/verified-app/tab-*.js are minified esbuild chunks built by chronolog-ledger.

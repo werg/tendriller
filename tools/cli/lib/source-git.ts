@@ -54,7 +54,7 @@ export function parseTendrilRemoteUrl(rawUrl: string | null | undefined): Remote
     let url: URL | undefined;
     try { url = new URL(text.slice('chronolog+'.length)); } catch {}
     const match = /^(?:\/logs?)?\/([0-9a-f]{64})(?:\/([a-z0-9._/-]+))?$/iu.exec(stripGitSuffix(url?.pathname ?? ''));
-    if (match && url && !url.username && !url.password && !url.search && !url.hash) {
+    if (match?.[1] && url && !url.username && !url.password && !url.search && !url.hash) {
       return {
         kind: 'chronolog',
         transport: 'https',
@@ -68,7 +68,7 @@ export function parseTendrilRemoteUrl(rawUrl: string | null | undefined): Remote
     const isPeer = text.startsWith('chronolog+peer://');
     const rest = stripGitSuffix(text.slice(isPeer ? 'chronolog+peer://'.length : 'chronolog://'.length));
     const match = /^([0-9a-f]{64})(?:\/([a-z0-9._/-]+))?$/iu.exec(rest);
-    if (match) {
+    if (match?.[1]) {
       return {
         kind: 'chronolog',
         transport: isPeer ? 'peer' : 'local',
@@ -80,7 +80,7 @@ export function parseTendrilRemoteUrl(rawUrl: string | null | undefined): Remote
   }
   if (CHRONOLOG_SCHEME.test(text)) throw fail('chronolog_git_url_invalid', 'A Chronolog remote requires a 64-hex log ID and an optional branch.');
   const named = /^tendril:\/\/(?:page\/)?([a-z0-9-]+)\/(repo\.[a-z][a-z0-9-]{0,47})(?:\.git)?$/u.exec(text);
-  if (named) return { kind: 'workspace-page', slug: named[1], topic: named[2] };
+  if (named?.[1] && named[2]) return { kind: 'workspace-page', slug: named[1], topic: named[2] };
   if (text.startsWith('tendril://page/')) return { kind: 'workspace-page', slug: stripGitSuffix(text.slice('tendril://page/'.length)) };
   if (text.startsWith('tendril://https/')) return { kind: 'url', url: `https://${text.slice('tendril://https/'.length)}` };
   if (text.startsWith('tendril://http/')) return { kind: 'url', url: `http://${text.slice('tendril://http/'.length)}` };
@@ -184,8 +184,9 @@ function createStreamReader(child: ChildProcessByStdio<Writable, Readable, null>
     });
   });
   const compact = (): Buffer => {
-    if (!chunks.length) return Buffer.alloc(0);
-    if (chunks.length === 1 && offset === 0) return chunks[0];
+    const first = chunks[0];
+    if (!first) return Buffer.alloc(0);
+    if (chunks.length === 1 && offset === 0) return first;
     const merged = Buffer.concat(chunks, total + offset).subarray(offset);
     chunks.length = 0;
     offset = 0;
@@ -205,14 +206,16 @@ function createStreamReader(child: ChildProcessByStdio<Writable, Readable, null>
         if (total > 0) {
           let scanned = 0;
           for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            if (!chunk) continue;
             const start = i === 0 ? offset : 0;
-            const idx = chunks[i].indexOf(10, start);
+            const idx = chunk.indexOf(10, start);
             if (idx >= 0) {
               const lineLen = scanned + (idx - start);
               const slice = take(lineLen + 1);
               return slice.subarray(0, lineLen).toString('utf8');
             }
-            scanned += chunks[i].length - start;
+            scanned += chunk.length - start;
           }
         }
         await wait();
@@ -365,7 +368,7 @@ function parseTagTarget(raw: Uint8Array): { targetSha: string; targetType: strin
   const lines = text.split('\n');
   const obj = /^object ([0-9a-f]{40})$/u.exec(lines[0] ?? '');
   const type = /^type (commit|tag|tree|blob)$/u.exec(lines[1] ?? '');
-  return obj && type ? { targetSha: obj[1], targetType: type[1] } : null;
+  return obj?.[1] && type?.[1] ? { targetSha: obj[1], targetType: type[1] } : null;
 }
 
 /**
@@ -414,6 +417,7 @@ async function importFromLocal(
     const shas = list ? list.split('\n').filter(Boolean) : [];
     for (let i = 0; i < shas.length; i++) {
       const commitSha = shas[i];
+      if (!commitSha) continue;
       commits.push({ sha: commitSha, raw: await objects.read(commitSha, 'commit') });
       if (onProgress && (i + 1) % 50 === 0) onProgress(`Reading commits: ${i + 1}/${shas.length}`);
     }
@@ -624,7 +628,7 @@ export async function runGitRemoteHelper({
         }
         if (line.startsWith('fetch ')) {
           await maybePersistCloning();
-          const tips = (await batch(line)).map(l => l.split(' ')[1]).filter(sha => SHA1_RE.test(sha));
+          const tips = (await batch(line)).map(l => l.split(' ')[1]).filter((sha): sha is string => typeof sha === 'string' && SHA1_RE.test(sha));
           await exportToLocal(repo, await local(), [...new Set(tips)], cwd, { cloning: state.cloning, onProgress: progress });
           out('\n');
           continue;
@@ -653,6 +657,7 @@ export async function runGitRemoteHelper({
             const m = /^push (\+?)([^:]*):(.+)$/u.exec(spec);
             if (!m) { out(`error ${spec.slice(5)} invalid refspec\n`); continue; }
             const [, plus, src, dst] = m;
+            if (!dst) { out(`error ${spec.slice(5)} invalid refspec\n`); continue; }
             const prev = remoteRefs.get(dst) ?? { sha: null, opId: null };
             const hasCas = state.cas.has(dst);
             const expectedOldSha = hasCas ? state.cas.get(dst) : prev.sha;
@@ -878,7 +883,7 @@ export async function mirrorSourceWithGitRemote(
       const remoteMap = new Map<string, string>();
       for (const line of lsRaw ? lsRaw.split('\n') : []) {
         const [sha, name] = line.split('\t');
-        if (SHA1_RE.test(sha ?? '') && name && !name.endsWith('^{}')) remoteMap.set(name, sha);
+        if (sha && SHA1_RE.test(sha) && name && !name.endsWith('^{}')) remoteMap.set(name, sha);
       }
 
       const localAll = await allRefs(repo);

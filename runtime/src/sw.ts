@@ -160,7 +160,7 @@ async function saveAsset(cache: Cache, url: string, asset: PublicationAsset, pub
 async function bounded<T>(tasks: (() => Promise<T>)[], limit = SAVE_CONCURRENCY): Promise<T[]> {
   const results: T[] = new Array(tasks.length);
   let next = 0;
-  const lane = async () => { while (next < tasks.length) { const index = next++; results[index] = await tasks[index](); } };
+  const lane = async () => { while (next < tasks.length) { const index = next++; const task = tasks[index]; if (task) results[index] = await task(); } };
   await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, lane));
   return results;
 }
@@ -320,7 +320,7 @@ function navigationAccess(response: Response): "expired" | "gone" | null {
  */
 async function savedForVisitor(saved: Response): Promise<boolean> {
   const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(await saved.clone().text());
-  if (!config) return false;
+  if (!config || config[1] === undefined) return false;
   try {
     const { signedOut, viewerRole } = JSON.parse(config[1]);
     return signedOut ?? viewerRole === "guest";
@@ -375,7 +375,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
     if (response.ok && !noStore(response)) {
       const text = await response.clone().text();
       const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(text);
-      if (config) {
+      if (config && config[1] !== undefined) {
         try {
           const { publication: current, documentPath, branch: docBranch } = JSON.parse(config[1]);
           const resolvedBranch = branchName ?? (typeof docBranch?.id === "string" ? docBranch.id : null);
@@ -616,7 +616,7 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
     if (!response) {
       response = await fetchRetrying(event.request);
       if (!response.ok) return response;
-      if (await digest(response) !== resources[0].asset.sha256) throw new Error("Runtime resource integrity mismatch");
+      if (await digest(response) !== resources[0]?.asset.sha256) throw new Error("Runtime resource integrity mismatch");
       if (noStore(response)) return response;
     }
     // Shared immutable resources belong to each retained graph that declares
@@ -744,7 +744,7 @@ async function handleShareTarget(request: Request): Promise<Response> {
   }
 }
 
-sw.addEventListener("install", event => { sw.skipWaiting(); event.waitUntil(queued(async () => { await update(); }).catch(() => {})); });
+sw.addEventListener("install", event => { void sw.skipWaiting(); event.waitUntil(queued(async () => { await update(); }).catch(() => {})); });
 sw.addEventListener("activate", event => { event.waitUntil(sw.clients.claim().then(() => Promise.all([queued(async () => { await update(); }), sweepShareInbox()])).catch(() => {})); });
 sw.addEventListener("message", event => {
   const data = event.data, client = event.source as Client | null;
@@ -828,8 +828,8 @@ sw.addEventListener("message", event => {
     await writeRegistry(meta);
     let clientBranch: string | null = typeof data.branch === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(data.branch) ? data.branch : null;
     if (!clientBranch && typeof client.url === "string" && client.url.startsWith(SCOPE)) {
-      const m = /^~([a-z0-9][a-z0-9_-]{0,47})(?:\/|$)/.exec(client.url.slice(SCOPE.length).split(/[?#]/, 1)[0]);
-      if (m) clientBranch = m[1];
+      const m = /^~([a-z0-9][a-z0-9_-]{0,47})(?:\/|$)/.exec(client.url.slice(SCOPE.length).split(/[?#]/, 1)[0] ?? "");
+      if (m?.[1]) clientBranch = m[1];
     }
     await savePublication(data.publication, undefined, clientBranch, false);
     await cleanup();

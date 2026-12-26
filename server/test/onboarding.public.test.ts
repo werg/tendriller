@@ -15,7 +15,15 @@ function expectDiscoveryLinks(response: Response, origin = BASE) {
   expect(links).toContain(`<${origin}${descriptorPath}>; rel="service-desc"; type="application/json"`);
 }
 
-function expectDescriptor(value: Record<string, any>, origin = BASE) {
+function expectDescriptor(value: {
+  serviceOrigin: unknown;
+  start_here: unknown;
+  agent_instructions: unknown;
+  starter: unknown;
+  capabilities: unknown;
+  documentation: Record<string, unknown>;
+  interfaces: { readiness: unknown; create_page: { url: unknown } };
+}, origin = BASE) {
   expect(value.serviceOrigin).toBe(origin);
   for (const target of [value.start_here, value.agent_instructions, value.starter, value.capabilities,
     ...Object.values(value.documentation), value.interfaces.readiness, value.interfaces.create_page.url])

@@ -175,8 +175,8 @@ export function followRefusals<S extends object>(session: S, { onRefused, onGone
       const { operationId: id, code, late, updates } = refusal;
       if (!late && callersOwn(refusal as Submission, code, expects.get(id) ?? null)) return refusedWrites.dismiss(id);
       return onRefused?.({
-        id,
-        label: describeWrite(refusal as Submission),
+        id: id ?? '',
+        label: describeWrite(refusal as Submission) ?? '',
         late,
         earlier,
         ...refusalWords(code, explain),

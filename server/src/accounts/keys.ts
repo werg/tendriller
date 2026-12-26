@@ -1,4 +1,5 @@
 import { accessPage, accountLanding } from "./access";
+import { parseJson, parseJsonObject } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
 import { publicBase } from "../urls";
@@ -207,7 +208,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const jsonBody = async () => {
     if (!(req.headers.get("Content-Type") ?? "").startsWith("application/json")) throw new HttpError(415, "unsupported_media_type", "Expected JSON");
     let body: unknown;
-    try { body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}"); }
+    try { body = parseJson(new TextDecoder().decode(await readBody(req, 4096)) || "{}"); }
     catch { throw new HttpError(400, "bad_json", "Request body is not valid JSON"); }
     if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
     return body;
@@ -256,7 +257,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       await requireWritesOpen(env);
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
       const text = new TextDecoder().decode(await readBody(req, 4096));
-      const input: Record<string, unknown> = isJson ? JSON.parse(text || "{}") : Object.fromEntries(new URLSearchParams(text));
+      const input: Record<string, unknown> = isJson ? parseJsonObject(text || "{}") : Object.fromEntries(new URLSearchParams(text));
       const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : undefined;
       const created = await allocateFork(env, id, { accountId: session.accountId, name });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
@@ -484,7 +485,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       if (!(req.headers.get("Content-Type") ?? "").startsWith("application/json")) throw new HttpError(415, "unsupported_media_type", "Expected JSON");
       await requireWritesOpen(env);
       if (!await owned(pageId)) throw new HttpError(404, "not_found");
-      const body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}");
+      const body = parseJson(new TextDecoder().decode(await readBody(req, 4096)) || "{}");
       if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
       const response = await pageFetch(pageId, "invite", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),

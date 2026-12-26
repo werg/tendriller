@@ -108,7 +108,8 @@ if (values['os-release']) {
   for (const [name, pattern, prefix] of assetMap) {
     const asset = (rel.assets ?? []).find(a => pattern.test(a.name));
     if (!asset) throw new Error(`Release ${tag} is missing asset matching ${pattern}`);
-    const version = pattern.exec(asset.name)![1];
+    const version = pattern.exec(asset.name)?.[1];
+    if (!version) throw new Error(`Could not parse version from asset ${asset.name}`);
     pruneStaleCommitted(prefix);
     if (NPM_PACKAGES.has(name)) {
       if (!npmPins.has(name)) npmPins.set(name, version);

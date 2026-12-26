@@ -372,7 +372,7 @@ export function createAgentClient(
           const abort = () => reject(signal.reason);
           if (signal.aborted) { abort(); return; }
           signal.addEventListener('abort', abort, { once: true });
-          finding!.then(resolve).finally(() => signal.removeEventListener('abort', abort));
+          void finding!.then(resolve).finally(() => signal.removeEventListener('abort', abort));
         });
       };
       const logFetch: typeof globalThis.fetch = async (input, init = {}) => {

@@ -340,7 +340,8 @@ async function exchange(root: string, folder: string, { read, write }: { read: b
           const joined = joinConfigs(now, theirs, link.pages);
           for (const slug of joined.clashes) {
             readClashes.add(slug);
-            joined.pages[slug] = (now.pages as Record<string, PageEntry>)[slug];
+            const existing = (now.pages as Record<string, PageEntry> | undefined)?.[slug];
+            if (existing) joined.pages[slug] = existing;
             conflict(`${WORKSPACE_FILE} (${slug})`);
           }
           if (!same(joined.pages, now.pages ?? {})) {

@@ -175,7 +175,7 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity, accountId:
   const service = logServiceHost(t).service;
   const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
-  const { issuerPublicKeyHex } = await service.info();
+  const { issuerPublicKeyHex } = service.info();
   const genesis = await createLog(service, {
     creator: owner, creatorAccountId: accountId,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],

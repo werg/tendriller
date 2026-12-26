@@ -121,7 +121,10 @@ async function committedGroups(app: LogApplicationSession): Promise<Record<strin
     content: app.content,
     query: (topic: string, input: unknown) => app.query(topic, input),
     extensions: { call: async (name: string, [topic, ref]: string[] = []) => {
-      if (name === 'source.tree') return readSourceTreeText(app, ref);
+      if (name === 'source.tree') {
+        if (!ref) throw refused('GROUP_ASK_SOURCE_REF_MISSING', 'Missing source tree ref.');
+        return readSourceTreeText(app, ref);
+      }
       if (name !== 'source.meta') throw refused('GROUP_ASK_SOURCE_READ_ONLY', 'Checking a request only reads the page\'s source.');
       return sourceState(app, topic);
     } },

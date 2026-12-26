@@ -58,8 +58,8 @@ export async function parseShareOptions(args: string[], flags: Flags) {
   }
 
   for (const item of String(flags['allow-creds'] ?? '').split(',').filter(Boolean)) {
-    const [raw, mode = 'interactive'] = item.trim().split('=');
-    const at = URL.canParse(raw) ? new URL(raw) : null;
+    const [raw = '', mode = 'interactive'] = item.trim().split('=');
+    const at = raw && URL.canParse(raw) ? new URL(raw) : null;
     if (!at || !/^https?:$/.test(at.protocol)) throw usageError(`--allow-creds: "${raw}" is not a site address such as https://example.com`);
     if (mode !== 'read-only' && mode !== 'interactive') throw usageError('--allow-creds: the mode is read-only or interactive');
     loginOrigins.set(at.origin, mode);

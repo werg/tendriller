@@ -147,6 +147,7 @@ writeFileSync(join(engine, 'provenance.json'), JSON.stringify({
   files: Object.fromEntries(files.map(name => [name, sha256(join(engine, name))])),
 }, null, 2) + '\n');
 const packed = (JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dist], { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) as Array<{ filename: string }>)[0];
+if (!packed) throw Error('npm pack produced no engine archive.');
 const target = join(dist, `tendriller-engine-${CORE_RELEASE}.tgz`);
 const original = join(dist, packed.filename);
 if (original !== target) { copyFileSync(original, target); rmSync(original); }

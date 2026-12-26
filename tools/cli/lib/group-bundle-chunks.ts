@@ -391,7 +391,9 @@ export async function groupBundleChunks(
         },
       }],
     });
-    output.set(outFile, result.outputFiles[0].text);
+    const firstOutput = result.outputFiles[0];
+    if (!firstOutput) throw new Error(`esbuild produced no output for ${outFile}`);
+    output.set(outFile, firstOutput.text);
   }
   for (const [file, mod] of modules) {
     if (!member.has(file)) output.set(pathOf(file), rewrite(mod, pathOf(file)));

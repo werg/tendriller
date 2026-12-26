@@ -14,17 +14,30 @@ import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.ts';
 
 const execute = promisify(execFile);
 
+export interface TendrilCliResult {
+  id: string;
+  code: string;
+  slug: string;
+  link: string;
+  readLinkToken: string;
+  handedIn: boolean;
+  page?: { id?: string; [key: string]: unknown };
+  todo?: { id?: string; [key: string]: unknown };
+  view?: unknown;
+  [key: string]: unknown;
+}
+
 export interface AgentWorkspace {
   readonly dir: string;
   readonly app: string;
   readonly preload: string;
   readonly cli: string;
-  readonly events: any[];
-  tendril(...args: string[]): Promise<any>;
+  readonly events: Array<Record<string, unknown>>;
+  tendril<T = TendrilCliResult>(...args: string[]): Promise<T>;
   tendrilRaw(...args: string[]): Promise<{ stdout: string; stderr: string }>;
   patchPageUrl(pageId: string): Promise<string>;
   startAgent(extraEnv?: Record<string, string>): ReturnType<typeof startAgentProgram>;
-  waitFor(match: (event: any) => boolean, label: string, timeoutMs?: number): Promise<any>;
+  waitFor(match: (event: Record<string, unknown>) => boolean, label: string, timeoutMs?: number): Promise<Record<string, unknown>>;
   readToken(): Promise<string | undefined>;
   cleanup(pageIds?: string[]): Promise<void>;
 }
@@ -60,7 +73,7 @@ export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promi
   await cp(resolve('dist/kit'), join(modules, '@tendriller/kit'), { recursive: true, dereference: true });
   await cp(resolve('dist/tools'), join(modules, '@tendriller/tools'), { recursive: true, dereference: true });
 
-  const events: any[] = [];
+  const events: Array<Record<string, unknown>> = [];
   let program: ReturnType<typeof startAgentProgram> | undefined;
 
   const tendrilRaw = async (...args: string[]) => {
@@ -71,11 +84,12 @@ export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promi
         maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env, TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       // A failed command's message names only the command: carry what it printed and how it ended.
       const tail = (text: unknown) => String(text ?? '').trim().slice(-4000);
-      error.message += `\n(${error.killed ? `killed by ${error.signal}` : `exit ${error.code}`})\nstdout: ${tail(error.stdout)}\nstderr: ${tail(error.stderr)}`;
-      throw error;
+      const err = error as Error & { killed?: boolean; signal?: string; code?: unknown; stdout?: unknown; stderr?: unknown };
+      err.message += `\n(${err.killed ? `killed by ${err.signal}` : `exit ${err.code}`})\nstdout: ${tail(err.stdout)}\nstderr: ${tail(err.stderr)}`;
+      throw err;
     }
   };
 

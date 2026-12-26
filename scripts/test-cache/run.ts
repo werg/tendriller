@@ -98,7 +98,12 @@ function parseArgs(argv: string[]): RunOptions {
   const options: RunOptions = { suites: [], keepGoing: false };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
-    const value = (): string => argv[++index];
+    if (arg === undefined) continue;
+    const value = (): string => {
+      const next = argv[++index];
+      if (next === undefined) throw Error(`missing value for ${arg}`);
+      return next;
+    };
     if (arg === '--plan') options.plan = value();
     else if (arg === '--shards') options.shards = Number(value());
     else if (arg === '--server-parts') options.serverParts = Number(value());
@@ -249,6 +254,7 @@ function compare(entry: StoreEntry, row: DetailedReportRow, traced: TraceInputsR
 
 async function runCommandSuite(suite: CommandSuiteSpec, unit: TestUnit): Promise<{ rows: DetailedReportRow[]; code: number }> {
   const [command, ...args] = suite.command;
+  if (!command) throw Error(`suite ${suite.name} has an empty command`);
   const bin = command === 'node' ? process.execPath : join(root, command);
   const partArgs = unit.part && suite.shardFlag ? [suite.shardFlag(unit.part)] : [];
   // (under its own TMPDIR, so what workerd and Miniflare leave there goes with it)
@@ -290,9 +296,9 @@ export function planShards(units: TestUnit[], { shards, estimate }: { shards: nu
     .sort((a, b) => b.estimate - a.estimate || (a.id < b.id ? -1 : 1));
   for (const unit of sorted) {
     let target = 0;
-    for (let index = 1; index < shards; index++) if (loads[index] < loads[target]) target = index;
+    for (let index = 1; index < shards; index++) if ((loads[index] ?? 0) < (loads[target] ?? 0)) target = index;
     unit.shard = target + 1;
-    loads[target] += unit.estimate;
+    loads[target] = (loads[target] ?? 0) + unit.estimate;
   }
   return { units: sorted.sort((a, b) => (a.id < b.id ? -1 : 1)), loads };
 }

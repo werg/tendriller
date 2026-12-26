@@ -179,6 +179,7 @@ export function buildPreviewDocument(
       const hm = /\bhref=["']([^"']+)["']/iu.exec(attrs);
       if (!hm) return full;
       const href = hm[1];
+      if (!href) return full;
       const css = assetMap.get(href) ?? assetMap.get(href.replace(/^\.\//u, ''));
       return css !== undefined ? `<style data-vfs-href="${href.replace(/"/gu, '&quot;')}">${css}</style>` : full;
     },
@@ -362,7 +363,7 @@ export async function dispatchPreviewRequest(
 ): Promise<PreviewReply> {
   const started = performance.now();
   const fullUrl = String(req?.url || '/');
-  const rawPath = fullUrl.split('?', 1)[0];
+  const rawPath = fullUrl.split('?', 1)[0] ?? '/';
   let decoded: string;
   try {
     decoded = decodeURIComponent(rawPath);

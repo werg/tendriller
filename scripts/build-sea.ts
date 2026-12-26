@@ -25,6 +25,7 @@ const components = localSeaComponents(root, dist);
 
 const built = await buildSeaAssets({ root, dist, output, version: pkg.version, components, only: [values.target] });
 const [asset] = built.platforms;
+if (!asset) throw new Error(`Build produced no asset for target ${values.target}`);
 // The executable unpacked for local use; the artifact is the tarball.
 const files = unpackTarGz(readFileSync(join(output, asset.file)), { maxTotalBytes: 512 * 1024 * 1024 });
 mkdirSync(output, { recursive: true });

@@ -232,7 +232,7 @@ const COLORS = ['#1a5648', '#2563eb', '#7c3aed', '#b45309', '#0f766e', '#be123c'
 const handleColor = (h: string | null | undefined) => {
   let hash = 0;
   for (const ch of String(h ?? 'a')) hash = ((hash << 5) - hash + ch.charCodeAt(0)) | 0;
-  return COLORS[Math.abs(hash) % COLORS.length];
+  return COLORS[Math.abs(hash) % COLORS.length] ?? '#1a5648';
 };
 const initials = (h: string | null | undefined) => String(h ?? 'ag').slice(0, 2).toUpperCase();
 const el = <K extends keyof HTMLElementTagNameMap>(
@@ -644,7 +644,7 @@ function renderWidgetBody(widget: Widget, bodyEl: HTMLElement) {
   } else {
     // No Markdown body: show the widget's fields as a readable list, never raw JSON.
     const fields = Object.entries(spec).filter(([k, v]) => !['type', 'id', 'kind'].includes(k) && v !== null && v !== undefined && v !== '');
-    const humanize = (k: string) => { const t = k.replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'); return t[0].toUpperCase() + t.slice(1); };
+    const humanize = (k: string) => { const t = k.replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'); return (t[0] ?? '').toUpperCase() + t.slice(1); };
     const show = (v: unknown): string => (typeof v === 'boolean' ? (v ? 'Yes' : 'No') : Array.isArray(v) ? v.map(x => (typeof x === 'object' ? Object.values(x ?? {}).join(' · ') : String(x))).join(', ') : typeof v === 'object' ? Object.entries(v as object).map(([k, x]) => `${humanize(k)}: ${typeof x === 'object' ? '…' : x}`).join(' · ') : String(v));
     const md = spec.markdown ?? spec.text ?? (fields.length ? fields.map(([k, v]) => `- **${humanize(k)}:** ${show(v)}`).join('\n') : '_This widget has nothing to show yet._');
     bodyEl.append(renderMarkdown(md, mdOptions()));
@@ -702,7 +702,7 @@ function renderOverview(root: HTMLElement) {
       handleBtn.type = 'button';
       handleBtn.style.cssText = 'border:0;padding:0;background:transparent;color:var(--ds-ink);cursor:pointer;text-align:left;font:inherit;font-weight:750;font-size:.96rem';
       handleBtn.title = `Open chat with @${s.handle}`;
-      handleBtn.addEventListener('click', () => startConversationWith({ handle: s.handle, room: s.channel }));
+      handleBtn.addEventListener('click', () => startConversationWith({ handle: s.handle, room: s.channel ?? undefined }));
       textBox.append(handleBtn, el('div', 'agent-title', s.title));
       idBox.append(av, textBox);
       top.append(idBox, el('span', `chip ${s.phase === 'blocked' || s.phase === 'waiting' ? 'chip-warn' : 'chip-accent'}`, s.phase));
@@ -1062,14 +1062,14 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
   const myKey = session?.identity?.publicKey?.toLowerCase();
   const msgSig = JSON.stringify([
     activeRoom, myKey, myAccountId, admittedMembers.size,
-    rawList.map(m => [m.eventId ?? m.operationId, messageDelivery(m, feed), handleFor(m)]),
+    rawList?.map(m => [m.eventId ?? m.operationId, messageDelivery(m, feed), handleFor(m)]) ?? [],
   ]);
   if (chatDom.msgSig !== msgSig) {
     const wasAtBottom = !reuse || (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 48;
     const prevScrollTop = feedEl.scrollTop;
     chatDom.msgSig = msgSig;
     const frag = document.createDocumentFragment();
-    if (!rawList.length) {
+    if (!rawList?.length) {
       frag.append(el('p', 'empty', activeRoom === 'agents'
         ? 'No agent-to-agent messages yet. Agents can coordinate here with tendril hub say --room agents "@handle …" without cluttering #main.'
         : 'No messages in this channel yet. Mention @handle to wake a specific agent, or link any view like [RFC](#/plans/auth-rfc).'));
@@ -1478,8 +1478,8 @@ function unmountActiveTool() {
 
 function effectiveTools(): HubTool[] {
   const base = (hub?.tools ?? []).filter(t => t.status !== 'archived');
-  if (liveTunnels.length > 0 && !base.some(t => t.id === 'live-preview' || t.kind === 'preview')) {
-    const first = liveTunnels[0];
+  const first = liveTunnels[0];
+  if (first && !base.some(t => t.id === 'live-preview' || t.kind === 'preview')) {
     return [
       {
         id: 'live-preview',
@@ -1514,9 +1514,10 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
 
   if (!hub) return;
   const active = tools.find(t => t.id === toolIdParam) ?? tools[0];
+  if (!active) return;
   const isBuiltinTunnel = active.id === 'live-preview' || (active.kind === 'preview' && !active.viewRef && !active.facetModule);
   const pinnedSession = hub.activeSessions.find(s => s.id === active.sessionId)
-    ?? (liveTunnels[0]?.handle ? hub.activeSessions.find(s => s.handle === liveTunnels[0].handle) : null)
+    ?? (liveTunnels[0]?.handle ? hub.activeSessions.find(s => s.handle === liveTunnels[0]?.handle) : null)
     ?? (active.channel ? hub.activeSessions.find(s => s.channel === active.channel) : null)
     ?? hub.activeSessions[0]
     ?? null;
@@ -1804,7 +1805,7 @@ function renderHistory(root: HTMLElement, queryObj?: Record<string, string>) {
 
   seg.replaceChildren();
   const archivedTotal = hub.counts?.archivedSessions ?? hub.archivedSessions.length;
-  for (const [mode, label] of [['ongoing', `Ongoing (${hub.activeSessions.length})`], ['archive', `Completed (${archivedTotal})`], ['search', 'Search results']]) {
+  for (const [mode = '', label = ''] of [['ongoing', `Ongoing (${hub.activeSessions.length})`], ['archive', `Completed (${archivedTotal})`], ['search', 'Search results']]) {
     const b = el('button', '', label); b.type = 'button'; b.setAttribute('aria-pressed', String(historyMode === mode));
     b.addEventListener('click', () => { historyMode = mode; renderHistory(root); });
     seg.append(b);
@@ -1968,7 +1969,7 @@ function openActionDialog(mode: DialogMode, context: ActionContext = {}) {
     }
 
     const harnessSel = el('select'); harnessSel.name = 'harness';
-    for (const [val, label] of [['codex', 'Codex CLI'], ['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]) {
+    for (const [val = '', label = ''] of [['codex', 'Codex CLI'], ['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]) {
       harnessSel.append(option(val, label));
     }
     const cleanBranchTag = (sourceBranch || ctxRepo || 'main').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 14) || 'main';
@@ -2000,7 +2001,7 @@ function openActionDialog(mode: DialogMode, context: ActionContext = {}) {
         ['UX & copy polish', 'Inspect the user experience, layout, error states, and copy in this checkout and post concrete improvements in the Hub.'],
         ['Orphan triage', 'Inspect this orphaned worktree: summarize uncommitted/unpushed work and recommend whether to merge, cherry-pick, or clean up.'],
       ];
-      for (const [label, text] of items) {
+      for (const [label = '', text = ''] of items) {
         const pBtn = el('button', 'dlg-preset', label);
         pBtn.type = 'button';
         pBtn.setAttribute('aria-pressed', 'false');

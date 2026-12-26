@@ -37,7 +37,8 @@ export function compilesOf(line: unknown): { output: string }[] {
     if (argv.some(arg => NO_OUTPUT.has(arg))) continue;
     const at = argv.indexOf('-o');
     if (at >= 0) {
-      if (argv[at + 1]) out.push({ output: argv[at + 1] });
+      const nextArg = argv[at + 1];
+      if (nextArg) out.push({ output: nextArg });
       continue;
     }
     const sources = argv.slice(1).filter(arg => !arg.startsWith('-') && /\.(?:c|cc|cpp|cxx|s)$/iu.test(arg));
@@ -65,7 +66,7 @@ export function wheelsBuilt(text: unknown): Wheel[] {
   const out: Wheel[] = [];
   for (const [, name, file, bytes, sha256] of String(text ?? '').matchAll(
     /Created wheel for ([^:\s]+): filename=(\S+\.whl) size=(\d+) sha256=([0-9a-f]{64})/gu)) {
-    out.push({ name, file, bytes: Number(bytes), sha256 });
+    if (name && file && bytes && sha256) out.push({ name, file, bytes: Number(bytes), sha256 });
   }
   return out;
 }
@@ -234,13 +235,14 @@ export async function compileNote({ line, cwd, ms, result, readBytes, claims = n
   }
   let claim: Claim | null = null;
   // Only a line that is the compile alone: its read set (`/mnt/…` paths) is the compile's own.
-  if (claims && compileAlone(line) && files.length === 1 && result.reads && typeof result.reads === 'object') {
+  const firstFile = files[0];
+  if (claims && compileAlone(line) && files.length === 1 && firstFile && result.reads && typeof result.reads === 'object') {
     const image = typeof claims.image === 'function' ? await claims.image() : claims.image;
-    const spec = await claims.buildSpec({ argv: words(String(line)), cwd, image, reads: result.reads as Record<string, unknown>, output: `/mnt${drivePath(cwd, files[0].path)}` });
-    if (spec) claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
+    const spec = await claims.buildSpec({ argv: words(String(line)), cwd, image, reads: result.reads as Record<string, unknown>, output: `/mnt${drivePath(cwd, firstFile.path)}` });
+    if (spec) claim = await claimCompile({ builds: claims.builds, spec, sha256: firstFile.sha256 });
     if (claim?.key) {
       claim = await withClaimers(claims.builds, claim);
-      onBuild?.({ ...claim, path: files[0].path });
+      onBuild?.({ ...claim, path: firstFile.path });
     } else claim = null;
   }
   const text = buildNoteText({ ms, files });

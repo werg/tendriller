@@ -499,7 +499,7 @@ export async function mountCallRoom({
       type: 'button', 'aria-pressed': String(k.id === kind),
       onclick: () => {
         kind = k.id;
-        for (const [i, b] of kindButtons.entries()) b.setAttribute('aria-pressed', String(KINDS[i].id === kind));
+        for (const [i, b] of kindButtons.entries()) b.setAttribute('aria-pressed', String(KINDS[i]?.id === kind));
         noteInput.input.placeholder = placeholderFor();
       },
     }, `${k.mark} ${k.label}`));

@@ -140,7 +140,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const keepWritersField = element('div', { className: 'field', hidden: true }, element('label', { htmlFor: keepWriters.id }, keepWriters, ' Let this page’s writers write in the copy'),
     element('p', { className: 'hint', textContent: 'Without this, the copy takes only changes by people it lets write. Only this page’s owner can choose it.' }));
   starter.addEventListener('change', () => {
-    starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state;
+    starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state ?? '';
     keepWritersField.hidden = starter.value !== 'follow';
   });
   starter.setAttribute('aria-describedby', starterHelp.id);
@@ -240,7 +240,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       publicWrite.checked = request.publicWrite !== false;
       publicWriteField.hidden = !publicFork.checked;
       keepWriters.checked = request.keepParentWriters === true; keepWritersField.hidden = request.starter !== 'follow';
-      starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state;
+      starterHelp.textContent = STARTER_HELP[starter.value] ?? STARTER_HELP.state ?? '';
       describeChoices();
     }
     for (const control of [name, description, starter, publicFork, publicWrite, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
@@ -313,7 +313,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       lineageSub.textContent = lineage.dataset.text;
       followNow.hidden = current.follows !== true;
       followOption.hidden = followOption.disabled = current.canFollow !== true;
-      if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; describeChoices(); }
+      if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state ?? ''; keepWritersField.hidden = true; describeChoices(); }
       if (includeCopies || !copiesLoaded) await listCopies();
     })();
     try { return await inFlight; } finally { inFlight = null; }

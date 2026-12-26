@@ -1,4 +1,5 @@
 import { brand } from "../brand";
+import { parseJsonObject } from "../../../contract/json.ts";
 /**
  * Public `/pricing`, `/self-host`, authenticated `/dashboard/billing*`, and `/api/webhooks/polar` routes.
  * Renders cleanly on desktop and 320px phone widths using Tendriller's shared `servicePage` shell.
@@ -935,11 +936,8 @@ function parseFormOrJson(req: Request, raw: string): { isJson: boolean; params: 
   const isJson = (req.headers.get("Content-Type") ?? "").includes("application/json");
   if (!isJson) return { isJson: false, params: Object.fromEntries(new URLSearchParams(raw)) };
   try {
-    const parsed = JSON.parse(raw || "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new HttpError(400, "bad_json", "Expected a JSON object.");
-    }
-    return { isJson: true, params: parsed as Record<string, unknown> };
+    const parsed = parseJsonObject(raw || "{}");
+    return { isJson: true, params: parsed };
   } catch (err) {
     if (err instanceof HttpError) throw err;
     throw new HttpError(400, "bad_json", "Request body is not valid JSON.");

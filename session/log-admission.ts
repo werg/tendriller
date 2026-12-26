@@ -711,7 +711,7 @@ export function admissionExtensions(
       // An owner of the page stays one, whatever organization it leaves
       const ownRole = accountRoleOf(registersOf(app), d.accountId);
       return devices.length === 0 || devices.some(m => m.self) || ownRole === 'owner' ? []
-        : [{ ...d, named: ownRole !== null, label: devices.find(m => m.displayName)?.displayName ?? devices[0].label, can: ([null, 'reader', 'writer', 'administrator'] as const)[d.holds] ?? null }];
+        : [{ ...d, named: ownRole !== null, label: devices.find(m => m.displayName)?.displayName ?? devices[0]?.label ?? d.accountId, can: ([null, 'reader', 'writer', 'administrator'] as const)[d.holds] ?? null }];
     });
   };
   const state = async (): Promise<AdmissionState> => {
@@ -776,7 +776,7 @@ export function admissionExtensions(
      * write until a confirmed device of the same person says so on the log: this one does, if it is one. Then it names them no more.
      */
     'admission.confirmDevices': async (devices: readonly string[]) => {
-      const members = new Set((await app.members()).map(m => m.principalHex));
+      const members = new Set(app.members().map(m => m.principalHex));
       const theirs = devices.map(key => principalOfSubject(deviceSubjectOf(key))).filter(id => members.has(id));
       const theirKeys = new Set<string>(theirs);
       const regs = registersOf(app), own = regs?.accounts.get(app.id);
@@ -785,7 +785,7 @@ export function admissionExtensions(
       }
       await seen?.confirm(theirs);
       // One that came while the page was open has a notice of that too
-      for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirKeys.has(n.publicKey)) notices.splice(i, 1); }
+      for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if (n && 'publicKey' in n && theirKeys.has(n.publicKey)) notices.splice(i, 1); }
       look();
       await looking;
       looked = '';
@@ -831,7 +831,8 @@ export function admissionExtensions(
     },
     'admission.redeem': async (fragment: string) => {
       const match = INVITE_FRAGMENT.exec(String(fragment ?? ''));
-      if (!match) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
+      const inviteToken = match?.[1];
+      if (!inviteToken) throw refused('ADMISSION_INVITE_MALFORMED', 'This invite link is not valid');
       // An invitation let this device in, and the log does not know yet whose it is
       const unnamed = () => {
         const regs = registersOf(app);
@@ -845,7 +846,7 @@ export function admissionExtensions(
         if (joining) {
           // The join carries the name chosen on the invite screen (`name.choose` first), or none
           const displayName = await joinName();
-          await app.join({ inviteToken: match[1], ...(together ? signedIn : {}), ...(displayName !== undefined ? { displayName } : {}) });
+          await app.join({ inviteToken, ...(together ? signedIn : {}), ...(displayName !== undefined ? { displayName } : {}) });
         }
         if (signedIn && unnamed()) await app.join(signedIn);
         // An administrator's own device can do that at once; if it fails, the next open does it
@@ -854,7 +855,7 @@ export function admissionExtensions(
       }
       // A link that carries the page keys opens them now, with nobody else online
       if (needsKeys(app)) {
-        const gained = await openWithInvite(app, match[1]).catch(() => 0);
+        const gained = await openWithInvite(app, inviteToken).catch(() => 0);
         if (gained > 0) await app.caughtUp();
       }
       return state();
@@ -1058,7 +1059,7 @@ export function admissionExtensions(
       const which = keyringScope(scope);
       const keyring = await keyringIdentity(app, secret);
       try {
-        const existing = (await app.members()).find(m => m.principalHex === keyring.id);
+        const existing = app.members().find(m => m.principalHex === keyring.id);
         if (existing && existing.keyringScope !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
         if (!existing && !(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
         // Home's keyring is one of the page's owners: Home manages the page's access through it
@@ -1074,7 +1075,7 @@ export function admissionExtensions(
     'admission.keyring.unlock': async (secret: string | Uint8Array) => {
       const keyring = await keyringIdentity(app, secret);
       try {
-        const scope = keyringScopeOf((await app.members()).find(m => m.principalHex === keyring.id));
+        const scope = keyringScopeOf(app.members().find(m => m.principalHex === keyring.id));
         if (!scope) throw refused('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
         if (scope === 'recovery') throw refused('KEYRING_RECOVERY_FLOW_REQUIRED', 'Use Home recovery to restore this browser.');
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
@@ -1118,7 +1119,7 @@ export function admissionExtensions(
     'admission.keyring.remove': async ({ scope, publicKey = null }: { scope?: string | null; publicKey?: string | null } = {}) => {
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
       const removed: string[] = [];
-      for (const m of await app.members()) {
+      for (const m of app.members()) {
         const of = keyringScopeOf(m);
         if (!of || (which !== null && of !== which) || (publicKey !== null && m.principalHex !== publicKey)) continue;
         await app.removeDevice(m.principalHex);
@@ -1132,6 +1133,7 @@ export function admissionExtensions(
   const byName = methods as Record<string, (...args: never[]) => unknown>;
   for (const name of ['admission.approve', 'admission.setRole', 'admission.removePerson', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
     const direct = byName[name];
+    if (!direct) continue;
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
       if (outcome.applied === true) return outcome.value;

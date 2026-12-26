@@ -24,7 +24,7 @@ function ridge(base: number, waves: Array<[number, number]>, seed: number): stri
   const pts: string[] = [];
   for (let x = -40; x <= W + 40; x += 16) {
     let y = base;
-    waves.forEach(([amp, len], i) => { y += amp * Math.sin((x / len) * Math.PI * 2 + phases[i]); });
+    waves.forEach(([amp, len], i) => { y += amp * Math.sin((x / len) * Math.PI * 2 + (phases[i] ?? 0)); });
     pts.push(`${x},${y.toFixed(1)}`);
   }
   return `M${pts.join(' L')} L${W + 40},${H + 10} L-40,${H + 10}Z`;

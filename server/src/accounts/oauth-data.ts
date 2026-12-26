@@ -1,3 +1,4 @@
+import { parseJson } from '../../../contract/json.ts';
 import type { Env } from '../env';
 import { readBody } from '../http';
 import { sha256Hex } from '../ids';
@@ -89,12 +90,12 @@ export async function consumeIntent(env: Env, browser: BrowserIdentity, kind: st
       AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL) RETURNING payload`)
     .bind(await sha256Hex(token), kind, browser.id, browser.sessionHash, Date.now(), browser.sessionHash, browser.id, Date.now()).first<{ payload: string }>();
   if (!row) return reject('access_denied', 'Authorization form expired, changed browser session or was already used', 403);
-  return object(JSON.parse(row.payload));
+  return object(parseJson(row.payload));
 }
 export async function bodyObject(req: Request, allowed: string[], required = allowed): Promise<Record<string, unknown>> {
   if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') reject('invalid_request', 'Use application/json', 415);
   let value: Record<string, unknown>;
-  try { value = object(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, 8192, 10000)))); }
+  try { value = object(parseJson(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, 8192, 10000)))); }
   catch { return reject('invalid_request', 'Invalid bounded JSON request'); }
   if (Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(value, key))) reject('invalid_request', 'Missing or unknown request fields');
   return value;

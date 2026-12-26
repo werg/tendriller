@@ -1,3 +1,4 @@
+import { parseJsonObject } from '../../../contract/json.ts';
 import type { Env } from '../env';
 import { testAccountEnabled } from './test-access';
 import { safeEqual, sha256Hex } from '../ids';
@@ -141,7 +142,7 @@ export async function inspectAccessToken(env: Env, config: OAuthConfig, token: s
   const payloadPart = parts.length === 3 ? parts[1] : undefined;
   if (payloadPart) {
     try {
-      const claims = JSON.parse(new TextDecoder().decode(unbase64url(payloadPart))) as { wk?: unknown };
+      const claims = parseJsonObject(new TextDecoder().decode(unbase64url(payloadPart)), 'token claims');
       if (typeof claims.wk === 'string' && claims.wk) {
         wrapPrivateKey = await unsealTokenWrapKey(env.OAUTH_SIGNING_JWK ?? '', access.grant_id, claims.wk);
       }

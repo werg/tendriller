@@ -26,10 +26,11 @@ import {
   type Kit,
   type PackedHostFixture,
 } from './first-app-fixture.ts';
-import { verifyFirstAppComposition, type VerifyFirstAppCompositionInput } from './first-app-composition.ts';
+import { verifyFirstAppComposition } from './first-app-composition.ts';
 import { FIRST_APP_PROFILES, type ReleaseComposition, type ReleaseManifest, type ReleaseProvenance } from './release-composition.ts';
+import type { HostCounters } from '../test/e2e/network-qualification/evidence.ts';
 import { CLI_PLATFORMS } from '../contract/cli-install.ts';
-import { prepareWorkspaceQualification, qualifyFirstAppWorkspace, type QualifyFirstAppWorkspaceInput } from './first-app-workspace.ts';
+import { prepareWorkspaceQualification, qualifyFirstAppWorkspace } from './first-app-workspace.ts';
 import { CONTRACT_VERSION } from '../contract/index.ts';
 
 interface OperationInspectResult {
@@ -81,7 +82,7 @@ interface TendrilWindowApi {
   };
 }
 
-interface FirstAppWindow {
+interface FirstAppWindow extends Omit<Window, 'tendril'> {
   tendril: TendrilWindowApi;
   __firstAppSession?: FirstAppSession;
   __firstAppDomainDocument?: string;
@@ -114,7 +115,83 @@ interface KitContext {
   profile: keyof typeof FIRST_APP_PROFILES;
 }
 
-interface FirstAppReport extends Record<string, unknown> {
+interface SqlOperationSummary {
+  operationId?: string;
+  opId?: string;
+  authorTimestampMs?: string | number;
+  materialized?: string;
+  outcome?: string;
+}
+
+interface SqlRetrySummary {
+  original: SqlOperationSummary;
+  retried: SqlOperationSummary;
+}
+
+interface SelectedOperationSummary {
+  operationId: string | null;
+  actual: {
+    authorTimestampMs?: string | number;
+    opId?: string;
+    stored?: boolean;
+    materialized?: string;
+    finalized?: boolean;
+    excluded?: boolean;
+  };
+  visible: string;
+}
+
+interface CoreReportSummary {
+  source?: string;
+  dirty?: boolean;
+  version: string;
+  artifacts: Record<string, string>;
+}
+
+interface CliReportSummary {
+  route: 'binary' | 'npm';
+  platform?: string;
+  file?: string;
+  sha256?: string;
+  node?: string;
+}
+
+interface WorkspaceReportSummary {
+  agentId: string;
+  pages: string[];
+  oneSharedPublisher: boolean;
+  nativeProcessBeforeBrowser: boolean;
+}
+
+interface OperationFactsSummary {
+  stored?: boolean;
+  materialized?: string;
+  finalized?: boolean;
+  excluded?: boolean;
+}
+
+interface SettleDiagnosticsResult {
+  operation?: unknown;
+  checkpoints?: unknown;
+  viewError?: string | null;
+  now?: number;
+  error?: string;
+}
+
+interface BrowserProfileDiagnostics {
+  profile: string;
+  text?: Record<string, string | null>;
+  owner?: {
+    applicationId?: string;
+    status?: string;
+    selectedOperation?: OperationInspectResult;
+    error?: string;
+  };
+  transport?: unknown;
+  error?: string;
+}
+
+interface FirstAppReport {
   status: string;
   qualification: string;
   native_checks: string;
@@ -127,18 +204,18 @@ interface FirstAppReport extends Record<string, unknown> {
     viewports: number[];
     checks: string[];
     limits: string[];
-    sql_grant?: Record<string, unknown>;
-    sql_original_retry?: Record<string, unknown>;
-    selected_operation?: Record<string, unknown>;
-    sql_new_transfer?: Record<string, unknown>;
+    sql_grant?: SqlOperationSummary;
+    sql_original_retry?: SqlRetrySummary;
+    selected_operation?: SelectedOperationSummary;
+    sql_new_transfer?: SqlOperationSummary;
   };
-  core?: Record<string, unknown>;
+  core?: CoreReportSummary;
   tutorial_sha256?: string;
   composition?: { id: string; first_app_sha256: string };
   chronolog?: { source: string; dirty: boolean | undefined; sha256: string };
   profile?: string;
-  cli?: Record<string, unknown>;
-  workspace?: Record<string, unknown>;
+  cli?: CliReportSummary;
+  workspace?: WorkspaceReportSummary;
   release_tree_root?: string;
   browser?: string;
   screenshots?: Record<string, string>;
@@ -146,16 +223,17 @@ interface FirstAppReport extends Record<string, unknown> {
   owner_route?: string;
   late_earlier_note?: { submittedAfterMs: number; final?: string };
   detail_navigation?: unknown;
-  second_device?: Record<string, unknown>;
+  second_device?: { admission: string; copiedArtifacts: number };
   transport?: { sync: string; counters: unknown };
-  settle_failure?: unknown;
-  operation_facts?: Record<string, unknown>;
+  settle_failure?: SettleDiagnosticsResult;
+  operation_facts?: OperationFactsSummary;
   failed_stage?: string;
   error?: string;
   browser_network?: NetworkNote[];
   host_transport?: unknown;
-  browser_profiles?: Array<Record<string, unknown>>;
+  browser_profiles?: BrowserProfileDiagnostics[];
   browser_diagnostics?: Record<string, string | null> | null;
+  [key: string]: unknown;
 }
 
 /**
@@ -167,7 +245,7 @@ function captureSession(): void {
   const win = window as unknown as FirstAppWindow;
   const define = Object.defineProperty;
   Object.defineProperty = function <T>(target: T, key: PropertyKey, descriptor: PropertyDescriptor): T {
-    if (target === (window as unknown) && key === 'tendril' && descriptor?.value?.transport?.install) {
+    if (target === (window as object) && key === 'tendril' && descriptor?.value?.transport?.install) {
       Object.defineProperty = define;
       const api = descriptor.value as TendrilWindowApi;
       const transport = api.transport;
@@ -189,7 +267,7 @@ function captureSession(): void {
 }
 
 /** A write's record (`inspect()`) and the page log's checkpoint status (cut, final facts, a stopped fold) on `target`. */
-function settleDiagnostics(target: Page, operationId: string): Promise<Record<string, unknown>> {
+function settleDiagnostics(target: Page, operationId: string): Promise<SettleDiagnosticsResult> {
   return target.evaluate(async id => {
     const win = window as unknown as FirstAppWindow;
     const call = (name: string) =>
@@ -365,22 +443,24 @@ try {
       const matches = composition.components.filter(item => item.role === role);
       assert.equal(matches.length, 1, `Exactly one ${role} package`);
       const item = matches[0];
+      assert.ok(item, `Missing ${role} package`);
       assert.equal(item.file, basename(item.file));
       assert.ok(Number.isSafeInteger(item.size) && item.size > 0 && item.size <= 32 * 1024 * 1024);
       const extracted = await execute('tar', ['-xOf', archive, 'packages/' + item.file], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
       assert.equal(extracted.stdout.length, item.size);
       assert.equal(sha256(extracted.stdout), item.sha256);
-      if (archives[role]) assert.equal(sha256(await readFile(archives[role])), item.sha256, `The selected kit ${role} must match the local qualification graph`);
+      const existingArchive = archives[role];
+      if (existingArchive) assert.equal(sha256(await readFile(existingArchive)), item.sha256, `The selected kit ${role} must match the local qualification graph`);
       const path = join(selectedPackages, item.file);
       await writeFile(path, extracted.stdout);
       archives[role] = path;
       if (role === profileSpec.session) sessionArchive = path;
     }
     await verifyFirstAppComposition({
-      release: release as unknown as VerifyFirstAppCompositionInput['release'],
-      composition: composition as unknown as VerifyFirstAppCompositionInput['composition'],
-      coreProof: proof as unknown as VerifyFirstAppCompositionInput['coreProof'],
-      toolsProof: toolsProof as unknown as VerifyFirstAppCompositionInput['toolsProof'],
+      release,
+      composition,
+      coreProof: proof,
+      toolsProof,
       archives,
       version,
       contract: String(CONTRACT_VERSION),
@@ -391,7 +471,9 @@ try {
   }
   const engine = join(directory, 'engine');
   await mkdir(engine);
-  await run('tar', ['-xzf', archives.engine, '-C', engine]);
+  const engineArchive = archives.engine;
+  assert.ok(engineArchive, 'Missing engine archive');
+  await run('tar', ['-xzf', engineArchive, '-C', engine]);
   const engineProof = await jsonFile<ReleaseProvenance>(join(engine, 'package/provenance.json'));
   if (kit) {
     assert.equal(engineProof.dirty, false);
@@ -411,11 +493,12 @@ try {
   // The executable takes no preload (a single executable application ignores NODE_OPTIONS), so it verifies TLS as
   // usual: the host serves a certificate naming the service and page origins, trusted through NODE_EXTRA_CA_CERTS.
   const certificate = binaryRoute ? await fixtureCertificate(directory) : undefined;
+  const hostKit: Kit | undefined = kit ? { composition: { id: kit.composition.id, core: { source: kit.composition.core.source } } } : undefined;
   host = await startPackedHost({
     root,
     engine,
     directory,
-    kit: kit as unknown as Kit | undefined,
+    kit: hostKit,
     port: PORT,
     pageSettlement: FIRST_APP_PAGE_SETTLEMENT,
     certificate,
@@ -463,15 +546,20 @@ try {
       assert.equal(sha256(await readFile(path)), item.sha256, `First-app package changed: ${item.role}`);
       if (item.role === profileSpec.session) { sessionArchive = path; archives[item.role] = path; }
       else {
-        if (archives[roleKey(item.role)]) assert.equal(sha256(await readFile(archives[roleKey(item.role)])), item.sha256);
+        const existingArchive = archives[roleKey(item.role)];
+        if (existingArchive) assert.equal(sha256(await readFile(existingArchive)), item.sha256);
         archives[item.role] = path;
       }
     }
     assert.ok(sessionArchive, 'The first-app archive must carry its pinned session package.');
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
+  const sdkArchive = archives.sdk;
+  const kitArchive = archives.kit;
+  const toolsArchive = archives.tools;
+  assert.ok(sdkArchive && kitArchive && toolsArchive && sessionArchive, 'Missing required package archives');
   if (!binaryRoute) await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, sessionArchive!]);
+    '--cache', npmCache, sdkArchive, kitArchive, toolsArchive, sessionArchive]);
   const sessionProof = binaryRoute
     ? JSON.parse(await run('tar', ['-xzOf', sessionArchive!, 'package/provenance.json'])) as ReleaseProvenance
     : await jsonFile<ReleaseProvenance>(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
@@ -514,6 +602,7 @@ try {
     // setup.ts's new/init/deploy, as the binary does them: `page new --no-publish` creates and initializes, `page publish` deploys.
     const creators = new Map<string, unknown>();
     setup = async ([action, targetSlug, ...args]) => {
+      if (!targetSlug) throw Error(`setup ${action ?? 'command'} requires a target slug`);
       if (action === 'new') {
         const made = await tendril(['page', 'new', targetSlug, ...args, '--no-publish', ...(targetSlug === mainSlug ? ['--browser-first'] : [])]);
         if (!made.resumed) creators.set(targetSlug, made.creator);
@@ -568,7 +657,7 @@ try {
   assert.equal((await requestHost('log/page')).logId, null, 'Publication precedes the log the first browser creates');
   assert.equal((await setup(['deploy', slug])).treeRoot, publication.treeRoot, 'A repeated deploy of the same build names the same release tree');
   for (const path of await files(join(project, 'dist'))) assert.doesNotMatch(path, /\.tendriller|device\.sqlite|identity\.sqlite|publisher\.json/);
-  report.workspace = { agentId: workspaceFile.agent.id, pages: [created.id, journal.id], oneSharedPublisher: true, nativeProcessBeforeBrowser: false };
+  report.workspace = { agentId: workspaceFile.agent.id, pages: [created.id, String(journal.id)], oneSharedPublisher: true, nativeProcessBeforeBrowser: false };
   passed('one account-agent credential, explicit page grants, shared opaque signer and signed pages without running native agent');
   // Independently qualify the current linked-account registration route, never
   // fall back to removed per-page credentials or copy an OAuth token into assets.
@@ -803,7 +892,7 @@ try {
       await expect(page.locator('#notes')).toContainText('Long allowed note');
       await page.locator('#notes a.ds-item').filter({ hasText: 'Long allowed note' }).focus();
       await page.keyboard.press('Enter');
-      await expect(page.locator('#detail-text')).toContainText(text.split('\n')[0].slice(0, 40));
+      await expect(page.locator('#detail-text')).toContainText((text.split('\n')[0] ?? '').slice(0, 40));
       await page.keyboard.press('Escape');
       await page.locator('#note').fill('unsent draft survives earlier operation');
       // A link to a note that is not in the notebook explains itself and leaves the draft alone.
@@ -1116,12 +1205,32 @@ try {
   passed('fresh desktop/320px profiles, long-lived identity and materialized state after second-device reload');
   if (nativeWorkspace) {
     const primary = { ...handle, application: pageRecord.application };
-    const common = {
-      app, slug, primary, journal, publicKey: prepared.publisherKey, first, second, profile, setup, tendril, node, cli, preload,
-      expect, report, screenshot, service: SERVICE, transportCounters, transport: values.transport, feedback: feedbackQualification,
-      network: networkLab, checkpoint, passed, sha256,
-    };
-    await qualifyFirstAppWorkspace(common as unknown as QualifyFirstAppWorkspaceInput);
+    await qualifyFirstAppWorkspace({
+      app,
+      slug,
+      primary,
+      journal: { id: String(journal.id), page_url: String(journal.page_url) },
+      publicKey: prepared.publisherKey,
+      first,
+      second,
+      profile,
+      setup: async args => {
+        const res = await setup(args);
+        return { id: String(res.id), page_url: String(res.page_url) };
+      },
+      tendril,
+      node,
+      cli,
+      preload,
+      expect,
+      report,
+      transportCounters: async () => await transportCounters() as HostCounters,
+      feedback: feedbackQualification,
+      network: networkLab,
+      checkpoint,
+      passed,
+      sha256,
+    });
   }
   report.native_checks = nativeWorkspace ? 'passed' : 'not-required';
   report.browser_checks = 'passed';
@@ -1141,10 +1250,10 @@ try {
   for (const prof of browserProfiles) {
     if (prof.page.isClosed()) continue;
     const details = await Promise.race([
-      prof.page.evaluate(async () => {
+      prof.page.evaluate(async (): Promise<Omit<BrowserProfileDiagnostics, 'profile'>> => {
         const win = window as unknown as FirstAppWindow;
         const text = Object.fromEntries(['connection-status', 'session-status', 'submission-status', 'result', 'operation-status', 'view-error', 'provision-status'].map(id => [id, document.getElementById(id)?.textContent ?? null]));
-        let owner: Record<string, unknown>, transport: unknown;
+        let owner: BrowserProfileDiagnostics['owner'], transport: unknown;
         try {
           const backend = win.tendril.application.backend;
           owner = { applicationId: backend.applicationId, status: backend.status };
@@ -1156,8 +1265,8 @@ try {
         } catch (err) { owner = { error: err instanceof Error ? err.message : String(err) }; }
         try { transport = await win.tendril.transport.refresh(); } catch (err) { transport = { error: err instanceof Error ? err.message : String(err) }; }
         return { text, owner, transport };
-      }).catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) })),
-      new Promise<Record<string, unknown>>(r => setTimeout(() => r({ error: 'DIAGNOSTICS_DEADLINE' }), 6000)),
+      }).catch((err: unknown): Omit<BrowserProfileDiagnostics, 'profile'> => ({ error: err instanceof Error ? err.message : String(err) })),
+      new Promise<Omit<BrowserProfileDiagnostics, 'profile'>>(r => setTimeout(() => r({ error: 'DIAGNOSTICS_DEADLINE' }), 6000)),
     ]);
     report.browser_profiles.push({ profile: prof.label, ...details });
     try {

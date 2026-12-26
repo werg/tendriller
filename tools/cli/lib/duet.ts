@@ -102,7 +102,8 @@ export async function findPlaces({ flags, slug, workspaceDir, env, shared, isPri
     : copies.length > 1 && slug
       ? copies.filter(({ config }) => Object.entries(config.pages ?? {}).some(([name, page]) => name === slug || page.id === slug))
       : copies;
-  if (fitting.length === 1) return { live, folder: realFolder(fitting[0].folder) };
+  const onlyMatch = fitting[0];
+  if (fitting.length === 1 && onlyMatch) return { live, folder: realFolder(onlyMatch.folder) };
   if (!mine && copies.length > 1) {
     throw fail('kept_copy_ambiguous', `${shared} keeps more than one workspace: ${copies.map(({ folder, config }) => `${folder} (@${config.agent.handle}: ${Object.keys(config.pages ?? {}).join(', ') || 'no pages'})`).join('; ')}. Choose one with --folder, or name a new folder there to register another agent.`);
   }

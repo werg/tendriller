@@ -166,10 +166,66 @@ async function accessActive(token: string, settings: Env) {
   const response = await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, settings, token);
   return response.status === 200;
 }
+interface McpContentItem {
+  text: string;
+  [key: string]: unknown;
+}
+interface McpValue {
+  agent: { id: string; handle?: string; bio?: string; wrap_key?: string; [key: string]: unknown };
+  commands: Array<{ name: string; [key: string]: unknown }>;
+  queries: Array<{ name: string; [key: string]: unknown }>;
+  topics: Record<string, unknown>;
+  commits: Array<{ sha: string; [key: string]: unknown }>;
+  value: { events: Array<Record<string, unknown>>; cursor: string; [key: string]: unknown };
+  token?: string;
+  opId?: string;
+  commitSha?: string;
+  refs?: unknown[];
+  upstreams?: unknown[];
+  reviewUrl?: string;
+  request_id?: string;
+  id?: string;
+  message?: string;
+  computerRoutes?: unknown[];
+  builtinTools?: string[];
+  pages?: unknown[];
+  after?: string;
+  ownerWrote?: boolean;
+  text?: string;
+  [key: string]: unknown;
+}
+interface McpTaskInnerResult {
+  isError?: boolean;
+  content: [McpContentItem, ...McpContentItem[]];
+  structuredContent: McpValue;
+  [key: string]: unknown;
+}
+interface McpRpcResult {
+  isError?: boolean;
+  taskId: string;
+  status?: string;
+  statusMessage?: string;
+  createdAt: string;
+  refreshBefore: string;
+  capabilities: { extensions?: Record<string, unknown>; [key: string]: unknown };
+  structuredContent: McpValue;
+  tools: Array<{ name: string; inputSchema: { required?: string[]; [key: string]: unknown }; [key: string]: unknown }>;
+  contents?: McpContentItem[];
+  content: [McpContentItem, ...McpContentItem[]];
+  events?: Array<Record<string, unknown>>;
+  result: McpTaskInnerResult;
+  error: { code: number; message: string; data?: Record<string, unknown> };
+  [key: string]: unknown;
+}
+interface McpRpcBody {
+  result: McpRpcResult;
+  error?: { code: number; message: string; data?: Record<string, unknown> };
+  [key: string]: unknown;
+}
 async function mcpCall(settings: Env, token: string, name: string, args: Record<string, unknown> = {}) {
   const response = await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, settings, token);
-  const body = await response.json() as any;
-  return { response, body, result: body?.result, value: body?.result?.structuredContent };
+  const body = await response.json() as McpRpcBody;
+  return { response, body, result: body.result, value: body.result.structuredContent };
 }
 
 
@@ -220,7 +276,7 @@ it('serves the public guide over MCP without an account, on its own origin, and 
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     }), settings);
-    return { status: response.status, result: (await response.json() as Record<string, any>).result };
+    return { status: response.status, result: (await response.json() as McpRpcBody).result! };
   };
   const start = await call('tendril_guide');
   expect(start.status).toBe(200);
@@ -717,7 +773,7 @@ it.each([
 ])('%s signs in and refreshes on a host that never registered it (%s, %s)', async (name, client, redirect, words) => {
   const f = await hostFixture();
   // Claude reads what the host publishes, and asks for every scope there
-  const meta = await (await request('/.well-known/oauth-authorization-server', f.settings)).json() as Record<string, any>;
+  const meta = await (await request('/.well-known/oauth-authorization-server', f.settings)).json() as Record<string, unknown>;
   expect(meta).toMatchObject({ client_id_metadata_document_supported: true, code_challenge_methods_supported: ['S256'] });
   expect(meta.token_endpoint_auth_methods_supported).toContain('none');
   const resource = await (await request('/.well-known/oauth-protected-resource/mcp', f.settings)).json() as { scopes_supported: string[] };
@@ -810,7 +866,7 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   // 1. Authorization server metadata advertises CIMD support.
   const metaRes = await request('/.well-known/oauth-authorization-server', settings);
   expect(metaRes.status).toBe(200);
-  const meta = await metaRes.json() as Record<string, any>;
+  const meta = await metaRes.json() as Record<string, unknown>;
   expect(meta.client_id_metadata_document_supported).toBe(true);
   expect(meta.code_challenge_methods_supported).toEqual(['S256']);
 
@@ -854,14 +910,14 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     expect(res.status).toBe(200);
-    return await res.json() as Record<string, any>;
+    return await res.json() as McpRpcBody;
   };
 
   const toolList = await rpc('tools/list');
-  const inboxTool = toolList.result.tools.find((t: any) => t.name === 'open_tendriller_inbox');
+  const inboxTool = toolList.result?.tools?.find(t => t.name === 'open_tendriller_inbox');
   expect(inboxTool).toBeTruthy();
   const resourceRead = await rpc('resources/read', { uri: 'ui://tendriller/inbox.html' });
-  const content = resourceRead.result.contents[0];
+  const content = resourceRead.result!.contents![0]!;
   expect(content.text).toContain(ISSUER);
   expect(content.text).toContain('com.google.antigravity/message');
 });
@@ -999,8 +1055,8 @@ async function waitFixture(t: { onTestFinished(fn: () => unknown): void }) {
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params: { ...params, ...(options.tasks === false ? {} : { _meta: TASKS_META }) } }),
     });
-    const body = response.status === 401 ? null : await response.json() as any;
-    return { response, body, result: body?.result, error: body?.error };
+    const body = response.status === 401 ? null : await response.json() as McpRpcBody;
+    return { response, body, result: body?.result!, error: body?.error };
   };
   const wait = (args: Record<string, unknown> = {}, options: { tasks?: boolean } = {}) => rpc('tools/call', { name: 'wait_for_messages', arguments: args }, options);
   const get = (taskId: string, token?: string | null) => rpc('tasks/get', { taskId }, { token });
@@ -1030,7 +1086,7 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   const discovered = await w.rpc('server/discover', {}, { tasks: false });
   expect(discovered.result.capabilities.extensions).toEqual({ 'io.modelcontextprotocol/tasks': {} });
   const listed = await w.rpc('tools/list', {});
-  const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_messages');
+  const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_messages')!;
   expect(tool.inputSchema.required).toEqual([]);
 
   // Without the tasks extension: timeoutSeconds: 0 checks immediately and returns a clear continuation nudge
@@ -1146,15 +1202,15 @@ it('wait_for_messages works even before the page owner first opens a new page lo
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params: { ...params, _meta: TASKS_META } }),
     });
-    const body = await response.json() as any;
+    const body = await response.json() as McpRpcBody;
     return { response, result: body?.result, error: body?.error };
   };
 
   // Before the owner opens the page (no log yet): wait_for_messages returns a working task, not a 409 error
   const started = await rpc('tools/call', { name: 'wait_for_messages', arguments: {} });
   expect(started.result).toMatchObject({ resultType: 'task', status: 'working' });
-  const taskId = started.result.taskId as string;
-  expect((await rpc('tasks/get', { taskId })).result.status).toBe('working');
+  const taskId = started.result!.taskId as string;
+  expect((await rpc('tasks/get', { taskId })).result!.status).toBe('working');
 
   // Now the owner opens the page for the first time and writes: the pre-log wait task completes
   const ownerFetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
@@ -1249,12 +1305,12 @@ async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
     topics: { ...pipe.topics, notes: { module: 'app/notes', initialState: { notes: [] } } },
     definition: defineApplication({ id: applicationId, version: '1', commands: pipe.commands, queries: pipe.queries }),
   });
-  type Hook = { headers: Headers; raw: string; body: any };
+  type Hook = { headers: Headers; raw: string; body: Record<string, unknown> };
   const received: Hook[] = [], answers: (number | 'echo-wrong')[] = [];
   const passThrough = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (!String(input).startsWith('https://chatgpt.com/mcp-events/')) return passThrough(input, init);
-    const raw = String(init!.body), body = JSON.parse(raw);
+    const raw = String(init!.body), body = JSON.parse(raw) as Record<string, unknown>;
     received.push({ headers: new Headers(init!.headers), raw, body });
     const answer = answers.shift() ?? 200;
     return new Response(body.type === 'verification' ? JSON.stringify({ challenge: answer === 'echo-wrong' ? 'no' : body.challenge }) : '', { status: answer === 'echo-wrong' ? 200 : answer });
@@ -1271,7 +1327,7 @@ async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
         ...(typeof params.name === 'string' ? { 'Mcp-Name': params.name } : {}) },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, ...(meta ? { _meta: meta } : {}) } }),
     });
-    return await response.json() as any;
+    return await response.json() as McpRpcBody;
   };
   const subscription = (delivery: object = {}) => ({ name: 'page.message', arguments: { applicationId }, delivery: { mode: 'webhook', url: HOOK, secret: hookSecret(0), ...delivery } });
   let n = 0;
@@ -1426,7 +1482,7 @@ it('MCP Events: the final protocol gets its own message id, its error codes and 
   await e.say();
   const [event] = await e.events();
   expect(event!.headers.get('webhook-id')).toMatch(/^msg_[0-9a-f]{32}$/u);
-  expect(event!.headers.get('webhook-id')!.slice(4)).not.toBe(event!.body.eventId.slice(4));
+  expect(event!.headers.get('webhook-id')!.slice(4)).not.toBe((event!.body.eventId as string).slice(4));
 
   // The owner disconnects the assistant
   const gone = await request(e.f.page.page_url + `_tendril/mcp/${e.issued.grantId}`, e.f.settings, { method: 'DELETE', headers: e.hosted.pageOwner });
@@ -1439,8 +1495,8 @@ it('MCP Events: the final protocol gets its own message id, its error codes and 
 
 it('MCP Events are not offered until the operator names callback origins', async t => {
   const f = await hostFixture(), issued = await tokens(f);
-  const call = async (method: string) => (await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method, params: {} }, f.settings, issued.access_token)).json()) as any;
-  expect((await call('initialize')).result.capabilities).toEqual({ tools: {}, resources: {} });
+  const call = async (method: string) => (await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method, params: {} }, f.settings, issued.access_token)).json()) as McpRpcBody;
+  expect((await call('initialize')).result!.capabilities).toEqual({ tools: {}, resources: {} });
   expect((await call('events/list')).error).toBeDefined();
 });
 

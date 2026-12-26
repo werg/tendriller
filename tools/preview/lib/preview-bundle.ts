@@ -26,4 +26,5 @@ export const assets: Record<string, string> = Object.fromEntries(
     .map(file => [base + file.path, readFileSync(join(dirname(manifestPath), file.path)).toString("base64")]),
 );
 assets[base + "manifest.json"] = readFileSync(manifestPath).toString("base64");
-assets["/_tendril/sw.js"] = assets[base + "sw.js"];
+const swAsset = assets[base + "sw.js"];
+if (swAsset !== undefined) assets["/_tendril/sw.js"] = swAsset;

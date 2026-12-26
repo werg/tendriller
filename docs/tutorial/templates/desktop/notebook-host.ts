@@ -364,7 +364,8 @@ export function notebookKernels({
     const frames = parseKernelFrames(proc.stdout ?? proc.stdoutDelta);
     let lastTerminal = -1;
     for (let i = frames.length - 1; i >= 0; i--) {
-      if (frames[i].type === 'ready' || frames[i].type === 'execute_reply' || frames[i].type === 'refused') {
+      const f = frames[i];
+      if (f?.type === 'ready' || f?.type === 'execute_reply' || f?.type === 'refused') {
         lastTerminal = i;
         break;
       }
@@ -666,7 +667,7 @@ export function notebookKernels({
       const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
         .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
       if (lastFetch) {
-        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? (lastFetch.url as string));
+        waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0]?.split('/').filter(Boolean).at(-1) ?? (lastFetch.url as string));
       }
     }
     const { streams, activeCell } = (isYielded || isHttp) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
@@ -719,7 +720,9 @@ export function notebookKernels({
     return {
       async get(pid) { return whole((await read(mode, pid)).proc ?? null); },
       async apply(updates, { check, expected = null, signal = null }) {
-        const args = updates[0].input.arguments;
+        const firstUpdate = updates[0];
+        if (!firstUpdate) throw refusal('kernel:refused', 'Empty kernel update batch.');
+        const args = firstUpdate.input.arguments;
         const topic = topicFor(mode, args.pid);
         updates = updates.map(update => ({ ...update, topic }));
         const proc = expected
@@ -742,11 +745,11 @@ export function notebookKernels({
         // The shipping SDK forks a named checkpoint without changing its
         // permissions. Restore the room/private policy right after `fork` (never
         // after `deliver`) on the fresh child, in the same atomic operation.
-        if (template && args.pid === template.pid && updates[0].command === 'fork' &&
+        if (template && args.pid === template.pid && firstUpdate.command === 'fork' &&
             !all.some(update => update.command === 'setPermissions')) {
           const setPerm = { topic, command: 'setPermissions', input: { command: 'setPermissions',
             arguments: { pid: args.childPid, permissions: template.permissions } } };
-          all = [all[0], setPerm, ...all.slice(1)];
+          all = [firstUpdate, setPerm, ...all.slice(1)];
         }
         // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
         // and an aborted preview or write leaves nothing behind.
@@ -763,7 +766,7 @@ export function notebookKernels({
           const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
           const forkOutcome = result?.outcomes?.[0];
           const forkItselfRefused = Boolean(
-            template && args.pid === template.pid && updates[0].command === 'fork' &&
+            template && args.pid === template.pid && firstUpdate.command === 'fork' &&
             forkOutcome?.outcome !== 'accepted' &&
             !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes((forkOutcome?.reason ?? forkOutcome?.rejectionCode) as string),
           );
@@ -822,7 +825,7 @@ export function notebookKernels({
             const lastFetch = parseKernelFrames(proc.stdout ?? proc.stdoutDelta)
               .findLast(frame => frame.type === 'progress' && frame.event === 'fetch' && typeof frame.url === 'string');
             const waiting = lastFetch
-              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? (lastFetch.url as string))
+              ? decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0]?.split('/').filter(Boolean).at(-1) ?? (lastFetch.url as string))
               : null;
             const stuck = { requests: waiting ? 1 : 0, wheels: [], bytes: 0, waiting, failed: [], waitingForOtherOwner: true };
             onProgress?.(stuck);
@@ -923,7 +926,7 @@ export function notebookKernels({
 
   // A shared kernel template is forked only when an administrator booted it as a template with the
   // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
-  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments as unknown as { argv: string[]; env: Record<string, string>; cwd: string };
+  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0]?.input.arguments as unknown as { argv: string[]; env: Record<string, string>; cwd: string };
   function isCleanTemplateProc(proc: KernelProc | null | undefined, descriptorRef: string) {
     return isCleanTemplateProcess(proc, {
       descriptorRef,

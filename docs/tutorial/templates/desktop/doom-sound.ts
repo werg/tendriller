@@ -52,7 +52,11 @@ export function wadSounds(wad: unknown): Map<string, SoundLump> {
   for (let i = 0; i < count; i++) {
     const at = directory + i * 16;
     let name = '';
-    for (let j = 0; j < 8 && wad[at + 8 + j]; j++) name += String.fromCharCode(wad[at + 8 + j]);
+    for (let j = 0; j < 8; j++) {
+      const b = wad[at + 8 + j];
+      if (!b) break;
+      name += String.fromCharCode(b);
+    }
     name = name.toUpperCase();
     const offset = view.getUint32(at, true), size = view.getUint32(at + 4, true);
     if (name.startsWith('DS') && offset + size <= wad.length) out.set(name, { offset, size });
@@ -71,7 +75,7 @@ export function decodeDmx(bytes: unknown): DmxSound | null {
   if (view.getUint16(0, true) !== 3 || rate < 3000 || count <= 32 || 8 + count > bytes.length) return null;
   const pcm = bytes.subarray(8 + 16, 8 + count - 16);
   const samples = new Float32Array(pcm.length);
-  for (let i = 0; i < pcm.length; i++) samples[i] = (pcm[i] - 128) / 128;
+  for (let i = 0; i < pcm.length; i++) samples[i] = ((pcm[i] ?? 128) - 128) / 128;
   return { rate, samples };
 }
 

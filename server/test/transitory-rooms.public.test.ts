@@ -71,7 +71,8 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
     }),
   });
   expect(openRes.status).toBe(201);
-  const openRoom = await openRes.json() as any;
+  type RoomForkJson = { id: string; transitory: boolean; visibility: string; participantCap: number; bare_url: string; invite_url: string; page_url: string; forkHandoff: Record<string, unknown> };
+  const openRoom = await openRes.json() as RoomForkJson;
   expect(openRoom.transitory).toBe(true);
   expect(openRoom.visibility).toBe('open');
   expect(openRoom.participantCap).toBe(10);
@@ -105,7 +106,7 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
   });
 
   // Parent public room list immediately exposes the open room's metadata.
-  const list1 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: any[] };
+  const list1 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: Record<string, unknown>[] };
   expect(list1.forks).toHaveLength(1);
   expect(list1.forks[0]).toMatchObject({
     id: openRoom.id,
@@ -120,7 +121,7 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
 
   // Anonymous visitor can query _tendril/log/page (mayCreate: true) and openLog on the transitory room!
   const openOrigin = new URL(openRoom.page_url).origin;
-  const pageInfo = await (await req(`${openOrigin}/_tendril/log/page`)).json() as any;
+  const pageInfo = await (await req(`${openOrigin}/_tendril/log/page`)).json() as { logId: string | null; mayCreate: boolean; room: Record<string, unknown> };
   expect(pageInfo.logId).toBeNull();
   expect(pageInfo.mayCreate).toBe(true);
   expect(pageInfo.room).toMatchObject({ participants: 0, participantCap: 10, visibility: 'open', transitory: true });
@@ -145,7 +146,7 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
     }),
   });
   expect(patchRes.status).toBe(200);
-  const meta = await patchRes.json() as any;
+  const meta = await patchRes.json() as Record<string, unknown>;
   expect(meta).toMatchObject({
     name: 'Midnight Matrix',
     description: 'Updated live from inside the OS',
@@ -154,7 +155,7 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
     inviteUrl: openRoom.page_url,
   });
 
-  const list2 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: any[] };
+  const list2 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: Record<string, unknown>[] };
   expect(list2.forks[0]).toMatchObject({
     id: openRoom.id,
     name: 'Midnight Matrix',
@@ -169,7 +170,7 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
     body: JSON.stringify({ visibility: 'closed' }),
   });
   expect(closeToggle.status).toBe(200);
-  const list3 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: any[] };
+  const list3 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: Record<string, unknown>[] };
   expect(list3.forks).toHaveLength(0);
   // Bare URL is now refused (401/403), while the /s/<key>/ invite link works anonymously!
   expect([401, 403]).toContain((await req(`${openOrigin}/`)).status);
@@ -193,11 +194,11 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
     }),
   });
   expect(closedRes.status).toBe(201);
-  const closedRoom = await closedRes.json() as any;
+  const closedRoom = await closedRes.json() as { page_url: string; visibility: string };
   const closedOrigin = new URL(closedRoom.page_url).origin;
   expect(closedRoom.visibility).toBe('closed');
   // Never announced publicly, bare URL denied, invite URL admitted anonymously!
-  const list4 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: any[] };
+  const list4 = await (await req(`${parentOrigin}/_tendril/forks`)).json() as { forks: Record<string, unknown>[] };
   expect(list4.forks).toHaveLength(0);
   expect([401, 403]).toContain((await req(`${closedOrigin}/`)).status);
   expect([401, 403]).toContain((await req(`${closedOrigin}/_tendril/log/page`)).status);
@@ -224,7 +225,7 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
     }),
   });
   expect(res.status).toBe(201);
-  const room = await res.json() as any;
+  const room = await res.json() as { id: string; page_url: string };
   const roomOrigin = new URL(room.page_url).origin;
 
   // Initialize room log with open reader access so anonymous signal peers are authorized.
@@ -264,25 +265,28 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
   const authRaceB = makeSignalAuth(createLogIdentity());
 
   const outcome = await inDO(room.id, async t => {
-    const openSockets: any[] = [];
+    type FakeWs = WebSocket & { sent: Array<{ signals: Array<{ topic: string }> }>; readonly closed: { code: number; reason: string } | null };
+    const openSockets: FakeWs[] = [];
     const origGet = t.ctx.getWebSockets.bind(t.ctx);
-    (t.ctx as any).getWebSockets = () => openSockets.filter(s => s.readyState === WebSocket.READY_STATE_OPEN);
-    const makeFakeWs = () => {
+    const mutableCtx = t.ctx as { getWebSockets: typeof t.ctx.getWebSockets };
+    mutableCtx.getWebSockets = () => openSockets.filter(s => s.readyState === WebSocket.READY_STATE_OPEN);
+    const makeFakeWs = (): FakeWs => {
       let attachment: unknown = null;
-      const sent: any[] = [];
+      const sent: Array<{ signals: Array<{ topic: string }> }> = [];
       let closed: { code: number; reason: string } | null = null;
-      const ws: any = {
-        readyState: WebSocket.READY_STATE_OPEN,
+      let readyState = WebSocket.READY_STATE_OPEN;
+      const ws = {
+        get readyState() { return readyState; },
         serializeAttachment(v: unknown) { attachment = v; },
         deserializeAttachment() { return attachment; },
-        send(msg: string) { sent.push(decodeLogWire(msg)); },
+        send(msg: string) { sent.push(decodeLogWire(msg) as { signals: Array<{ topic: string }> }); },
         close(code: number, reason: string) {
           closed = { code, reason };
-          ws.readyState = 3;
+          readyState = 3;
         },
         sent,
         get closed() { return closed; },
-      };
+      } as FakeWs;
       openSockets.push(ws);
       return ws;
     };
@@ -338,13 +342,13 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
         ws1RejoinClosed: ws1Rejoin.closed,
       };
     } finally {
-      (t.ctx as any).getWebSockets = origGet;
+      mutableCtx.getWebSockets = origGet;
     }
   });
 
   expect(outcome.ws2ClosedAfterPush).toBeNull();
   expect(outcome.pushedDuringChange).toHaveLength(1);
-  expect(outcome.pushedDuringChange[0].signals[0]).toMatchObject({ topic: '$log' });
+  expect(outcome.pushedDuringChange[0]!.signals[0]).toMatchObject({ topic: '$log' });
   expect(outcome.raceClosed.filter(c => c === null)).toHaveLength(1);
   expect(outcome.raceClosed).toContainEqual({ code: 4009, reason: 'Room is full' });
   expect(outcome.ws1Tab2ClosedBeforeClose).toBeNull();

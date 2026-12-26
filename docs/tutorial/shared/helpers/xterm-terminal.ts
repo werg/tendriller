@@ -707,7 +707,7 @@ export function createXtermTerminal(
       if (!match) { visible.push(row); continue; }
       // Map the guest's dark-screen foreground to the current theme.
       const style = match[1] === '\x1b[38;2;238;243;239m' ? '\x1b[39m' : match[1];
-      const text = Array.from(match[2]);
+      const text = Array.from(match[2] ?? '');
       let start = 0;
       do {
         let end = start + cols;
@@ -719,7 +719,7 @@ export function createXtermTerminal(
         start = end;
       } while (start < text.length);
     }
-    const result = rows > 2 ? [bar(lines[0])] : [];
+    const result = rows > 2 ? [bar(lines[0] ?? '')] : [];
     const capacity = rows - result.length - 2;
     result.push(...visible.slice(Math.max(0, visible.length - capacity)));
     while (result.length < rows - 2) result.push('');
@@ -872,8 +872,9 @@ export function createXtermTerminal(
     const lastSpace = prefix.lastIndexOf(' ');
     const token = prefix.slice(lastSpace + 1);
     if (items.length === 1) {
-      const suffix = items[0].endsWith('/') ? '' : ' ';
-      const next = (lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${items[0]}` : items[0]) + suffix;
+      const only = items[0] ?? '';
+      const suffix = only.endsWith('/') ? '' : ' ';
+      const next = (lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${only}` : only) + suffix;
       lineBuf = next + lineBuf.slice(cursor);
       cursor = next.length;
       hintEl.hidden = true;
@@ -881,11 +882,12 @@ export function createXtermTerminal(
       return;
     }
     // Extend to the longest common prefix across candidates (bash/zsh style)
-    let common = items[0];
+    let common = items[0] ?? '';
     for (let i = 1; i < items.length; i++) {
+      const candidate = items[i] ?? '';
       let k = 0;
-      const max = Math.min(common.length, items[i].length);
-      while (k < max && common.charCodeAt(k) === items[i].charCodeAt(k)) k++;
+      const max = Math.min(common.length, candidate.length);
+      while (k < max && common.charCodeAt(k) === candidate.charCodeAt(k)) k++;
       common = common.slice(0, k);
       if (!common) break;
     }

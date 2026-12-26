@@ -1006,7 +1006,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               // It lands only where its program does what it did here
               const view = await app.readView();
               const expects = view.topics.filter(topic => topic === route.topic || topic === 'vfs').map(topic => ({ topic, entry: view.topicLastOpId(topic) ?? null }));
-              await view.release();
+              view.release();
               const trial = await app.simulate({ operationId, updates: [update] });
               const files = writtenFiles((trial as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
               if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);

@@ -22,7 +22,7 @@ const { values, positionals } = parseArgs({
 if (positionals.length !== 1) {
   throw Error('Usage: node scripts/check-deployment.ts https://service-host [--assistant] [--source-commit SHA --composition-id SHA256] [--runtime-id SHA256 --core-release VERSION]');
 }
-const base = requireServiceOrigin(positionals[0]);
+const base = requireServiceOrigin(positionals[0]!);
 const assistant = Boolean(values.assistant);
 const runtime = { id: builtRuntimeId() };
 const expected = {

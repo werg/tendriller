@@ -244,7 +244,7 @@ main.append(el(
     el(
       'div.g-controls',
       el('span.g-control', 'Theme', seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], design.theme, v => design.setTheme(v as 'auto' | 'light' | 'dark'))),
-      el('span.g-control', 'Sync', seg('sync', [['current', 'Up to date'], ['syncing', 'Syncing'], ['offline', 'Offline'], ['joining', 'Joining']], 'current', v => session.setStatus(syncStatus[v]))),
+      el('span.g-control', 'Sync', seg('sync', [['current', 'Up to date'], ['syncing', 'Syncing'], ['offline', 'Offline'], ['joining', 'Joining']], 'current', v => { const next = syncStatus[v]; if (next) session.setStatus(next); })),
       switchControl('Helper online', fake.agentOnline, on => fake.setAgent(on)),
       switchControl('Phone frame', false, on => document.body.classList.toggle('g-phone', on)),
     ),
@@ -409,7 +409,7 @@ stack.append(section('Little things that make it feel right', null, el(
   mini('Status', null, el('div.g-row', badge('Fresh', 'ok'), badge('Use soon', 'warn'), badge('Expired', 'danger'), badge('Shared', 'info'), badge('Syncing', 'busy'), badge('Pantry', 'accent', { dot: false }))),
   mini('People', 'Names when we know them, a stable colour always.',
     el('div.g-row', identityChip(ME), identityChip(MAYA), identityChip(AGENT), identityChip('5d'.repeat(1952))),
-    el('div.g-row', ...[ME, MAYA, THEO].map(k => avatar(k, { name: people[k].name, size: 'lg' })))),
+    el('div.g-row', ...[ME, MAYA, THEO].map(k => avatar(k, { name: people[k]?.name, size: 'lg' })))),
   mini('Time', null, el('ul.g-list', ...([['Gerald fed', now - 50e3], ['Milk opened', now - 3 * 3600e3], ['Big shop', now - 6 * DAY], ['Eggs expire', now + DAY]] as [string, number][]).map(([l, t]) => el('li', el('span', l), timeAgo(t))))),
   mini('Copy & codes', null, el('div.g-row', copyButton('https://pantry.example/invite/7KQ2', { label: 'Copy invite link' }), hashChip('9f3c2a71b0e4d5c8a6f1e2d3c4b5a697'))),
   mini('What’s this?', 'Explain a concept in one friendly sentence instead of a paragraph.',

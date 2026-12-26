@@ -183,7 +183,7 @@ async function latestRelease(service: string, { fetcher, signal }: { fetcher: ty
   const manifest = response.ok
     ? ((await response.json()) as { firstApp?: { release?: { manifest?: unknown } } } | null)?.firstApp?.release?.manifest
     : null;
-  const commit = typeof manifest === 'string' && manifest.startsWith(RELEASES) ? manifest.slice(RELEASES.length).split('/')[0] : '';
+  const commit = typeof manifest === 'string' && manifest.startsWith(RELEASES) ? (manifest.slice(RELEASES.length).split('/')[0] ?? '') : '';
   if (!COMMIT.test(commit)) throw failure('host_release_unknown', `${url} names no release. Pass --release with a full source commit.`);
   return commit;
 }

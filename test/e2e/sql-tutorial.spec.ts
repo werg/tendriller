@@ -17,18 +17,25 @@ async function devTools(page: Page) {
 async function closeSheet(page: Page) {
   await page.keyboard.press('Escape'); await expect(page.locator('dialog[open]')).toHaveCount(0);
 }
-async function publishedGraph(page: Page, app: { publication: any; publicationVersion: number }) {
-  const hosted = await page.evaluate(() => ({
-    version: (window as any).tendril.identity.version,
-    publication: (window as any).tendril.identity.publication,
-    manifest: (window as any).__TENDRIL__.publication,
-  }));
+type InventoryTransfer = { id: string; [key: string]: unknown };
+type InventoryValue = { stock: Array<{ id: string; units: number }>; transfers: InventoryTransfer[] };
+type SqlTutorialWindow = { tendril: { identity: { version: number; publication: string } }; __TENDRIL__: { publication: { id: string; entry: string } } };
+
+async function publishedGraph(page: Page, app: { publication?: unknown; publicationVersion: number }) {
+  const hosted = await page.evaluate(() => {
+    const w = window as unknown as SqlTutorialWindow;
+    return {
+      version: w.tendril.identity.version,
+      publication: w.tendril.identity.publication,
+      manifest: w.__TENDRIL__.publication,
+    };
+  });
   expect(hosted.version).toBe(app.publicationVersion);
   expect(hosted.publication).toBe(String(app.publicationVersion));
   expect(hosted.manifest.id).toBe(String(app.publicationVersion));
   expect(hosted.manifest.entry).toBe('index.html');
 }
-async function nativeStock(native: { query(name: string, input: null): Promise<{ value: any }> }) {
+async function nativeStock(native: { query(name: string, input: null): Promise<{ value: InventoryValue }> }) {
   try { return (await native.query('inventory', null)).value.stock; }
   catch (error) { return { viewError: (error as Error).message }; }
 }
@@ -127,7 +134,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
       const proposal = await proposalOf(page);
       expect(proposal).toMatch(/^[a-f0-9]{64}$/);
-      await expect.poll(async () => (await native.query('inventory', null)).value.transfers.filter((row: any) => row.id === 'sql-ui-uncertain-receipt').length, { timeout: 15_000 }).toBe(1);
+      await expect.poll(async () => (await native.query('inventory', null)).value.transfers.filter((row: InventoryTransfer) => row.id === 'sql-ui-uncertain-receipt').length, { timeout: 15_000 }).toBe(1);
       await page.locator('#inspect').click();
       await expect(page.locator('#result')).toContainText(`Operation ${uncertainId}`);
       expect(await proposalOf(page)).toBe(proposal);
@@ -137,7 +144,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
     await test.step('reopened native SQLite-CAS device reproduces exact state and receipts', async () => {
       await expect.poll(async () => {
         const { value } = await native.query('inventory', null);
-        return { receipts: value.transfers.length, uncertain: value.transfers.filter((row: any) => row.id === 'sql-ui-uncertain-receipt').length };
+        return { receipts: value.transfers.length, uncertain: value.transfers.filter((row: InventoryTransfer) => row.id === 'sql-ui-uncertain-receipt').length };
       }, { timeout: 15_000 }).toEqual({ receipts: 3, uncertain: 1 });
       await page.reload();
       await expect(page.locator('#initialize')).toBeEnabled({ timeout: 60_000 });
@@ -153,7 +160,7 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       expect(replayed.value).toEqual(beforeReopen.value);
       expect(replayed.value.stock).toEqual([{ id: 'destination', units: 2 }, { id: 'source', units: 8 }]);
       expect(replayed.value.transfers).toHaveLength(3);
-      expect(replayed.value.transfers.filter((row: any) => row.id === 'sql-ui-uncertain-receipt')).toHaveLength(1);
+      expect(replayed.value.transfers.filter((row: InventoryTransfer) => row.id === 'sql-ui-uncertain-receipt')).toHaveLength(1);
     });
   } finally {
     if (!page.isClosed()) await page.close();

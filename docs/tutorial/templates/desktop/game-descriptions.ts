@@ -55,7 +55,7 @@ export function describeLife({ values = {}, cursor = null, players = [] }: { val
 
 /** Doom Clone: your health, armor and ammo, or those of the first player, whom a watcher follows. */
 export function describeDoom({ values = {}, seat = -1, players = [], title = 'Doom Clone' }: { values?: GameValues; seat?: number; players?: readonly Player[]; title?: string } = {}): string {
-  const who = seat >= 0 ? 'You' : `Watching the ${seatColour(0).name} player`;
+  const who = seat >= 0 ? 'You' : `Watching the ${seatColour(0)?.name ?? 'first'} player`;
   const health = values.health ?? 0;
   const state = health <= 0 ? 'down' : `health ${count(health)}, armor ${count(values.armor)}, ammo ${count(values.ammo)}`;
   return `${title}. ${who}: ${state}. ${whoText(players)}`;

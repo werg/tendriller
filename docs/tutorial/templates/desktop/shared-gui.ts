@@ -583,6 +583,7 @@ export function sharedGui({
         if (!base || !head || !point || point.path !== head.path || point.path !== base.path)
           throw Error('There is no retained edit from this tab to undo.');
         const [after, before, current] = await Promise.all([point, base, head].map(entry => saves.load(branch, entry)));
+        if (!after || !before || !current) throw Error('Undo could not load retained checkpoints.');
         const inverse = await reconcileGuiCheckpoint(after, before, current);
         // An undo that would keep a second version beside a newer edit changes that edit too.
         if (!inverse.bytes || inverse.decision === 'kept')
@@ -827,10 +828,13 @@ export function sharedGui({
       applied = head;
       const branch = record(latest) as WindowBranch;
       const shownApp = app;
-      const fork = (r: SaveBranch, i: number) =>
-        launch(shownApp, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
+      const fork = (r: SaveBranch, i: number) => {
+        const entry = r.entries[i];
+        if (!entry) return Promise.resolve();
+        return launch(shownApp, null, { id: r.id, point: entry.id }).catch((e) =>
           status({ phase: 'conflict', text: e.message })
         );
+      };
       controller = mountTimeline(
         body,
         {

@@ -1,4 +1,5 @@
 import { branded } from './brand';
+import { isJsonRecord, parseJson } from '../../contract/json.ts';
 import { channelNotices } from "./channel-notices";
 import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.ts";
 /**
@@ -611,10 +612,27 @@ const toolResult = (value: unknown, modern = false, text?: string) => ({
 
 const QUOTA_ERROR_KEYS = ['quota', 'plan', 'used', 'limit', 'resetsAt', 'localAlternative', 'upgradeUrl', 'pricingUrl', 'selfHostUrl'] as const;
 
-function extractQuotaFields(error: unknown): Record<string, unknown> {
+interface QuotaErrorFields {
+  quota?: unknown;
+  plan?: unknown;
+  used?: unknown;
+  limit?: unknown;
+  resetsAt?: unknown;
+  localAlternative?: unknown;
+  upgradeUrl?: unknown;
+  pricingUrl?: unknown;
+  selfHostUrl?: unknown;
+}
+
+function extractQuotaFields(error: unknown): QuotaErrorFields {
   if (!(error instanceof HttpError) || !error.extra) return {};
   if (error.code !== 'quota_exceeded' && error.code !== 'quota') return {};
-  return Object.fromEntries(QUOTA_ERROR_KEYS.filter(k => error.extra![k] !== undefined).map(k => [k, error.extra![k]]));
+  const extra = error.extra;
+  const out: QuotaErrorFields = {};
+  for (const k of QUOTA_ERROR_KEYS) {
+    if (extra[k] !== undefined) out[k] = extra[k];
+  }
+  return out;
 }
 
 function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
@@ -640,7 +658,24 @@ function stub(env: Env, id: string) {
 
 const WAIT_METHODS: ReadonlySet<string> = new Set([WAIT_TOOL, WAIT_CHECK_METHOD, WAIT_CANCEL_METHOD]);
 
-async function pageMcpRequest(env: Env, pageId: string, req: Request, principal: McpPrincipal, applicationId: string, method: string, params: Record<string, unknown>) {
+interface PageMcpParams {
+  [key: string]: unknown;
+}
+
+interface PageMcpError {
+  code: string;
+  message: string;
+  rpcCode?: number;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+interface PageMcpResponse {
+  error?: PageMcpError;
+  value?: unknown;
+}
+
+async function pageMcpRequest(env: Env, pageId: string, req: Request, principal: McpPrincipal, applicationId: string, method: string, params: PageMcpParams) {
   const { wrapPrivateKey, ...rest } = principal;
   const response = await stub(env, pageId).fetch(new Request('https://tendril.internal/mcp', {
     method: 'POST',
@@ -653,7 +688,7 @@ async function pageMcpRequest(env: Env, pageId: string, req: Request, principal:
     signal: req.signal,
     headers: { 'Content-Type': 'application/json', ...(WAIT_METHODS.has(method) ? { [WAIT_HEADER]: '1' } : {}) },
   }));
-  const body = await response.json<{ error?: Record<string, unknown> & { code: string; message: string; rpcCode?: number; reason?: string }; value?: unknown }>();
+  const body = await response.json<PageMcpResponse>();
   if (!response.ok || body.error) {
     const err = body.error;
     const { code: _c, message: _m, ...restExtra } = err ?? {};
@@ -742,8 +777,42 @@ async function waitTask(env: Env, principal: McpPrincipal, start: WaitCheck, sta
   return { ...taskFields(task, now), resultType: 'task', status: 'working', statusMessage };
 }
 
+interface ListenExtra {
+  messages?: boolean;
+  owned?: boolean;
+}
+
+interface WaitArgs {
+  page?: unknown;
+  applicationId?: unknown;
+  after?: unknown;
+  timeoutSeconds?: unknown;
+}
+
+interface WaitToolResponse {
+  resultType?: string;
+  taskId?: string;
+  createdAt?: string;
+  lastUpdatedAt?: string;
+  ttlMs?: number | null;
+  pollIntervalMs?: number;
+  status?: string;
+  statusMessage?: string;
+  error?: { code: number; message: string; data: { code: string } };
+  result?: object;
+  content?: Array<{ type: string; text: string }>;
+  structuredContent?: object;
+  isError?: boolean;
+}
+
+interface AgentMessageValue {
+  _listen?: Look & { sentSummary: string };
+  _text?: string;
+  [key: string]: unknown;
+}
+
 /** Listen on a page for up to `seconds` after `start`, which already looked once. The Worker holds the time (mcp-wait-hold.ts). */
-async function listen(env: Env, req: Request, principal: McpPrincipal, applicationId: string, start: Look, seconds: unknown, extra: Record<string, unknown>): Promise<Listened> {
+async function listen(env: Env, req: Request, principal: McpPrincipal, applicationId: string, start: Look, seconds: unknown, extra: ListenExtra): Promise<Listened> {
   const { found, elapsedSeconds } = await holdWait<Look>(env, start.pageId, start,
     clampListenSeconds(seconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS), req.signal,
     async after => (await pageMcpRequest(env, start.pageId, req, principal, applicationId, WAIT_TOOL,
@@ -759,7 +828,7 @@ async function listen(env: Env, req: Request, principal: McpPrincipal, applicati
  *   from the Worker for up to `timeoutSeconds` (default 25s, max 45s) and returns incoming
  *   chat messages directly, or a clear still-connected timeout nudge so the agent stays in the loop.
  */
-async function startWait(env: Env, req: Request, principal: McpPrincipal, args: Record<string, unknown>, tasks: boolean): Promise<Record<string, unknown>> {
+async function startWait(env: Env, req: Request, principal: McpPrincipal, args: WaitArgs, tasks: boolean): Promise<WaitToolResponse> {
   if (args.page !== undefined) {
     if (args.applicationId !== undefined) throw new HttpError(400, 'invalid_arguments', 'Pass page or applicationId, not both.');
     requireScope(principal, OWNED_WAIT_SCOPE);
@@ -792,7 +861,7 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
 }
 
 /** `wait_for_messages({ page })` on a page this grant is not a participant of (mcp-owned-wait.ts). */
-async function startOwnedWait(env: Env, req: Request, principal: McpPrincipal, pageId: string, args: Record<string, unknown>, tasks: boolean): Promise<Record<string, unknown>> {
+async function startOwnedWait(env: Env, req: Request, principal: McpPrincipal, pageId: string, args: WaitArgs, tasks: boolean): Promise<WaitToolResponse> {
   const canTask = tasks && waitTasksAvailable(env) && args.timeoutSeconds === undefined;
   const keyless = { ...principal, wrapPrivateKey: null };
   const { value } = await pageMcpRequest(env, pageId, req, keyless, '', WAIT_TOOL, { owned: true, ...(args.after === undefined ? {} : { after: args.after }) });
@@ -830,7 +899,7 @@ function completedTaskResponse(task: WaitTask, applicationId: string, check: { p
 }
 
 /** One `tasks/get`: ask the page whether a human member wrote after the task's cursor. */
-async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
+async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<WaitToolResponse> {
   const now = Date.now();
   const failed = (code: string, message: string) => ({
     ...taskFields(task, now, true), status: 'failed', statusMessage: message, error: { code: -32000, message, data: { code } },
@@ -855,7 +924,7 @@ async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, tas
 }
 
 /** One `tasks/cancel`: record cancellation in the page memo when reachable; if already completed, return the completed state cleanly. */
-async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
+async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<WaitToolResponse> {
   const now = Date.now();
   const row = await waitTaskPage(env, principal, task);
   if (!('code' in row) && row.state === 'active') {
@@ -981,8 +1050,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
     return authorization === null ? challenge() : json({ error: 'unsupported_media_type' }, 415);
 
-  let message;
-  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS))); }
+  let message: unknown;
+  try { message = parseJson(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS))); }
   catch (error) {
     if (error instanceof HttpError) throw error;
     return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }, 400);
@@ -1351,7 +1420,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       if (selected.name === 'agent_message') {
         const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
-        const { _listen, _text, ...posted } = value as Record<string, unknown> & { _listen?: Look & { sentSummary: string }; _text?: string };
+        const { _listen, _text, ...posted } = value as AgentMessageValue;
         if (!_listen) return complete(toolResult(posted, modern, _text));
         const page = pageLabel(_listen.name, _listen.pageId);
         if (args.timeoutSeconds === undefined && clientOffersTasks(modern, _meta) && waitTasksAvailable(env)) {
@@ -1388,7 +1457,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
 }
 
 function parseQueryJson(value: string): unknown {
-  try { return JSON.parse(value); }
+  try { return parseJson(value); }
   catch { throw new HttpError(400, 'invalid_arguments', 'Query parameters must contain valid JSON.'); }
 }
 
@@ -1435,8 +1504,8 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
       throw new HttpError(415, 'unsupported_media_type');
     try {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS)));
-      if (!isPlainObject(parsed)) throw new HttpError(400, 'invalid_arguments', 'Expected JSON object body.');
+      const parsed = parseJson(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS)));
+      if (!isJsonRecord(parsed)) throw new HttpError(400, 'invalid_arguments', 'Expected JSON object body.');
       return parsed;
     } catch (error) {
       if (error instanceof HttpError) throw error;
@@ -1488,7 +1557,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     requireScope(principal, 'applications:read');
     const cursor = url.searchParams.get('cursor');
     const limit = url.searchParams.get('limit');
-    const params: Record<string, unknown> = {};
+    const params: { cursor?: string; limit?: number } = {};
     if (cursor !== null) params.cursor = cursor;
     if (limit !== null) {
       if (!/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$/.test(limit)) throw new HttpError(400, 'invalid_arguments');

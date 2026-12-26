@@ -320,10 +320,13 @@ export function verifyReleaseArtifacts(root: string, manifest: ReleaseManifest, 
     if (seaRoles.includes(item.role)) verifySeaAsset(dist, item, item.role.slice('sea-'.length));
   }
   const byRole = Object.fromEntries(manifest.artifacts.map(item => [item.role, item]));
-  if (manifest.composition?.file !== byRole.composition.file || manifest.first_app?.file !== byRole['first-app'].file ||
+  const compositionArtifact = byRole.composition;
+  const firstAppArtifact = byRole['first-app'];
+  if (!compositionArtifact || !firstAppArtifact ||
+      manifest.composition?.file !== compositionArtifact.file || manifest.first_app?.file !== firstAppArtifact.file ||
       manifest.first_app?.profile !== 'universal' || JSON.stringify(manifest.first_app?.packages) !== JSON.stringify(UNIVERSAL_PACKAGES))
     fail('Release discovery must reference its exact composition and complete first-app kit.');
-  const composition = json<ReleaseComposition>(join(dist, byRole.composition.file));
+  const composition = json<ReleaseComposition>(join(dist, compositionArtifact.file));
   const { id, ...body } = composition;
   if (id !== digest(JSON.stringify(body)) || id !== manifest.composition.id ||
       composition.format !== 'tendriller-release-composition-v1' || composition.version !== manifest.version ||
@@ -338,14 +341,23 @@ export function verifyReleaseArtifacts(root: string, manifest: ReleaseManifest, 
   if (!Array.isArray(composition.components) || composition.components.length !== componentRoles.length ||
       componentRoles.some(role => {
         const entries = composition.components.filter(item => item.role === role);
-        return entries.length !== 1 || (['file', 'size', 'sha256'] as const).some(key => entries[0][key] !== byRole[role][key]);
+        const first = entries[0];
+        const expectedRole = byRole[role];
+        return entries.length !== 1 || !first || !expectedRole || (['file', 'size', 'sha256'] as const).some(key => first[key] !== expectedRole[key]);
       })) fail('Release manifest and composition must bind the same complete component graph.');
-  const core = json<ReleaseProvenance>(join(dist, byRole['core-provenance'].file));
-  const tools = json<ReleaseProvenance>(join(dist, byRole['tools-provenance'].file));
+  const coreProvenanceArtifact = byRole['core-provenance'];
+  const toolsProvenanceArtifact = byRole['tools-provenance'];
+  if (!coreProvenanceArtifact || !toolsProvenanceArtifact) fail('Release manifest is missing provenance artifacts.');
+  const core = json<ReleaseProvenance>(join(dist, coreProvenanceArtifact.file));
+  const tools = json<ReleaseProvenance>(join(dist, toolsProvenanceArtifact.file));
   cleanIdentity(core, 'werg/tendriller', 'Release core provenance', identity);
   cleanIdentity({ repository: 'werg/tendriller', source: tools.source_commit, sourceTree: tools.source_tree, dirty: tools.dirty },
     'werg/tendriller', 'Release tools provenance', identity);
-  for (const role of roles) matchesRecorded(byRole[role], role === 'tools' ? tools : core, 'Release provenance');
+  for (const role of roles) {
+    const artifact = byRole[role];
+    if (!artifact) fail(`Release manifest is missing ${role} artifact.`);
+    matchesRecorded(artifact, role === 'tools' ? tools : core, 'Release provenance');
+  }
   if (tools.version !== manifest.version || tools.contract !== manifest.contract || tools.runtime !== manifest.runtime)
     fail('Release tools provenance must match its version, contract and runtime.');
   return identity;
@@ -362,43 +374,48 @@ export function prepareRelease({ root, version, contract }: PrepareReleaseOption
   cleanIdentity(core, 'werg/tendriller', 'Core provenance', identity);
   cleanIdentity({ repository: 'werg/tendriller', source: tools.source_commit, sourceTree: tools.source_tree, dirty: tools.dirty },
     'werg/tendriller', 'Tools provenance', identity);
-  const components = roles.map((role, index) => component(dist, role, expected[index]));
+  const components = roles.map((role, index) => component(dist, role, expected[index]!));
   for (const item of components) matchesRecorded(item, item.role === 'tools' ? tools : core, 'Build provenance');
-  const packages = Object.fromEntries(components.map(item => [item.role, packedArchive(join(dist, item.file))]));
+  const packages = Object.fromEntries(components.map(item => [item.role, packedArchive(join(dist, item.file))])) as Record<typeof roles[number], PackedArchiveHandle>;
   const names: Record<string, string> = { sdk: '@tendriller/core', runtime: '@tendriller/runtime', engine: '@tendriller/engine', tools: '@tendriller/tools', kit: '@tendriller/kit' };
   for (const item of components) {
-    const pkg = packages[item.role].package;
+    const pkg = packages[item.role as typeof roles[number]]!.package;
     if (pkg.name !== names[item.role] || pkg.version !== version || pkg.tendriller?.contract !== contract)
       fail(`Packed ${item.role} name, version or contract does not match the release.`);
   }
-  packageExports(packages.sdk, REQUIRED_SDK_EXPORTS, 'SDK');
-  packageExports(packages.runtime, ['./kernel', './voice', './manifest'], 'Runtime');
-  packageExports(packages.engine, ['.', './provenance', './session-provenance'], 'Engine');
-  packageExports(packages.tools, ['./pack', './session', './preview'], 'Tools');
-  packageExports(packages.kit, REQUIRED_KIT_EXPORTS, 'Kit');
-  if (packages.kit.package.peerDependencies?.['@tendriller/core'] !== version)
+  const sdkPkg = packages.sdk!;
+  const runtimePkg = packages.runtime!;
+  const enginePkg = packages.engine!;
+  const toolsPkg = packages.tools!;
+  const kitPkg = packages.kit!;
+  packageExports(sdkPkg, REQUIRED_SDK_EXPORTS, 'SDK');
+  packageExports(runtimePkg, ['./kernel', './voice', './manifest'], 'Runtime');
+  packageExports(enginePkg, ['.', './provenance', './session-provenance'], 'Engine');
+  packageExports(toolsPkg, ['./pack', './session', './preview'], 'Tools');
+  packageExports(kitPkg, REQUIRED_KIT_EXPORTS, 'Kit');
+  if (kitPkg.package.peerDependencies?.['@tendriller/core'] !== version)
     fail('The kit must pair with the exact @tendriller/core of its release.');
   // The npm kit's CLI: the tendril executable, for Node 24+ only (the standalone binary is the route for anything older).
-  if (packages.tools.package.bin?.tendril !== 'bin/tendril.mjs' || packages.tools.package.engines?.node !== '>=24' || !packages.tools.has('bin/tendril.mjs'))
+  if (toolsPkg.package.bin?.tendril !== 'bin/tendril.mjs' || toolsPkg.package.engines?.node !== '>=24' || !toolsPkg.has('bin/tendril.mjs'))
     fail('The tools package must ship the tendril executable and require Node 24 or newer.');
-  const runtime = verifyRuntimeManifest(packages.runtime.json('assets/manifest.json'));
+  const runtime = verifyRuntimeManifest(runtimePkg.json('assets/manifest.json'));
   const runtimeAssets = runtime.assets as Array<{ path: string; sha256: string; size: number }>;
   for (const asset of runtimeAssets) {
-    const bytes = packages.runtime.read(`assets/${asset.path}`);
+    const bytes = runtimePkg.read(`assets/${asset.path}`);
     if (digest(bytes) !== asset.sha256 || bytes.length !== asset.size)
       fail(`Packed runtime asset does not match its immutable manifest: ${asset.path}`);
   }
   if (runtime.version !== version || runtime.contract !== contract || tools.version !== version ||
-      tools.contract !== contract || tools.runtime !== runtime.id || packages.runtime.package.tendriller?.runtime !== runtime.id ||
-      packages.tools.package.tendriller?.runtime !== runtime.id)
+      tools.contract !== contract || tools.runtime !== runtime.id || runtimePkg.package.tendriller?.runtime !== runtime.id ||
+      toolsPkg.package.tendriller?.runtime !== runtime.id)
     fail('Packed runtime and tools identities must match the release.');
-  const hostProof = packages.engine.json<ReleaseProvenance>('provenance.json');
+  const hostProof = enginePkg.json<ReleaseProvenance>('provenance.json');
   cleanIdentity(hostProof, 'werg/tendriller', 'Packed engine provenance', identity);
   for (const [file, hash] of Object.entries(hostProof.files ?? {}))
-    if (digest(packages.engine.read(file)) !== hash) fail(`Packed engine provenance mismatch: ${file}`);
-  const compiledBytes = packages.engine.read('session-provenance.json');
+    if (digest(enginePkg.read(file)) !== hash) fail(`Packed engine provenance mismatch: ${file}`);
+  const compiledBytes = enginePkg.read('session-provenance.json');
   const compiledProof = JSON.parse(compiledBytes.toString('utf8')) as { sha256?: unknown };
-  const compiledInputBytes = packages.engine.read('session-inputs.json');
+  const compiledInputBytes = enginePkg.read('session-inputs.json');
   const compiledInputs = JSON.parse(compiledInputBytes.toString('utf8')) as { provenanceSha256?: string; files?: unknown };
   if (hostProof.files?.['session-provenance.json'] !== digest(compiledBytes) ||
       hostProof.files?.['session-inputs.json'] !== digest(compiledInputBytes) ||

@@ -194,7 +194,7 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
           const path = fileURLToPath(result.url);
           const parent = context.parentURL?.startsWith('file:') ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
           if (specifier.startsWith('#')) return packageFiles(parent);
-          const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
+          const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : (specifier.split('/')[0] ?? specifier);
           // Every node_modules/<name> nearer than the one used must stay absent.
           for (let dir = parent; ; dir = dirname(dir)) {
             const candidate = join(dir, 'node_modules', name);
@@ -331,7 +331,7 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
         const nextOptions = { ...opts, env };
         callArgs = shell ? [file, nextOptions] : Array.isArray(args) ? [file, args, nextOptions] : [file, nextOptions];
       });
-      return fn.apply(this, callArgs);
+      return fn ? fn.apply(this, callArgs) : undefined;
     };
   }
   // Worker threads: the tracer runs in each one (NODE_OPTIONS), and each gets its own spawn ID.
@@ -367,6 +367,7 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
   const dgramProto = dgram.Socket.prototype as unknown as Record<string, Function>;
   for (const name of ['send', 'connect']) {
     const method = dgramProto[name];
+    if (!method) continue;
     dgramProto[name] = function (this: unknown, ...args: unknown[]): unknown {
       guard(() => {
         const host = args.find((value, index) => index > 0 && typeof value === 'string') as string | undefined;

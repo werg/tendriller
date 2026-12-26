@@ -71,6 +71,7 @@ export function renderAgentPresenceBar({
       chip.hidden = true;
     } else {
       const primary = activeAgents[0];
+      if (!primary) { chip.hidden = true; return; }
       const extra = activeAgents.length > 1 ? ` +${activeAgents.length - 1}` : '';
       const word = agentActivityWord(primary);
       const label = `${primary.label ?? 'Agent'} · ${word}${extra}`;

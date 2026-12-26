@@ -62,10 +62,10 @@ describe("Service operational analytics", () => {
   it("accepts only finite nonnegative safe integer counters and fixed fields", async () => {
     const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const value of [NaN, Infinity, -Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, "3", null]) {
-      await recordServiceUsage(env, { mcpCalls: value } as any, NOW);
+      await recordServiceUsage(env, { mcpCalls: value } as never, NOW);
     }
     for (const value of [NaN, Infinity, -1, 0.5]) await recordServiceUsage(env, { mcpCalls: 1 }, value);
-    await recordServiceUsage(env, { mcpCalls: 1, pageId: "private-page-sentinel" } as any, NOW);
+    await recordServiceUsage(env, { mcpCalls: 1, pageId: "private-page-sentinel" } as never, NOW);
     expect((await queryServiceAnalytics(env, {}, NOW)).totals).toBeNull();
     expect(warnings.mock.calls.every(call => call.length === 1 && call[0] === "service_analytics_usage_failed")).toBe(true);
     // SQLite also rejects invalid writes and overflow when independent writers race.
@@ -100,7 +100,7 @@ describe("Service operational analytics", () => {
       { pageId: "private-page-sentinel" }, { accountId: "private-account-sentinel" },
       { from: null }, { to: 1 },
     ]) {
-      await expect(queryServiceAnalytics(env, input as any, NOW)).rejects.toMatchObject({ status: 400, code: "invalid_analytics_range" });
+      await expect(queryServiceAnalytics(env, input as never, NOW)).rejects.toMatchObject({ status: 400, code: "invalid_analytics_range" });
     }
     expect((await queryServiceAnalytics(env, { to: "2026-11-20" }, NOW)).range).toEqual({ from: "2026-10-22", to: "2026-11-20", inclusive: true });
   });

@@ -320,7 +320,7 @@ export function createFeedbackTriagePanel({
     actions.append(
       noteIn,
       copyBtn,
-      ...STATUS_ORDER.map(st => mkAction(st === 'wontfix' ? "Won't fix" : st[0].toUpperCase() + st.slice(1), st)),
+      ...STATUS_ORDER.map(st => mkAction(st === 'wontfix' ? "Won't fix" : (st[0] ?? '').toUpperCase() + st.slice(1), st)),
     );
     card.append(actions);
     return card;

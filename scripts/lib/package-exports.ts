@@ -21,7 +21,7 @@ export function resolvePackageExport(dir: string, pkg: PackageManifest, subpath:
   if (exact) return join(dir, exact);
   for (const [pattern, target] of Object.entries(pkg.exports ?? {})) {
     if (!pattern.includes('*')) continue;
-    const [prefix, suffix] = pattern.split('*');
+    const [prefix = '', suffix = ''] = pattern.split('*');
     if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
     const mapped = exportFile(target)?.replace('*', key.slice(prefix.length, suffix ? -suffix.length : undefined));
     if (mapped) return join(dir, mapped);

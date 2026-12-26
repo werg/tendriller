@@ -100,7 +100,7 @@ export async function openWithInvite(app: LogApplicationSession, token: string):
  * The keyring members of an invite (all invite keyrings when `inviteId` is null).
  */
 export async function inviteKeyrings(app: LogApplicationSession, inviteId: string | null = null) {
-  return (await app.members()).filter(m => {
+  return app.members().filter(m => {
     const of = inviteOfKeyring(m.keyringScope);
     return of !== null && (inviteId === null || of === inviteId);
   });

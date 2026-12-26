@@ -29,7 +29,7 @@ it('serves anonymous immutable cas:sha256-* package chunks with 1-year immutable
   const cookie = page.session!;
   const mismatch = await req(path, { method: 'PUT', anonymous: true, headers: { Cookie: cookie }, body: new Uint8Array([1, 2, 3]) });
   expect(mismatch.status).toBe(400);
-  expect((await mismatch.json() as any).error.code).toBe('digest_mismatch');
+  expect((await mismatch.json() as { error: { code: string } }).error.code).toBe('digest_mismatch');
 
   // Matching PUT succeeds (201), repeat PUT is idempotent (200)
   const stored = await req(path, { method: 'PUT', anonymous: true, headers: { Cookie: cookie }, body: payload });

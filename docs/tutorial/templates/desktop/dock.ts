@@ -317,7 +317,7 @@ export function mountDesktopDock({
     const buttons = paletteList.querySelectorAll('.palette-item');
     if (ev.key === 'ArrowDown') { ev.preventDefault(); paletteIdx = Math.min(buttons.length - 1, paletteIdx + 1); renderPalette(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); paletteIdx = Math.max(0, paletteIdx - 1); renderPalette(); }
-    else if (ev.key === 'Enter' && buttons[paletteIdx]) { ev.preventDefault(); buttons[paletteIdx].click(); }
+    else if (ev.key === 'Enter' && buttons[paletteIdx]) { ev.preventDefault(); buttons[paletteIdx]?.click(); }
   });
 
   // Ctrl/⌘+K and Alt+1…9 are registered with the other Desktop keys (desktop-a11y.mjs).

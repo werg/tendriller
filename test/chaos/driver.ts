@@ -69,7 +69,7 @@ const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
  * `chronolog.reducers.default` with inline module source (`updatePrivateReducers`), so every peer
  * — even without a direct P2P link to the agent — materializes the module immediately.
  */
-async function installSlowReducer(world: ChaosWorld, runtime: ChaosRuntime, model: Model, params: Record<string, any>): Promise<void> {
+async function installSlowReducer(world: ChaosWorld, runtime: ChaosRuntime, model: Model, params: { slug: string; profile: string; tab: string }): Promise<void> {
   const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
@@ -373,15 +373,18 @@ function admitted(runtime: ChaosRuntime, profileId: string, slug: string, key: s
   runtime.admissions.push({ slug, recipient: key, via, step: runtime.step, ms });
 }
 
-async function approveGuest(world: ChaosWorld, runtime: ChaosRuntime, params: Record<string, any>) {
-  const id = `${params.profile}/${params.slug}`, key = runtime.pendingOf.get(id) ?? runtime.deviceOf.get(id);
+async function approveGuest(world: ChaosWorld, runtime: ChaosRuntime, params: Record<string, unknown>) {
+  const profile = String(params.profile), slug = String(params.slug);
+  const admin = (params.admin ?? null) as { profile: string; tab: string } | null;
+  const method = String(params.method);
+  const id = `${profile}/${slug}`, key = runtime.pendingOf.get(id) ?? runtime.deviceOf.get(id);
   if (!key) return { approved: false, reason: 'device key unknown (the guest tab never showed it)' };
   const started = Date.now();
-  await withAdminTab(world, runtime, params.admin, params.slug, async page => {
-    if (params.method === 'qr') {
+  await withAdminTab(world, runtime, admin, slug, async page => {
+    if (method === 'qr') {
       const scanner = await page.context().newPage();
       try {
-        const link = new URL(pageUrl(world, params.slug)); link.hash = `admit=${key}`;
+        const link = new URL(pageUrl(world, slug)); link.hash = `admit=${key}`;
         await scanner.goto(link.href, { timeout: 60_000 });
         void scanner.locator('#devices [data-action="confirm-admit"]').evaluate(button => (button as HTMLButtonElement).click(), null, { timeout: 90_000 }).catch(() => {});
         await poll(() => scanner.locator('#devices .admission-banner').textContent({ timeout: 2_000 }), text => typeof text === 'string' && (/is in|already/i.test(text) || /did not arrive|not in yet|Could not/i.test(text)), { timeoutMs: 90_000 });
@@ -396,17 +399,17 @@ async function approveGuest(world: ChaosWorld, runtime: ChaosRuntime, params: Re
     await member.waitFor({ state: 'attached', timeout: 60_000 });
   });
   const approvedMs = Date.now() - started;
-  sample(runtime, `admission.approve${params.method === 'qr' ? 'Qr' : ''}`, approvedMs);
-  const handle = runtime.profiles.get(params.profile);
-  const origin = new URL(pageUrl(world, params.slug)).origin;
+  sample(runtime, `admission.approve${method === 'qr' ? 'Qr' : ''}`, approvedMs);
+  const handle = runtime.profiles.get(profile);
+  const origin = new URL(pageUrl(world, slug)).origin;
   let ready: boolean | null = null;
   for (const page of handle?.tabs.values() ?? []) {
     if (page.isClosed() || !page.url().startsWith(origin)) continue;
     ready = await waitReady(page, 90_000).then(() => true, () => false);
     if (ready) break;
   }
-  if (ready !== false) admitted(runtime, params.profile, params.slug, key, 'approve', Date.now() - started);
-  return { approved: ready !== false, method: params.method, ms: approvedMs, readyMs: ready ? Date.now() - started : null };
+  if (ready !== false) admitted(runtime, profile, slug, key, 'approve', Date.now() - started);
+  return { approved: ready !== false, method, ms: approvedMs, readyMs: ready ? Date.now() - started : null };
 }
 
 export async function completeApprovals(world: ChaosWorld, runtime: ChaosRuntime) {
@@ -437,7 +440,12 @@ export const EXECUTORS: Record<string, ChaosExecutor<any>> = {
   async 'browser.addNote'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     const startedAt = Date.now();
-    const result = await addNoteIn(world, page, params);
+    const result = await addNoteIn(world, page, {
+      waitMs: typeof params.waitMs === 'number' ? params.waitMs : undefined,
+      token: String(params.token),
+      n: Number(params.n),
+      text: String(params.text),
+    });
     sample(runtime, 'composer.usable', result.usableMs ?? params.waitMs ?? 20_000);
     if (result.operationId) sample(runtime, result.saved ? 'save.stored' : 'save.uncertain', result.storedMs as number);
     if (result.operationId && !runtime.deviceOf.has(`${params.profile}/${params.slug}`)) await recordDevice(runtime, page, params.profile, params.slug);
@@ -505,13 +513,21 @@ export const EXECUTORS: Record<string, ChaosExecutor<any>> = {
 
   async 'revoked.write'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
-    return { ...await addNoteIn(world, page, params), at: Date.now() };
+    return {
+      ...await addNoteIn(world, page, {
+        waitMs: typeof params.waitMs === 'number' ? params.waitMs : undefined,
+        token: String(params.token),
+        n: Number(params.n),
+        text: String(params.text),
+      }),
+      at: Date.now(),
+    };
   },
 
   async 'browser.burst'(world, runtime, params) {
     const started = Date.now();
     const [items, native] = await Promise.all([
-      Promise.all((params.items as Record<string, any>[]).map(item => EXECUTORS['browser.addNote'](world, runtime, item).catch((error: Error) => ({ error: String(error.message).slice(0, 300) })))),
+      Promise.all((params.items as Array<Record<string, unknown>>).map(item => EXECUTORS['browser.addNote'](world, runtime, item).catch((error: Error) => ({ error: String(error.message).slice(0, 300) })))),
       params.native ? EXECUTORS['agent.command'](world, runtime, params.native) : null,
     ]);
     sample(runtime, 'burst', Date.now() - started);
@@ -525,7 +541,7 @@ export const EXECUTORS: Record<string, ChaosExecutor<any>> = {
   async 'reducer.slow'(world, runtime, params, model) {
     const page = runtime.profiles.get(params.profile)?.tabs.get(params.tab) as Page | undefined;
     if (!page || page.isClosed()) return { skipped: 'tab-closed' };
-    try { await installSlowReducer(world, runtime, model!, params); }
+    try { await installSlowReducer(world, runtime, model!, { slug: String(params.slug), profile: String(params.profile), tab: String(params.tab) }); }
     catch (error) { throw Error(`Slow reducer not installed: ${String((error as ExecException).stderr || (error as Error).message).slice(-800)}`); }
     const spin = Math.round(params.burn * SLOW_FUEL * SLOW_SPIN_PER_FUEL);
     const operationId = `chaos-slow-${params.slug}-${params.seq}`;
@@ -765,7 +781,13 @@ export const EXECUTORS: Record<string, ChaosExecutor<any>> = {
   async 'agent.command'(world, runtime, params) {
     const at = Date.now();
     try {
-      const reply = await nativeCommand(world, params);
+      const reply = await nativeCommand(world, {
+        slug: String(params.slug),
+        token: String(params.token),
+        n: Number(params.n),
+        operation: String(params.operation),
+        text: String(params.text),
+      });
       sample(runtime, 'native.command', Date.now() - at);
       return { ...reply, at };
     } catch (error) { return { uncertain: true, at, error: String((error as ExecException).stderr || (error as Error).message).slice(-800) }; }
@@ -851,7 +873,7 @@ export async function composerUnusable(page: Page, { timeoutMs = 5_000 } = {}) {
   return { submission, tab };
 }
 
-async function addNoteIn(world: ChaosWorld, page: Page, params: Record<string, any>): Promise<TabResult> {
+async function addNoteIn(world: ChaosWorld, page: Page, params: { waitMs?: number; token: string; n: number; text: string }): Promise<TabResult> {
   const startedAt = Date.now();
   await dismissComposerOverlay(page);
   if (isSqlWorld(world)) {
@@ -1055,7 +1077,7 @@ export async function readAgentRows(world: ChaosWorld, slug: string): Promise<Ar
   return notes.map(note => ({ text: note.text, author: note.author, operationId: note.operationId }));
 }
 
-async function nativeCommand(world: ChaosWorld, params: Record<string, any>) {
+async function nativeCommand(world: ChaosWorld, params: { slug: string; token: string; n: number; operation: string; text: string }) {
   if (isSqlWorld(world)) {
     const reply = await world.tendril(['--page', params.slug, 'command', 'addBin', JSON.stringify({ id: params.token, units: (params.n % 99) + 1 }),
       '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });

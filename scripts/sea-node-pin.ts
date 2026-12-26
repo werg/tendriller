@@ -53,7 +53,7 @@ export function readSeaNodePin(file: string = SEA_NODE_PIN_FILE): Readonly<SeaNo
   }
   for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
     const entry = pin.platforms[platform];
-    if (entry.archive !== spec.archive(pin.version) || entry.member !== spec.member(pin.version) || !SHA256.test(entry.sha256 ?? '')) {
+    if (!entry || entry.archive !== spec.archive(pin.version) || entry.member !== spec.member(pin.version) || !SHA256.test(entry.sha256 ?? '')) {
       throw fail('sea_node_pin_invalid', `scripts/sea-node.json does not pin the official ${platform} download for Node v${pin.version}.`);
     }
   }

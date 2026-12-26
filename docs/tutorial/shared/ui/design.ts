@@ -572,7 +572,7 @@ const nextId = (prefix: string) => `${prefix}-${++uid}`;
 /** "Created at" from `createdAt` / `created_at`. */
 export function humanize(key: unknown): string {
   const words = String(key).replace(/^[$_]+/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
-  return words ? words[0].toUpperCase() + words.slice(1) : '';
+  return words[0] ? words[0].toUpperCase() + words.slice(1) : '';
 }
 let RTF: Intl.RelativeTimeFormat | undefined; // created on first use
 let ABS: Intl.DateTimeFormat | undefined;
@@ -673,7 +673,7 @@ const lookupIdentity = (key: unknown, roster: Roster | null | undefined): Identi
 // that start with no letter or digit (a "·") give no initial
 const initials = (name: unknown): string => {
   const alias = /^Anonymous · ([0-9a-f]{2})/iu.exec(String(name));
-  if (alias) return alias[1].toUpperCase();
+  if (alias?.[1]) return alias[1].toUpperCase();
   return String(name).replace(/^@/, '').split(/[\s._-]+/).filter(w => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map(w => w[0]).join('') || '?';
 };
 
@@ -1128,7 +1128,8 @@ export function mountSheet(
     const list = [...dialog.querySelectorAll<PageElement>('a[href],button,input,select,textarea,summary,[tabindex]:not([tabindex="-1"])')]
       .filter(n => !n.disabled && !n.closest('[hidden]') && n.getClientRects().length);
     if (!list.length) return;
-    const first = list[0], last = list.at(-1)!, at = document.activeElement;
+    const first = list[0], last = list.at(-1), at = document.activeElement;
+    if (!first || !last) return;
     if (event.shiftKey && (at === first || at === heading)) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && at === last) { event.preventDefault(); first.focus(); }
   });
@@ -1331,7 +1332,8 @@ export function mountCollection<T extends { id: string; searchText?: string }>(
   ul.addEventListener('keydown', event => {
     const links = [...ul.querySelectorAll<HTMLAnchorElement>('a.ds-item')], i = links.indexOf(document.activeElement as HTMLAnchorElement);
     if (i < 0) return;
-    const cols = Math.max(1, links.filter(l => l.getBoundingClientRect().top === links[0].getBoundingClientRect().top).length);
+    const firstTop = links[0]?.getBoundingClientRect().top;
+    const cols = Math.max(1, links.filter(l => l.getBoundingClientRect().top === firstTop).length);
     const step = ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols, Home: -i, End: links.length - 1 - i } as Record<string, number | undefined>)[event.key];
     if (step === undefined) return;
     event.preventDefault();
@@ -1523,7 +1525,7 @@ export function mountSmartInput(
       li.addEventListener('pointerdown', event => { event.preventDefault(); pick(s); });
       return li;
     }));
-    const showList = !quiet && !multiline && items.length > 0 && document.activeElement === input && !(items.length === 1 && items[0].value === input.value);
+    const showList = !quiet && !multiline && items.length > 0 && document.activeElement === input && !(items.length === 1 && items[0]?.value === input.value);
     listbox.hidden = !showList; input.setAttribute('aria-expanded', String(showList));
     if (active >= 0) { input.setAttribute('aria-activedescendant', `${id}-opt-${active}`); listbox.children[active]?.scrollIntoView({ block: 'nearest' }); }
     else input.removeAttribute('aria-activedescendant');
@@ -1583,7 +1585,7 @@ export function mountSmartInput(
     const open = !listbox.hidden;
     if (event.key === 'ArrowDown' && items.length && !multiline) { event.preventDefault(); quiet = false; active = (active + 1) % items.length; paintList(); }
     else if (event.key === 'ArrowUp' && open) { event.preventDefault(); active = active <= 0 ? items.length - 1 : active - 1; paintList(); }
-    else if (event.key === 'Enter' && open && active >= 0) { event.preventDefault(); pick(items[active]); }
+    else if (event.key === 'Enter' && open && active >= 0) { event.preventDefault(); const chosen = items[active]; if (chosen) pick(chosen); }
     else if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); }
     else if ((event.key === 'Tab' && !event.shiftKey) || (event.key === 'ArrowRight' && (input as HTMLInputElement).selectionStart === input.value.length)) { if (acceptGhost()) event.preventDefault(); }
     else if (event.key === 'Enter' && onSubmit && (!multiline || event.metaKey || event.ctrlKey || (multiline && compact && !event.shiftKey))) { event.preventDefault(); onSubmit(input.value); }
@@ -1693,7 +1695,7 @@ export function parseSuggestionReply({ data, text }: { data?: unknown; text?: un
   const tryJson = (raw: string) => { try { return pickList(JSON.parse(raw)); } catch { return null; } };
   let out = typeof data === 'string' ? tryJson(data) : data ? pickList(data) : null;
   const t = String(text ?? '');
-  if (!out?.length) { const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t); if (fence) out = tryJson(fence[1]); }
+  if (!out?.length) { const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t); if (fence?.[1] !== undefined) out = tryJson(fence[1]); }
   if (!out?.length) { const a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a >= 0 && b > a) out = tryJson(t.slice(a, b + 1)); }
   if (!out?.length) out = t.split('\n').map(l => /^\s*(?:[-*•]|\d+[.)])\s+(.+)$/.exec(l)?.[1]).filter((v): v is string => Boolean(v)).map(v => ({ value: v.trim().replace(/^["“](.*)["”]$/, '$1') }));
   return (out ?? []).slice(0, want).map(s => ({ ...s, value: s.value.slice(0, 500) }));

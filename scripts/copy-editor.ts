@@ -171,7 +171,9 @@ function setByPath(obj: Record<string, unknown> | unknown[], dotPath: string, va
   const parts = dotPath.split(".");
   let cur: unknown = obj;
   for (let i = 0; i < parts.length - 1; i++) {
-    const k = /^\d+$/.test(parts[i]) ? Number(parts[i]) : parts[i];
+    const part = parts[i];
+    if (part === undefined) throw new Error(`Unknown copy key path: ${dotPath}`);
+    const k = /^\d+$/.test(part) ? Number(part) : part;
     if (cur == null || typeof cur !== "object" || !(k in cur)) throw new Error(`Unknown copy key path: ${dotPath}`);
     cur = (cur as Record<string | number, unknown>)[k];
   }
@@ -343,7 +345,8 @@ async function ensureProvisionedPage({ republish = false, refreshSkeleton = true
 
   await syncAppSource();
 
-  const pageMeta = config.pages![PAGE_SLUG];
+  const pageMeta = config.pages?.[PAGE_SLUG];
+  if (!pageMeta) throw new Error(`Page "${PAGE_SLUG}" missing from workspace config.`);
   const preparedFile = join(workspaceDir, ".tendriller", "pages", pageMeta.id, "prepared.json");
   const initializedFile = join(workspaceDir, ".tendriller", "pages", pageMeta.id, "initialized.json");
   if (!existsSync(preparedFile) || !existsSync(initializedFile)) {
@@ -410,7 +413,7 @@ if (flags.wait) {
       if (idx === -1) return items[0] ?? null;
       return items[idx + 1] ?? null;
     }
-    return items.length > baselineLen ? items[baselineLen] : null;
+    return items.length > baselineLen ? items[baselineLen] ?? null : null;
   };
 
   await new Promise<void>((resolvePromise, reject) => {

@@ -189,7 +189,10 @@ function validate(key: string, given: unknown): asserts given is ToolArgs {
     !schema
     || !plain(given)
     || schema.required.some(field => !Object.hasOwn(args, field))
-    || Object.entries(args).some(([field, value]) => !Object.hasOwn(schema.properties, field) || !matches(value, schema.properties[field]))
+    || Object.entries(args).some(([field, value]) => {
+      const prop = schema.properties[field];
+      return prop === undefined || !matches(value, prop);
+    })
   ) {
     throw invalid('Invalid ' + key + ' arguments.');
   }
@@ -282,7 +285,7 @@ async function run(
       quorum,
       sanctions,
       distrusted: Object.keys(distrusted),
-      openChallenges: Object.keys(challenges).filter(id => challenges[id].status === 'open'),
+      openChallenges: Object.keys(challenges).filter(id => challenges[id]?.status === 'open'),
     };
   }
   if (key === 'page_builder_decide') {
@@ -319,10 +322,12 @@ async function run(
   if (entry && accepted) {
     const outcomes = (result.outcomes ?? []) as readonly { applies?: readonly { commands?: readonly SentWrite[] }[] }[];
     const writes: SentWrite[] = outcomes.flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? []));
+    const firstUpdate = updates[0];
+    if (!firstUpdate) throw invalid('No update to submit.');
     const change: Change = {
       factId: result.factId,
       topic,
-      command: updates[0].command,
+      command: firstUpdate.command,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length,
     };

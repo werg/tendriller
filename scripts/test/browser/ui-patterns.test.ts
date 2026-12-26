@@ -12,16 +12,8 @@ interface PatternRecord extends ListRecord {
   summary?: string;
 }
 
-interface ReviewHandle {
-  observe: (value?: string) => void;
-  reconcile: (value: string) => void;
-  close: () => void;
-}
-
-interface CollectionHandle {
-  setRecords: (records: PatternRecord[]) => void;
-  close: () => void;
-}
+type ReviewHandle = ReturnType<typeof PatternsModule.mountInlineReview>;
+type CollectionHandle = ReturnType<typeof PatternsModule.mountListDetail<PatternRecord>>;
 
 type PatternsWindow = Window & typeof globalThis & {
   connectionView: { render: (state: Record<string, unknown>) => void };
@@ -261,19 +253,19 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
               value: record.summary ?? '',
               onSave: dispatch,
               onUndo: dispatch,
-            }) as unknown as ReviewHandle;
+            });
             win.editor = editor;
             return {
               update(next: PatternRecord) {
                 record = next;
                 summary.textContent = next.summary ?? '';
                 metadata.textContent = next.subtitle ?? '';
-                editor.observe(next.summary);
+                editor.observe(next.summary ?? '');
               },
               close() { win.disposals.push(record.id); editor.close(); },
             };
           },
-        }) as unknown as CollectionHandle;
+        });
         win.snapshot = updates => {
           const patch = typeof updates === 'string' ? { summary: updates } : updates;
           win.records = win.records.map(record => ({ ...record, ...(record.id === 'first' ? patch : {}) }));
@@ -439,13 +431,13 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
               value: record.summary ?? '',
               onSave: dispatch,
               onUndo: dispatch,
-            }) as unknown as ReviewHandle;
+            });
             return {
-              update(next: PatternRecord) { editor.observe(next.summary); },
+              update(next: PatternRecord) { editor.observe(next.summary ?? ''); },
               close() { editor.close(); },
             };
           },
-        }) as unknown as CollectionHandle;
+        });
         win.snapshot = summary => {
           const text = typeof summary === 'string' ? summary : summary.summary;
           win.records = win.records.map(record => ({ ...record, summary: text }));

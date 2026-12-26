@@ -73,8 +73,9 @@ export const TUTORIAL_SOURCES: Readonly<Record<string, string>> = Object.freeze(
   [file, file.startsWith('deploy/') ? file : `docs/tutorial/${file}`])));
 
 export function tutorialSource(root: string, file: string): string {
-  if (!Object.hasOwn(TUTORIAL_SOURCES, file)) throw Error(`Unlisted starter source: ${file}`);
-  return join(root, TUTORIAL_SOURCES[file]);
+  const source = Object.hasOwn(TUTORIAL_SOURCES, file) ? TUTORIAL_SOURCES[file] : undefined;
+  if (!source) throw Error(`Unlisted starter source: ${file}`);
+  return join(root, source);
 }
 
 export function copyTutorialSources(root: string, destination: string): void {

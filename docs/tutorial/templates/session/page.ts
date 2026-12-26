@@ -90,7 +90,9 @@ const handlers: Record<string, (column: Element) => SessionComponent> = {
 };
 for (const name of layout) {
   if (name === 'chat') continue;
-  const mounted = handlers[name]($('#main-column'));
+  const handler = handlers[name];
+  if (!handler) continue;
+  const mounted = handler($('#main-column'));
   const element = $('#main-column').lastElementChild as HTMLElement;
   element.dataset.tab = TAB_OF[name];
   components.push(Object.assign(mounted, { element, stale: false }));
@@ -213,7 +215,7 @@ function watchPresence(session: Attachment['session']) {
     window.tendril?.agents?.reportLiveStatus?.(map);
     const states = Object.entries(map).filter(([key]) => !mine.isMe(key)).map(([, value]) => value.state);
     const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
-    $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
+    $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state] ?? 'Standby';
   } });
 }
 

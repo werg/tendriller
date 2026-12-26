@@ -109,7 +109,10 @@ function validate(key: string, given: unknown): asserts given is ToolArgs {
   const schema = schemas.get(key);
   const args = given as Record<string, unknown>;
   if (!schema || !plain(given) || schema.required.some(f => !Object.hasOwn(args, f)) ||
-      Object.entries(args).some(([f, v]) => !Object.hasOwn(schema.properties, f) || !matches(v, schema.properties[f]))) {
+      Object.entries(args).some(([f, v]) => {
+        const prop = schema.properties[f];
+        return prop === undefined || !matches(v, prop);
+      })) {
     throw invalid('Invalid ' + key + ' arguments.');
   }
   if (key === 'page_vfs_write' && args.preview === false && !args.operationId) {

@@ -1,3 +1,4 @@
+import { parseJsonObject } from '../../../contract/json.ts';
 import type { Env } from '../env';
 
 export const releaseOwner = { provider: 'github', subject: '603348', label: 'GitHub @werg' } as const;
@@ -13,7 +14,8 @@ export async function identityForReview(env: Env, account: string, destination: 
     "SELECT intent FROM agent_actions WHERE id=? AND account_id=? AND state='pending' AND expires>?",
   ).bind(match[1], account, Date.now()).first<{intent: string}>();
   if (!row) return 'unavailable';
-  return requiredIdentity(JSON.parse(row.intent).action) ?? 'unavailable';
+  const intent = parseJsonObject(row.intent, 'action intent');
+  return requiredIdentity(typeof intent.action === 'string' ? intent.action : '') ?? 'unavailable';
 }
 
 export async function missingIdentity(env: Env, account: string, action: string) {

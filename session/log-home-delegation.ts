@@ -114,7 +114,7 @@ export function homeDelegationGrants(
       ? [{ accountId: a.accountId, role: a.pageRole }]
       : [],
   );
-  grants.sort((a, b) => (ROLE_RANK[b.role] - ROLE_RANK[a.role]) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
+  grants.sort((a, b) => ((ROLE_RANK[b.role] ?? 0) - (ROLE_RANK[a.role] ?? 0)) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
   return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
 
@@ -364,8 +364,8 @@ async function delegateTo(
   const mapped = cappedRoles(maxRole);
   const syncTeamGroups = async () => {
     if (alias !== ROSTER_DELEGATION_ALIAS || !teamId) return;
-    await setGrant(app, `org:team:${teamId}:admin`, mapped.admin);
-    await setGrant(app, `org:team:${teamId}:writer`, mapped.writer);
+    await setGrant(app, `org:team:${teamId}:admin`, mapped.admin ?? null);
+    await setGrant(app, `org:team:${teamId}:writer`, mapped.writer ?? null);
   };
   if (current?.sourceLogId === sourceLogId && (current.max === maxRole || !force)) {
     await syncTeamGroups();

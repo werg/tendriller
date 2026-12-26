@@ -29,10 +29,11 @@ const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.p
 const client = (h: Handle): LogServiceApi => connectLogService(logBase(h), { fetch: (input, init) => req(input, init) });
 const getJson = async (h: Handle, path: string, init?: RequestInit) => {
   const res = await req(`${logBase(h)}/${path}`, init);
-  return { status: res.status, body: await res.json() as any };
+  return { status: res.status, body: await res.json() as Record<string, unknown> };
 };
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
-const open = (genesis: any, identity: any, h: Handle) => LogApplicationSession.open({
+type OpenOpts = Parameters<typeof LogApplicationSession.open>[0];
+const open = (genesis: OpenOpts['genesis'], identity: OpenOpts['identity'], h: Handle) => LogApplicationSession.open({
   genesis, identity, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
 });
 
@@ -56,10 +57,12 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   return { app, genesis, group, owner, key };
 }
 
+type JoinAttestationShape = { issuerHex: string; issuedAtMs: number; expiresAtMs: number; signatureHex: string };
+
 /** A new device of the owner's account: attested by the host, joined, its wrap key published. */
-async function newDevice(h: Handle, genesis: any) {
+async function newDevice(h: Handle, genesis: OpenOpts['genesis']) {
   const identity = createLogIdentity();
-  const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
+  const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body as JoinAttestationShape;
   const app = await open(genesis, identity, h);
   await app.join({ accountId: h.account!, attestation });
   await app.sync();
@@ -108,7 +111,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       // Removing the keyring rotates the keys; the host forgets its secret and offers nothing more
       const owner = await open(genesis, createLogIdentity(), h);
       devices.push(owner);
-      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: owner.publicKeyHex }) })).body;
+      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: owner.publicKeyHex }) })).body as JoinAttestationShape;
       await owner.join({ accountId: h.account!, attestation });
       await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));
@@ -130,7 +133,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       // Turned on again: a fresh keyring
       const on = await getJson(h, 'central-access', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       expect(on.status).toBe(200);
-      expect(on.body.offer.keyring).not.toBe(offer.keyring);
+      expect((on.body.offer as { keyring: string }).keyring).not.toBe(offer.keyring);
 
       // Paranoid pages keep no key at the host
       await owner.setAdmissionMode('approval');
@@ -147,7 +150,7 @@ describe('central access (the host as a key courier on a private page log)', () 
     const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
-      await syncCentralAccess(app, (await getJson(h, 'page')).body.centralAccess);
+      await syncCentralAccess(app, (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string });
       await app.sync();
       await app.close();
       // Every log call the new device makes, by method, and the lockboxes its join's answer carries
@@ -161,7 +164,7 @@ describe('central access (the host as a key courier on a private page log)', () 
         return res;
       } });
       const identity = createLogIdentity();
-      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
+      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body as JoinAttestationShape;
       const device = await LogApplicationSession.open({ genesis, identity, host: counted, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
       devices.push(device);
       await device.join({ accountId: h.account!, attestation });
@@ -200,7 +203,7 @@ describe('central access (the host as a key courier on a private page log)', () 
         return visitor.session.getGroupKey(group);
       }, k => k !== null);
       expect(keyed).not.toBeNull();
-      expect(visitor.finality('authority').policy?.keys).toEqual([principalOfSubject(deviceSubjectOf((await getJson(h, 'page')).body.anchorKeyHex))]);
+      expect(visitor.finality('authority').policy?.keys).toEqual([principalOfSubject(deviceSubjectOf((await getJson(h, 'page')).body.anchorKeyHex as string))]);
     } finally {
       for (const d of devices) await d.close().catch(() => {});
       await app.close().catch(() => {});

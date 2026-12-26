@@ -10,6 +10,7 @@
 // An instance is built from its template's source on every build, so changing a template and
 // running `tendril page sync-template` updates every page made from it (UI and topic programs).
 // `tendril page eject` copies the source into pages/<slug>/ when one page must diverge.
+import { parseJson, parseJsonObject } from '../../../contract/json.ts';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -220,7 +221,7 @@ const sha256 = (bytes: string | Uint8Array): string => createHash('sha256').upda
 
 /** Parsed JSON, whose shape each caller checks or knows. */
 export async function readJson(path: string, optional = false): Promise<unknown> {
-  try { return JSON.parse(await readFile(path, 'utf8')); }
+  try { return parseJson(await readFile(path, 'utf8')); }
   catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     if (error instanceof SyntaxError) throw failure('template_state_invalid', `${path} is not valid JSON.`, 1);
@@ -293,7 +294,25 @@ export function validateManifest(input: unknown, name: string): TemplateManifest
       }
     }
   }
-  return value as unknown as TemplateManifest;
+  const manifest: TemplateManifest = {
+    format: TEMPLATE_FORMAT,
+    name,
+    version: value.version,
+    title: value.title as string,
+    description: value.description as string,
+    ...(typeof value.icon === 'string' ? { icon: value.icon } : {}),
+    ...(typeof value.extends === 'string' ? { extends: value.extends } : {}),
+    ...(typeof value.session === 'boolean' ? { session: value.session } : {}),
+    ...(Array.isArray(value.choose) ? { choose: value.choose as string[] } : {}),
+    ...(value.tags !== undefined ? { tags: value.tags } : {}),
+    ...(value.params !== undefined ? { params: params as Record<string, ParamSpec> } : {}),
+    ...(value.access !== undefined ? { access: value.access as TemplateAccess } : {}),
+    ...(value.page !== undefined ? { page: page as PageDefaults } : {}),
+    ...(value.presets !== undefined ? { presets: value.presets as Record<string, TemplatePreset> } : {}),
+    ...(value.groups !== undefined ? { groups: value.groups } : {}),
+    ...(value.upstream !== undefined ? { upstream: value.upstream } : {}),
+  };
+  return manifest;
 }
 
 function coerceParam(key: string, spec: ParamSpec, raw: unknown, where = 'param'): unknown {
@@ -573,18 +592,26 @@ export async function loadTemplate(
     for (const [key, spec] of Object.entries(manifest.params ?? {})) merged.params[key] = { ...merged.params[key], ...spec };
     Object.assign(merged.page, manifest.page ?? {});
   }
-  merged.name = name; merged.version = manifests[0].version;
+  const headManifest = manifests[0];
+  if (!headManifest) {
+    throw failure('template_invalid', `No template manifest found for ${name}.`);
+  }
+  merged.name = name; merged.version = headManifest.version;
   const primaryDir = chainDirs.find((dir): dir is string => dir !== null)!;
+  const codeName = chain[codeIndex];
+  if (!codeName) {
+    throw failure('template_invalid', `No template code found in ${chain.join(' -> ')}.`);
+  }
   return Object.freeze({
     name,
-    version: manifests[0].version,
+    version: headManifest.version,
     scope: primaryScope,
     repoRoot: usedRepoRoot,
     chain: Object.freeze(chain),
     manifest: merged,
     directory: primaryDir,
     codeDirectory: chainDirs[codeIndex]!,
-    codeName: chain[codeIndex],
+    codeName,
     digest: await templateDigest(workspaceRoot, chain, { chainDirs }),
   });
 }
@@ -598,6 +625,7 @@ export async function templateDigest(
   const hash = createHash('sha256');
   for (let i = 0; i < chain.length; i++) {
     const name = chain[i];
+    if (!name) continue;
     const base = chainDirs ? chainDirs[i] : join(templatesDir(root), name);
     if (!base) { hash.update(`${name}\0virtual-preset\n`); continue; }
     for (const path of await filesUnder(base)) hash.update(`${name}/${path}\0${sha256(await readFile(join(base, path)))}\n`);
@@ -635,7 +663,7 @@ export function rawParams(flags: { params?: string; param?: string | string[] })
   const raw: Record<string, unknown> = {};
   if (flags.params !== undefined) {
     let parsed: unknown;
-    try { parsed = JSON.parse(flags.params); } catch { throw failure('template_param_invalid', '--params takes a JSON object.'); }
+    try { parsed = parseJson(flags.params); } catch { throw failure('template_param_invalid', '--params takes a JSON object.'); }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw failure('template_param_invalid', '--params takes a JSON object.');
     Object.assign(raw, parsed);
   }
@@ -677,7 +705,10 @@ export const readInstance = (root: string, slug: string): Promise<PageInstance |
 
 /** The runtime a page built in this workspace now would load; undefined in one without a kit. */
 export async function workspaceRuntime(root: string): Promise<string | undefined> {
-  try { return (JSON.parse(await readFile(join(root, 'composition.json'), 'utf8')) as { runtime?: string }).runtime; }
+  try {
+    const comp = parseJsonObject(await readFile(join(root, 'composition.json'), 'utf8'), 'composition.json');
+    return typeof comp.runtime === 'string' ? comp.runtime : undefined;
+  }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
 }
 

@@ -44,8 +44,9 @@ function rsGenerator(degree: number): Uint8Array {
     const next = new Uint8Array(poly.length + 1);
     const root = GF_EXP[i]!;
     for (let j = 0; j < poly.length; j++) {
-      next[j] ^= poly[j]!;
-      next[j + 1] ^= gfMul(poly[j]!, root);
+      const coeff = poly[j] ?? 0;
+      next[j] = (next[j] ?? 0) ^ coeff;
+      next[j + 1] = (next[j + 1] ?? 0) ^ gfMul(coeff, root);
     }
     poly = next;
   }
@@ -60,7 +61,7 @@ function rsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
     rem.copyWithin(0, 1);
     rem[ecLen - 1] = 0;
     if (factor !== 0) {
-      for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1]!, factor);
+      for (let j = 0; j < ecLen; j++) rem[j] = (rem[j] ?? 0) ^ gfMul(gen[j + 1] ?? 0, factor);
     }
   }
   return rem;
@@ -293,7 +294,7 @@ export function encodeQr(text: string): QrMatrix {
     const fn = MASK_FNS[m]!;
     for (let r = 0; r < size; r++) {
       for (let c = 0; c < size; c++) {
-        if (!fixed[r * size + c] && fn(r, c)) candidate[r * size + c] ^= 1;
+        if (!fixed[r * size + c] && fn(r, c)) candidate[r * size + c] = (candidate[r * size + c] ?? 0) ^ 1;
       }
     }
     const fmt = formatBits(m);

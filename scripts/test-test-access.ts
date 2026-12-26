@@ -8,7 +8,9 @@ interface TestAccessRecord {
   accountId: string;
 }
 
-const record = JSON.parse(readFileSync(process.argv[2], 'utf8')) as TestAccessRecord;
+const recordPath = process.argv[2];
+if (!recordPath) throw new Error('Usage: node scripts/test-test-access.ts <record.json>');
+const record = JSON.parse(readFileSync(recordPath, 'utf8')) as TestAccessRecord;
 const secret = new URL(record.url).hash.slice(1);
 const secretToken = new URLSearchParams(secret).get('token');
 const browser = await chromium.launch();

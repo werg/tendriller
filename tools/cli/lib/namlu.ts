@@ -287,7 +287,8 @@ async function spaceId(context: Context, signed: { discovery: Discovery; token: 
   const spaces = await listSpaces(context, signed);
   let found = spaces.filter(space => space.name === wanted);
   if (!found.length) found = spaces.filter(space => String(space.name).toLowerCase() === wanted.toLowerCase());
-  if (found.length === 1) return found[0].id;
+  const onlySpace = found[0];
+  if (found.length === 1 && onlySpace) return onlySpace.id;
   throw failure(found.length ? 'ambiguous_space' : 'unknown_space',
     found.length ? `Several Spaces are named ${wanted}; use the id.` : `No Space named ${wanted} is open to this agent. It has: ${spaces.map(space => space.name).join(', ') || 'none'}.`, 64);
 }
@@ -467,12 +468,14 @@ export function formatResults(response: QueryResponse): string {
   return (response.results ?? []).map(result => {
     const rows = result.rows ?? [];
     if (!rows.length) return `${result.command ?? 'OK'} ${result.rowCount ?? 0}`;
-    const columns = Object.keys(rows[0]);
+    const firstRow = rows[0];
+    if (!firstRow) return `${result.command ?? 'OK'} ${result.rowCount ?? 0}`;
+    const columns = Object.keys(firstRow);
     const cell = (value: unknown): string => value === null ? 'null' : (typeof value === 'object' ? JSON.stringify(value) : String(value)).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
     const table = [columns, ...rows.map(row => columns.map(column => cell(row[column])))];
-    const widths = columns.map((_, i) => table.reduce((most, line) => Math.max(most, line[i].length), 0));
-    const line = (cells: string[]): string => cells.map((value, i) => value.padEnd(widths[i])).join('  ').trimEnd();
-    return [line(table[0]), widths.map(width => '-'.repeat(width)).join('  '), ...table.slice(1).map(line), `(${rows.length} row${rows.length === 1 ? '' : 's'})`].join('\n');
+    const widths = columns.map((_, i) => table.reduce((most, line) => Math.max(most, line[i]?.length ?? 0), 0));
+    const line = (cells: string[]): string => cells.map((value, i) => value.padEnd(widths[i] ?? 0)).join('  ').trimEnd();
+    return [line(table[0] ?? []), widths.map(width => '-'.repeat(width)).join('  '), ...table.slice(1).map(line), `(${rows.length} row${rows.length === 1 ? '' : 's'})`].join('\n');
   }).join('\n\n');
 }
 
@@ -497,15 +500,17 @@ export async function namluCommand(
   if (action === 'introduce') return agent.introduce({ name: flags.name, description: flags.description });
   if (action === 'status') return agent.status();
   if (action === 'sql') {
-    if (rest.length !== 2) throw usage('Use: tendril namlu sql <space> "<sql>" [--json]');
-    const response = await agent.sql(rest[0], rest[1]);
+    const [space, query] = rest;
+    if (rest.length !== 2 || !space || !query) throw usage('Use: tendril namlu sql <space> "<sql>" [--json]');
+    const response = await agent.sql(space, query);
     if (flags.json) return response;
     write(`${formatResults(response)}\n`);
     return undefined;
   }
   if (action === 'url') {
-    if (rest.length !== 1) throw usage('Use: tendril namlu url <space>');
-    const connection = await agent.url(rest[0]);
+    const [space] = rest;
+    if (rest.length !== 1 || !space) throw usage('Use: tendril namlu url <space>');
+    const connection = await agent.url(space);
     return { ...connection, next: `psql '${connection.url}' (the password is valid for about five minutes; run this again for a new one)` };
   }
   if (action === 'components') {

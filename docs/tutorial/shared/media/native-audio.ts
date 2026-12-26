@@ -77,7 +77,8 @@ export function encodeWavPcm16(samples: PcmSamples, sampleRate = 16_000, channel
 export function floatToInt16(input: ArrayLike<number>): Int16Array {
   const out = new Int16Array(input.length);
   for (let i = 0; i < input.length; i++) {
-    const clamped = Math.max(-1, Math.min(1, Number.isFinite(input[i]) ? input[i] : 0));
+    const sample = input[i] ?? 0;
+    const clamped = Math.max(-1, Math.min(1, Number.isFinite(sample) ? sample : 0));
     out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
   }
   return out;
@@ -288,7 +289,7 @@ export function createRtpAudioReceiver(
 
         for await (const frame of frames) {
           let power = 0;
-          for (let i = 0; i < frame.length; i++) { const v = frame[i] / 32768; power += v * v; }
+          for (let i = 0; i < frame.length; i++) { const v = (frame[i] ?? 0) / 32768; power += v * v; }
           const rms = Math.sqrt(power / Math.max(1, frame.length));
           const voiced = rms >= Math.max(0.012, noise * 3);
           if (!voiced) noise = noise * 0.98 + Math.min(rms, 0.02) * 0.02;

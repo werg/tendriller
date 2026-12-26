@@ -124,7 +124,7 @@ export interface MountLocalSimulationOptions {
 const { tapeText, indexText, ...ledgerView } = simulationLedger({}, null);
 const LIFE_TOOLS = [['draw', 'Draw'], ['erase', 'Erase'], ['glider', 'Glider'], ['gun', 'Glider gun'], ['pulsar', 'Pulsar'],
   ['soup', 'Soup']];
-const LIFE_OPS: Record<string, number> = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 };
+const LIFE_OPS = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 } as const;
 // Life's rarely used board actions (Clear, Speed), behind the window's ⋯ (More options)
 const LIFE_BOARD_OPTIONS = `<label>Speed <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option>
   <option value="2" selected>Normal</option><option value="4">Slow</option><option value="8">Very slow</option></select></label>
@@ -211,7 +211,10 @@ export function keyControls(canvas: HTMLCanvasElement, app: SimApp, register: Re
       pressed.sampled();
       if (!app.touch) return vector;
       const extra = touchVector(app.fields, app.touch, touch);
-      return vector.map((v, i) => Math.max(app.fields[i][1], Math.min(app.fields[i][2], v + extra[i])));
+      return vector.map((v, i) => {
+        const field = app.fields[i];
+        return field ? Math.max(field[1], Math.min(field[2], v + (extra[i] ?? 0))) : v;
+      });
     },
     clear,
     setTouch(state: TouchState) { if (canvas.dataset.input === 'on') touch = state; },
@@ -235,7 +238,7 @@ function lifeControls(
   register: RegisterKey = () => {},
   aliveAt: (x: number, y: number) => boolean | undefined = () => undefined,
 ): LifeControls {
-  const [width, height] = [app.fields[1][2] + 1, app.fields[2][2] + 1];
+  const [width, height] = [(app.fields[1]?.[2] ?? 0) + 1, (app.fields[2]?.[2] ?? 0) + 1];
   const queue: number[][] = [];
   let tool = 'draw', facing = 0;
   let stroke: { op: number; from: number[]; to: number[]; pending: boolean; ended?: boolean } | null = null;
@@ -257,7 +260,7 @@ function lifeControls(
   canvas.onpointerdown = e => {
     if (canvas.dataset.input !== 'on') return;
     e.preventDefault();
-    const [x, y] = cell(e);
+    const [x = 0, y = 0] = cell(e);
     if (LIFE_STAMPS[tool]) {
       if (queue.length < 32) queue.push(stampInput(tool, x, y, facing, width, height));
       return;
@@ -266,7 +269,7 @@ function lifeControls(
     stroke = { op: e.button === 2 || tool === 'erase' ? LIFE_OPS.erase : LIFE_OPS.draw, from: [x, y], to: [x, y], pending: true };
   };
   canvas.onpointermove = e => {
-    const [x, y] = cell(e);
+    const [x = 0, y = 0] = cell(e);
     if (!hover || hover[0] !== x || hover[1] !== y) hovered([x, y]);
     if (!stroke) return;
     if (x !== stroke.to[0] || y !== stroke.to[1]) { stroke.to = [x, y]; stroke.pending = true; }
@@ -277,12 +280,12 @@ function lifeControls(
   // A keyboard cursor, the same one the pointer moves: arrows move it (Shift: 8 cells), wrapping
   // like the board; Space or Enter flips the cell under it, or stamps the chosen pattern there
   const moveCursor = (dx: number, dy: number) => {
-    const [x, y] = hover ?? [width >> 1, height >> 1];
+    const [x = width >> 1, y = height >> 1] = hover ?? [width >> 1, height >> 1];
     hovered(hover ? [(x + dx + width) % width, (y + dy + height) % height] : [x, y]);
   };
   const press = () => {
     if (!hover) return moveCursor(0, 0);
-    const [x, y] = hover;
+    const [x = 0, y = 0] = hover;
     if (queue.length >= 32) return;
     if (LIFE_STAMPS[tool]) queue.push(stampInput(tool, x, y, facing, width, height));
     else queue.push([tool === 'erase' || aliveAt(x, y) ? LIFE_OPS.erase : LIFE_OPS.draw, x, y, x, y]);
@@ -292,7 +295,7 @@ function lifeControls(
     register({ id: 'cursor-far-' + where, keys: ['Shift+' + key], label: `Move the drawing cursor 8 cells ${where}`, run: () => moveCursor(dx * 8, dy * 8) });
   }
   register({ id: 'cursor-press', keys: ['Space', 'Enter'], label: 'Flip the cell at the cursor, or stamp the pattern there', run: press });
-  for (const [name, label] of LIFE_TOOLS) {
+  for (const [name = '', label = ''] of LIFE_TOOLS) {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.tool = name;
@@ -312,7 +315,7 @@ function lifeControls(
   return {
     get tool() { return tool; },
     get facing() { return facing; },
-    action(name: string, x = 0) { if (queue.length < 32) queue.push([LIFE_OPS[name], x, 0, 0, 0]); },
+    action(name: string, x = 0) { if (queue.length < 32) queue.push([Object.hasOwn(LIFE_OPS, name) ? LIFE_OPS[name as keyof typeof LIFE_OPS] : 0, x, 0, 0, 0]); },
     sample() {
       if (stroke?.pending) {
         const op = [stroke.op, ...stroke.from, ...stroke.to];
@@ -470,7 +473,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
   let liveSeats = new Set<number>(), startOverride = false;
   const lobby = () => lobbyView({ seats: current.seats, sim: current.sim, me, canWrite: canWrite(),
     stale: holder => ledgerView.stale(current, holder), labels, live: liveSeats, gated, viewers });
-  const [boardW, boardH] = app.pointer === 'life' ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
+  const [boardW, boardH] = app.pointer === 'life' ? [(app.fields[1]?.[2] ?? 0) + 1, (app.fields[2]?.[2] ?? 0) + 1] : [0, 0];
 
   // The board's feed: who did what (Life's control ops and stamps) and who came and went
   const activity = app.pointer === 'life' ? lifeActivity({ seats: () => current.seats, labels: () => labels }) : null;
@@ -478,7 +481,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
   let noticeCount = 0;
   function notice(text: string, slot: number) {
     notices.unshift({ key: 'n' + (++noticeCount), tick: Number(root.dataset.tick ?? 0), text,
-      colour: slot >= 0 ? seatColour(slot).hex : WATCHER_COLOUR.hex });
+      colour: slot >= 0 ? (seatColour(slot)?.hex ?? WATCHER_COLOUR.hex) : WATCHER_COLOUR.hex });
     notices.length = Math.min(notices.length, 6);
     announce(text);
     renderFeed();
@@ -503,7 +506,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
       const key = k + ':' + s;
       if (!runs || decoded.has(key)) return;
       decoded.add(key);
-      try { decodeRuns(profile, runs, S).forEach((v, i) => { if (v[0] > 2) facts.push([s, k * S + i, v]); }); } catch { /* Refused by the log */ }
+      try { decodeRuns(profile, runs, S).forEach((v, i) => { if ((v[0] ?? 0) > 2) facts.push([s, k * S + i, v]); }); } catch { /* Refused by the log */ }
     });
     if (activity.add(facts)) renderFeed();
   }
@@ -529,17 +532,18 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
     const g = ghost.getContext('2d') as CanvasRenderingContext2D;
     g.clearRect(0, 0, boardW, boardH);
     if (showLocal && at && board) {
-      g.fillStyle = g.strokeStyle = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
+      const [ax = 0, ay = 0] = at;
+      g.fillStyle = g.strokeStyle = seat >= 0 ? (seatColour(seat)?.hex ?? WATCHER_COLOUR.hex) : WATCHER_COLOUR.hex;
       // Drawing or erasing: the one cell under the cursor (the keyboard cursor shows here too)
       if (!stamp) {
         g.globalAlpha = 0.6;
-        g.fillRect(at[0], at[1], 1, 1);
+        g.fillRect(ax, ay, 1, 1);
         g.globalAlpha = 1;
       } else {
-        const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
-        if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
+        const cells = stampCells(board.tool, ax, ay, board.facing, boardW, boardH);
+        if (cells) for (const [x = 0, y = 0] of cells) g.fillRect(x, y, 1, 1);
         else {
-          const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
+          const [, x = 0, y = 0] = stampInput(board.tool, ax, ay, 0, boardW, boardH);
           g.globalAlpha = 0.35;
           g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y));
           g.globalAlpha = 1;
@@ -586,7 +590,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
     const board = controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of root.querySelectorAll('[data-tool]') as NodeListOf<HTMLElement>) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
-    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); broadcastCursor(at); }, register, lifeAlive);
+    }, at => { hoverCell = at && { x: at[0] ?? 0, y: at[1] ?? 0 }; drawGhost(at); broadcastCursor(at); }, register, lifeAlive);
     if (openCanvas) {
       canvas.addEventListener('pointerdown', () => { void ensureOpenCanvasSeat(); }, true);
     }
@@ -617,7 +621,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
     toggle.onclick = () => { touchOn = !touchOn; toggle.setAttribute('aria-pressed', String(touchOn)); showTouch(); };
     const layout = app.touch;
     const state = { stick: [0, 0], held: new Set<number>() };
-    const push = () => (controls as KeyControls).setTouch({ stick: state.stick, held: [...state.held].map(i => layout.buttons[i].slice(0, 2) as [string, number]) });
+    const push = () => (controls as KeyControls).setTouch({ stick: state.stick, held: [...state.held].flatMap(i => { const btn = layout.buttons[i]; return btn ? [btn.slice(0, 2) as [string, number]] : []; }) });
     const stick = el('.sim-stick'), knob = stick.querySelector('span') as HTMLElement;
     resetTouch = () => {
       state.stick = [0, 0];
@@ -896,7 +900,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
       const playing = view.role === 'player';
       const roleBadge = badge(playing ? "You're playing" : joining ? 'Joining…' : 'Watching', playing ? 'accent' : 'info',
         { dot: playing, title: view.headline });
-      if (playing) roleBadge.style.setProperty('--os-accent', seatColour(view.seat).hex);
+      if (playing) roleBadge.style.setProperty('--os-accent', seatColour(view.seat)?.hex ?? WATCHER_COLOUR.hex);
       el('.sim-role').replaceChildren(roleBadge);
       el('.sim-watching').hidden = !watching || canvas.hidden || !overlayDismissed;
     }
@@ -1016,7 +1020,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
         const nowMs = performance.now();
         if (at && nowMs - lastCursorSentAt < 50) return;
         lastCursorSentAt = nowMs;
-        const colour = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
+        const colour = seat >= 0 ? (seatColour(seat)?.hex ?? WATCHER_COLOUR.hex) : WATCHER_COLOUR.hex;
         const payload = at ? { x: at[0], y: at[1], colour, name: myLabel() ?? '' } : { gone: true };
         void joined.signals.send('cursor', payload).catch(() => {});
       };
@@ -1046,7 +1050,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
               const peerSeat = current.seats.findIndex(s => s?.author === frame.authorId);
               const colour = typeof p.colour === 'string' && /^#[0-9a-f]{3,8}$/iu.test(p.colour)
                 ? p.colour
-                : (peerSeat >= 0 ? seatColour(peerSeat).hex : WATCHER_COLOUR.hex);
+                : (peerSeat >= 0 ? (seatColour(peerSeat)?.hex ?? WATCHER_COLOUR.hex) : WATCHER_COLOUR.hex);
               remoteCursors.set(frame.authorId, {
                 x: p.x as number,
                 y: p.y as number,
@@ -1154,7 +1158,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
       try {
         // The oldest inline segments with inputs, 24 at most, onto a tape file (simulationLedger tape)
         const sim = current.sim, inside = sim.tail.slice(0, 24);
-        const to = sim.tail.length > inside.length ? sim.tail[inside.length][0] : sim.sealed;
+        const to = sim.tail.length > inside.length ? (sim.tail[inside.length]?.[0] ?? sim.sealed) : sim.sealed;
         await upload('tape-', tapeText(sim.base, to, inside), 'simTape', { from: sim.base, to });
       } finally { compacting = false; }
     };
@@ -1317,7 +1321,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
         renderStatus(step, peers.length, held);
         const now = performance.now();
         if (step.rolledBack) rollbacks.push([now, step.rolledBack]);
-        while (rollbacks.length && now - rollbacks[0][0] > 2000) rollbacks.shift();
+        while (rollbacks.length && now - (rollbacks[0]?.[0] ?? now) > 2000) rollbacks.shift();
         if (now - netAt > 250) {
           netAt = now;
           const stats = netStats({ seat, tick: step.tick, sealed: step.sealed, hz: profile.hz, delay: profile.delay, peers,
@@ -1342,6 +1346,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
   function showPlayers(players: Record<string, unknown>[] | undefined) {
     if (!players) return;
     const values = players[Math.max(seat, 0)];
+    if (!values) return;
     el('.sim-hud').textContent = (app.hud || []).map(([field, label]) => label + ' ' + values[field]).join(' · ');
     root.dataset.players = JSON.stringify(players);
     if (values.paused !== undefined) {
@@ -1438,7 +1443,7 @@ export function mountSimulation(body: HTMLElement, { app, win, os, session, tabI
       const base = older ? { snap: older, from: older.tick / S, tick: older.tick }
         : basePlan(sim, 0);
       const result = await rebuild(until, base);
-      const check = stretchCheck(result.finals, [...sim.snaps.map(s => [s.tick, s.state, 'snapshot'] as [number, string, string]), ...sim.marks.map(m => [m[0], m[1], 'the ' + seatColour(m[2]).name + ' player'] as [number, string, string]),
+      const check = stretchCheck(result.finals, [...sim.snaps.map(s => [s.tick, s.state, 'snapshot'] as [number, string, string]), ...sim.marks.map(m => [m[0], m[1], 'the ' + (seatColour(m[2])?.name ?? 'seat ' + (m[2] + 1)) + ' player'] as [number, string, string]),
         ...[...finals].map(([t, d]) => [t, d, 'this replica'] as [number, string, string])]);
       if (check.outcome === 'verified') {
         root.dataset.verified = until + ':' + result.digest;
@@ -1674,7 +1679,7 @@ export function mountLocalSimulation(body: HTMLElement, { app, visible = true, o
         within: canvas, when: () => canvas.dataset.input === 'on' }));
     } catch {}
   };
-  const [boardW, boardH] = isLife ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
+  const [boardW, boardH] = isLife ? [(app.fields[1]?.[2] ?? 0) + 1, (app.fields[2]?.[2] ?? 0) + 1] : [0, 0];
   let controls: KeyControls | LifeControls;
   let resetTouch = () => {};
   const drawGhost = (at: number[] | null) => {
@@ -1683,15 +1688,16 @@ export function mountLocalSimulation(body: HTMLElement, { app, visible = true, o
     const stamp = board && LIFE_STAMPS[board.tool];
     ghost.hidden = !at || !board || canvas.dataset.input !== 'on' || canvas.hidden;
     if (ghost.hidden || !at || !board) return;
+    const [ax = 0, ay = 0] = at;
     if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
     const g = ghost.getContext('2d') as CanvasRenderingContext2D;
     g.clearRect(0, 0, boardW, boardH);
-    g.fillStyle = g.strokeStyle = seatColour(0).hex;
-    if (!stamp) { g.globalAlpha = 0.6; g.fillRect(at[0], at[1], 1, 1); g.globalAlpha = 1; return; }
-    const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
-    if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
+    g.fillStyle = g.strokeStyle = seatColour(0)?.hex ?? WATCHER_COLOUR.hex;
+    if (!stamp) { g.globalAlpha = 0.6; g.fillRect(ax, ay, 1, 1); g.globalAlpha = 1; return; }
+    const cells = stampCells(board.tool, ax, ay, board.facing, boardW, boardH);
+    if (cells) for (const [x = 0, y = 0] of cells) g.fillRect(x, y, 1, 1);
     else {
-      const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
+      const [, x = 0, y = 0] = stampInput(board.tool, ax, ay, 0, boardW, boardH);
       g.globalAlpha = 0.35; g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y)); g.globalAlpha = 1;
     }
   };
@@ -1729,7 +1735,7 @@ export function mountLocalSimulation(body: HTMLElement, { app, visible = true, o
     toggle.onclick = () => { touchOn = !touchOn; toggle.setAttribute('aria-pressed', String(touchOn)); showTouch(); };
     const layout = app.touch;
     const state = { stick: [0, 0], held: new Set<number>() };
-    const push = () => (controls as KeyControls).setTouch({ stick: state.stick, held: [...state.held].map(i => layout.buttons[i].slice(0, 2) as [string, number]) });
+    const push = () => (controls as KeyControls).setTouch({ stick: state.stick, held: [...state.held].flatMap(i => { const btn = layout.buttons[i]; return btn ? [btn.slice(0, 2) as [string, number]] : []; }) });
     const stick = el('.sim-stick'), knob = stick.querySelector('span') as HTMLElement;
     resetTouch = () => { state.stick = [0, 0]; state.held.clear(); knob.style.transform = ''; push(); };
     const moveStick = (e: PointerEvent) => {

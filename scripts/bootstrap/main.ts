@@ -53,7 +53,7 @@ const fail = (exitCode: number, code: string, message: string, extra: Record<str
 const MINIMUM_NODE_MAJOR = 24;
 
 async function run(): Promise<void> {
-  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
+  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] ?? '', 10);
   const denoGlobal = (globalThis as typeof globalThis & { Deno?: unknown }).Deno;
   // Bun and Deno report their own Node-compatibility version; the minimum is about Node itself.
   if (!process.versions.bun && !denoGlobal && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {

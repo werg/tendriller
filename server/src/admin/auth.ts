@@ -1,4 +1,5 @@
 /** Operator credentials are independent of accounts, page keys, agents and MCP. */
+import { parseJson } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { HttpError, isPlainObject } from "../http";
 import { safeEqual, sha256Hex } from "../ids";
@@ -30,7 +31,7 @@ export interface AdminPrincipal {
 function credentials(raw: string | undefined): Credential[] {
   if (!raw) return [];
   if (raw.length > 32_768) throw new Error("invalid_admin_configuration");
-  const value: unknown = JSON.parse(raw);
+  const value: unknown = parseJson(raw);
   if (!Array.isArray(value) || value.length > 32) throw new Error("invalid_admin_configuration");
   const ids = new Set<string>(), hashes = new Set<string>();
   for (const record of value) {

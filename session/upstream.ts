@@ -1101,10 +1101,10 @@ export function detectActivePreviewBranch(
   if (typeof runtimeBranch === 'string' && runtimeBranch.trim()) candidates.push({ name: runtimeBranch.trim(), transport: 'public' });
   const hash = typeof location?.hash === 'string' ? location.hash : '';
   const hashMatch = /^#~([a-zA-Z0-9._-]+)(?:\/|$)/u.exec(hash);
-  if (hashMatch) candidates.push({ name: hashMatch[1], transport: 'confidential' });
+  if (hashMatch?.[1]) candidates.push({ name: hashMatch[1], transport: 'confidential' });
   const pathname = typeof location?.pathname === 'string' ? location.pathname : '';
   const pathMatch = /~([a-zA-Z0-9._-]+)(?:\/|$)/u.exec(pathname);
-  if (pathMatch) candidates.push({ name: pathMatch[1], transport: 'public' });
+  if (pathMatch?.[1]) candidates.push({ name: pathMatch[1], transport: 'public' });
   for (const c of candidates) {
     if (/^upgrade-[a-zA-Z0-9._-]+$/u.test(c.name)) return c;
   }

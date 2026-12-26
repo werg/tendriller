@@ -1065,7 +1065,7 @@ export async function openWorkspace({
       await refreshPages();
       const slugs = Object.entries(config.pages ?? {});
       if (ref === undefined) {
-        if (slugs.length === 1) ref = slugs[0][0];
+        if (slugs.length === 1 && slugs[0]) ref = slugs[0][0];
         else throw failure('page_required', slugs.length ? `Choose --page <slug|id>: ${slugs.map(([s]) => s).join(', ')}` : 'This workspace has no pages yet. Run tendril page new <slug>.', 64);
       }
       const entry = slugs.find(([, value]) => value.id === ref) ?? slugs.find(([s]) => s === ref);
@@ -1170,7 +1170,7 @@ export async function openWorkspace({
         await replaceJson(paths.config, config);
         return config.pages[page.slug];
       });
-      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? saved.bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
+      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? saved?.bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
     },
     async createPage(
       slug: string,
@@ -1677,7 +1677,7 @@ export async function verifyWorkspaceComposition(root: string, { requireInstalle
       if (!installedSource) {
         const onboardingSrc = await readFile(join(dir, 'node_modules/@tendriller/core/onboarding.mjs'), 'utf8').catch(() => '');
         const match = /const RELEASE_SOURCE = '([a-f0-9]{40})'/u.exec(onboardingSrc);
-        if (match) installedSource = match[1];
+        if (match?.[1]) installedSource = match[1];
       }
       if (expectedSource && installedSource && installedSource !== expectedSource) {
         issues.push({
@@ -2224,7 +2224,7 @@ export async function describeWorkspace(workspace: Workspace, { signal, remote =
       preparedDeclaration: await readPreparedConversationDeclaration(workspace.paths.pages, page),
     }))),
   ]);
-  const conversationFaults = delivery.flatMap((status, i) => status.finding ? [{ page: pages[i].slug, ...status.finding }] : []);
+  const conversationFaults = delivery.flatMap((status, i) => status.finding && pages[i] ? [{ page: pages[i].slug, ...status.finding }] : []);
   const health = conversationFaults.length ? { ...transportHealth, state: 'degraded', conversationFaults } : transportHealth;
   const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, refreshChannel: remote, signal }).catch(() => null);
   return {

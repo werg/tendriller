@@ -128,7 +128,7 @@ async function listRetainedObjects({ config, configPath, bucket, prefixes, juris
   let account = config.account_id || process.env.CLOUDFLARE_ACCOUNT_ID || config.vars?.CLOUDFLARE_ACCOUNT_ID;
   if (!account) {
     const accounts = wrangler<{ accounts?: Array<{ id: string }> }>('whoami').accounts;
-    if (accounts?.length === 1) account = accounts[0].id;
+    if (accounts?.length === 1) account = accounts[0]?.id;
   }
   if (!/^[a-f0-9]{32}$/.test(account ?? '')) throw Error('Select the Cloudflare account for the FILES bucket.');
   const credential = wrangler<{ token?: string; key?: string; email?: string }>('auth', 'token');
@@ -165,7 +165,7 @@ async function runBounded<T>(items: T[], concurrency: number, task: (item: T) =>
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (cursor < items.length) {
       const item = items[cursor++];
-      await task(item);
+      if (item !== undefined) await task(item);
     }
   });
   await Promise.all(workers);

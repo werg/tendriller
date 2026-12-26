@@ -75,7 +75,7 @@ export interface FriendlyError {
 }
 
 const PAGE_CODES: [RegExp, (match: RegExpExecArray) => string][] = [
-  [/^vfs_write_rejected:(.+)$/u, match => match[1]],
+  [/^vfs_write_rejected:(.+)$/u, match => match[1] ?? ''],
   [/^wm_refused$/u, () => 'wm:refused'],
 ];
 
@@ -195,7 +195,7 @@ export async function friendlyBlock(block: TerminalBlock, context: SuggestionCon
   } else if (moduleMissing) {
     const wheels = await Promise.resolve(context.wheels?.() ?? []).catch(() => []);
     const found = explainMissingModule(text, { wheels });
-    if (found) lines.push(`${CYAN}${found.title} ${found.suggestions[0].text}${RESET}`);
+    if (found?.suggestions[0]) lines.push(`${CYAN}${found.title} ${found.suggestions[0].text}${RESET}`);
   } else {
     const replaced = formatCodeReplacement(block, text);
     if (replaced) return replaced;
@@ -277,7 +277,7 @@ export function friendlyTerminal(block: TerminalBlock, append: (block: TerminalB
     append(block);
     return Promise.resolve(context?.wheels?.() ?? []).then(wheels => {
       const found = explainMissingModule(text, { wheels });
-      if (found) append({ text: `${CYAN}${found.title} ${found.suggestions[0].text}${RESET}` });
+      if (found?.suggestions[0]) append({ text: `${CYAN}${found.title} ${found.suggestions[0].text}${RESET}` });
     }, () => {});
   }
   const replaced = formatCodeReplacement(block, text);

@@ -3,7 +3,7 @@ import { api, create, inDO, req } from './helpers';
 import { notifySetupChanged } from '../src/setup-watch';
 import { SETUP_WATCH_PROTOCOL } from '../../contract/setup.ts';
 const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': SETUP_WATCH_PROTOCOL };
-const next = (socket: WebSocket) => new Promise<any>(resolve => socket.addEventListener('message', e => resolve(JSON.parse(e.data as string)), { once: true }));
+const next = (socket: WebSocket) => new Promise<Record<string, unknown>>(resolve => socket.addEventListener('message', e => resolve(JSON.parse(e.data as string) as Record<string, unknown>), { once: true }));
 
 it('retains a receive-only setup subscription through hibernation without an idle timer or queued payloads', async () => {
   const h = await create({ listener: false });

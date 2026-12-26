@@ -90,9 +90,12 @@ async function compare(app: App, { id, build, base, args, head, predict = false 
     const descriptor = first?.execution?.descriptor;
     if (start < 0 || !descriptor || first.id !== base || points.length < (inspect ? 3 : 2) ||
         (inspect && last.id !== head) ||
-        points.slice(1).some((p, i) => p.parent !== points[i].id ||
-          p.execution?.descriptor !== descriptor ||
-          !validStep(points[i], p.action.command)))
+        points.slice(1).some((p, i) => {
+          const prev = points[i];
+          return !prev || p.parent !== prev.id ||
+            p.execution?.descriptor !== descriptor ||
+            !validStep(prev, p.action.command);
+        }))
       throw Error('Comparison requires a retained chain on the same build.');
     if (inspect) args = last.action.command;
     if (!validStep(first, args)) throw Error('Invalid comparison input.');
@@ -112,9 +115,10 @@ async function compare(app: App, { id, build, base, args, head, predict = false 
       parent: p.parent,
       digest: p.digest,
       label: p.label,
-      operation: { scope: id, build, basis: points[i].digest, id: 'edit.' + i, intent: p.action.command },
+      operation: { scope: id, build, basis: points[i]?.digest ?? '', id: 'edit.' + i, intent: p.action.command },
     }));
-    const label = intent[0] === -1 ? 'Tap ' + intent[1] + ', ' + intent[2] : buttons[intent[0] - 1];
+    const firstIntent = intent[0] ?? 0;
+    const label = firstIntent === -1 ? 'Tap ' + intent[1] + ', ' + intent[2] : buttons[firstIntent - 1];
     if (predict && !inspect) {
       const image = await view.query('wm', { query: 'image', arguments: { id, point: last.id } });
       const output = await run(btoa(String.fromCharCode(...intent.map(n => n & 255))) + image);
@@ -137,7 +141,7 @@ async function compare(app: App, { id, build, base, args, head, predict = false 
       step: async (state: string, command: number[]) => {
         const header = btoa(String.fromCharCode(...command.map(n => n & 255)));
         const output = await run(header + state);
-        return { state: output.stdout, effects: [], fuel: output.usage.wasmOps, rest: true };
+        return { state: output.stdout, effects: [], fuel: output.usage.wasmOps ?? 0, rest: true };
       },
     });
     if (inspect && swaps.length === history.length && result.forward.exact !== last.digest)
@@ -147,8 +151,8 @@ async function compare(app: App, { id, build, base, args, head, predict = false 
       head: last.id,
       compared: swaps.length,
       total: history.length,
-      counterexample: result.witness.map((command: unknown) => buttons[(command as number[])[0] - 1]).join(' → '),
-      labels: [history[swaps.length - 1].label, label],
+      counterexample: result.witness.map((command: unknown) => buttons[((command as number[])[0] ?? 0) - 1]).join(' → '),
+      labels: [history[swaps.length - 1]?.label, label],
     };
   } finally { view.release(); }
 }

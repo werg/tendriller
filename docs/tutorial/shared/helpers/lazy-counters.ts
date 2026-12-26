@@ -96,7 +96,7 @@ export function countingFetch(
   const counted = async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Promise<Response> => {
     const response = await fetch(input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
-    const kind = PAYLOAD_METHODS.get(String(url ?? '').split(/[?#]/u)[0].split('/').at(-1) ?? '');
+    const kind = PAYLOAD_METHODS.get((String(url ?? '').split(/[?#]/u)[0] ?? '').split('/').at(-1) ?? '');
     if (kind && response?.ok) {
       const entry = tally[kind];
       entry.calls++;

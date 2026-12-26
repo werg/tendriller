@@ -65,7 +65,7 @@ export class PcmVoiceSegmenter {
       if (!voiced) this.noise = this.noise * 0.98 + Math.min(rms, 0.02) * 0.02;
       if (!this.length && voiced) {
         const start = (this.prefixAt - this.prefixLength + this.prefix.length) % this.prefix.length;
-        for (let i = 0; i < this.prefixLength; i++) this.samples[this.length++] = this.prefix[(start + i) % this.prefix.length];
+        for (let i = 0; i < this.prefixLength; i++) this.samples[this.length++] = this.prefix[(start + i) % this.prefix.length] ?? 0;
       }
       if (this.length || voiced) {
         const size = Math.min(PCM_FRAME, this.samples.length - this.length);
@@ -190,7 +190,7 @@ export class ContinuousPcmSegmenter {
         const preFrames = Math.round(this.prefixLength / PCM_FRAME);
         this.segmentStartFrame = Math.max(0, this.totalFrames - 1 - preFrames);
         const start = (this.prefixAt - this.prefixLength + this.prefix.length) % this.prefix.length;
-        for (let i = 0; i < this.prefixLength; i++) this.samples[this.length++] = this.prefix[(start + i) % this.prefix.length];
+        for (let i = 0; i < this.prefixLength; i++) this.samples[this.length++] = this.prefix[(start + i) % this.prefix.length] ?? 0;
       }
 
       if (this.length || voiced) {

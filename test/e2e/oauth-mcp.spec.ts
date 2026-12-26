@@ -95,7 +95,7 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections rev
 
     const tools = await mcpCall(2, 'tools/list');
     expect(tools.status).toBe(200);
-    const toolNames = (tools.body?.result?.tools ?? []).map((t: any) => t.name);
+    const toolNames = (tools.body?.result?.tools ?? []).map((t: { name: string }) => t.name);
     expect(toolNames).toContain('list_pages');
     expect(toolNames).toContain('tendril_guide');
 

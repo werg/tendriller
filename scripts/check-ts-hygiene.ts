@@ -15,6 +15,7 @@ function stripCommentsAndStrings(src: string): string {
   const n = src.length;
   while (i < n) {
     const c = src[i];
+    if (c === undefined) break;
     const next = src[i + 1];
     if (c === '/' && next === '/') {
       while (i < n && src[i] !== '\n') i++;
@@ -52,12 +53,18 @@ const SUPPRESS_RE = /^\s*\/\/\s*(@ts-ignore|@ts-nocheck)\b/gm;
 const IS_TEST_RE = /(?:^|\/)test\/|\.(?:test|spec)\.ts$/u;
 
 /** Intentional production `any` ceilings (may only shrink). */
-const ALLOWED_PROD_ANY: ReadonlyMap<string, number> = new Map([
-  ['docs/tutorial/shared/helpers/format-lens.ts', 3], // bivariant Labels generics
+export const ALLOWED_PROD_ANY: ReadonlyMap<string, number> = new Map([
   ['docs/tutorial/shared/helpers/namlu-types.d.mts', 3], // generic query defaults = any
   ['scripts/types/test.d.ts', 5], // test-only ambient globals
   ['server/src/http.ts', 1], // isPlainObject legacy guard
-  ['server/src/log-authority.ts', 1],
+]);
+
+/** Cleaned test suites held to zero explicit `any` (ceiling = 0). */
+const TEST_ANY_CEILING: ReadonlyMap<string, number> = new Map([
+  ['contract/test/', 0],
+  ['runtime/test/', 0],
+  ['test/e2e/', 0],
+  ['scripts/test/browser/', 0],
 ]);
 
 /** Intentional `@ts-nocheck` allowlist (generated / foreign-target files only). */
@@ -78,7 +85,7 @@ export function findTsHygieneViolations(root: string): string[] {
     const raw = readFileSync(join(root, file), 'utf8');
     if (!ALLOWED_SUPPRESSIONS.has(file)) {
       for (const match of raw.matchAll(SUPPRESS_RE)) {
-        violations.push(`${file}: forbidden ${match[1]}`);
+        violations.push(`${file}: forbidden ${match[1] ?? '@ts-ignore'}`);
       }
     }
     if (!IS_TEST_RE.test(file)) {
@@ -87,6 +94,17 @@ export function findTsHygieneViolations(root: string): string[] {
       const limit = ALLOWED_PROD_ANY.get(file) ?? 0;
       if (count > limit) {
         violations.push(`${file}: found ${count} explicit \`any\` usage(s) (allowed: ${limit}); use concrete types or \`unknown\``);
+      }
+    } else {
+      for (const [prefix, limit] of TEST_ANY_CEILING) {
+        if (file.startsWith(prefix)) {
+          const code = stripCommentsAndStrings(raw);
+          const count = code.match(ANY_RE)?.length ?? 0;
+          if (count > limit) {
+            violations.push(`${file}: found ${count} explicit \`any\` usage(s) in cleaned test suite (allowed: ${limit}); use concrete types or \`unknown\``);
+          }
+          break;
+        }
       }
     }
   }

@@ -96,8 +96,8 @@ function makeWorkerEnv({ caches, nativeStream = true }: { caches?: MemoryCache; 
     UTF8ToString() { return this.lastPayload; },
   };
   class WorkerURL extends URL {
-    static createObjectURL() { return 'blob:verified-fixture'; }
-    static revokeObjectURL() {}
+    static override createObjectURL() { return 'blob:verified-fixture'; }
+    static override revokeObjectURL() {}
   }
   const self: {
     location: { href: string };

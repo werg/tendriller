@@ -69,7 +69,9 @@ async function startBuilder(root: string | undefined, workspaceRoot: string | un
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
-    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: imports['chronolog/vfs'], imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
+    const vfsModule = imports['chronolog/vfs'];
+    if (!vfsModule) throw error('Missing chronolog/vfs module.');
+    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: vfsModule, imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
     if (!binding.ok) throw error('Could not bind build VFS.');
     await app.sync();
     const tool = readStarterPackageBytes('tendril-build');
@@ -108,7 +110,7 @@ async function linkModules(built: Map<string, Uint8Array>, runtime: SdkRuntime):
           if (node.type === 'ImportExpression') continue;
           throw error('Dynamic import needs a literal path in ' + path);
         }
-        const mapped = Object.hasOwn(runtime.imports, spec) ? runtime.imports[spec] : spec;
+        const mapped = Object.hasOwn(runtime.imports, spec) ? (runtime.imports[spec] ?? spec) : spec;
         // Served chunks are absolute URLs from the host's fixed SDK map. A Worker
         // resolves them without a document import map or a host-side bundler.
         if (runtime.served && Object.values(runtime.imports).includes(mapped)) {

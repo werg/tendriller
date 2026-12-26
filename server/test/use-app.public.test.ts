@@ -40,7 +40,7 @@ const person = async (id: string) => {
 };
 const configurationOf = async (page: AllocatedOwnerPage) => {
   const file = await inDO(page.id, t => t.db.one<{ hash: string }>("SELECT hash FROM version_files WHERE version = 1 AND path = 'configuration.json'"));
-  return JSON.parse(await (await storedFileObject(env, page.id, file!.hash))!.text()) as Record<string, any>;
+  return JSON.parse(await (await storedFileObject(env, page.id, file!.hash))!.text()) as { params: { upstream?: unknown; colour?: string }; upstreamStart?: { from: string; log: string; title: string } };
 };
 
 describe('"Use this app" (/fork?mode=use)', () => {

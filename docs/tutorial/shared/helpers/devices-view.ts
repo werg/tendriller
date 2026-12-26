@@ -12,12 +12,10 @@ import { passkeyButton, passkeyScope, passkeySupported } from './passkey.ts';
 import type { PasskeyButton } from './passkey.ts';
 import { mountNameLine } from './name-line.ts';
 import { mountAgentAsks } from './agent-asks-view.ts';
-import type { AgentAsk, AgentAskAnswer } from './agent-asks-view.ts';
 import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 import type { HomeLinkSession, HomeRequest } from '@tendriller/core/home-link';
 import type { AdmissionState, MadeGrant, MadeInvite } from '@tendriller/core/log-admission';
 import type { PageSession } from '@tendriller/core/page-session';
-import type { RemovalState } from './device-removal-view.ts';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.ts';
 import { useStyle } from '../ui/foundation.ts';
 
@@ -293,7 +291,7 @@ const STYLE = `
 
 export interface MountDevicesOptions {
   root: HTMLElement;
-  session: Parameters<typeof observeAdmission>[0] & HomeLinkSession & {
+  session: Omit<Parameters<typeof observeAdmission>[0], 'extensions'> & Omit<HomeLinkSession, 'extensions'> & {
     readonly applicationId?: string;
     readonly extensions: PageSession['extensions'];
   };
@@ -389,8 +387,7 @@ export function mountDevices({
   let removalsAsked = !personalHome;
   const askRemovals = () => {
     removalsAsked = true;
-    void Promise.resolve(session.extensions.call('homeRemoval.state', [])).then((value) => {
-      const { removals: open, cameBack } = value as RemovalState;
+    void Promise.resolve(session.extensions.call('homeRemoval.state', [])).then(({ removals: open, cameBack }) => {
       if (!closed && (open.length || cameBack)) return removalView();
     }).catch(() => {});
   };
@@ -418,8 +415,8 @@ export function mountDevices({
   const agentAsks = mountAgentAsks({
     root: agentsHost,
     title: document.title || 'this page',
-    list: () => session.extensions.call('groups.asks', []) as Promise<AgentAsk[]>,
-    answer: (askItem, allow) => session.extensions.call('groups.answer', [askItem.group, askItem.member, { allow }]) as Promise<AgentAskAnswer>,
+    list: () => session.extensions.call('groups.asks', []),
+    answer: (askItem, allow) => session.extensions.call('groups.answer', [askItem.group, askItem.member, { allow }]),
   });
   let asksSeen = '';
   const summary = element('p', { className: 'admission-summary' });
@@ -533,7 +530,7 @@ export function mountDevices({
   const syncInviteFields = () => {
     emailField.hidden = kind.value !== 'email';
     maxField.hidden = kind.value !== 'public';
-    kindHint.textContent = KIND_HINTS[kind.value];
+    kindHint.textContent = KIND_HINTS[kind.value] ?? '';
     if (kind.value === 'public' && role.value !== 'reader') role.value = 'reader';
   };
   kind.addEventListener('change', syncInviteFields);
@@ -559,7 +556,7 @@ export function mountDevices({
   const call = async (name: string, ...args: unknown[]): Promise<CallAnswer | null | undefined> => {
     status.textContent = 'Working…';
     // A removal that needs a key group this device does not hold finishes on a holder's next visit.
-    try { const result = (await session.extensions.call(name, args)) as CallAnswer | null | undefined; status.textContent = typeof result?.note === 'string' ? result.note : ''; return result; }
+    try { const result = await session.extensions.call<CallAnswer | null | undefined>(name, args); status.textContent = typeof result?.note === 'string' ? result.note : ''; return result; }
     catch (error) { status.textContent = ''; if (removedElsewhere(error)) throw error; status.textContent = accessFeedback(error); toast(status.textContent, { tone: 'danger' }); throw error; }
   };
   /** Devices this one cannot remove, because they came in later with the person's recovery code or through their Home: their rows say where to do it. */
@@ -631,7 +628,7 @@ export function mountDevices({
     return `${d.label} (${short(d.publicKey)}) ${how}${d.atMs === null ? '' : ` on ${new Date(d.atMs).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`}`;
   };
   /** Whether it joined before this page was opened here, so while the person was away. */
-  const joinedBefore = (item: OwnNotice): boolean => (item.devices[0].atMs ?? 0) < performance.timeOrigin;
+  const joinedBefore = (item: OwnNotice): boolean => (item.devices[0]?.atMs ?? 0) < performance.timeOrigin;
   /** A device of the person's own account they have not seen here yet, or, the first time, all of them. */
   const ownNotice = (item: OwnNotice) => {
     const first = item.kind === 'own-devices', keys = item.devices.map((d) => d.publicKey);
@@ -648,7 +645,9 @@ export function mountDevices({
     const known = button(first ? 'These are mine' : 'That was me', () => { void call('admission.confirmDevices', keys).catch(() => {}); }, { className: 'ds-btn ghost sm', dataset: { action: 'confirm-own' } });
     return element('li', { dataset: { kind: item.kind } }, icon('devices'), first
       ? element('span', {}, 'Your devices with access to this page. If they are all yours, each can do here what you can:', element('ul', {}, ...item.devices.map((d) => element('li', {}, element('span', { textContent: `${cameIn(d)}.` }), state?.administrator ? removeOne(d) : null))))
-      : element('span', { textContent: `${joinedBefore(item) ? 'New since you were last here' : 'New device'}: ${cameIn(item.devices[0])}. Was that you? Then it can do here what you can.` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
+      : item.devices[0]
+        ? element('span', { textContent: `${joinedBefore(item) ? 'New since you were last here' : 'New device'}: ${cameIn(item.devices[0])}. Was that you? Then it can do here what you can.` })
+        : null, known, !first && state?.administrator && item.devices[0] ? removeOne(item.devices[0]) : null);
   };
   const departureId = (item: Departure): string => `departed:${item.accountId}:${item.since}`;
   const departureText = (item: Departure): string => `${item.label} ${item.reason === 'left' ? `left ${item.groupName} on ${new Date(item.since).toLocaleDateString()}`
@@ -690,10 +689,7 @@ export function mountDevices({
   /** Take a recovery code back, telling first what goes with it and then what stays. */
   async function takeCodeBack(publicKey: string) {
     // Read before: the log forgets a keyring that is gone
-    const made = (await Promise.resolve(session.extensions.call('admission.throughKeyring', [publicKey])).catch(() => null)) as {
-      readonly invites: MadeInvite[];
-      readonly grants: MadeGrant[];
-    } | null;
+    const made = await Promise.resolve(session.extensions.call('admission.throughKeyring', [publicKey])).catch(() => null);
     const result = await call('admission.remove', publicKey);
     if (!result?.proposed && made) showLeftBehind(made);
     return result;
@@ -1062,7 +1058,7 @@ export function mountDevices({
     passkeyCard.classList.toggle('card', kindWord !== 'none');
     passkeyControl?.close(); passkeyControl = null;
     const note = element('p', { role: 'status', className: 'dv-status passkey-status' });
-    const report = (code: string) => { note.textContent = PASSKEY_ERRORS[code] ?? PASSKEY_ERRORS.failed; };
+    const report = (code: string) => { note.textContent = PASSKEY_ERRORS[code] ?? PASSKEY_ERRORS.failed ?? ''; };
     if (kindWord.startsWith('unlock:')) {
       passkeyControl = passkeyButton({
         mode: 'unlock',
@@ -1261,7 +1257,7 @@ export function mountDevices({
     attention();
   }
   const scanned = /^admit=(sha256:[0-9a-f]{64}|[0-9A-Za-z_-]{32,4096})$/u.exec(fragment);
-  if (scanned) {
+  if (scanned?.[1]) {
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }

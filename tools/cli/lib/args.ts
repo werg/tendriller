@@ -65,6 +65,7 @@ export function parseArgs(argv: string[]): CommandLine {
   const flags: Record<string, string | boolean | string[]> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === undefined) continue;
     if (pos[0] === 'logs' && a === '-f') { flags.follow = true; continue; }
     if (pos[0] === 'exec' && pos.length === 1 && (a === '-it' || a === '-ti' || a === '-i' || a === '-t')) {
       // A TTY already forwards stdin. Accept -i -t and -t -i like -it.
@@ -86,12 +87,14 @@ export function parseArgs(argv: string[]): CommandLine {
         flags[name] = value === undefined ? true : !/^(0|false|no)$/i.test(value);
       } else {
         if (value === undefined) {
-          const nextMissing = i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1]);
+          const next = argv[i + 1];
+          const nextMissing = next === undefined || next.startsWith("--") || /^-[a-zA-Z]$/.test(next);
           if (pos[0] === 'share' && nextMissing && (name === 'profile' || name === 'cdp')) {
             value = name === 'profile' ? 'own' : 'auto';
           } else {
-            if (nextMissing) throw new Error(`--${name} needs a value`);
-            value = argv[++i];
+            if (nextMissing || next === undefined) throw new Error(`--${name} needs a value`);
+            value = next;
+            i++;
           }
         }
         flags[name] = REPEATABLE.has(name) ? [...((flags[name] as string[] | undefined) ?? []), value] : value;
@@ -99,12 +102,15 @@ export function parseArgs(argv: string[]): CommandLine {
       continue;
     }
     if (/^-[a-zA-Z]$/.test(a)) {
-      const name = SHORT[a[1]];
+      const shortKey = a[1];
+      const name = shortKey !== undefined ? SHORT[shortKey] : undefined;
       if (!name) throw new Error(`unknown flag ${a}`);
       if (BOOLEAN.has(name)) flags[name] = true;
       else {
-        if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1])) throw new Error(`${a} needs a value`);
-        flags[name] = argv[++i];
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--") || /^-[a-zA-Z]$/.test(next)) throw new Error(`${a} needs a value`);
+        flags[name] = next;
+        i++;
       }
       continue;
     }

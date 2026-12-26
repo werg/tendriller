@@ -1,11 +1,22 @@
 // For the program that publishes a verified page (docs/VERIFIED_PAGES.md): what the page's log is told.
 import { readFile } from 'node:fs/promises';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { defineApplication, defineQuery } from '@chronolog/peer-session/browser';
 import { ledgerTopics, tell } from '../vendor/verified-app/owner.js';
 
 export type { UiTheme as Theme } from '../vendor/verified-app/tab.js';
 
 const ours = (name: string) => readFile(new URL(`../vendor/verified-app/${name}`, import.meta.url));
+
+const nullQueryInput = { type: 'null' } as const satisfies ApplicationInputSchema;
+
+/** State snapshot returned by a verified page's `state` query. */
+export type VerifiedPageStateResult = unknown;
+
+/** Release metadata returned by a verified page's `release` query. */
+export interface VerifiedPageReleaseResult {
+  readonly [key: string]: unknown;
+}
 
 export const tellVerified = async (
   verified: Parameters<typeof tell>[0],
@@ -26,8 +37,8 @@ export const verifiedDomain = ({ module, topic, releases, currency }: Parameters
     version: '1',
     commands: {},
     queries: {
-      state: defineQuery({ description: `What the app ${module} of this page stands at.`, input: { type: 'null' }, topic, query: 'state' }),
-      release: defineQuery({ description: 'Which release of the app this page runs, and who handed it in.', input: { type: 'null' }, topic: releases, query: 'release' }),
+      state: defineQuery<typeof nullQueryInput, VerifiedPageStateResult>({ description: `What the app ${module} of this page stands at.`, input: nullQueryInput, topic, query: 'state' }),
+      release: defineQuery<typeof nullQueryInput, VerifiedPageReleaseResult | null>({ description: 'Which release of the app this page runs, and who handed it in.', input: nullQueryInput, topic: releases, query: 'release' }),
     },
   }),
   topics: { [topic]: { module: null }, [releases]: { module: null }, ...(currency === undefined ? {} : ledgerTopics) },

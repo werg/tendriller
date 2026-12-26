@@ -203,7 +203,9 @@ export function diagnosticFinding(
     ...(transportCauses ? { transportCauses } : {}),
     ...(missing?.length ? { missingCapabilities: missing } : {}),
     retrySafe: ['OWNER_BUSY', 'SYNC_FAILED'].includes(mapped),
-    nextAction: missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? specificNextAction(mapped) ?? actions.DIAGNOSTIC_UNAVAILABLE,
+    nextAction: missing?.length
+      ? missingCapabilityAction(missing)
+      : actions[mapped] ?? specificNextAction(mapped) ?? actions.DIAGNOSTIC_UNAVAILABLE ?? 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
   };
 }
 

@@ -1186,9 +1186,13 @@ const boot = async () => {
   mountRefusals({ log: refusals, dismiss: id => session.refusedWrites.dismiss(id), sendAgain: id => session.refusedWrites.sendAgain(id), button: $('sb-refused') as HTMLButtonElement, count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set<string>(); // off stage until focused again (Alt+Shift+H, desktop-a11y.ts)
   let privateWorkspaceHydrated = false;
+  const identityPublicKey = (identity: unknown): string | undefined =>
+    identity && typeof identity === 'object' && 'publicKey' in identity && typeof identity.publicKey === 'string'
+      ? identity.publicKey
+      : undefined;
   const partHere = (win: PageWindow) => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
     // A page session's identity is its hex.
-    me: [names?.account, session?.publicKeyHex, (session?.identity as unknown as { publicKey?: string } | undefined)?.publicKey] });
+    me: [names?.account, session?.publicKeyHex, identityPublicKey(session?.identity)] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.ts).
   // Its `verify` takes a target or none.
@@ -1409,7 +1413,12 @@ const boot = async () => {
     if (side) {
       stageSlots = side === 'left' ? [sourceId, targetId] : [targetId, sourceId];
     } else if (srcIdx >= 0 && dstIdx >= 0) {
-      [current[srcIdx], current[dstIdx]] = [current[dstIdx], current[srcIdx]];
+      const src = current[srcIdx];
+      const dst = current[dstIdx];
+      if (src !== undefined && dst !== undefined) {
+        current[srcIdx] = dst;
+        current[dstIdx] = src;
+      }
       stageSlots = current;
     } else if (dstIdx >= 0) {
       current[dstIdx] = sourceId;
@@ -2429,8 +2438,10 @@ const boot = async () => {
     const existingShared = allWindows().filter(w => w.kind === 'terminal' && !w.isLocal);
     if (!forceNew && existingShared.length > 0) {
       const target = existingShared.find(w => w.id === localFocusedId) ?? existingShared[existingShared.length - 1];
-      revealWindow(target.id, { focusInput: true });
-      return target.id;
+      if (target) {
+        revealWindow(target.id, { focusInput: true });
+        return target.id;
+      }
     }
     const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
     const title = existingShared.length ? `Terminal ${existingShared.length + 1}` : 'Terminal';
@@ -3177,7 +3188,7 @@ const boot = async () => {
     }));
     const kernelTopics = new Map();
     const kernelTopic = (mode: 'private' | 'shared', pid: string) => mode === 'private' ? localTopicFor(pid) :
-      kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
+      kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t] ?? {}, pid)) ?? processTreeTopic(pid);
     notebookKernel = notebookKernels({
       topicFor: kernelTopic as (mode: 'private' | 'shared', pid: unknown) => string,
       onError: backgroundError,

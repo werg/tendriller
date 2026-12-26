@@ -44,12 +44,12 @@ export const CHROMES = Object.freeze([
 ]);
 
 export function wallpaperSwatch(id: string | undefined): string {
-  return (WALLPAPERS.find(w => w.id === id) ?? WALLPAPERS[0]).swatch;
+  return (WALLPAPERS.find(w => w.id === id) ?? WALLPAPERS[0])?.swatch ?? '';
 }
 
 export function accentColor(id: string | undefined, dark = true): string {
   const a = ACCENTS.find(item => item.id === id) ?? ACCENTS[0];
-  return dark ? a.dark : a.light;
+  return a ? (dark ? a.dark : a.light) : '';
 }
 
 /** The theme to show for a stored preference and the system setting. */
@@ -108,7 +108,7 @@ function choice(
   const seg = doc.createElement('div');
   seg.className = 'pop-seg';
   const inputs = new Map<string, HTMLInputElement>();
-  for (const [key, text] of options) {
+  for (const [key = '', text = ''] of options) {
     const label = doc.createElement('label');
     const input = doc.createElement('input');
     input.type = 'radio';
@@ -153,7 +153,7 @@ export function mountAppearance(doc: Document = document) {
     if (chrome && chrome !== 'glass') root.dataset.chrome = chrome;
     else delete root.dataset.chrome;
     const meta = doc.querySelector('meta[name=theme-color]') as HTMLMetaElement | null;
-    if (meta) meta.content = dark ? PALETTE.dark.paper : PALETTE.light.paper;
+    if (meta) meta.content = dark ? (PALETTE.dark.paper ?? '') : (PALETTE.light.paper ?? '');
     if (motion === 'system') delete root.dataset.motion; else root.dataset.motion = motion;
   }
   scheme.addEventListener('change', paint);

@@ -2,6 +2,7 @@ import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/browser';
 import type { RemoteLogApplication } from '@chronolog/peer-session/log-service';
 import type { ApplicationWorkerEndpoint, PagePeerHandle, RtcPeerConnection } from '@chronolog/peer-session/webrtc';
 import type { IcePolicyStatus } from './ice-policy.ts';
+import type { TypedPageExtensions } from './page-extensions-types.d.mts';
 
 export type { ApplicationWorkerEndpoint, PagePeerHandle, RtcPeerConnection };
 
@@ -212,7 +213,7 @@ export function createWorkerRtcEndpoint(
  */
 export function tabLogPeers(
   host: Pick<TabRtcHost, 'getPeer' | 'peers' | 'onPeer'>,
-  session: Pick<RemoteLogApplication, 'extensions'>,
+  session: { readonly extensions: TypedPageExtensions & Pick<RemoteLogApplication['extensions'], 'subscribe'> },
 ): TabLogPeers {
   const whenListed = (peerId: string, peerSession: string, signal: AbortSignal): Promise<void> => new Promise<void>(resolve => {
     if (host.getPeer(peerId, peerSession)) { resolve(); return; }
@@ -232,8 +233,8 @@ export function tabLogPeers(
       await whenListed(peerId, peerSession, AbortSignal.timeout(5_000));
     },
     release: (peerId: string, peerSession: string) => session.extensions.call('peers.release', [peerId, peerSession]).catch(() => {}),
-    ice: () => session.extensions.call('peers.ice', []) as Promise<IcePolicyStatus>,
-    iceConfiguration: () => session.extensions.call('peers.iceConfiguration', []) as Promise<RTCConfiguration>,
+    ice: () => session.extensions.call('peers.ice', []),
+    iceConfiguration: () => session.extensions.call('peers.iceConfiguration', []),
     onIce: (listener: (status: IcePolicyStatus) => void) => session.extensions.subscribe(notice => {
       const message = notice as { topic?: string; status: IcePolicyStatus } | null | undefined;
       if (message?.topic === 'peers.ice') listener(message.status);

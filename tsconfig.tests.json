@@ -2,7 +2,7 @@
 // own fixtures on the page's window (scripts/types/test.d.ts), which product code may not do.
 {
   "extends": "./docs/tutorial/tsconfig.check.json",
-  "compilerOptions": { "strict": true, "noImplicitAny": true },
+  "compilerOptions": { "strict": true, "noImplicitAny": true, "noUncheckedIndexedAccess": false },
   "include": ["tools/**/*.ts", "plugin/**/*.ts", "scripts/**/*.ts", "session/**/*.ts", "contract/**/*.ts", "test/**/*.ts",
     "collaboration/**/*.ts", "runtime/**/*.ts", "server/*.ts", "docs/tutorial/*.d.ts", "scripts/types/*.d.ts"],
   "exclude": ["server/src", "server/test", "server/integration", "runtime/src", "collaboration/src", "test/e2e/*.spec.ts", "test/e2e/*.config.ts", "**/node_modules", "**/dist", "server/public", "scripts/tendriller-bootstrap.mjs"]

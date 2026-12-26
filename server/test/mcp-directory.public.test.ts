@@ -9,7 +9,7 @@ import { route } from '../src/router';
 
 const ISSUER = 'https://tendriller.dev', CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata', CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 const CHATGPT = 'https://chatgpt.com/oauth/client.json';
-type Tool = { name: string; title: string; description: string; annotations: Record<string, unknown>; inputSchema: { properties: Record<string, any>; required?: string[] } };
+type Tool = { name: string; title: string; description: string; annotations: Record<string, unknown>; inputSchema: { properties: Record<string, Record<string, unknown>>; required?: string[] } };
 let settings: Env;
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
@@ -21,7 +21,7 @@ const rpc = async (method: string, params: object = {}) => {
   const response = await route(new Request(ISSUER + '/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.18.7.7' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }), settings);
   expect(response.status).toBe(200);
-  return (await response.json() as { result: any }).result;
+  return (await response.json() as { result: { tools: Tool[]; [key: string]: unknown } }).result;
 };
 const listed = async () => (await rpc('tools/list')).tools as Tool[];
 
@@ -58,7 +58,7 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
       expect(names).not.toContain(external);
     for (const tool of tools) {
       expect(Object.keys(tool.inputSchema.properties), tool.name).not.toContain('method');
-      const ops: string[] = tool.inputSchema.properties.op?.enum ?? [], reads = ops.filter(op => /^(read|list|search|symbols|status|outputs|inspect|replay)$/u.test(op));
+      const ops: string[] = Array.isArray(tool.inputSchema.properties.op?.enum) ? tool.inputSchema.properties.op.enum as string[] : [], reads = ops.filter(op => /^(read|list|search|symbols|status|outputs|inspect|replay)$/u.test(op));
       expect(reads.length === 0 || reads.length === ops.length, `${tool.name}: ${ops}`).toBe(true);
       if (ops.length) expect(tool.annotations.readOnlyHint, tool.name).toBe(reads.length > 0);
     }
@@ -67,7 +67,7 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
   it('the text an assistant reads describes the tools and does not steer it', async () => {
     const { instructions } = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
     const steering = /\b(never|always|must|do not|don't) (end|stop|call|use|reply|substitute|answer)\b|end your turn|immediately|call `?report_feedback|antigravity|chatgpt|codex|\bcursor\b(?! )/iu;
-    for (const [what, text] of [['instructions', instructions], ...(await listed()).map(tool => [tool.name, tool.description])]) expect(text, what).not.toMatch(steering);
+    for (const [what, text] of [['instructions', instructions], ...(await listed()).map(tool => [tool.name, tool.description])]) expect(text, String(what)).not.toMatch(steering);
   });
 
   it('Claude can call what it is shown and nothing else; non-Claude clients can use external connections', () => {

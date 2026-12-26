@@ -9,7 +9,10 @@
 const hex = (v: number[]): string => '#' + v.map(c => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
 const rgb = (h: string): number[] => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 /** `a` moved toward `b` by `t` (0..1), as an opaque hex colour. */
-export const mixHex = (a: string, b: string, t: number): string => hex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) * t));
+export const mixHex = (a: string, b: string, t: number): string => {
+  const target = rgb(b);
+  return hex(rgb(a).map((v, i) => v + ((target[i] ?? v) - v) * t));
+};
 
 // Base colours. Every text colour here reaches 4.5:1 on every surface of its theme.
 const base = {
@@ -38,9 +41,10 @@ export type Colours = Record<string, string>;
 function derive(c: Colours, dark: boolean): Colours {
   const out: Colours = { ...c };
   // Tinted backgrounds for badges and banners: opaque, so their contrast is computable.
-  for (const tone of TONES) out[tone + '-soft'] = c[tone + '-soft'] ?? mixHex(c.surface, c[tone], dark ? .16 : .12);
-  out.line = c.line ?? mixHex(c.surface, c.accent, .14);
-  out['line-strong'] = c['line-strong'] ?? mixHex(c.surface, c.accent, .26);
+  const surface = c.surface ?? '#000000';
+  for (const tone of TONES) out[tone + '-soft'] = c[tone + '-soft'] ?? mixHex(surface, c[tone] ?? surface, dark ? .16 : .12);
+  out.line = c.line ?? mixHex(surface, c.accent ?? surface, .14);
+  out['line-strong'] = c['line-strong'] ?? mixHex(surface, c.accent ?? surface, .26);
   return out;
 }
 

@@ -68,7 +68,9 @@ test('two devices in a call connect directly and show each other\'s video, not t
       // The page's transport report lists the other device among its mesh links. Every link is a
       // direct one (there is no relay kind any more). The page's agent is a member too, so it may
       // hold a link of its own.
-      const report = await tab.evaluate(() => (window as any).tendril.transport.refresh());
+      const report = await tab.evaluate(() => (window as unknown as {
+        tendril: { transport: { refresh(): { protocol: string; state: string; phase: string; authenticatedPeers: number; connections: Array<{ peer: { role: string }; via: string[] }> } } };
+      }).tendril.transport.refresh());
       expect(report).toMatchObject({ protocol: 'tendriller.transport-diagnostics.v2', state: 'available', phase: 'connected' });
       expect(report.authenticatedPeers).toBe(report.connections.length);
       const devices = report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device');
@@ -79,7 +81,9 @@ test('two devices in a call connect directly and show each other\'s video, not t
 
     await tabs[0].reload();
     for (const tab of tabs) await expect.poll(() => tab.evaluate(async () => {
-      const report = await (window as any).tendril.transport.refresh();
+      const report = await (window as unknown as {
+        tendril: { transport: { refresh(): Promise<{ phase: string; connections: Array<{ peer: { role: string } }> }> } };
+      }).tendril.transport.refresh();
       return report.phase === 'connected' ? report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device').length : 0;
     }).catch(() => 0), { timeout: 90_000, intervals: [500] }).toBe(1);
   } finally {

@@ -110,7 +110,7 @@ export function mountStoppedNotice({ stopped, button, pop, explain, toast, doc =
       stops = next;
       if (!stops.some(stop => stop.factId === asking)) asking = null;
       render();
-      if (fresh) told = toast?.(next[0].title, { tone: 'danger', duration: 12_000, action: { text: 'Show', id: 'show-stopped', onClick: () => pop.showPopover() } });
+      if (fresh && next[0]) told = toast?.(next[0].title, { tone: 'danger', duration: 12_000, action: { text: 'Show', id: 'show-stopped', onClick: () => pop.showPopover() } });
     } while (again);
   };
   const refresh = () => {

@@ -348,7 +348,9 @@ export async function seedVfsFiles(
  * package node always is. Returns the package ref.
  */
 async function putToolPackage(app: LogApplicationSession, tool: ToolPackage): Promise<string> {
-  return (await putToolPackages(app, [tool]))[0];
+  const ref = (await putToolPackages(app, [tool]))[0];
+  if (!ref) throw new Error(`Missing package ref for ${tool.pkgName}`);
+  return ref;
 }
 
 /**
@@ -610,9 +612,11 @@ async function preparePackages(
   }
   const refs = await putToolPackages(app, missing);
   const sdkPackage = sdk ? await prepareTendrillerSdkPackage(app.cas, { releaseChannel: sdkReleaseChannel }) : null;
-  const inputs: PackageInput[] = missing.map(({ pkgName, description, replace }, i) => ({
-    name: pkgName, ref: refs[i], ...(description ? { description } : {}), ...(replace ? { replace: true } : {}),
-  }));
+  const inputs: PackageInput[] = missing.map(({ pkgName, description, replace }, i) => {
+    const ref = refs[i];
+    if (!ref) throw new Error(`Missing package ref for ${pkgName}`);
+    return { name: pkgName, ref, ...(description ? { description } : {}), ...(replace ? { replace: true } : {}) };
+  });
   if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
   return inputs;
 }
@@ -883,10 +887,12 @@ export async function ensureSourceRepoTopic(
   const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     const std = await seedStandardModules(app.cas);
+    const sourceMod = std['chronolog/source'];
+    if (!sourceMod) throw new Error('SOURCE_REPO_MODULE_MISSING');
     const bound = await app.session.bindTopic({
       domain: resolvedDomain,
       topic,
-      module: std['chronolog/source'],
+      module: sourceMod,
       exportName: 'sourceRepo',
       imports: std,
       config: { allowPublicPush, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK },
@@ -938,13 +944,13 @@ export async function provisionDeclarativeSandbox(
   // bound yet, together: one authority fact for all of them
   const binds: Array<{ code: string; params: BindTopicParams }> = initialBindings.map(params => ({ code: 'PAGE_BIND_FAILED', params }));
   const pageDrive = initialBindings.some(binding => binding.topic === drive);
-  if (!pageDrive && !bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
+  if (!pageDrive && !bindings()?.has(drive) && std['chronolog/vfs']) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
   const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
   for (const t of declaredTopics) {
     if (typeof t !== 'string' || !t || t === drive || bindings()?.has(t) || binds.some(b => b.params.topic === t)) continue;
-    if (t === 'source' || t.startsWith('source/')) {
+    if ((t === 'source' || t.startsWith('source/')) && std['chronolog/source']) {
       binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
-    } else if (t === 'db' || t.startsWith('db/')) {
+    } else if ((t === 'db' || t.startsWith('db/')) && std['chronolog/sql']) {
       binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
     }
   }
@@ -956,14 +962,15 @@ export async function provisionDeclarativeSandbox(
   const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
   // A page-supplied drive can join the OS fact when no seed operation
   // reads it before binding. Preserve its configured policy and imports.
-  const topicKey = (t: string | readonly string[]): string => (typeof t === 'string' ? t : t[0]);
+  const topicKey = (t: string | readonly string[]): string => (typeof t === 'string' ? t : (t[0] ?? ''));
   const pending = () => binds.filter(b => !bindings()?.has(topicKey(b.params.topic)));
   const bindRemaining = async (): Promise<void> => {
     const missing = pending();
     if (!missing.length) return;
     const results = await traceSpan('sandbox:bind-topics', () => app.session.bindTopics(missing.map(b => b.params)));
     for (const [i, bound] of results.entries()) {
-      if (bound.ok === false) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
+      const entry = missing[i];
+      if (bound.ok === false && entry) throw new Error(`${entry.code}:${entry.params.topic}:${bound.code ?? 'refused'}`);
     }
   };
   const defer = binds.length > 0 && (bindings()?.has(drive) || (pageDrive && batchSeed)) && !bindings()?.has(osTopic(name));

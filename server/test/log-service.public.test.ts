@@ -434,14 +434,14 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
       expect(res.status).toBe(101);
       const socket = res.webSocket!;
-      const frames: any[] = [];
+      const frames: Array<{ relayed?: number; result?: unknown; signals?: Array<{ topic: string }> }> = [];
       const waiters: (() => void)[] = [];
       let closed: number | null = null;
-      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data))); for (const w of waiters.splice(0)) w(); });
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data)) as { relayed?: number; result?: unknown; signals?: Array<{ topic: string }> }); for (const w of waiters.splice(0)) w(); });
       socket.addEventListener('close', event => { closed = event.code; for (const w of waiters.splice(0)) w(); });
       socket.accept();
       const next = async (n: number) => { while (frames.length < n && closed === null) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]; };
-      const signals = async () => { const answers: any[] = []; for (const f of frames) if (f.relayed === undefined) answers.push(f); return answers; };
+      const signals = async () => { const answers: typeof frames = []; for (const f of frames) if (f.relayed === undefined) answers.push(f); return answers; };
       socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', to: api.address, logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
       expect(await next(1)).toMatchObject({ signals: [] });
       return { socket, frames, next, signals, closed: () => closed };
@@ -497,9 +497,9 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
       expect(res.status).toBe(101);
       const socket = res.webSocket!;
-      const frames: any[] = [];
+      const frames: Array<{ relayed?: number; result?: unknown; signals?: Array<{ topic: string }> }> = [];
       let closed: { code: number; reason: string } | null = null;
-      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data))); });
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data)) as { relayed?: number; result?: unknown; signals?: Array<{ topic: string }> }); });
       socket.addEventListener('close', event => { closed = { code: event.code, reason: event.reason }; });
       socket.accept();
       socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', to: api.address, logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
@@ -577,7 +577,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ account_id: accountId, invite_id: inviteId, secret }),
         }));
-        return { status: res.status, body: await res.json() as any };
+        return { status: res.status, body: await res.json() as { error: { code: string }; role?: string; branch?: string } };
       });
       const intruder = await account('intruder@evil.test');
       expect((await claim(intruder)).body.error.code).toBe('invite_email_mismatch');
@@ -737,8 +737,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // Archive, delete the host copy, restore the page: it waits for its log
     await apiJson(h, 'POST', 'archive', undefined, 200);
     const bulk = (action: string) => dashboard(h, '/api/account/pages/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ids: [h.id] }) });
-    expect((await (await bulk('delete_host_data')).json() as any).results[0]).toMatchObject({ ok: true, lifecycle: 'host_data_deleted' });
-    expect((await (await bulk('restore')).json() as any).results[0]).toMatchObject({ ok: true });
+    expect((await (await bulk('delete_host_data')).json() as { results: unknown[] }).results[0]).toMatchObject({ ok: true, lifecycle: 'host_data_deleted' });
+    expect((await (await bulk('restore')).json() as { results: unknown[] }).results[0]).toMatchObject({ ok: true });
     const pageInfo = async () => (await req(`${logBase(h)}/page`)).json() as Promise<{ logId: string | null; restoreLogId?: string }>;
     expect(await pageInfo()).toMatchObject({ logId: null, restoreLogId: logId });
     await expect(client(h, true).genesisOf(logId)).rejects.toThrow(/LOG_NOT_FOUND/u);
@@ -789,7 +789,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     });
     const lost = genesis.logId;
     await apiJson(h, 'POST', 'archive', undefined, 200);
-    const bulk = async (action: string) => ((await (await dashboard(h, '/api/account/pages/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ids: [h.id] }) })).json()) as any).results[0];
+    const bulk = async (action: string) => ((await (await dashboard(h, '/api/account/pages/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ids: [h.id] }) })).json()) as { results: unknown[] }).results[0];
     expect(await bulk('delete_host_data')).toMatchObject({ ok: true, lifecycle: 'host_data_deleted' });
     expect(await bulk('restore')).toMatchObject({ ok: true, lifecycle: 'restoring' });
     const pageInfo = async () => (await req(`${logBase(h)}/page`)).json() as Promise<{ logId: string | null; restoreLogId?: string; deletedLogId?: string }>;

@@ -35,7 +35,11 @@ export function releasePins(encoded: string | undefined): ReleasePinsConfig {
     throw Error(invalid);
   }
   const validatedPins = pins as Record<string, string>;
-  const pin = (p: string): ReleaseChannelSource => ({ logId: validatedPins[p], logUrl: base + '/_tendril/log' });
+  const pin = (p: string): ReleaseChannelSource => {
+    const logId = validatedPins[p];
+    if (!logId) throw Error(invalid);
+    return { logId, logUrl: base + '/_tendril/log' };
+  };
   return { base, pins: validatedPins, sources: { host: pin('tendriller'), packages: pin('chronolog'), os: pin('chronolog-os') } };
 }
 

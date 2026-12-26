@@ -89,7 +89,7 @@ export async function openDesktopUrl(
 function processAddress(value: string) {
   if (!value?.includes('/')) return { topic: processTreeTopic(value), pid: value };
   const [root, pid, ...extra] = value.split('/');
-  if (!pid || extra.length) throw Error('Expected ROOT/PID. Run tendril ps --all.');
+  if (!root || !pid || extra.length) throw Error('Expected ROOT/PID. Run tendril ps --all.');
   return { topic: processTreeTopic(root), pid };
 }
 
@@ -261,7 +261,9 @@ export async function terminalCommand(
     return 0;
   }
   if (cmd === 'logs' || cmd === 'inspect' && args.length) {
-    const address = processAddress(args[0]);
+    const target = args[0];
+    if (!target) throw Error('Expected ROOT/PID. Run tendril ps --all.');
+    const address = processAddress(target);
     const leaveInterest = await session.interests?.join?.(address.topic);
     const wake = flags.follow ? topicWake(session, address.topic, signal) : undefined;
     try {
@@ -325,7 +327,7 @@ export async function terminalCommand(
   const tty = Boolean(input.isTTY && out.isTTY);
   if (flags.tty && !tty) throw Error('Interactive mode needs a terminal. For a pipeline use exec --stdin.');
   const jobs = tty ? await session.query(topic, { query: 'jobs' }) as string[] : [];
-  if (flags.tty && !jobs.includes(args[0].replace(/^\/pkg\//u, ''))) throw Error('Not a foreground job. Use exec without -it, or tendril shell.');
+  if (flags.tty && !jobs.includes((args[0] ?? '').replace(/^\/pkg\//u, ''))) throw Error('Not a foreground job. Use exec without -it, or tendril shell.');
   const editing = tty && !flags.tty ? await shellEditor(session, flags, () => cwd, jobs) : null;
   const id = flags.attach ?? 'cli-' + crypto.randomUUID().slice(0, 12);
   if (flags.attach === undefined) await change(session, 'openWindow', { id, title: 'Terminal · CLI', kind: 'terminal' });
@@ -443,7 +445,7 @@ export async function terminalCommand(
         try { await editing?.record(line); }
         catch (error: unknown) { err.write('Could not save local history. ' + clean(error instanceof Error ? error.message : String(error)) + '\n'); }
         const argv = tty && foregroundArgv(line);
-        if (argv && jobs.includes(argv[0].replace(/^\/pkg\//u, ''))) {
+        if (argv && argv[0] && jobs.includes(argv[0].replace(/^\/pkg\//u, ''))) {
           rl.close();
           if (!await foreground(argv, !/^\s/u.test(line))) return 0;
           finished = false;

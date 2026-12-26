@@ -238,7 +238,9 @@ function latestTarballIn(dir: string, prefix: string): string {
   assert(files.length > 0, `NO_TARBALL_FOUND:${dir}`);
   const withTime = files.map(f => ({ path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs }));
   withTime.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return withTime[0].path;
+  const latest = withTime[0];
+  assert(latest, `NO_TARBALL_FOUND:${dir}`);
+  return latest.path;
 }
 
 function fetchFromNpm(

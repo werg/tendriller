@@ -8,6 +8,18 @@ import { publicNames } from '@chronolog/peer-session';
 import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, announceFork, announcedForks, handlePageForks } from '../src/page-forks';
 import { sharedFileKey } from '../src/shared-files';
 
+type ForkJson = {
+  id: string;
+  name?: string;
+  description?: string;
+  publicRead?: boolean;
+  page_url: string;
+  application: { id: string };
+  forkHandoff: { requestId: string; sourceOrigin: string; parentLogId: string; parentUrl?: string; mode?: string; starter?: string; keepParentWriters?: boolean };
+  forks: Array<{ id: string; name: string; description?: string; publicRead?: boolean; origin: string }>;
+  error: { code: string };
+};
+
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
   if (!response.ok) throw Object.assign(Error(body.error?.message ?? 'host request failed'), { status: response.status, code: body.error?.code });
@@ -45,11 +57,11 @@ it('retains one owner allocation across retries, copies public UI only and refus
     const request = { requestId: 'browser-fork-stable-request', name: 'Owned fork', mode: 'closed', announce: false, keepParentWriters: false };
     const createdResponse = await send(request);
     expect(createdResponse.status).toBe(201);
-    const allocated = await json<any>(createdResponse);
+    const allocated = await json<ForkJson>(createdResponse);
     expect(allocated.application.id).not.toBe(handle.application.id);
     expect(allocated.forkHandoff).toMatchObject({ requestId: request.requestId, sourceOrigin: new URL(handle.page_url).origin, parentLogId: genesis.logId });
     expect(allocated.forkHandoff).not.toHaveProperty('parentUrl');
-    const replayed = await json<any>(await send(request));
+    const replayed = await json<ForkJson>(await send(request));
     expect(replayed).toEqual(allocated);
     expect((await send({ ...request, mode: 'open' })).status).toBe(409);
     expect((await send({ ...request, requestId: 'another-request' }, { Origin: 'https://attacker.example' })).status).toBe(403);
@@ -72,7 +84,7 @@ it('retains one owner allocation across retries, copies public UI only and refus
       const key = `fork:${request.requestId}`, retained = t.db.get<Record<string, unknown>>(key, {});
       delete retained.result; t.db.set(key, retained);
     });
-    const recovered = await json<any>(await send(request));
+    const recovered = await json<ForkJson>(await send(request));
     expect(recovered.id).toBe(allocated.id);
     expect(recovered.application.id).toBe(allocated.application.id);
     const rows = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_account = ?').bind(handle.account).all();
@@ -106,7 +118,7 @@ it('bounds fork intents per account, expires them, and only names a routed page 
     });
     const limited = await send({ ...base, requestId: 'one-more-request' });
     expect(limited.status).toBe(429);
-    expect(((await limited.json()) as any).error.code).toBe('fork_intent_limit');
+    expect(((await limited.json()) as ForkJson).error.code).toBe('fork_intent_limit');
     // Expired intents are purged, which frees the account's share again.
     await inDO(handle.id, t => {
       for (let i = 0; i < FORK_INTENTS_PER_ACCOUNT; i++) t.db.set(`fork:held-request-${i}`, { accountId: handle.account, createdAt: now - FORK_INTENT_TTL - 1, request: {}, applicationId: '0'.repeat(64), handoff: {} });
@@ -140,7 +152,7 @@ it('a browser copy follows a public parent from its page log; a private page ref
   // A private page's writes stay under its own keys
   const refused = await send({ ...follow, requestId: 'owner-follows-private' });
   expect(refused.status).toBe(409);
-  expect(((await refused.json()) as any).error.code).toBe('fork_follow_private');
+  expect(((await refused.json()) as ForkJson).error.code).toBe('fork_follow_private');
   await inDO(handle.id, async t => {
     t.db.set('open_readers', true);
     const bytes = new TextEncoder().encode('<!doctype html><h1>Follow test</h1>'), hash = await sha256Hex(bytes);
@@ -149,24 +161,24 @@ it('a browser copy follows a public parent from its page log; a private page ref
   });
   const allowed = await send({ ...follow, requestId: 'owner-follows-public' });
   expect(allowed.status).toBe(201);
-  const { forkHandoff } = await json<any>(allowed);
+  const { forkHandoff } = await json<ForkJson>(allowed);
   expect(forkHandoff).toMatchObject({ mode: 'open', starter: 'follow', keepParentWriters: true });
   // The copy pulls from the parent's public address, never its keyed link
-  expect(new URL(forkHandoff.parentUrl).pathname).toBe('/');
+  expect(new URL(forkHandoff.parentUrl!).pathname).toBe('/');
   expect(forkHandoff.parentUrl).toContain(handle.id);
   const stateCopy = await send({ ...follow, requestId: 'public-state-copy', mode: 'closed', starter: 'state', keepParentWriters: false });
   expect(stateCopy.status).toBe(201);
-  expect((await json<any>(stateCopy)).forkHandoff.parentUrl).toBe(forkHandoff.parentUrl);
+  expect((await json<ForkJson>(stateCopy)).forkHandoff.parentUrl).toBe(forkHandoff.parentUrl);
   const cleanCopy = await send({ ...follow, requestId: 'public-clean-copy', mode: 'closed', starter: 'clean', keepParentWriters: false });
   expect(cleanCopy.status).toBe(201);
-  expect((await json<any>(cleanCopy)).forkHandoff).not.toHaveProperty('parentUrl');
+  expect((await json<ForkJson>(cleanCopy)).forkHandoff).not.toHaveProperty('parentUrl');
   const visitor = await inDO(handle.id, async t => {
     const principal = { kind: 'page' as const, name: 'visitor', role: 'guest' as const, accountId: 'acct_some_visitor', linkId: 'l_main', sessionHash: null };
     const origin = new URL(handle.page_url).origin;
     try {
       await handlePageForks(t, new Request('https://tendril.internal/page', { method: 'POST',
         headers: { 'x-tendril-origin': origin, Origin: origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...follow, requestId: 'visitor-follows' }) }), principal as any);
+        body: JSON.stringify({ ...follow, requestId: 'visitor-follows' }) }), principal as never);
       return null;
     } catch (error) { return (error as { code?: string }).code; }
   });
@@ -184,12 +196,12 @@ it('lists announced copies on their parent: id, name and origin, never the keyed
     await createVersion(t, new Map([['index.html', { path: 'index.html', hash: await sha256Hex(bytes), type: 'text/html', size: bytes.length }]]),
       null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
   });
-  expect(await json<any>(await req(endpoint, { headers }))).toEqual({ forks: [] });
-  const quiet = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'quiet-copy-request', name: 'Quiet copy', mode: 'closed', announce: false, keepParentWriters: false }) }));
-  const loud = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'loud-copy-request', name: 'Announced copy', description: 'Live fractal paint sandbox', publicRead: true, mode: 'closed', announce: true, keepParentWriters: false }) }));
-  const listed = (await json<any>(await req(endpoint, { headers }))).forks;
-  expect(listed.map((f: any) => [f.id, f.name, f.description, f.publicRead])).toEqual([[loud.id, 'Announced copy', 'Live fractal paint sandbox', true]]);
-  expect(listed[0].origin).toBe(new URL(loud.page_url).origin);
+  expect(await json<ForkJson>(await req(endpoint, { headers }))).toEqual({ forks: [] });
+  const quiet = await json<ForkJson>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'quiet-copy-request', name: 'Quiet copy', mode: 'closed', announce: false, keepParentWriters: false }) }));
+  const loud = await json<ForkJson>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'loud-copy-request', name: 'Announced copy', description: 'Live fractal paint sandbox', publicRead: true, mode: 'closed', announce: true, keepParentWriters: false }) }));
+  const listed = (await json<ForkJson>(await req(endpoint, { headers }))).forks;
+  expect(listed.map(f => [f.id, f.name, f.description, f.publicRead])).toEqual([[loud.id, 'Announced copy', 'Live fractal paint sandbox', true]]);
+  expect(listed[0]!.origin).toBe(new URL(loud.page_url).origin);
   expect(JSON.stringify(listed)).not.toContain(loud.page_url);
   expect(JSON.stringify(listed)).not.toContain(quiet.id);
   expect(await inDO(loud.id, t => t.db.get<boolean>('open_readers', false))).toBe(true);
@@ -225,7 +237,7 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   const parentCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const leafHash = await parentCas.put(new TextEncoder().encode('warm-python-heap-page'), [], 'public');
   const rootHash = await parentCas.put(new TextEncoder().encode('warm-python-ckpt'), [leafHash], 'public');
-  const parentSession = await LogSession.open({ logId: parentGenesis.logId, identity: parentIdentity, host: parentSvc, domains: parentGenesis.domains, modules: { cas: parentCas, sandbox: { invoke: () => { throw new Error('unused'); } } as any } });
+  const parentSession = await LogSession.open({ logId: parentGenesis.logId, identity: parentIdentity, host: parentSvc, domains: parentGenesis.domains, modules: { cas: parentCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
   await parentSession.bootFromHost();
   await parentSession.publishContent([rootHash]);
   await parentSession.close();
@@ -246,7 +258,7 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
     }),
   });
   expect(forkRes.status).toBe(201);
-  const forked = await json<any>(forkRes);
+  const forked = await json<ForkJson>(forkRes);
   const childIdentity = createLogIdentity();
   const childOrigin = new URL(forked.page_url).origin;
   const childFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
@@ -266,7 +278,7 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   // sees publicParents and accepts without CONTENT_UNAVAILABLE and without uploading rootHash/leafHash).
   const childCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const modHash = await childCas.put(new TextEncoder().encode('export default { reduce(s){return {ok:true,state:s}}, query(s){return s} }'), [], 'public');
-  const childSession = await LogSession.open({ logId: childGenesis.logId, identity: childIdentity, host: childSvc, domains: childGenesis.domains, modules: { cas: childCas, sandbox: { invoke: () => { throw new Error('unused'); } } as any } });
+  const childSession = await LogSession.open({ logId: childGenesis.logId, identity: childIdentity, host: childSvc, domains: childGenesis.domains, modules: { cas: childCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
   await childSession.bootFromHost();
   await childSession.publishContent([modHash]);
   const bound = await childSession.bindTopic({

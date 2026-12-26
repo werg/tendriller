@@ -30,7 +30,11 @@ export function createWatchConsumerView({ limit = 64 }: { limit?: number } = {})
       if (value.kind !== 'snapshot') throw Error('PUBLICATION_CONSUMER_UNKNOWN_LINE_KIND');
       assert.ok(Array.isArray(value.events) && typeof value.cursor === 'string' && value.cursor.length > 0, 'A snapshot carries settled commands and an opaque cursor');
       if (batches.length >= limit) throw Error('PUBLICATION_CONSUMER_BATCH_LIMIT');
-      const batch = value as unknown as WatchBatch;
+      const batch: WatchBatch = {
+        kind: 'snapshot',
+        cursor: value.cursor,
+        events: value.events as WatchBatch['events'],
+      };
       settled.push(...batch.events);
       batches.push(batch);
       return batch;
@@ -56,7 +60,7 @@ interface PublicationHoldState {
   release: () => void;
 }
 
-interface WindowWithPublication {
+interface WindowWithPublication extends Omit<Window, 'tendril'> {
   tendril: {
     publication: {
       hold(): () => void;

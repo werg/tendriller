@@ -173,8 +173,9 @@ export default {
         delete submitted[key];
       }
       for (let i = 0; i < batches.length; i++) {
-        if (batches[i].batchId === input.batchId) {
-          batches[i] = { ...batches[i], applied: true, appliedAtMs: String(tx.authorTimestampMs) };
+        const current = batches[i];
+        if (current && current.batchId === input.batchId) {
+          batches[i] = { ...current, applied: true, appliedAtMs: String(tx.authorTimestampMs) };
         }
       }
       return {

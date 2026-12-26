@@ -43,7 +43,15 @@ const notesProg = {
  * (`net.shape` fails up to a third of the requests with a 503, or cuts a body short). A host that
  * keeps failing, or a whole answer with the wrong content, is returned as it is.
  */
-async function fetchAnswer(url: string, init?: RequestInit): Promise<{ status: number; body: any }> {
+interface HostAnswerBody {
+  tier?: string;
+  hosting?: string;
+  methods?: unknown[];
+  result?: { anchorKeyHex?: string; nowMs?: number; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
+async function fetchAnswer(url: string, init?: RequestInit): Promise<{ status: number; body: HostAnswerBody | null }> {
   for (let left = 11; ; left--) {
     try {
       const response = await fetch(url, init);

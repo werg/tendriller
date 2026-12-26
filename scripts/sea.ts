@@ -187,7 +187,7 @@ export async function stageSeaRuntime({ dist, components, lock, directory, cache
     if (name === 'esbuild-wasm') chmodSync(join(destination, 'bin/esbuild'), 0o755);
     for (const [dependency, range] of Object.entries(entry.dependencies ?? {})) want(dependency, range, name);
   }
-  return { packages: [...Object.keys(SEA_INPUT_PACKAGES).map(role => SEA_INPUT_PACKAGES[role]), ...wanted.keys()] };
+  return { packages: [...Object.values(SEA_INPUT_PACKAGES), ...wanted.keys()] };
 }
 
 /** A deterministic gzip tar of a directory tree (what the launcher hydrates). */

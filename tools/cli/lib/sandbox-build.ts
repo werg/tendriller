@@ -85,7 +85,7 @@ function validate(name: string, args: Record<string, unknown>): asserts args is 
   const properties = schema.properties as Record<string, BuildToolProperty>;
   for (const [key, value] of Object.entries(args)) {
     const field = properties[key];
-    if (!Object.hasOwn(properties, key) || typeof value !== 'string' || !value.trim() || value.length > 256 ||
+    if (!field || !Object.hasOwn(properties, key) || typeof value !== 'string' || !value.trim() || value.length > 256 ||
         (field.enum && !field.enum.includes(value)) || (field.pattern && !new RegExp(field.pattern, 'u').test(value))) {
       throw failure('invalid_arguments', 'Invalid ' + key);
     }
@@ -504,7 +504,7 @@ export async function runBuildTool(
     throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
   }
   const preview = name === 'page_preview';
-  if (preview && (args.branch === 'main' || args.branch === (await sources.branches()).defaultBranch)) {
+  if (preview && (!args.branch || args.branch === 'main' || args.branch === (await sources.branches()).defaultBranch)) {
     throw failure('preview_branch_required', 'Select a non-default preview branch.');
   }
   signal?.throwIfAborted();
@@ -514,7 +514,7 @@ export async function runBuildTool(
   if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
   const portable = args.engine !== 'sdk' && wasm;
   const { built, protocol, runtimeRoot, compilerRef, inputs, cacheHit } = await buildPublicSnapshot({
-    ...(preview && portable ? { cache: await previewCache(session, args.treeRoot, signal) } : {}),
+    ...(preview && portable && args.treeRoot ? { cache: await previewCache(session, args.treeRoot, signal) } : {}),
     commitFiles,
     runtime: portable && !args.engine && !process.env.TENDRIL_SDK_DIR && !process.env.TENDRIL_SDK_TREE
       ? servedRuntime
@@ -550,11 +550,13 @@ export async function runBuildTool(
     release.assets,
   );
   signal?.throwIfAborted();
+  const branch = args.branch;
+  if (!branch) throw failure('preview_branch_required', 'Select a non-default preview branch.');
   const publishingSession = session as unknown as {
     publishRelease(release: { branch: string; treeRoot: string; entry: string; files: Record<string, unknown> }): Promise<unknown>;
   };
   await publishingSession.publishRelease({
-    branch: args.branch,
+    branch,
     treeRoot: release.treeRoot,
     entry: 'index.html',
     files: publication.releaseFileRecord(release.files),
@@ -563,7 +565,7 @@ export async function runBuildTool(
     ...receipt,
     uploaded,
     published: true,
-    branch: args.branch,
-    url: context.page.pageUrl.replace(/\/+$/u, '') + '/~' + args.branch + '/',
+    branch,
+    url: context.page.pageUrl.replace(/\/+$/u, '') + '/~' + branch + '/',
   };
 }

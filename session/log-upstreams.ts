@@ -58,7 +58,13 @@ export function upstreamExtensions(
       content: app.content,
       query: (topic: string, input?: unknown) => app.query(topic, input),
       submit: (params: Parameters<LogApplicationSession['submit']>[0]) => app.submit(params).then(noted),
-      extensions: { call: async (name: string, args: unknown[] = []) => owner[name](...args) },
+      extensions: {
+        call: async (name: string, args: unknown[] = []) => {
+          const method = owner[name];
+          if (!method) throw new Error(`Unknown source method: ${name}`);
+          return method(...args);
+        },
+      },
     } as unknown as SourceSession);
   let starting: ReturnType<UpstreamMethods['upstreams.start']> | null = null;
   // The five below from `TOOLS`, and `upstreams.start`

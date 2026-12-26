@@ -11,7 +11,7 @@ async function ask(body: Record<string, unknown>, headers: Record<string, string
   expect(res.status, await res.clone().text()).toBe(201);
   return await res.json() as Asked;
 }
-const status = async (asked: Asked) => await (await post('/api/agents/access/status', { secret: asked.secret })).json() as Record<string, any>;
+const status = async (asked: Asked) => await (await post('/api/agents/access/status', { secret: asked.secret })).json() as Record<string, unknown>;
 const open = (h: Handle | null, url: string) => { const at = new URL(url); return req(at.pathname + at.search, { anonymous: true, redirect: 'manual', headers: h ? { Cookie: h.session! } : {} }); };
 const decide = (h: Handle, asked: Asked, fields: [string, string][], origin = 'https://tendriller.dev') => {
   const at = new URL(asked.approve_url);
@@ -43,7 +43,7 @@ it('an agent on a new machine asks for a page, its owner approves, and only the 
   expect((await post('/api/agents/join', { code: asked.secret, handle: 'laptop', ...keys() })).status).toBe(404);
   const joined = await post('/api/agents/join', { code: asked.secret, handle: 'renamed', ...mine });
   expect(joined.status).toBe(201);
-  const agent = await joined.json() as Record<string, any>;
+  const agent = await joined.json() as { token: string; agent: Record<string, unknown>; page: Record<string, unknown> };
   expect(agent.agent).toMatchObject({ handle: 'laptop', claimed: true });
   expect(agent.page).toMatchObject({ id: h.id, granted: true, scopes: expect.arrayContaining(['host:manage', 'publication:write']) });
   expect((await agentReq(agent.token, 'GET', `/api/agent/pages/${h.id}`)).status).toBe(200);
@@ -105,9 +105,9 @@ it('without a page the owner named by email finds the request, picks pages and m
   expect(byCode.headers.get('Location')).toBe(new URL(asked.approve_url).pathname + '?code=' + asked.user_code);
 
   expect((await decide(h, asked, approval(asked, ['page', second], ['list', '1']))).status).toBe(200);
-  const agent = await (await post('/api/agents/join', { code: asked.secret, handle: 'claude', ...mine })).json() as Record<string, any>;
+  const agent = await (await post('/api/agents/join', { code: asked.secret, handle: 'claude', ...mine })).json() as { token: string; agent: { id: string; [key: string]: unknown }; page: Record<string, unknown>; list_pages: boolean };
   expect(agent).toMatchObject({ agent: { handle: 'claude-2' }, list_pages: true, page: { id: second, granted: true } });
-  const listed = await (await agentReq(agent.token, 'GET', '/api/agent/pages?scope=account')).json() as { pages: any[] };
+  const listed = await (await agentReq(agent.token, 'GET', '/api/agent/pages?scope=account')).json() as { pages: Array<{ id: string; [key: string]: unknown }> };
   const first = listed.pages.find(item => item.id === h.id);
   expect(first).toMatchObject({ name: 'First', granted: false, scopes: [], bare_url: expect.any(String), page_url: null, open_url: null });
   expect(JSON.stringify(first)).not.toContain('/s/');

@@ -55,9 +55,10 @@ export function parseArgs(argv: string[]): ParsedResealArgs {
   const allowed: readonly string[] = COMMANDS[cmd];
   const flags: Record<string, string | boolean> = Object.create(null) as Record<string, string | boolean>;
   for (let i = 0; i < rest.length; i++) {
-    const name = rest[i]?.startsWith('--') ? rest[i].slice(2) : '';
+    const raw = rest[i];
+    const name = raw?.startsWith('--') ? raw.slice(2) : '';
     if (!allowed.includes(name) || Object.hasOwn(flags, name)) {
-      throw Error(`Unknown, misplaced or repeated flag ${rest[i]}`);
+      throw Error(`Unknown, misplaced or repeated flag ${raw}`);
     }
     if (BOOLEAN.has(name)) { flags[name] = true; continue; }
     const value = rest[++i];
@@ -96,7 +97,9 @@ export async function loadReseal(): Promise<ResealModule> {
     write: false,
     logLevel: 'silent',
   });
-  return (await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`)) as ResealModule;
+  const compiledFile = compiled.outputFiles[0];
+  if (!compiledFile) throw Error('Could not bundle oauth reseal module');
+  return (await import(`data:text/javascript;base64,${Buffer.from(compiledFile.text).toString('base64')}`)) as ResealModule;
 }
 
 /** A D1 database over the Cloudflare HTTP API: parameters are bound by D1, never spliced into SQL. */

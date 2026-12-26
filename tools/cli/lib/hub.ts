@@ -5,6 +5,7 @@
 // `@handle`, syncs git worktrees (flagging orphans), publishes rendered plans and custom
 // widgets, communicates over named channels with selective @handle wakeups, and runs
 // human-authorized host actions via an optional per-repo `.tendriller/hub-actions.mjs` script.
+import { parseJson } from '../../../contract/json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -174,7 +175,7 @@ async function readHubConfigFile(path: string): Promise<HubConfig | null> {
     const raw = (await readFile(path, 'utf8')).trim();
     if (!raw) return null;
     if (!raw.startsWith('{')) return { slug: raw };
-    const data: unknown = JSON.parse(raw);
+    const data = parseJson(raw);
     if (!isRecord(data)) throw Error('Expected an object.');
     if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some((repo: unknown) =>
       !isRecord(repo) || typeof repo.id !== 'string' || typeof repo.path !== 'string'))) {
@@ -331,10 +332,12 @@ export function scanRepoWorktrees(
     let behind = 0;
     const counts = gitRun(wt.path, ['rev-list', '--left-right', '--count', '@{u}...HEAD']);
     if (counts) {
-      const parts = counts.split(/\s+/).map(Number);
-      if (parts.length === 2 && parts.every(Number.isFinite)) {
-        behind = parts[0];
-        ahead = parts[1];
+      const [behindStr, aheadStr] = counts.split(/\s+/);
+      const b = Number(behindStr);
+      const a = Number(aheadStr);
+      if (behindStr !== undefined && aheadStr !== undefined && Number.isFinite(b) && Number.isFinite(a)) {
+        behind = b;
+        ahead = a;
       }
     }
     const owner = activeSessions.find(s =>
@@ -365,7 +368,7 @@ export function collectMachineMetrics(runnerId: string | undefined = undefined) 
   const usedMb = Math.max(0, totalMb - Math.round(freemem() / (1024 * 1024)));
   const loads = loadavg();
   const coreCount = Math.max(1, cpus().length);
-  const cpuPct = Math.min(100, Math.round((loads[0] / coreCount) * 1000) / 10);
+  const cpuPct = Math.min(100, Math.round(((loads[0] ?? 0) / coreCount) * 1000) / 10);
   const hasBin = (name: string): boolean => {
     try {
       execFileSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore', timeout: 1000 });
@@ -389,7 +392,7 @@ export function collectMachineMetrics(runnerId: string | undefined = undefined) 
     const ps = execFileSync('ps', ['-eo', 'pid=,comm=,%cpu=,rss=', '--sort=-%cpu'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
     for (const line of ps.split('\n').slice(0, 8)) {
       const m = /^\s*(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)/u.exec(line);
-      if (m) processes.push({ pid: Number(m[1]), name: m[2], cpu: Number(m[3]), memMb: Math.round(Number(m[4]) / 1024) });
+      if (m?.[1] && m[2] && m[3] && m[4]) processes.push({ pid: Number(m[1]), name: m[2], cpu: Number(m[3]), memMb: Math.round(Number(m[4]) / 1024) });
     }
   } catch { /* optional */ }
   return {
@@ -707,8 +710,9 @@ async function connectHub(workspace: Workspace, targetRef: string | undefined, f
     // Auto-discover from already-registered workspace pages, then from granted account pages.
     const localPages = await workspace.pages();
     const candidates = localPages.filter(p => p.slug === defaultSlug);
-    if (candidates.length === 1) {
-      page = await workspace.page(candidates[0].id);
+    const onlyCandidate = candidates[0];
+    if (candidates.length === 1 && onlyCandidate) {
+      page = await workspace.page(onlyCandidate.id);
     } else {
       const client = await workspace.client();
       const remoteMatches: HostPage[] = [];
@@ -720,8 +724,8 @@ async function connectHub(workspace: Workspace, targetRef: string | undefined, f
         if (isMatch) remoteMatches.push(item);
         if (lowerName.includes('hub') || lowerName.includes('command center') || lowerSlug.endsWith('-hub')) allHubLike.push(item);
       }
-      if (remoteMatches.length === 1) {
-        const chosen = remoteMatches[0];
+      const chosen = remoteMatches[0];
+      if (remoteMatches.length === 1 && chosen) {
         const chosenSlug = typeof chosen.slug === 'string' ? chosen.slug : undefined;
         const existing = localPages.find(p => p.id === chosen.id);
         page = existing
@@ -1369,7 +1373,7 @@ export async function hubCommand(
         let spec: Record<string, unknown> = {};
         if (flags.spec) {
           try {
-            const parsed: unknown = JSON.parse(flags.spec);
+            const parsed = parseJson(flags.spec);
             if (!isRecord(parsed)) throw fail('spec_invalid', '--spec must be a JSON object.');
             spec = parsed;
           } catch (err: unknown) {
@@ -1407,7 +1411,7 @@ export async function hubCommand(
       const toHandles = flags.to ? String(flags.to).split(',').map(s => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean) : [];
       let data: unknown;
       if (flags.data !== undefined) {
-        try { data = JSON.parse(flags.data); } catch { throw fail('data_invalid', '--data must be valid JSON.'); }
+        try { data = parseJson(flags.data); } catch { throw fail('data_invalid', '--data must be valid JSON.'); }
       }
       return run(async hub => stored(await hub.chat.post(text(0, 'message text'), { room, ...(fromHandle ? { fromHandle } : {}), toHandles, ...(data !== undefined ? { data } : {}) })));
     }
@@ -1472,12 +1476,12 @@ export async function hubCommand(
         const machines = view.machines.filter(m => m.id.startsWith('runner-') && (flags.machine
           ? m.id === flags.machine || m.hostname === flags.machine
           : m.runnerOnline));
-        if (machines.length !== 1) {
+        const machine = machines[0];
+        if (machines.length !== 1 || !machine) {
           throw fail('review_runner_required', machines.length
             ? 'Choose a runner with --machine ID from tendril hub machines.'
             : 'No matching runner is registered. Start tendril hub runner, or select a registered runner with --machine ID.');
         }
-        const machine = machines[0];
         const repo = localRepo?.id ?? view.repos.find(item => item.path === mainCheckout.path)?.id ?? repoIdFor(mainCheckout.path);
         const approval = await hub.actions.proposeReview(`Kick off ${harness} review (@${handle}) on ${target}?`.slice(0, 300),
           { branch: target, harness, handle, channel, prompt, repo }, { targetMachine: machine.id, detail: prompt });
@@ -1534,7 +1538,7 @@ export async function hubCommand(
         if (!toolId) throw fail('tool_id_required', 'Use tendril hub tool query <id> [--arg JSON].');
         let arg: unknown = null;
         if (flags.arg !== undefined) {
-          try { arg = JSON.parse(flags.arg); } catch { throw fail('arg_invalid', '--arg must be valid JSON.'); }
+          try { arg = parseJson(flags.arg); } catch { throw fail('arg_invalid', '--arg must be valid JSON.'); }
         }
         return run(async (hub, session) => {
           const tool = ((await hub.view()).tools ?? []).find(t => t.id === toolId);
@@ -1548,7 +1552,7 @@ export async function hubCommand(
         const rawJson = actionOrJson ?? flags.payload;
         if (!toolId || !rawJson) throw fail('tool_submit_required', 'Use tendril hub tool submit <id> \'{"action":"..."}\'.');
         let input: unknown;
-        try { input = JSON.parse(rawJson); } catch { throw fail('payload_invalid', 'Tool submit payload must be valid JSON.'); }
+        try { input = parseJson(rawJson); } catch { throw fail('payload_invalid', 'Tool submit payload must be valid JSON.'); }
         return run(async (hub, session) => {
           const tool = ((await hub.view()).tools ?? []).find(t => t.id === toolId);
           const topic = tool?.topic ?? `tool/${toolId}`;
@@ -1562,7 +1566,7 @@ export async function hubCommand(
         let payload: Record<string, unknown> = {};
         if (flags.payload !== undefined) {
           try {
-            const parsed: unknown = JSON.parse(flags.payload);
+            const parsed = parseJson(flags.payload);
             if (!isRecord(parsed)) throw fail('payload_invalid', '--payload must be a JSON object.');
             payload = parsed;
           } catch (err: unknown) {

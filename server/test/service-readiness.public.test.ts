@@ -29,7 +29,7 @@ it.each([
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Link')).toContain(`<${BASE}/api/readiness>; rel="monitor"`);
-    const value = await response.json() as any;
+    const value = await response.json() as { checkedAt: string; [key: string]: unknown };
     expect(value).toMatchObject({ schemaVersion: 1, serviceOrigin: BASE,
       environment: { id: BASE }, build: { coreRelease: CORE_RELEASE, runtimeId: expect.stringMatching(/^[a-f0-9]{64}$/), compositionId: null },
       mode: state.mode, creation: { available: state.creation, code: state.creationCode },
@@ -50,7 +50,7 @@ it('fails closed when readiness cannot be read and does not expose internal erro
   const settings = { ...env, ACCOUNTS: { prepare() { throw new Error(secret); } } as unknown as D1Database };
   const response = await read(settings);
   expect(response.status).toBe(503);
-  const value = await response.json() as any;
+  const value = await response.json() as Record<string, unknown>;
   expect(value).toMatchObject({ schemaVersion: 1, serviceOrigin: BASE, mode: 'unavailable',
     creation: { available: false, code: 'unavailable' }, writes: { available: false, code: 'unavailable' },
   });
@@ -69,7 +69,7 @@ it.each([
     SERVICE_ENVIRONMENT: 'Prototype test', SERVICE_SOURCE_COMMIT: 'b'.repeat(40), SERVICE_COMPOSITION_ID: 'c'.repeat(64) };
   const response = await read(settings);
   expect(response.status).toBe(200);
-  const value = await response.json() as any;
+  const value = await response.json() as Record<string, unknown>;
   expect(value).toMatchObject({ serviceOrigin: origin, environment: { id: origin, label: 'Prototype test', kind },
     build: { sourceCommit: 'b'.repeat(40), compositionId: 'c'.repeat(64) }, readinessUrl: origin + '/api/readiness', statusUrl: origin + '/status',
   });
@@ -77,11 +77,11 @@ it.each([
   const mismatched = await route(new Request('https://wrong.example/api/readiness'), settings);
   expect(mismatched.status).toBe(404);
   const invalid = await read({ ...settings, SERVICE_SOURCE_COMMIT: 'not-a-source-checkpoint', SERVICE_COMPOSITION_ID: 'not-a-composition' });
-  expect((await invalid.json() as any).build).toMatchObject({ sourceCommit: null, compositionId: null });
+  expect((await invalid.json() as { build: Record<string, unknown> }).build).toMatchObject({ sourceCommit: null, compositionId: null });
 });
 
 it('rechecks service state at creation after a previously successful preflight', async () => {
-  expect((await (await read()).json() as any).creation.available).toBe(true);
+  expect((await (await read()).json() as { creation: { available: boolean } }).creation.available).toBe(true);
   const agent = await createAgent('readiness-owner@example.com');
   await setMode('creation_paused');
   try {

@@ -63,7 +63,7 @@ export function releaseBroadcastId(slug: string): string {
   let value = 0;
   let out = '';
   for (let i = 0; i < hash.length && out.length < 26; i++) {
-    value = (value << 8) | hash[i];
+    value = (value << 8) | (hash[i] ?? 0);
     bits += 8;
     while (bits >= 5 && out.length < 26) {
       bits -= 5;

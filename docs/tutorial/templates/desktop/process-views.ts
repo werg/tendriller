@@ -670,7 +670,7 @@ export function desktopProcessViews({
     const heldLine = ({ localDraft, staleDraft } = provisional.getState()) => {
       if (staleDraft || localDraft?.forceImmediate || localDraft?.ops.length !== 1) return null;
       const [op] = localDraft.ops;
-      return op.deferPreview ? op.data as string : null;
+      return op?.deferPreview ? op.data as string : null;
     };
     let flushing = false;
     const queueResize = ({ cols, rows, force = false, fromShell = false }: {

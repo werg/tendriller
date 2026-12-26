@@ -290,7 +290,7 @@ export function localProcessBranch(session: SandboxClient, domain: string | null
       // A delta row only ever refers to the baseline this request named
       if (row.length === 1) return [pid, prior!.procs[pid]];
       if (!count || !proc) return [pid, proc];
-      const retained = (prior!.procs[pid].stepHistory ?? []).slice(start, (start as number) + count);
+      const retained = (prior!.procs[pid]?.stepHistory ?? []).slice(start, (start as number) + count);
       return [pid, { ...proc, stepHistory: retained.concat(proc.stepHistory ?? []) }];
     })) as ProcMap;
     const named = String(topic);
@@ -927,7 +927,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       const collect = (value: unknown) => {
         if (typeof value === 'string') {
           const m = /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(value);
-          if (m) hashes.add(m[1]);
+          if (m?.[1]) hashes.add(m[1]);
         } else if (Array.isArray(value)) {
           for (const item of value) collect(item);
         } else if (value && typeof value === 'object') {

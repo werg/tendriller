@@ -196,12 +196,12 @@ it('Tier A (agent-held): ML-KEM-768-seals tokens to agent wrapKey with zero plai
     // Agent fetches & unseals with its private ML-KEM-768 wrapKey
     const listRes = await agentReq(h.token, 'GET', '/api/agent/connections');
     expect(listRes.status).toBe(200);
-    const { connections } = await listRes.json() as { connections: Array<{ id: string; sealed_handoff?: any }> };
+    const { connections } = await listRes.json() as { connections: Array<{ id: string; sealed_handoff?: Parameters<typeof unsealAgentTokens>[2] }> };
     const found = connections.find(c => c.id === started.connection_id);
     expect(found?.sealed_handoff).toBeTruthy();
 
     const privKey = wrapPair.privateKeyBytes;
-    const unsealed = await unsealAgentTokens(privKey, wrapPair.publicKeyHex, found!.sealed_handoff, `${started.connection_id}:${h.agent.id}:custom:acme`);
+    const unsealed = await unsealAgentTokens(privKey, wrapPair.publicKeyHex, found!.sealed_handoff!, `${started.connection_id}:${h.agent.id}:custom:acme`);
     expect(unsealed.access_token).toBe('SECRET_TIER_A_ACCESS');
     expect(unsealed.refresh_token).toBe('SECRET_TIER_A_REFRESH');
 
@@ -219,7 +219,7 @@ it('Tier A (agent-held): ML-KEM-768-seals tokens to agent wrapKey with zero plai
       refresh_token: 'SECRET_TIER_A_REFRESH',
     });
     expect(refreshRes.status).toBe(200);
-    const { sealed_tokens } = await refreshRes.json() as { sealed_tokens: any };
+    const { sealed_tokens } = await refreshRes.json() as { sealed_tokens: Parameters<typeof unsealAgentTokens>[2] };
     const refreshed = await unsealAgentTokens(privKey, wrapPair.publicKeyHex, sealed_tokens, `${started.connection_id}:${h.agent.id}:custom:acme`);
     expect(refreshed.access_token).toBe('SECRET_TIER_A_ACCESS');
   } finally {
@@ -442,7 +442,7 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
     expect(htmlText).toContain('tendril-copy-kconn');
     const fragMatch = /#tendril-connection=([A-Za-z0-9_-]+)/.exec(htmlText);
     expect(fragMatch).toBeTruthy();
-    const parsedHandoff = consumeConnectionCallbackFragment({ hash: `#tendril-connection=${fragMatch![1]}`, pathname: '/', search: '' }, null as any);
+    const parsedHandoff = consumeConnectionCallbackFragment({ hash: `#tendril-connection=${fragMatch![1]}`, pathname: '/', search: '' }, null as never);
     expect(parsedHandoff?.connection_key).toBeTruthy();
     expect(parsedHandoff?.connection.provider).toBe('custom:tracker');
 
@@ -494,13 +494,13 @@ it('Tier B agent auto-handoff and Hosted MCP tools invoke external connections w
     expect(agCb.status).toBe(201);
 
     const agList = await (await agentReq(h.token, 'GET', '/api/agent/connections')).json() as {
-      connections: Array<{ id: string; tier: string; sealed_handoff?: any }>;
+      connections: Array<{ id: string; tier: string; sealed_handoff?: Parameters<typeof unsealAgentTokens>[2] }>;
     };
     const agConn = agList.connections.find(c => c.id === agStart.connection_id);
     expect(agConn?.tier).toBe('host-brokered');
     expect(agConn?.sealed_handoff).toBeTruthy();
     const agPriv = agentWrap.privateKeyBytes;
-    const unsealedAg = await unsealAgentTokens(agPriv, agentWrap.publicKeyHex, agConn!.sealed_handoff, `${agStart.connection_id}:${h.agent.id}:custom:calapi`) as unknown as { connection_key: string };
+    const unsealedAg = await unsealAgentTokens(agPriv, agentWrap.publicKeyHex, agConn!.sealed_handoff!, `${agStart.connection_id}:${h.agent.id}:custom:calapi`) as unknown as { connection_key: string };
     expect(unsealedAg.connection_key).toBeTruthy();
 
     expect((await agentReq(h.token, 'POST', `/api/agent/connections/${agStart.connection_id}/ack`, {})).status).toBe(200);

@@ -156,7 +156,7 @@ it('an agent opens a private page and hears a person on it while its network ref
     openLog: async (param: unknown) => {
       const answer = await page.fetch(`${page.base}/log/openLog?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([param]) as BodyInit });
       return (decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result: unknown }).result;
-    } } as any);
+    } } as never);
   let person: Awaited<ReturnType<typeof openLogPage>> | undefined;
   try {
     expect(agent.app.keyrings({ scope: 'central' }), 'the host holds the page\'s key from the start').toHaveLength(1);
@@ -165,7 +165,7 @@ it('an agent opens a private page and hears a person on it while its network ref
     expect(routes).toEqual([`${APEX}/api/agent/pages/${h.id}/log`]);
     // The owner opens the page in a browser, on the page's own host
     person = await openLogPage({ ...settings, base, store: new MemoryBytesStore(), sandbox: sandbox(),
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as any);
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as never);
     await person.background;
     for (let i = 0; i < 20 && !person.app.isMember(); i++) await person.app.sync();
     await agent.app.sync();
@@ -208,7 +208,7 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     openLog: async (param: unknown) => {
       const answer = await page.fetch(`${page.base}/log/openLog?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([param]) as BodyInit });
       return (decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result: unknown }).result;
-    } } as any);
+    } } as never);
   let owner: Awaited<ReturnType<typeof openLogPage>> | undefined;
   try {
     expect(agent.created).toBe(true);
@@ -221,7 +221,7 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     await agent.background;
     // Its owner makes that area's key, and writes there
     owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(), sandbox: sandbox(),
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as any);
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as never);
     await owner.background;
     for (let i = 0; i < 40 && (!owner.app.isMember() || owner.app.status.awaitingKeys); i++) { await owner.app.sync(); await sleep(50); }
     await owner.app.write('journal', 'add', { command: 'add', arguments: { text: 'for me alone' } });

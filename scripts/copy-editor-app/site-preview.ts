@@ -129,8 +129,10 @@ export async function renderEditableSitePages({
     logLevel: 'silent',
     plugins: NODE_PREVIEW_PLUGINS,
   });
+  const bundledFile = siteBundle.outputFiles[0];
+  if (!bundledFile) throw new Error('Site preview bundle produced no output.');
   const mod = (await import(
-    'data:text/javascript;base64,' + Buffer.from(siteBundle.outputFiles[0].text).toString('base64')
+    'data:text/javascript;base64,' + Buffer.from(bundledFile.text).toString('base64')
   )) as PreviewModule;
   const rewriteBrand = (html: string): string =>
     html

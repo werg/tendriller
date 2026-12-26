@@ -1,5 +1,6 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
+import pageConnectionsReducerSource from './programs/page-connections.reducer.source.ts';
 
 // Shared team (`custody: "page"`) Tier B connection wrap-key (`K_conn`) storage inside Chronolog.
 // Because every Chronolog event is encrypted under the page's epoch key, only admitted page members
@@ -9,7 +10,7 @@ import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 function randomConnectionKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] ?? 0);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
 }
 
@@ -88,32 +89,7 @@ export const pageConnectionQueries = Object.freeze({
 });
 
 /** Program bytes and bindings belong to the same module as the declarative interface. */
-export const PAGE_CONNECTION_REDUCER_SOURCE = String.raw`
-import { validate } from 'chronolog/schema';
-const schema = ${JSON.stringify(pageConnectionCommands.setPageConnectionKey.input)};
-const CONN_ID = /^oc_[a-z2-7]{26}$/u;
-const KEY_RE = /^[A-Za-z0-9_-]{40,64}$/u;
-export default {
-  reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
-    if (tx.payload?.command !== 'setPageConnectionKey') return { ok: false, code: 'unknown_command' };
-    const input = tx.payload.arguments;
-    const checked = validate(schema, input); if (!checked.ok) return checked;
-    if (!CONN_ID.test(input.connectionId)) return { ok: false, code: 'CONNECTION_ID_INVALID' };
-    const key = input.connectionKey ?? '';
-    if (key !== '' && !KEY_RE.test(key)) return { ok: false, code: 'CONNECTION_KEY_INVALID' };
-    const payload = { connectionId: input.connectionId, provider: input.provider, connectionKey: key || null, epoch: input.epoch ?? 0 };
-    const byId = new Map((state?.keys ?? []).map(item => [item.connectionId, item]));
-    if (key) byId.set(input.connectionId, { ...payload, updatedBy: tx.author }); else byId.delete(input.connectionId);
-    const keys = [...byId.values()].sort((a, b) => a.connectionId < b.connectionId ? -1 : a.connectionId > b.connectionId ? 1 : 0);
-    return { ok: true, state: { keys }, events: [{ topic: 'connections/page-key', payload }] };
-  },
-  query(state, request) {
-    if (request?.query !== 'pageConnectionKeys') throw Error('unknown_query');
-    return { keys: state?.keys ?? [] };
-  },
-};
-`;
+export const PAGE_CONNECTION_REDUCER_SOURCE: string = pageConnectionsReducerSource;
 export const pageConnectionImports = Object.freeze({ 'tendriller/page-connections': PAGE_CONNECTION_REDUCER_SOURCE });
 export const pageConnectionBindings = Object.freeze({ 'connections/page-key': Object.freeze({ module: 'tendriller/page-connections' }) });
 

@@ -99,7 +99,7 @@ test('a missing application stays visible and retries with capped backoff instea
       throw Object.assign(httpError(404, 'not_found'), { message: 'No such tendril; private diagnostic' });
     }),
   });
-  watch.closed.then(() => { ended = true; });
+  void watch.closed.then(() => { ended = true; });
   await flush();
   const delays = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000];
   for (let i = 0; i < delays.length; i++) {

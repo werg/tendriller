@@ -40,7 +40,7 @@ export function createSounds({
       // Several events at once make one sound.
       if (now - lastAt < .12) return false;
       lastAt = now;
-      for (const [frequency, start, length] of sound.notes) {
+      for (const [frequency = 0, start = 0, length = 0] of sound.notes) {
         const osc = context.createOscillator();
         const gain = context.createGain();
         osc.type = sound.wave as OscillatorType;

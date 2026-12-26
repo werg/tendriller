@@ -150,7 +150,7 @@ export async function bundleToolView(viewPath: string): Promise<{ bytes: Uint8Ar
   type EsbuildModule = { build?: (options: Record<string, unknown>) => Promise<{ outputFiles: { contents: Uint8Array }[] }> };
   let esbuildMod: EsbuildModule | null = null;
   try { esbuildMod = (await import('esbuild')) as unknown as EsbuildModule; } catch { /* fall back to zero-esbuild ESM rewrite */ }
-  const buildFn = (esbuildMod as EsbuildModule | null)?.build;
+  const buildFn = esbuildMod?.build;
   if (typeof buildFn === 'function') {
     const result = await buildFn({
       entryPoints: [viewPath],
@@ -162,7 +162,9 @@ export async function bundleToolView(viewPath: string): Promise<{ bytes: Uint8Ar
       logLevel: 'silent',
       plugins: [noContinuationCompiler],
     });
-    const bytes = new Uint8Array(result.outputFiles[0].contents);
+    const first = result.outputFiles[0];
+    if (!first) throw new Error(`esbuild produced no output for ${viewPath}`);
+    const bytes = new Uint8Array(first.contents);
     return { bytes, sha256: sha256(bytes) };
   }
   const { defaultRuntimeImportmap } = await import('@tendriller/core/sandbox-build');

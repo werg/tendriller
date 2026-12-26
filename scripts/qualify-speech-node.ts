@@ -159,7 +159,9 @@ const silence = await request({ action: 'detect', samples: new Float32Array(1600
 assert.equal(silence.response.matched, false);
 assert.equal(silence.response.command, '');
 const pcmCode = await build({ entryPoints: [join(root, 'runtime/src/voice/pcm.ts')], bundle: true, format: 'esm', write: false });
-const { PcmVoiceSegmenter } = (await import('data:text/javascript;base64,' + Buffer.from(pcmCode.outputFiles[0].text).toString('base64'))) as {
+const pcmOutput = pcmCode.outputFiles[0];
+if (!pcmOutput) throw Error('PCM segmenter bundle produced no output.');
+const { PcmVoiceSegmenter } = (await import('data:text/javascript;base64,' + Buffer.from(pcmOutput.text).toString('base64'))) as {
   PcmVoiceSegmenter: new () => { push(chunk: Float32Array): Float32Array | undefined };
 };
 const segmenter = new PcmVoiceSegmenter();

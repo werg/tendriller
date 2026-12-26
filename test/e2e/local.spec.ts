@@ -25,8 +25,8 @@ test('verified owner claims a page and executes its signed authored module', asy
     await notified;
     expect(readinessRequests).toHaveLength(0);
     await expect(page.locator('#welcome')).toHaveText('Hello, owner', { timeout: 25_000 });
-    expect(await page.evaluate(() => (window as any).tendril.identity.page)).toBe(handle.id);
-    expect(await page.evaluate(() => (window as any).__TENDRIL__.application)).toEqual(handle.application);
+    expect(await page.evaluate(() => (window as unknown as { tendril: { identity: { page: string } } }).tendril.identity.page)).toBe(handle.id);
+    expect(await page.evaluate(() => (window as unknown as { __TENDRIL__: { application: unknown } }).__TENDRIL__.application)).toEqual(handle.application);
     expect(await servedVersion(handle)).toBe(release.version);
     expect(page.url(), 'The address stays canonical, so a reload opens the latest release.').not.toContain('/_publications/');
     expect(page.url()).not.toContain('/auth/page');
@@ -52,11 +52,11 @@ test('the page shows the latest release: open tabs switch when idle, wait for un
     expect(second.version).toBe(first.version + 1);
     // An idle open tab switches by itself.
     await expect(page.locator('#release')).toHaveText('two', { timeout: 15_000 });
-    expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(false);
+    expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(false);
     // Unsaved input defers the switch until it is no longer being edited.
     await page.locator('#draft').fill('unsaved');
     const third = await publish(handle, '<h1 id="release">three</h1><input id="draft">');
-    await expect.poll(() => page.evaluate(() => (window as any).tendril.publication.updateAvailable), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { tendril: { publication: { updateAvailable: boolean } } }).tendril.publication.updateAvailable), { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(1500);
     await expect(page.locator('#release')).toHaveText('two');
     await page.locator('#draft').fill('');
@@ -77,7 +77,7 @@ test('the page shows the latest release: open tabs switch when idle, wait for un
     // Pinning is explicit: the immutable release URL stays on that retained release even as a newer one publishes.
     await page.goto(new URL(`_publications/${third.version}/`, localPageUrl(handle)).href);
     await expect(page.locator('#release')).toHaveText('three');
-    expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(true);
+    expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
     await publish(handle, '<h1 id="release">four</h1><input id="draft">');
     await page.waitForTimeout(3000);
     await expect(page.locator('#release')).toHaveText('three');
@@ -104,7 +104,7 @@ test('publication switching preserves hidden form drafts, checkedness, selects a
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await publish(handle, '<h1 id="release">next release</h1>' + form);
-    await expect.poll(() => page.evaluate(() => (window as any).tendril.publication.updateAvailable)).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { tendril: { publication: { updateAvailable: boolean } } }).tendril.publication.updateAvailable)).toBe(true);
     await page.waitForTimeout(5200); // Include a periodic safe-point check while hidden.
     await expect(page.locator('#release')).toHaveText('draft release');
     await expect(page.locator('#checked')).toBeChecked(); await expect(page.locator('#selection')).toHaveValue('B');
@@ -127,19 +127,19 @@ test('nested live documents containing _publications stay live and pinned docume
     const first = await publishFiles(handle, files('nested one')); await openClaimed(page, handle);
     const live = new URL(path, localPageUrl(handle)).href; await page.goto(live);
     await expect(page.locator('#release')).toHaveText('nested one');
-    expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(false);
+    expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(false);
     await publishFiles(handle, files('nested two'));
     await expect(page.locator('#release')).toHaveText('nested two', { timeout: 15_000 }); expect(page.url()).toBe(live);
     const pinned = new URL('_publications/' + first.version + '/' + path, localPageUrl(handle)).href;
     await page.goto(pinned); await expect(page.locator('#release')).toHaveText('nested one');
-    expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(true);
+    expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
     await publishFiles(handle, files('nested three'));
-    await expect.poll(() => page.evaluate(() => (window as any).tendril.publication.updateAvailable)).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { tendril: { publication: { updateAvailable: boolean } } }).tendril.publication.updateAvailable)).toBe(true);
     await expect(page.getByRole('button', { name: 'Update now', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Update now', exact: true }).click();
     await expect(page.locator('#release')).toHaveText('nested three'); expect(page.url()).toBe(live);
     await page.goto(pinned); await expect(page.locator('#release')).toHaveText('nested one');
-    await page.evaluate(() => (window as any).tendril.publication.update());
+    await page.evaluate(() => (window as unknown as { tendril: { publication: { update(): void } } }).tendril.publication.update());
     await expect(page.locator('#release')).toHaveText('nested three'); expect(page.url()).toBe(live);
   } finally { await deletePage(handle); }
 });

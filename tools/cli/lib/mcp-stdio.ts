@@ -1,3 +1,4 @@
+import { parseJson, parseJsonObject } from '../../../contract/json.ts';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session';
@@ -1486,7 +1487,7 @@ async function answerFrame(
             const totalPieces = bucket.n;
             if (typeof totalPieces === 'number' && bucket.pieces.size === totalPieces) {
               const joined = Array.from({ length: totalPieces }, (_, i) => bucket.pieces.get(i)).join('');
-              return JSON.parse(joined);
+              return parseJson(joined);
             }
           }
           throw Object.assign(new Error('Agent RPC stream closed before reply'), { code: 'rpc_closed' });
@@ -1594,7 +1595,7 @@ export async function serveStdioMcp(
   };
   const reply = async (line: string) => {
     let message: RpcFrame;
-    try { message = JSON.parse(line) as RpcFrame; }
+    try { message = parseJsonObject(line) as RpcFrame; }
     catch { return write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
     if (message?.method === 'notifications/cancelled' && message.id === undefined) {
       active.get(JSON.stringify(message.params?.requestId))?.abort(new Error('MCP caller cancelled the request'));

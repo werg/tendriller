@@ -13,9 +13,8 @@ import { openPageStorage } from './page-storage.ts';
 import { waitingApprovalWords } from './approval-words.ts';
 import type { ApprovalNeeded } from '@tendriller/core/log-admission';
 import type { PageConfiguration } from './boot-fetch.ts';
-import type { PageSession } from '@tendriller/core/page-session';
+import type { PageExtensionMethods, PageSession } from '@tendriller/core/page-session';
 import type {
-  OpenedFile,
   OpenedPrivateRelease,
   PrivateRelease,
   PrivateReleasesState,
@@ -54,7 +53,7 @@ function parseFragmentBranch(): string | null {
   if (typeof location === 'undefined') return null;
   const hash = location.hash || '';
   const m = /^#~([a-z0-9][a-z0-9_-]{0,47})(?:\/.*)?$/u.exec(hash);
-  return m ? m[1] : null;
+  return m?.[1] ?? null;
 }
 
 async function ensureServiceWorkerController(timeoutMs = 350): Promise<ServiceWorker | null> {
@@ -153,8 +152,9 @@ export function releaseModules(opened: LoadedRelease) {
     if (!found) {
       const text = /\.m?js$/u.test(path) ? new TextDecoder().decode((files.get(path) as LoadedReleaseFile).bytes) : ''; // only files that are here are asked for
       found = [...text.matchAll(STATIC_IMPORT), ...(dynamic ? text.matchAll(DYNAMIC_IMPORT) : [])]
-        .filter(m => !m[2].startsWith('/'))
-        .map(m => resolveRelativePath(path, m[2]));
+        .map(m => m[2])
+        .filter((spec): spec is string => Boolean(spec && !spec.startsWith('/')))
+        .map(spec => resolveRelativePath(path, spec));
       imports.set(key, found);
     }
     return found;
@@ -197,7 +197,7 @@ export function releaseModules(opened: LoadedRelease) {
 const LIST_CONTEXT = new WeakMap<Publications, IdentityContext>();
 
 async function readPrivateList(session: PageSession) {
-  const listed = (await session.extensions.call('privatePub.list', [])) as (IdentityContext & { publicationsByGroup?: Publications }) | null | undefined;
+  const listed = await session.extensions.call('privatePub.list', []);
   const publicationsByGroup: Publications = listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
   const ctx: IdentityContext = {
     selfPublicKey: typeof listed?.selfPublicKey === 'string' ? listed.selfPublicKey : undefined,
@@ -323,14 +323,14 @@ const rootHashOf = (treeRoot: string): string => String(treeRoot).replace(/^tree
 async function openReleaseViaSession({ session, release }: { session: PageSession; release: PrivateRelease }): Promise<SessionRelease> {
   const toBytes = (value: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> =>
     (value instanceof Uint8Array ? value : new Uint8Array(value)) as Uint8Array<ArrayBuffer>;
-  const listed = (await session.extensions.call('privatePub.open', [{ release }])) as Omit<OpenedPrivateRelease, 'readFile'>;
+  const listed = await session.extensions.call('privatePub.open', [{ release }]);
   const files = new Map<string, LoadedReleaseFile>(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
   const opened = {
     ...listed,
     files,
     async readFile(path: string): Promise<LoadedReleaseFile | null | undefined> {
       if (files.has(path)) return files.get(path);
-      const res = (await session.extensions.call('privatePub.readFile', [{ release, path }])) as OpenedFile | null;
+      const res = await session.extensions.call('privatePub.readFile', [{ release, path }]);
       return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
     },
   };
@@ -344,7 +344,7 @@ const contentMissing = (error: unknown): boolean =>
   thrown(error)?.code === 'private_content_missing' || /private_content_missing|is not available yet/u.test(String(thrown(error)?.message ?? error));
 
 /** A device's sealed reference to a release (`privatePub.remember`). */
-export type ReleaseRef = object;
+export type ReleaseRef = PageExtensionMethods['privatePub.remember']['result'];
 /** The part of a page's storage the remembered releases use. */
 export type ReleaseStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -376,7 +376,7 @@ export async function rememberedReleases(
 ): Promise<PrivateRelease[]> {
   const out: PrivateRelease[] = [];
   for (const ref of rememberedRefs(storage, group, branch)) {
-    const release = (await session.extensions.call('privatePub.recall', [{ ref }]).catch(() => null)) as PrivateRelease | null;
+    const release = await session.extensions.call('privatePub.recall', [{ ref }]).catch(() => null);
     if (release && typeof release.treeRoot === 'string' && Array.isArray(release.files)) out.push(release);
   }
   return out;
@@ -393,7 +393,7 @@ export async function rememberRelease(
   if (!storage || !release || typeof release.treeRoot !== 'string') return;
   let ref: ReleaseRef | null | undefined;
   try {
-    ref = (await session.extensions.call('privatePub.remember', [{ release, group }])) as ReleaseRef | null | undefined;
+    ref = await session.extensions.call('privatePub.remember', [{ release, group }]);
   } catch (error) {
     if (typeof window !== 'undefined' && window.__TENDRIL_PRIVATE_BOOT__) {
       window.__TENDRIL_PRIVATE_BOOT__.rememberError = String(thrown(error)?.code ?? thrown(error)?.message ?? error).slice(0, 200);
@@ -468,7 +468,7 @@ export async function openReadableRelease<T = SessionRelease>({
     record.remembered = remembered.map(r => r.treeRoot);
     record.storage = storage ? rememberedRefs(storage, group, branch).length : null;
     let history: PrivateRelease[] = [];
-    try { history = (await session.extensions.call('privatePub.history', [{ group, branch }])) as PrivateRelease[]; }
+    try { history = await session.extensions.call('privatePub.history', [{ group, branch }]); }
     catch (failure) { record.history = String(thrown(failure)?.code ?? thrown(failure)?.message ?? failure).slice(0, 200); }
     if (Array.isArray(history)) record.history = history.map(h => h?.treeRoot);
     const seen = new Set([release.treeRoot]);
@@ -603,7 +603,7 @@ async function fillStyle(
     });
   };
   const read = async (path: string) => { const url = await assetUrl(path).catch(() => null); if (url) urls.set(path, url); };
-  const named = [...new Set([...css.matchAll(CSS_URL)].map(m => targetOf(m[2])))].filter(has);
+  const named = [...new Set([...css.matchAll(CSS_URL)].map(m => m[2]).filter((v): v is string => v !== undefined).map(targetOf))].filter(has);
   await Promise.all(named.filter(p => files.has(p)).map(read));
   write();
   const later = named.filter(p => !files.has(p));
@@ -774,7 +774,7 @@ function preloadExternalImports(files: Map<string, LoadedReleaseFile>, absBaseUr
       if (!spec || spec.startsWith('./') || spec.startsWith('../')) continue;
       let target: string | null = null;
       if (spec.startsWith('/_tendril/')) target = spec;
-      else if (Object.hasOwn(imports, spec)) target = imports[spec];
+      else if (Object.hasOwn(imports, spec)) target = imports[spec] ?? null;
       else {
         const prefix = prefixes.find(p => spec.startsWith(p));
         if (prefix) target = imports[prefix] + spec.slice(prefix.length);

@@ -31,6 +31,7 @@ function describeProject(before: ProjectDocument, after: ProjectDocument): strin
     if (before.documents.length !== after.documents.length) return 'Tabs · ' + after.documents.length;
     if (before.active !== n) return 'Switch to document ' + (n+1);
     const a = before.documents[n], b = after.documents[n];
+    if (!a || !b) return undefined;
     const count = Array.from(b.text).length - Array.from(a.text).length;
     if (a.text === b.text) return b.cursor === b.anchor ? 'Cursor to ' + b.cursor : 'Select ' + Math.abs(b.cursor-b.anchor) + ' characters';
     return count ? (count > 0 ? 'Insert ' : 'Delete ') + Math.abs(count) +
@@ -106,10 +107,12 @@ function splice(text: string, start: number, count: number, insert: string): str
 
 export async function reconstruct(bytes: Uint8Array, command: unknown[], digest: string): Promise<Uint8Array<ArrayBuffer>> {
   // a stored command, checked below
-  const [op, ...args] = command as [string, ...unknown[][]];
+  const [op, ...args] = command as [string, ...unknown[]];
   const text = decode(bytes);
   if (op !== 'fields' && op !== 'splice') throw Error('Unknown project edit.');
-  const result = encode(op === 'fields' ? applyFields(text,args[0]) : splice(text,...(args as unknown as [number, number, string])));
+  const result = encode(op === 'fields'
+    ? applyFields(text, args[0] as unknown[])
+    : splice(text, args[0] as number, args[1] as number, args[2] as string));
   if (await fingerprint(result) !== digest) throw Error('Project edit did not match.');
   return result;
 }

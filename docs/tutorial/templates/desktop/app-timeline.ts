@@ -336,7 +336,7 @@ export function mountLocalApp(body: HTMLElement, win: TimelineWindow, focus: () 
       // alone would be incorrect to replay against the original shared head.
       const plan: SaveAction = local || coalesced
         ? { kind:'snapshot', summary:label, scope:info?.scope, observed:info?.observed, verdict:'saved', command:null }
-        : await planAction(app, info, label, bytes, samePage && previous || null, () => saves.load(branch, previous, app));
+        : await planAction(app, info, label, bytes, samePage && previous || null, () => previous ? saves.load(branch, previous, app) : Promise.reject(new Error('No previous checkpoint.')));
       if (disposed || epoch !== version || view !== current) return;
       // An app may hand back a small picture of itself, which others see before they open it
       // a ready frame has its route
@@ -591,14 +591,17 @@ export function mountLocalApp(body: HTMLElement, win: TimelineWindow, focus: () 
       }
       const path: number[] = [];
       const entries = branch.entries;
-      for (let i = selected; i >= 0 && !path.includes(i); i = entries.findIndex(e => e.id === entries[i].parent)) {
+      for (let i = selected; i >= 0 && !path.includes(i); i = entries.findIndex(e => e.id === entries[i]?.parent)) {
         path.unshift(i);
       }
       for (const i of path) {
         if (!active()) break;
-        const point = entries[i], a = point.action;
+        const point = entries[i];
+        if (!point) continue;
+        const a = point.action;
         let advanced = false;
-        const replay = preview && a?.verdict === 'matched' && guiReplayPlan(entries[previewIndex], point);
+        const prevEntry = entries[previewIndex];
+        const replay = preview && prevEntry && a?.verdict === 'matched' && guiReplayPlan(prevEntry, point);
         if (replay) {
           try {
             await replayGuiCommand(preview as AppFrame, replay);
@@ -608,9 +611,9 @@ export function mountLocalApp(body: HTMLElement, win: TimelineWindow, focus: () 
         if (!active()) break;
         if (!advanced) {
           let bytes: Uint8Array | undefined;
-          if (preview && a?.kind === 'edit') {
+          if (preview && prevEntry && a?.kind === 'edit') {
             try {
-              const base = await saves.load(branch, entries[previewIndex], app);
+              const base = await saves.load(branch, prevEntry, app);
               // an edit keeps its command
               bytes = await reconstruct(base, a.command as unknown[], point.digest);
             } catch { /* Retained bytes are independent of the edit. */ }

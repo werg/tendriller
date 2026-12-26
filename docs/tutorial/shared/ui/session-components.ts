@@ -66,12 +66,12 @@ const safeHref = (value: unknown): string | null => {
 
 const humanizeKey = (key: unknown): string => {
   const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
-  return t ? t[0].toUpperCase() + t.slice(1) : t;
+  return t[0] ? t[0].toUpperCase() + t.slice(1) : t;
 };
 
 const humanizeOption = (value: unknown): string => {
   const t = String(value).replace(/[-_]+/g, ' ').trim();
-  return t ? t[0].toUpperCase() + t.slice(1) : t;
+  return t[0] ? t[0].toUpperCase() + t.slice(1) : t;
 };
 
 /** A readable rendering of any JSON value: never raw JSON in front of a person. */

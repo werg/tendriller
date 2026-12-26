@@ -106,7 +106,8 @@ export function osInventory(root: string): {
   const { packages } = json<{
     packages: Record<string, { devDependencies?: Record<string, string>; version?: string; integrity?: string; resolved?: string }>;
   }>(join(root, 'package-lock.json'));
-  const pins = packages[''].devDependencies ?? {};
+  const rootPkg = packages[''];
+  const pins = rootPkg?.devDependencies ?? {};
   const names = Object.keys(pins).filter(name => /^@chronolog\/wasm-os(?:-|$)/u.test(name)).sort();
   if (!names.includes('@chronolog/wasm-os')) throw Error('Missing OS package');
   const archives = names.map(name => {
@@ -124,7 +125,10 @@ export function osInventory(root: string): {
       !Array.isArray(nixCatalogue) || nixCatalogue.length !== 1 || ![...osImages, ...osImageBuilds, ...nixCatalogue].every(value => /^[0-9a-f]{64}$/u.test(value))) {
     throw Error('Invalid OS image roots');
   }
-  return { archives, images: { default: osImages[0] }, builds: osImageBuilds, nixCatalogue: nixCatalogue[0] };
+  const defaultImage = osImages[0];
+  const defaultCatalogue = nixCatalogue[0];
+  if (!defaultImage || !defaultCatalogue) throw Error('Invalid OS image roots');
+  return { archives, images: { default: defaultImage }, builds: osImageBuilds, nixCatalogue: defaultCatalogue };
 }
 
 export function sealDeployment(root: string): DeploymentManifest {
@@ -179,7 +183,7 @@ export function restoreDeployment(root: string, expectedHash: string | undefined
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
   if (entries.some(path => !isDeploymentPath(path))) throw Error('Deployment archive contains an unexpected path.');
   const listing = execFileSync('tar', ['-tvzf', archive], { encoding: 'utf8' }).trim().split('\n');
-  if (listing.some(line => !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
+  if (listing.some(line => !line[0] || !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
   for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
   execFileSync('tar', ['-xzf', archive, '-C', root]);
   linkBuiltPackages(root);

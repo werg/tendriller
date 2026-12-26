@@ -27,7 +27,7 @@ import type { ChaosWorld } from './types.ts';
 interface ChaosRunEntry {
   index: number;
   name: string;
-  params: Record<string, any>;
+  params: Record<string, unknown>;
   status?: string;
   result?: Record<string, unknown> | null;
   error?: string;
@@ -52,7 +52,7 @@ const clip = (value: unknown, limit = 4_000): unknown => { const text = JSON.str
 
 export interface Entry {
   name: string;
-  params?: Record<string, any>;
+  params?: Record<string, unknown>;
 }
 
 export interface Config {
@@ -249,11 +249,13 @@ export async function runChaos({
     if (!Array.isArray(entry.params.reopen)) entry.params = { ...entry.params, ...ACTIONS.heal.plan(planner!.rng, model) };
     ACTIONS.heal.effect(model, entry.params);
     result.reopenedTabs = [];
-    for (const item of entry.params.reopen) {
-      const opened = await openTabOn(world, runtime, item.profile, item.tab, item.slug)
-        .catch((error: Error): Awaited<ReturnType<typeof openTabOn>> => ({ error: error.message }));
-      result.reopenedTabs.push({ ...item, ...(opened.error ? { error: opened.error.slice(0, 300) } : {}) });
-      if (opened.violation) fail([opened.violation], entry);
+    if (Array.isArray(entry.params.reopen)) {
+      for (const item of entry.params.reopen) {
+        const opened = await openTabOn(world, runtime, item.profile, item.tab, item.slug)
+          .catch((error: Error): Awaited<ReturnType<typeof openTabOn>> => ({ error: error.message }));
+        result.reopenedTabs.push({ ...item, ...(opened.error ? { error: opened.error.slice(0, 300) } : {}) });
+        if (opened.violation) fail([opened.violation], entry);
+      }
     }
     for (const { profile, tab } of liveTabs(model)) {
       const handle = runtime.profiles.get(profile.id);
@@ -429,7 +431,7 @@ export async function runChaos({
     count('participants-visible'); count('media-flows'); count('call-stays-joined');
     if (Object.values(expected).some(item => item.revoked)) count('removed-cannot-join');
     let last: Violation[] = [];
-    let views: Record<string, CallTabView & Record<string, any>> = {};
+    let views: Record<string, CallTabView & Record<string, unknown>> = {};
     const observe = async () => {
       views = Object.fromEntries(await Promise.all(Object.keys(expected).map(async id => {
         const page = callPage(runtime, id);

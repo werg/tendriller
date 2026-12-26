@@ -32,7 +32,8 @@ export function rawTempDirCalls(text: string): RawTempDirCall[] {
   const temporary = ['tmpdir(', 'TMPDIR', ...[...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:realpath(?:Sync)?\()?(?:os\.)?tmpdir\(\)/g)].map(match => match[1])];
   const found: RawTempDirCall[] = [];
   for (const match of text.matchAll(/(?<![\w$])([\w$]+)\s*\(/g)) {
-    if (!makers.has(match[1])) continue;
+    const matchName = match[1];
+    if (!matchName || !makers.has(matchName)) continue;
     // the call's arguments, to its closing parenthesis
     let depth = 0;
     let end = match.index + match[0].length - 1;
@@ -42,7 +43,7 @@ export function rawTempDirCalls(text: string): RawTempDirCall[] {
     }
     const call = text.slice(match.index, end + 1);
     const args = call.slice(match[0].length);
-    if (temporary.some(name => (name.endsWith('(') || name === 'TMPDIR' ? args.includes(name) : new RegExp(`(?<![\\w$.])${name.replace('$', '\\$')}(?![\\w$])`).test(args)))) {
+    if (temporary.some(name => name !== undefined && (name.endsWith('(') || name === 'TMPDIR' ? args.includes(name) : new RegExp(`(?<![\\w$.])${name.replace('$', '\\$')}(?![\\w$])`).test(args)))) {
       found.push({ line: text.slice(0, match.index).split('\n').length, call });
     }
   }

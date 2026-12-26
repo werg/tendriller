@@ -144,14 +144,16 @@ export async function recordReview({
     const positive = async (index: number, run: () => Promise<unknown>): Promise<void> => {
       check = 'positive-' + (index + 1);
       const observation = await run();
-      report.cases.push({ kind: 'positive', prompt: cases.positive[index].prompt, passed: true });
-      await present('Positive case ' + (index + 1), cases.positive[index].prompt, observation);
+      const prompt = cases.positive[index]?.prompt ?? '';
+      report.cases.push({ kind: 'positive', prompt, passed: true });
+      await present('Positive case ' + (index + 1), prompt, observation);
     };
     const negative = async (index: number, run: () => Promise<unknown>): Promise<void> => {
       check = 'negative-' + (index + 1);
       const observation = await run();
-      report.cases.push({ kind: 'negative', prompt: cases.negative[index].prompt, passed: true });
-      await present('Negative case ' + (index + 1), cases.negative[index].prompt, observation);
+      const prompt = cases.negative[index]?.prompt ?? '';
+      report.cases.push({ kind: 'negative', prompt, passed: true });
+      await present('Negative case ' + (index + 1), prompt, observation);
     };
     const query = async (): Promise<ChecklistItem[]> => {
       const result = await call('query_application', { ...app, query: 'checklist', input: null });
@@ -227,7 +229,7 @@ export async function recordReview({
         const events = rawEvents.filter((event) => event.command === 'completeItem' && event.input?.id === 'check-labels');
         if (events.length && events.every((event) => event.outcome !== 'pending')) {
           assert.equal(events.length, 1);
-          assert.equal(events[0].outcome, 'accepted');
+          assert.equal(events[0]?.outcome, 'accepted');
           return {
             retainedEvents: events.map((event) => ({
               opId: event.opId,

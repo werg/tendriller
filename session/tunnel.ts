@@ -147,7 +147,7 @@ const fail = (code: string, message: string = code): Error & { code: string } =>
 function combineSignals(...signals: (AbortSignal | null | undefined)[]): AbortSignal {
   const list = signals.filter((signal): signal is AbortSignal => Boolean(signal));
   if (!list.length) return new AbortController().signal;
-  if (list.length === 1) return list[0];
+  if (list.length === 1 && list[0]) return list[0];
   return AbortSignal.any(list);
 }
 
@@ -165,7 +165,7 @@ function base64ToBytes(b64: string): Uint8Array {
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   if (!chunks.length) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
+  if (chunks.length === 1 && chunks[0]) return chunks[0];
   let total = 0;
   for (const c of chunks) total += c.byteLength;
   const out = new Uint8Array(total);

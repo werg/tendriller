@@ -75,13 +75,15 @@ test('live user <-> agent session page loop: status, todo, approval decision, ch
     await expect(page.locator('#controls')).toContainText('Sent “What are you doing?”', { timeout: 30_000 });
 
     // Agent checks its inbox via CLI and receives BOTH the approval decision and the human's steering request!
-    let inbox: any;
+    interface InboxMessage { text?: unknown; operationId?: string }
+    interface SessionInbox { pending?: InboxMessage[]; messages?: InboxMessage[]; unread?: InboxMessage[] }
+    let inbox: SessionInbox = {};
     await expect.poll(async () => {
-      inbox = await ws.tendril('session', 'inbox', '--page', 'deploy-review');
+      inbox = await ws.tendril('session', 'inbox', '--page', 'deploy-review') as SessionInbox;
       return JSON.stringify(inbox);
     }, { timeout: 60_000, intervals: [1000, 2000] }).toContain('Looks great, proceed!');
 
-    const messages: any[] = inbox.pending ?? inbox.messages ?? inbox.unread ?? [];
+    const messages: InboxMessage[] = inbox.pending ?? inbox.messages ?? inbox.unread ?? [];
     const targetMsg = messages.find(m => String(m.text ?? '').includes('What are you doing')) ?? messages[messages.length - 1];
     expect(targetMsg).toBeTruthy();
 

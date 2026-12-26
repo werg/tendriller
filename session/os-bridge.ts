@@ -385,8 +385,10 @@ export function createOsBridge(
     try {
       const stats = await readStats(view, candidates);
       for (let i = 0; i < candidates.length; i++) {
-        if (!stats[i]) missing.push(candidates[i]);
-        else if (head && directoryHead === head && view.revision?.stateRoot === head) knownDirs.add(candidates[i]);
+        const candidate = candidates[i];
+        if (candidate === undefined) continue;
+        if (!stats[i]) missing.push(candidate);
+        else if (head && directoryHead === head && view.revision?.stateRoot === head) knownDirs.add(candidate);
       }
     } finally {
       view.release?.();
@@ -485,7 +487,7 @@ export function createOsBridge(
       const view = await session.readView();
       try {
         const stats = await readStats(view, implicit.map((entry) => entry.path));
-        implicit.forEach((entry, i) => Object.assign(entry, revision(stats[i])));
+        implicit.forEach((entry, i) => Object.assign(entry, revision(stats[i] ?? null)));
       } finally {
         view.release?.();
       }
@@ -738,7 +740,9 @@ export function createOsBridge(
             );
             const out: VfsEntry[] = [];
             for (let i = 0; i < entries.length; i++) {
-              out.push(entries[i]);
+              const entry = entries[i];
+              if (!entry) continue;
+              out.push(entry);
               out.push(...(childLists[i] ?? []));
             }
             return out;
@@ -1318,6 +1322,7 @@ export function createOsBridge(
         const stats = await readStats(view, targets);
         for (let i = 0; i < targets.length; i++) {
           const p = targets[i];
+          if (p === undefined) continue;
           const st = stats[i];
           const sig = st ? `${st.size ?? 0}:${st.pageRoot ?? st.version ?? st.hash ?? st.blobRef ?? ''}:${st.mtimeMs ?? ''}` : 'missing';
           if (seen.has(p) && seen.get(p) !== sig) changed.push(p);

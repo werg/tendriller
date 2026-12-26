@@ -80,7 +80,7 @@ export function mountProcessScrubber(
     if (!proc) return;
     const idx = pinned === null ? -1 : history.findIndex(entry => keyOf(entry) === pinned);
     if (idx === -1) pinned = null;
-    selected = idx === -1 ? null : history[idx];
+    selected = idx === -1 ? null : (history[idx] ?? null);
     const count = history.length;
     bar.hidden = count < 2 || !(historyOpen || selected);
     range.max = String(Math.max(0, count - 1));
@@ -100,7 +100,8 @@ export function mountProcessScrubber(
   };
   range.oninput = () => {
     const index = Number(range.value);
-    pinned = index < history.length - 1 ? keyOf(history[index]) : null;
+    const entry = history[index];
+    pinned = index < history.length - 1 && entry ? keyOf(entry) : null;
     show();
   };
   live.onclick = () => { pinned = null; show(); };

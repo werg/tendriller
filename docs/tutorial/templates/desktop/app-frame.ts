@@ -162,7 +162,9 @@ export function createAppFrame(
     currentPath = '/';
     detach();
     callbacks.navigate();
-    const active = port = event.ports[0];
+    const active = event.ports[0];
+    if (!active) return;
+    port = active;
     appearance();
     if (history) active.postMessage({ type: 'history', entries: history });
     if (seats) active.postMessage({ type: 'seats', seats });

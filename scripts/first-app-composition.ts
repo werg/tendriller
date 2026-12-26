@@ -6,11 +6,13 @@ import { packedArchive, FIRST_APP_PROFILES, verifyFirstAppProfiles } from './rel
 import { verifyRuntimeManifest, type RuntimeManifest } from './runtime-manifest.ts';
 
 const digest = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
-const one = <T>(items: T[], predicate: (item: T) => boolean, label: string): T => {
+const one = <T>(items: readonly T[] | undefined, predicate: (item: T) => boolean, label: string): T => {
   assert(Array.isArray(items), `The exact first-app composition requires ${label} records.`);
   const matches = items.filter(predicate);
   assert.equal(matches.length, 1, `The exact first-app composition requires one ${label}.`);
-  return matches[0];
+  const match = matches[0];
+  assert.ok(match !== undefined, `The exact first-app composition requires one ${label}.`);
+  return match;
 };
 
 interface CompositionRecord {
@@ -35,11 +37,11 @@ interface ArtifactsProof {
   source_commit?: string;
   sourceTree?: string;
   source_tree?: string;
-  dirty: boolean;
+  dirty?: boolean;
   runtime?: string;
   version?: string;
   contract?: string | number;
-  artifacts: Array<{ file: string; sha256: string }>;
+  artifacts?: Array<{ file: string; sha256: string }>;
 }
 
 export interface VerifyFirstAppCompositionInput {
@@ -62,7 +64,7 @@ export interface VerifyFirstAppCompositionInput {
     core: SourceProofRecord;
     components: CompositionRecord[];
     chronolog: Record<string, SourceProofRecord>;
-    [key: string]: unknown;
+    profiles?: Record<string, { readonly session: string; readonly packages: readonly string[] }>;
   };
   coreProof: ArtifactsProof;
   toolsProof: ArtifactsProof;
@@ -110,12 +112,14 @@ export async function verifyFirstAppComposition({
   for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit']) {
     const component = one(composition.components, item => item.role === role, `${role} component`);
     const record = one(release.artifacts, item => item.role === role, `${role} release artifact`);
-    const file = basename(archives[role]);
+    const archivePath = archives[role];
+    assert.equal(typeof archivePath, 'string', `The ${role} archive is required.`);
+    const file = basename(archivePath);
     assert.equal(component.file, file, `The ${role} archive must be the one named by the composition.`);
     for (const key of ['file', 'sha256', 'size'] as const) {
       assert.equal(component[key], record[key], `The release and first-app ${role} ${key} disagree.`);
     }
-    const bytes = await readFile(archives[role]);
+    const bytes = await readFile(archivePath);
     assert.equal(digest(bytes), component.sha256, `The actual ${role} archive does not match the first-app composition.`);
     assert.equal(bytes.byteLength, component.size, `The actual ${role} archive size does not match the first-app composition.`);
     const provenance = one((role === 'tools' ? toolsProof : coreProof).artifacts, item => item.file === file, `${role} provenance record`);
@@ -126,20 +130,24 @@ export async function verifyFirstAppComposition({
   const role = FIRST_APP_PROFILES[profile as keyof typeof FIRST_APP_PROFILES].session;
   const component = one(composition.components, item => item.role === role, `${role} component`);
   const record = one(release.artifacts, item => item.role === role, `${role} release artifact`);
-  assert.equal(typeof archives[role], 'string', `The selected ${role} archive is required.`);
-  assert.equal(basename(archives[role]), component.file);
+  const selectedArchive = archives[role];
+  assert.equal(typeof selectedArchive, 'string', `The selected ${role} archive is required.`);
+  assert.equal(basename(selectedArchive), component.file);
   for (const key of ['file', 'sha256', 'size'] as const) assert.equal(component[key], record[key]);
-  const bytes = await readFile(archives[role]);
+  const bytes = await readFile(selectedArchive);
   assert.equal(digest(bytes), component.sha256, `The actual ${role} archive does not match the first-app composition.`);
   assert.equal(bytes.length, component.size);
-  const archive = packedArchive(archives[role]);
+  const archive = packedArchive(selectedArchive);
   const proof = archive.json('provenance.json') as SourceProofRecord;
   const source = composition.chronolog[role];
+  assert.ok(source, `The composition must describe ${role}.`);
   for (const key of ['repository', 'source', 'sourceTree', 'dirty'] as const) assert.equal(proof[key], source[key]);
   assert.equal(proof.profile, 'chronolog-interpretation-v1');
   assert.equal(proof.format, 'chronolog-peer-session-package/v3');
   assert.equal(proof.zeroNativeBuild, true);
-  const runtime = verifyRuntimeManifest(packedArchive(archives.runtime).json('assets/manifest.json') as RuntimeManifest);
+  const runtimeArchive = archives.runtime;
+  assert.equal(typeof runtimeArchive, 'string', 'The runtime archive is required.');
+  const runtime = verifyRuntimeManifest(packedArchive(runtimeArchive).json('assets/manifest.json') as RuntimeManifest);
   assert.equal(runtime.id, composition.runtime, 'The packed runtime does not match the first-app runtime identity.');
   assert.equal(runtime.version, version);
   assert.equal(runtime.contract, contract);

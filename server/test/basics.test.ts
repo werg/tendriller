@@ -102,9 +102,9 @@ describe("page URLs", () => {
 
   it("serves info, manifest and a generated icon", async () => {
     const h = await create({ name: "Pantry" });
-    const info = await (await req(h.page_url + "_tendril/info")).json<any>();
+    const info = await (await req(h.page_url + "_tendril/info")).json<Record<string, unknown>>();
     expect(info).toMatchObject({ id: h.id, version: 0, files: [], application: h.application });
-    const man = await (await req(h.page_url + "_tendril/manifest.webmanifest")).json<any>();
+    const man = await (await req(h.page_url + "_tendril/manifest.webmanifest")).json<Record<string, unknown>>();
     const base = new URL(h.page_url).pathname;
     expect(man).toMatchObject({ name: "Pantry", start_url: base, scope: base });
     const icon = await req(h.page_url + "_tendril/icon");

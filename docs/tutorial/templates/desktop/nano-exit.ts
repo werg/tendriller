@@ -39,7 +39,7 @@ export function nanoExit(host: HTMLElement, terminal: NanoTerminal, send: SendIn
   function show(text: string, ...choices: string[][]) {
     title.textContent = text;
     panel.replaceChildren(title);
-    for (const [key, label] of choices) {
+    for (const [key = '', label = ''] of choices) {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = label;

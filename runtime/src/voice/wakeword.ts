@@ -41,8 +41,9 @@ export function matchWakePhrase(transcript: string, phrase: string): { command: 
   const wanted = tokens(phrase).map(token => token.value);
   if (!wanted.length) return null;
   for (let i = 0; i + wanted.length <= heard.length; i++) {
-    if (wanted.every((word, offset) => heard[i + offset].value === word)) {
-      return { command: transcript.slice(heard[i + wanted.length - 1].end).replace(/^[^\p{L}\p{N}]+/u, "").trim() };
+    if (wanted.every((word, offset) => heard[i + offset]?.value === word)) {
+      const last = heard[i + wanted.length - 1];
+      if (last) return { command: transcript.slice(last.end).replace(/^[^\p{L}\p{N}]+/u, "").trim() };
     }
   }
   return null;
@@ -147,7 +148,7 @@ export class WakeWordCapture {
       return false;
     }
     let lang: string;
-    try { if (typeof options.lang !== "string" || options.lang.length > 50) throw new Error(); lang = Intl.getCanonicalLocales(options.lang)[0]; if (!lang) throw new Error(); }
+    try { if (typeof options.lang !== "string" || options.lang.length > 50) throw new Error(); const canonical = Intl.getCanonicalLocales(options.lang)[0]; if (!canonical) throw new Error(); lang = canonical; }
     catch {
       this.handlers.onState("error", "Choose a valid recognition language before starting.");
       return false;
@@ -257,7 +258,7 @@ export class WakeWordCapture {
       for (let i = event.resultIndex; i < event.results.length; i++) {
         if (!this.active || this.rec !== rec) return;
         const result = event.results[i];
-        if (!result.isFinal || this.seen.has(i)) continue;
+        if (!result || !result.isFinal || this.seen.has(i)) continue;
         this.seen.add(i);
         this.failures = 0;
         const text = result[0]?.transcript?.trim() || "";

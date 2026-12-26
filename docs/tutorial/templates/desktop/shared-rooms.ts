@@ -63,7 +63,7 @@ const INSTANT_NAMES = Object.freeze([
   'Emerald Lounge', 'Amber Lab', 'Cedar Studio', 'Quartz Deck',
   'Harbor Forge', 'Moss Workshop', 'Solstice Den', 'Pebble Arcade',
 ]);
-const pickInstantName = () => INSTANT_NAMES[Math.floor(Math.random() * INSTANT_NAMES.length)];
+const pickInstantName = () => INSTANT_NAMES[Math.floor(Math.random() * INSTANT_NAMES.length)] ?? 'Shared Room';
 
 function formatExpiry(expiresAt: number | undefined) {
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return '';

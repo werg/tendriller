@@ -602,7 +602,7 @@ export function createFileExplorer(container: HTMLElement, {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `fe-crumb${isLast ? ' active' : ''}`;
-      btn.textContent = parts[i];
+      btn.textContent = parts[i] ?? '';
       btn.onclick = () => {
         const hit = entries.find(e => e.path === segPath);
         if (!hit || hit.kind === 'dir') {
@@ -696,6 +696,7 @@ export function createFileExplorer(container: HTMLElement, {
     const at = rows.findIndex(row => row === document.activeElement);
     if (at < 0) return;
     const row = rows[at];
+    if (!row) return;
     const open = row.getAttribute('aria-expanded');
     let to: HTMLElement | undefined;
     if (event.key === 'ArrowDown') to = rows[at + 1];
@@ -803,8 +804,10 @@ export function createFileExplorer(container: HTMLElement, {
       let at = treePath ?? selectedPath;
       while (at && at !== '/' && !rows.some(row => row.dataset.fePath === at)) at = parentDirOf(at);
       const row = rows.find(row => row.dataset.fePath === at) ?? rows[0];
-      moveTreeStop(row);
-      if (held) row.focus();
+      if (row) {
+        moveTreeStop(row);
+        if (held) row.focus();
+      }
     }
     // A tree must hold items: while loading or empty this is a plain box
     if (rows.length) {
@@ -1408,6 +1411,7 @@ export function createFileExplorer(container: HTMLElement, {
       let lastPath = null;
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
+        if (!f) continue;
         const safeName = String(f.name || 'upload.bin').replace(/[^A-Za-z0-9._-]/gu, '_');
         const dest = `${base}/${safeName}`.replace(/\/+/gu, '/');
         report(`Uploading ${safeName}…`, files.length > 1 ? { fraction: i / files.length } : undefined);
@@ -1449,7 +1453,7 @@ export function createFileExplorer(container: HTMLElement, {
   const openMountAwarePath = async (rawPath: unknown) => {
     const { path: clean, line, col } = parseFileLocation(String(rawPath ?? ''));
     const mountMatch = /^\/(src|db|www|proc|sys)(\/.*)?$/u.exec(clean);
-    if (mountMatch) {
+    if (mountMatch?.[1]) {
       const targetMount = mountMatch[1];
       const rel = mountMatch[2] && mountMatch[2] !== '/' ? mountMatch[2] : null;
       if (activeMount !== targetMount) {

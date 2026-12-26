@@ -1,3 +1,5 @@
+import { parseJsonObject } from '../../../contract/json.ts';
+import type { TypedPageExtensions } from '../../../session/page-session.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -157,7 +159,7 @@ function loadErrorsFile(file: string | null): PageError[] {
     return readFileSync(file, 'utf8')
       .split('\n')
       .filter(Boolean)
-      .map(line => { try { return JSON.parse(line) as PageError; } catch { return null; } })
+      .map(line => { try { return parseJsonObject(line) as PageError; } catch { return null; } })
       .filter((item): item is PageError => Boolean(item));
   } catch {
     return [];
@@ -977,8 +979,7 @@ export interface AttachedAnswers {
   readonly definition?: ApplicationDefinition;
   readonly endpoint?: { readonly capabilities?: readonly string[] };
   endpoints?(): Promise<readonly (object | null)[]>;
-  readonly extensions: {
-    call(name: string, args?: readonly unknown[]): Promise<unknown>;
+  readonly extensions: TypedPageExtensions & {
     subscribe(listener: (message: unknown) => void): () => void;
   };
 }

@@ -209,7 +209,7 @@ async function lowerEagerDynamicImports(source: string, esbuild: Esbuild): Promi
     legalComments: 'inline', charset: 'utf8',
   });
   return saved.length
-    ? code.replace(/__TENDRIL_KEEP_IMPORT_(\d+)__\(\)/gu, (_, i: string) => saved[Number(i)])
+    ? code.replace(/__TENDRIL_KEEP_IMPORT_(\d+)__\(\)/gu, (_, i: string) => saved[Number(i)] ?? '')
     : code;
 }
 
@@ -229,7 +229,9 @@ async function collectLazyInputPaths(
     const text = await readInput(inp);
     if (!text || !text.includes('@chronolog-lazy')) continue;
     const lazySpecs = new Set<string>();
-    for (const match of text.matchAll(LAZY_DYNAMIC_TARGET)) lazySpecs.add(match[1]);
+    for (const match of text.matchAll(LAZY_DYNAMIC_TARGET)) {
+      if (match[1]) lazySpecs.add(match[1]);
+    }
     if (!lazySpecs.size) continue;
     for (const item of dynImports) {
       if (item.original && lazySpecs.has(item.original)) {
@@ -286,7 +288,7 @@ export async function minifyHtmlStyles(
   const re = /(<style\b([^>]*)>)([\s\S]*?)(<\/style>)/giu;
   let last = 0;
   for (const match of html.matchAll(re)) {
-    const [full, open, attrs, css, close] = match;
+    const [full, open = '', attrs, css = '', close = ''] = match;
     parts.push(html.slice(last, match.index));
     last = match.index + full.length;
     const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu.exec(attrs ?? '');
@@ -356,7 +358,7 @@ function staticGraph(outputs: Map<string, OutputMeta>, entry: string, eager: str
       if (item.kind === 'import-statement') stack.push(outPath(item.path));
       else if (item.kind === 'file-loader' && item.path.endsWith('.wasm')) {
         const file = outPath(item.path);
-        const lazy = Object.keys(LAZY_BUILTIN_WASM).find(name => LAZY_BUILTIN_WASM[name].test(file));
+        const lazy = Object.keys(LAZY_BUILTIN_WASM).find(name => LAZY_BUILTIN_WASM[name]?.test(file));
         if (lazy) builtins[lazy] = file;
         else if (!ON_DEMAND_WASM.test(file)) wasm.add(file);
       }
@@ -590,7 +592,8 @@ async function mapBounded<T, R>(items: T[], concurrency: number, fn: (item: T, i
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i], i);
+      const item = items[i];
+      if (item !== undefined) out[i] = await fn(item, i);
     }
   }));
   return out;

@@ -82,7 +82,7 @@ export async function provisionBrowserOsFromHost(
   const std = await seedStandardModules(app.cas);
   const alsoBind: AlsoBind = config => {
     const extra: BindTopicParams[] = [];
-    if (!bindings?.has('source')) {
+    if (!bindings?.has('source') && std['chronolog/source']) {
       extra.push({
         domain,
         topic: 'source',

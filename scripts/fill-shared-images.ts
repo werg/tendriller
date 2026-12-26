@@ -208,7 +208,9 @@ export async function fillSharedImage(
           const nodes: EncodedSharedNode[] = [];
           let size = 0, plainSize = 0;
           for (; from < claimed.length; from++) {
-            const node = await encoded(claimed[from]);
+            const hash = claimed[from];
+            if (hash === undefined) continue;
+            const node = await encoded(hash);
             if (nodes.length > 0 && (size + node.bytes.byteLength + 36 > FILL_BYTES || plainSize + node.plainBytes > FILL_PLAIN_BYTES)) break;
             nodes.push(node);
             size += node.bytes.byteLength + 36;
@@ -296,6 +298,7 @@ export async function fillHostImages(
         await Promise.all(Array.from({ length: Math.min(BUILD_FILL_CONCURRENCY, pending.length) }, async () => {
           while (next < pending.length) {
             const build = pending[next++];
+            if (build === undefined) break;
             // Each call is retried (FILL_ATTEMPTS, logged with the root); one that still fails fails its root alone
             try {
               filled.push({ root: build, build: true, sent: await fillSharedImage(base, image.cas as SharedCasStore, build, { fetch: fetcher, log, tally, quiet: true }) });
@@ -362,7 +365,7 @@ async function readRootStates(
       await status.body?.cancel();
       return `HTTP ${status.status}`;
     }));
-    group.forEach((root, i) => { states[root] = results[i]; });
+    group.forEach((root, i) => { states[root] = results[i] ?? 'HTTP error'; });
   }
   return states;
 }
@@ -393,7 +396,7 @@ export async function waitForHostImages(
         log(`The host holds all ${images.length} image roots whole (${Math.round((now() - started) / 1000)} s)`);
         return { images, waitedMs: now() - started };
       }
-      last = Object.fromEntries(lacking.map(root => [root, states[root]]));
+      last = Object.fromEntries(lacking.map(root => [root, states[root] ?? 'missing']));
     } catch (error) {
       last = { error: error instanceof Error ? error.message : String(error) };
     }
@@ -422,15 +425,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const [service, ...flags] = process.argv.slice(2);
   const bound = flags.includes('--bound') ? Number(flags[flags.indexOf('--bound') + 1]) : null;
   const known = flags.every((f, i) => ['--best-effort', '--wait', '--bound'].includes(f) || flags[i - 1] === '--bound');
-  if (!/^https?:\/\//u.test(service ?? '') || !known || (bound !== null && !(bound > 0 && flags.includes('--wait'))))
+  const serviceUrl = service ?? '';
+  if (!/^https?:\/\//u.test(serviceUrl) || !known || (bound !== null && !(bound > 0 && flags.includes('--wait'))))
     throw new Error('usage: node scripts/fill-shared-images.ts <service-url> [--best-effort] | --wait [--bound <seconds>]');
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
   if (flags.includes('--wait')) {
-    const { images } = await waitForHostImages(service, { log: console.log, ...(bound ? { boundMs: bound * 1000 } : {}) });
-    await reportDuration(`Shared OS images: ${service} held ${images.length} image roots whole after waiting ${seconds()} s`);
+    const { images } = await waitForHostImages(serviceUrl, { log: console.log, ...(bound ? { boundMs: bound * 1000 } : {}) });
+    await reportDuration(`Shared OS images: ${serviceUrl} held ${images.length} image roots whole after waiting ${seconds()} s`);
   } else {
-    const result = await fillHostImages(service, { log: console.log });
+    const result = await fillHostImages(serviceUrl, { log: console.log });
     for (const { root, sent, build } of result.filled) if (!build) console.log(`${root}: complete, ${sent} nodes sent`);
     for (const root of result.complete) console.log(`${root}: already complete`);
     const sent = result.filled.reduce((n, f) => n + f.sent, 0);

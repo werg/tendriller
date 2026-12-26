@@ -37,7 +37,7 @@ const row = (id: string) => env.ACCOUNTS.prepare('SELECT state FROM tendrils WHE
 describe('Public forks', () => {
   it('copies a public page into one of the visitor\'s own, which no expiry ever deletes', async () => {
     const h = await publicSource();
-    const unauth = await route(new Request(`${publicBase(env)}/fork?from=${h.id}`), env, { waitUntil() {}, passThroughOnException() {} } as any);
+    const unauth = await route(new Request(`${publicBase(env)}/fork?from=${h.id}`), env);
     expect(unauth.status).toBe(302);
     expect(unauth.headers.get('Location')).toContain(`/auth?next=${encodeURIComponent(`/fork?from=${h.id}`)}`);
 

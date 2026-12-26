@@ -395,14 +395,15 @@ export function createSpaces(names: readonly string[], access: SpaceAccess) {
       try {
         const { results, tables, at } = await access.query(idOf(name), statements.map((one, i) => ({ ...one, tag: had[i]?.tag })), true);
         return results.map(({ rows, rowCount, tag }, i) => {
+          const key = keys[i] ?? '';
           const json = rows ? JSON.stringify(rows) : had[i]?.json ?? '[]';
-          kept.delete(keys[i]);
-          if (tag) kept.set(keys[i], { tag, json });
+          kept.delete(key);
+          if (tag) kept.set(key, { tag, json });
           if (kept.size > MAX_ANSWERS) kept.delete(kept.keys().next().value ?? '');
           // Without a position, a stream that is ready later makes it be asked again
           const answer: Answer = { asked, at: at ?? '.0', tables, json, rowCount: rowCount ?? rows?.length ?? 0 };
           // A write of this page's own while it was read: it may lack that before anybody tells
-          remember(keys[i], before === writes ? answer : { ...answer, json: null });
+          remember(key, before === writes ? answer : { ...answer, json: null });
           return answer;
         });
       } catch (error) {
@@ -424,8 +425,10 @@ export function createSpaces(names: readonly string[], access: SpaceAccess) {
         try {
           const found = await ask(batch.map(one => one.statement));
           for (const [i, { json, rowCount }] of found.entries()) {
-            read.push(`${batch[i].statement.sql} ${JSON.stringify(batch[i].statement.params)} ${json}`);
-            batch[i].resolve(rowsOf({ rows: JSON.parse(json as string) as Record<string, unknown>[], rowCount }));
+            const item = batch[i];
+            if (!item) continue;
+            read.push(`${item.statement.sql} ${JSON.stringify(item.statement.params)} ${json}`);
+            item.resolve(rowsOf({ rows: JSON.parse(json as string) as Record<string, unknown>[], rowCount }));
           }
         } catch (error) { for (const one of batch) one.reject(error); }
       };
@@ -464,13 +467,13 @@ export function createSpaces(names: readonly string[], access: SpaceAccess) {
         const answer = await look([owner
           ? statement`select value from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = ${owner}`
           : statement`select value from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
-        return answer.results[0].rows?.[0]?.value as T | undefined;
+        return answer.results[0]?.rows?.[0]?.value as T | undefined;
       },
       /** Yours and those shared with you. */
       async list<T = unknown>(collection: string): Promise<NamluExtra<T>[]> {
         const answer = await look([statement`select key, value, nml_owner as owner, nml_owner = namlu.owner_self() as mine
           from namlu.extras where app = ${app()} and collection = ${collection} order by key, nml_owner`]);
-        return answer.results[0].rows as unknown as NamluExtra<T>[];
+        return (answer.results[0]?.rows ?? []) as unknown as NamluExtra<T>[];
       },
       async remove(collection, key) {
         await run([statement`delete from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
@@ -480,7 +483,7 @@ export function createSpaces(names: readonly string[], access: SpaceAccess) {
         const answer = await run([statement`select namlu.grant_to(${person}::uuid, ${edit ? 'editor' : 'viewer'},
           jsonb_build_object('table', 'namlu.extras', 'pk', extra_id::text), ${JSON.stringify(edit ? { select: true, update: true } : { select: true })}::text::jsonb) as grant_id
           from namlu.extras where app = ${app()} and collection = ${collection} and key = ${key} and nml_owner = namlu.owner_self()`]);
-        const grant = answer.results[0].rows?.[0]?.grant_id;
+        const grant = answer.results[0]?.rows?.[0]?.grant_id;
         if (!grant) throw new NamluError('not_found', 'You have no such entry to share.');
         return grant as string;
       },

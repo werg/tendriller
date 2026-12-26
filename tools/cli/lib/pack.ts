@@ -40,7 +40,8 @@ export function guessType(path: string): string {
 
 export function shouldSkip(relPath: string): boolean {
   const parts = relPath.split(/[\\/]/);
-  return parts.some((p) => p.startsWith(".") || p === "node_modules") || ["_tendril", "_publications"].includes(parts[0]) || parts[0].startsWith("~");
+  const first = parts[0] ?? '';
+  return parts.some((p) => p.startsWith(".") || p === "node_modules") || ["_tendril", "_publications"].includes(first) || first.startsWith("~");
 }
 
 export function listFiles(dir: string): string[] {

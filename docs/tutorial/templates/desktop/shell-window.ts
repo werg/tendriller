@@ -196,7 +196,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     function receive() {
       if (win.isLocal) return;
       const rows = getSnapshot().journals?.find(s => s.id === stream)?.rows ?? [];
-      if (rows.length) cwd = rows[rows.length - 1].result.cwd;
+      const lastRow = rows[rows.length - 1];
+      if (lastRow) cwd = lastRow.result.cwd;
       const retained = new Set<string>();
       for (const { operationId, command: rowCmd, user, result } of rows) {
         retained.add(operationId);
@@ -268,6 +269,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         const os = getOs();
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
+          if (!f) continue;
           const safe = f.name.replace(/[^A-Za-z0-9._-]/gu, '_');
           const dest = `/shared/assets/${safe}`;
           report(`Uploading ${safe}…`, files.length > 1 ? { fraction: i / files.length } : undefined);
@@ -422,7 +424,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
               term.appendBlock({ command: cmd, text: `Run \`${cmd}\` in a Shared terminal so packages are committed to \`/mnt/shared/node_modules\`.`, meta: 'npm', promptLabel: beforePrompt });
               return;
             }
-            const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            const specs = (npmMatch[1] ?? '').split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
             if (specs.length === 0) {
               term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
               return;
@@ -450,7 +452,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
             return;
           }
           if (effect.mode === 'job' && effect.argv) {
-            const program = effect.program || (effect.argv[0].split('/').pop() as string);
+            const program = effect.program || (effect.argv[0]?.split('/').pop() ?? '');
             const needsHttp = effect.effects?.includes('http');
             // Pure network commands (`curl`, `wget`, `git-https`, `pip`, `npm`) require a Shared terminal
             // so network approvals and receipts are recorded in the log; interactive interpreters (`python`)
@@ -503,7 +505,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           }
           const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
           if (cargoAddMatch) {
-            const specs = cargoAddMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            const specs = (cargoAddMatch[1] ?? '').split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
             if (specs.length === 0) {
               term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
               return;
@@ -841,7 +843,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         followJob();
         return;
       }
-      const pid = `${(argv[0].split('/').pop() as string).replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
+      const pid = `${(argv[0]?.split('/').pop() ?? '').replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
       // Reserve ~2 rows for the foreground job's quickbar so xterm's initial fit matches tty.rows
       // and avoids an immediate resize commit racing the user's first keystrokes.
@@ -865,10 +867,10 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           const listed = snapshot?.jobs as readonly (string | { name?: string; descriptor?: unknown })[] | undefined;
           const named = (name: string | null | undefined) => listed?.find(j => typeof j === 'string' ? j === name : j.name === name);
           const jobEntry = named(program) ?? named(profile.warmTemplate);
-          const descriptorRef = snapshot?.jobDescriptors?.[program]
-            ?? snapshot?.jobDescriptors?.[String(profile.warmTemplate)]
+          const descriptorRef = (program ? snapshot?.jobDescriptors?.[program] : undefined)
+            ?? (profile.warmTemplate ? snapshot?.jobDescriptors?.[String(profile.warmTemplate)] : undefined)
             ?? (typeof jobEntry === 'object' ? jobEntry.descriptor : undefined)
-            ?? snapshot?.os?.packages?.[program]?.job
+            ?? (program ? snapshot?.os?.packages?.[program]?.job : undefined)
             ?? null;
           if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
             try {
@@ -910,7 +912,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         jobPidHere = pid;
         procTopic = forkedTopic ?? jobSpec.procTopic;
         const local = localWindows.get(win.id);
-        if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: argv[0].slice(0, 64) });
+        if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: (argv[0] ?? '').slice(0, 64) });
         syncWindows();
       } else {
         const result = await launchSharedTerminalJob({

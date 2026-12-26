@@ -223,7 +223,7 @@ async function runCommandJob(
     gridText = text;
     gridReady = !finished(proc) && proc.status === 'waiting' && proc.waitReason === 'stdin';
     if (gridReady) grid.rendered();
-    if (queued.length && deadline && !grid.predict(queued[0].data as string)) deadline = 0;
+    if (queued.length && deadline && !grid.predict((queued[0]?.data ?? '') as string)) deadline = 0;
   }
   function beginDraft(): void {
     basis = proc as Process;
@@ -345,7 +345,9 @@ async function runCommandJob(
           await done;
           return { exitCode: 0 };
         }
-        const keys = ops[0].data as string;
+        const firstOp = ops[0];
+        if (!firstOp) continue;
+        const keys = firstOp.data as string;
         queued = [];
         // Only a blocking cooked line with echo enabled belongs to the local
         // editor. Forward raw apps, hidden input and control sequences intact.
@@ -364,7 +366,7 @@ async function runCommandJob(
           speculative = Boolean(line);
           continue;
         }
-        if (line) ops[0].data = line + keys;
+        if (line) firstOp.data = line + keys;
         pendingEdit = Boolean(grid && deadline);
         deadline = 0;
         gridReady = pendingEdit;
@@ -373,7 +375,7 @@ async function runCommandJob(
         const updates = buildProcUpdates(pid, ops, { topic: procTopic });
         if (detached) break;
         line = '';
-        const text = ops[0].data as string;
+        const text = firstOp.data as string;
         if (isLongInput(text)) { typed.type(text); continue; }
         try { await send(updates, true, anchor); }
         catch (error: unknown) {

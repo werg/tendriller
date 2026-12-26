@@ -230,7 +230,7 @@ export function mountPackage(
     }
     if (proposal) {
       const base = branch.entries.find(entry => entry.id === proposal.base);
-      const [code, x, y] = proposal.args as number[];
+      const [code = 0, x = 0, y = 0] = proposal.args as number[];
       const label = code === -1 ? 'Tap ' + x + ', ' + y : (base as StepPoint | undefined)?.action.display.buttons[code - 1] ?? 'Input';
       line(label + ' was held back. Replay it in a separate shared window from the original point.');
       try {
@@ -243,7 +243,7 @@ export function mountPackage(
         const view = await session.readView();
         try {
           const child = (await view.query('wm', { query: 'wm', arguments: {} }) as { windows: Record<string, PackageWindow | undefined> }).windows[id];
-          if (child?.points.length !== 1 || child.points[0].parent !== proposal.base || child.build !== win.build)
+          if (child?.points.length !== 1 || child.points[0]?.parent !== proposal.base || child.build !== win.build)
             throw Error('The fork has moved. Your input is still held here.');
           const retry = await submitStep(session, child, tabId, proposal.args, { live: () => !closed && canWrite() });
           if (retry && !retry.applied) throw Error('The fork moved. Your original input is still held here.');

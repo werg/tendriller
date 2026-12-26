@@ -31,10 +31,23 @@ function browser() {
   };
   return { signIn, open };
 }
-const jsonOf = async (response: Response) => ({ status: response.status, body: await response.json().catch(() => null) as any });
+type TestJsonBody = {
+  issuerPublicKeyHex: string;
+  issuerHex: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+  signatureHex: string;
+  home?: boolean;
+  members: Array<{ publicKey: string; browser: string | null }>;
+  pages: Array<{ id: string }>;
+  error: { code: string };
+  [key: string]: unknown;
+};
+const jsonOf = async (response: Response) => ({ status: response.status, body: await response.json().catch(() => null) as TestJsonBody });
 const post = (visit: Visit, path: string, body: unknown) => visit.fetcher(`${visit.origin}/_tendril/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(jsonOf);
 const client = (visit: Visit) => connectLogService(`${visit.origin}/_tendril/log`, { fetch: visit.fetcher, signals: false });
-const openLog = (genesis: any, identity: any, visit: Visit) => LogApplicationSession.open({ genesis, identity, host: client(visit), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+type LogOpenOpts = Parameters<typeof LogApplicationSession.open>[0];
+const openLog = (genesis: LogOpenOpts['genesis'], identity: LogOpenOpts['identity'], visit: Visit) => LogApplicationSession.open({ genesis, identity, host: client(visit), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 
 /** A page's log made on `first`, with the other browser's device joined. */
 async function logOn(account: string, first: Visit, second: Visit) {
@@ -69,7 +82,7 @@ describe('removing one of a person’s devices, at the host', () => {
     const onHome = await logOn(account, kept.home, lost.home), onPage = await logOn(account, kept.page, lost.page);
     try {
       const access = `${kept.home.origin}/_tendril/account/t/${h.id}/log/access`;
-      const named = async () => new Map((await kept.home.fetcher(access).then(jsonOf)).body.members.map((m: any) => [m.publicKey, m.browser]));
+      const named = async () => new Map((await kept.home.fetcher(access).then(jsonOf)).body.members.map(m => [m.publicKey, m.browser]));
       expect(await named()).toEqual(new Map([[onPage.made.id, onPhone.id], [onPage.other.id, onLaptop.id]]));
 
       // Not one's own browser; a key that is on no list of Home's is refused as a key
@@ -77,7 +90,7 @@ describe('removing one of a person’s devices, at the host', () => {
       expect((await post(kept.home, 'account/devices/sign-out', { device: 'ab' })).status).toBe(400);
       const ended = await post(kept.home, 'account/devices/sign-out', { device: onHome.other.publicKeyHex });
       expect(ended).toMatchObject({ status: 200, body: { browser: onLaptop.id } });
-      expect(ended.body.pages.map((p: any) => p.id).sort()).toEqual([h.id, home.id].sort());
+      expect(ended.body.pages.map(p => p.id).sort()).toEqual([h.id, home.id].sort());
 
       // Signed out everywhere at once: the service, Home and the page. The phone is not
       expect((await req(pageUrl, { headers: { Cookie: onLaptop.cookie }, redirect: 'manual' })).headers.get('Location') ?? '').not.toMatch(/claim/u);

@@ -1,4 +1,5 @@
 /** Versioned, backend-only administration. No page-content or generic SQL APIs. */
+import { parseJson } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { errorResponse, HttpError, isPlainObject, json, readJson } from "../http";
 import { createPremiumGrant, listPremiumGrants, revokePremiumGrant } from "../billing/premium-grants";
@@ -46,7 +47,7 @@ async function premiumAudit(env: Env, url: URL) {
   if (raw !== null) {
     try {
       if (!raw || raw.length > 256) throw new Error();
-      const value: unknown = JSON.parse(atob(raw));
+      const value: unknown = parseJson(atob(raw));
       if (!isPlainObject(value) || Object.keys(value).sort().join(",") !== "at,id" ||
           !Number.isSafeInteger(value.at) || value.at < 0 || typeof value.id !== "string" ||
           !/^[A-Za-z0-9:_-]{1,128}$/.test(value.id)) throw new Error();

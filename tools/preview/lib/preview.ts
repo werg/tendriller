@@ -228,8 +228,8 @@ export async function startServer(directory: string, options: PreviewServerOptio
         return diskBytes ? send(200, guessType(path), diskBytes) : json(404, { error: 'No preview host service exists at this path' });
       }
       const immutable = /^\/_publications\/([a-f0-9]{64})\/(.*)$/u.exec(path);
-      const selected = immutable ? publications.get(immutable[1]) : snapshot();
-      const logical = immutable ? immutable[2] : path.slice(1);
+      const selected = immutable?.[1] ? publications.get(immutable[1]) : snapshot();
+      const logical = immutable ? (immutable[2] ?? '') : path.slice(1);
       const name = !logical || logical.endsWith('/') ? logical + 'index.html' : logical;
       const content = selected?.contents.get(name);
       if (!content) return json(404, { error: 'No such authored asset' });

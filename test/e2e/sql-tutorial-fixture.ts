@@ -34,14 +34,20 @@ export async function prepareSqlTutorial(consumer?: string) {
     }
   } as typeof globalThis.WebSocket;
   const clientAddress = `198.19.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
-  globalThis.fetch = ((input: any, init: any = {}) => {
+  globalThis.fetch = ((input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
     if (url.origin !== SERVICE) return previousFetch(input, init);
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set('CF-Connecting-IP', clientAddress);
     return previousFetch(input, { ...init, headers });
   }) as typeof fetch;
-  let owned: any, ownedLifetime: AbortController | undefined;
+  type NativeSession = {
+    identity: { publicKey: string };
+    status: { canAuthor: boolean };
+    query(name: string, input: null): Promise<{ value: { stock: Array<{ id: string; units: number }>; transfers: Array<{ id: string; [key: string]: unknown }> } }>;
+    command(name: string, input: Record<string, unknown>, options?: { operationId?: string }): Promise<{ materialized(options?: { signal?: AbortSignal }): Promise<{ outcome: string }> }>;
+  };
+  let owned: { close(): Promise<void>; session: NativeSession } | undefined, ownedLifetime: AbortController | undefined;
   async function stop() {
     const current = owned; owned = undefined;
     try { await current?.close(); } finally { ownedLifetime?.abort(); ownedLifetime = undefined; }
@@ -124,8 +130,9 @@ export async function prepareSqlTutorial(consumer?: string) {
         if (owned) throw Error('Stop the current page owner before starting it again.');
         ownedLifetime = new AbortController();
         const pageMod = await workspace.pageModule({ slug: SLUG, id: created.id });
-        owned = await pageMod.openPage(await pageContext(SLUG, { signal: ownedLifetime.signal }));
-        return owned.session;
+        const opened: { close(): Promise<void>; session: NativeSession } = await pageMod.openPage(await pageContext(SLUG, { signal: ownedLifetime.signal }));
+        owned = opened;
+        return opened.session;
       },
       deviceExists: () => exists(devicePath),
       stop, cleanup,

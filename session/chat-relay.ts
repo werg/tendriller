@@ -33,9 +33,9 @@ export interface RelayedAnswer {
  */
 export function directedRequest(text: string): DirectedRequest | null {
   const match = /^@(cloud|local)(?=$|\s)\s*(.*)$/isu.exec(String(text ?? '').trim());
-  if (!match) return null;
+  if (!match || !match[1]) return null;
   const target = match[1].toLowerCase() as RelayTarget;
-  const prompt = match[2].trim();
+  const prompt = (match[2] ?? '').trim();
   if (!prompt || byteLength(prompt) > 2040) throw Error(`Include a request of up to 2 KiB after @${target}.`);
   return { target, text: `@${target} ${prompt}` };
 }

@@ -1676,7 +1676,7 @@ export function createProvisionalProcController({
     } else if (retryableOps.length > 0) {
       setNotice('queued', `⏳ Queued ${retryableOps.length} op${retryableOps.length === 1 ? '' : 's'} (busy)`);
     } else if (droppedOps.length > 0) {
-      const firstReason = String(droppedOps[0].reason ?? 'conflict').replace(/^proc:/u, '');
+      const firstReason = String(droppedOps[0]?.reason ?? 'conflict').replace(/^proc:/u, '');
       setNotice('conflict', `⚠ Skipped ${droppedOps.length} (${firstReason})`);
     }
   };
@@ -1720,6 +1720,7 @@ export function createProvisionalProcController({
     const index = signedBatches.findIndex(entry => entry.operationId === receipt.id);
     if (index < 0) return false;
     const entry = signedBatches[index];
+    if (!entry) return false;
     if (entry.sending) {
       entry.early = receipt;
       return true;
@@ -1896,7 +1897,9 @@ export function createProvisionalProcController({
           }
           if (!remotePruneTimer) {
             remotePruneTimer = setInterval(prune, Math.max(1000, Math.min(2500, Math.floor(remoteTtlMs / 3))));
-            (remotePruneTimer as unknown as { unref?: () => void }).unref?.();
+            if (typeof remotePruneTimer === 'object' && remotePruneTimer !== null && 'unref' in remotePruneTimer && typeof remotePruneTimer.unref === 'function') {
+              remotePruneTimer.unref();
+            }
           }
           // Live canvas drag ghost overlay (even without committed/provisional ops)
           if ('draftOverlay' in msg) {

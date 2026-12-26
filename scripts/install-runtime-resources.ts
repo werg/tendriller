@@ -203,9 +203,10 @@ async function main(): Promise<void> {
       manifest: { type: 'string', default: join(root, 'dist/runtime/assets/manifest.json') },
     },
   });
-  if (positionals.length !== 1) throw Error('Usage: node scripts/install-runtime-resources.ts <bucket> [--remote] [--config <config>] [--manifest <manifest>]');
+  const [bucket] = positionals;
+  if (positionals.length !== 1 || !bucket) throw Error('Usage: node scripts/install-runtime-resources.ts <bucket> [--remote] [--config <config>] [--manifest <manifest>]');
   const count = await installRuntimeResources({
-    bucket: positionals[0],
+    bucket,
     manifest: JSON.parse(await readFile(values.manifest, 'utf8')) as RuntimeManifest,
     remote: values.remote,
     configPath: values.config ? resolve(values.config) : undefined,

@@ -142,7 +142,7 @@ class HubStream extends EventTarget implements HubSocket {
 
   get stream(): number { return this.#stream; }
 
-  dispatchEvent(value: Event): boolean {
+  override dispatchEvent(value: Event): boolean {
     const handler = (this as unknown as Record<string, unknown>)['on' + value.type];
     const result = super.dispatchEvent(value);
     if (typeof handler === 'function') {

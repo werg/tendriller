@@ -262,8 +262,8 @@ export function groupsNamedBy(regs: AuthorityRegisters): Set<string> {
 function levelOf(genesis: AuthorityGenesis, regs: AuthorityRegisters, devices: readonly string[]): Level {
   if (devices.some(hex => capable(genesis, regs, hex, 'admit') || capable(genesis, regs, hex, 'govern'))) return LEVEL.administer;
   const state = authorityStateOf(genesis, regs);
-  const any = (cap: string) => devices.some(hex => holdsAnywhere(state, deviceSubjectOf(hex), cap, regs.timeMs));
-  return any('write') ? LEVEL.write : any('read') ? LEVEL.read : LEVEL.none;
+  const holdsAny = (cap: string) => devices.some(hex => holdsAnywhere(state, deviceSubjectOf(hex), cap, regs.timeMs));
+  return holdsAny('write') ? LEVEL.write : holdsAny('read') ? LEVEL.read : LEVEL.none;
 }
 
 /** The registers with only `group` attested to anyone (null: none), and without what `@signed-in` holds unless `signedIn`. */

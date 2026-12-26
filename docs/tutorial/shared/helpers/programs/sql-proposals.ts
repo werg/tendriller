@@ -142,7 +142,7 @@ export function withSqlProposals(
             && update.input.arguments?.id === input.id && update.input.arguments?.transition === 'approve');
           const applications = updates.map((update, index) => ({ update, index })).filter(({ update }) =>
             update.topic === sqlTopic && update.input?.command === 'applyProposal');
-          if (approvals.length !== 1 || applications.length !== 1 || approvals[0].index >= applications[0].index) {
+          if (approvals.length !== 1 || applications.length !== 1 || (approvals[0]?.index ?? Infinity) >= (applications[0]?.index ?? -Infinity)) {
             ctx.reject('proposal:atomic_approval_required');
           }
           const item = ctx.query(workflowTopic, { query: 'item', arguments: { id: input.id } });
@@ -193,7 +193,7 @@ export function withSqlProposals(
           try {
             if (!db.query("SELECT name FROM sqlite_master WHERE name='_chronolog_sql_proposals'").rows.length) return null;
             const row = db.query('SELECT result FROM _chronolog_sql_proposals WHERE operation_id = ?', [input.operationId]).rows[0];
-            return row ? JSON.parse(row[0]) : null;
+            return row && typeof row[0] === 'string' ? JSON.parse(row[0]) : null;
           } finally { db.close(); }
         },
       },

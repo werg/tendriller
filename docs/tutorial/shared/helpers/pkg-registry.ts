@@ -106,7 +106,7 @@ export function parseTar(bytes: Uint8Array): ArchiveFile[] {
     if (typeFlag === 120 /* 'x' PAX header */) {
       const pax = TEXT_DECODER.decode(data);
       const m = /\d+\s+path=([^\n]+)\n/u.exec(pax);
-      if (m) nextLongName = m[1];
+      if (m?.[1] !== undefined) nextLongName = m[1];
       continue;
     }
     const name = nextLongName ?? (prefix ? `${prefix}/${rawName}` : rawName);
@@ -174,7 +174,7 @@ function normalizeNpmRange(range: unknown): string {
   if (!s || s === '*' || s === 'latest') return 'latest';
   // npm registry accepts exact versions cleanly; strip simple ^ or ~ prefixes for direct metadata lookup
   const exact = /^[~^]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$/u.exec(s);
-  return exact ? exact[1] : 'latest';
+  return exact?.[1] ?? 'latest';
 }
 
 /** What a registry's version document says, as far as an install reads it. */
@@ -295,8 +295,11 @@ export async function installNpmPackage(os: InstallOs, spec: string, {
   const pkgJsonPath = `${rootTarget}/package.json`;
   const lockPath = `${rootTarget}/package-lock.json`;
 
-  const [mapBase, pkgBase, lockBase] = await Promise.all(
-    [mapPath, pkgJsonPath, lockPath].map(path => os.file(path).readSnapshot()));
+  const [mapBase, pkgBase, lockBase] = await Promise.all([
+    os.file(mapPath).readSnapshot(),
+    os.file(pkgJsonPath).readSnapshot(),
+    os.file(lockPath).readSnapshot(),
+  ]);
   const existingMap: Record<string, string> = mapBase.text === null ? {} : JSON.parse(mapBase.text);
   const pkgJson: { name: string; private: boolean; type: string; dependencies: Record<string, string> } =
     (pkgBase.text === null ? null : JSON.parse(pkgBase.text))
@@ -457,6 +460,7 @@ export async function installNpmPackage(os: InstallOs, spec: string, {
   onProgress(`Committing ${writes.length} files (${installed.length} pkg) to CAS VFS…`);
   await os.writeFiles(writes, { push: true });
   const primary = installed[0];
+  if (!primary) throw new Error(`Failed to install ${rootParsed.name}`);
   return {
     name: primary.name,
     version: primary.version,
@@ -835,6 +839,7 @@ export async function installCargoCrate(os: InstallOs, spec: string, {
   onProgress(`Committing ${writes.length} files (${installed.length} crates) to CAS VFS…`);
   await os.writeFiles(writes, { push: true });
   const primary = installed[0];
+  if (!primary) throw new Error(`Failed to install ${spec}`);
   return {
     name: primary.name,
     version: primary.version,
@@ -894,9 +899,9 @@ export async function installCargoFromManifest(
   const section = /\[dependencies\]([\s\S]*?)(?:\n\[|$)/u.exec(text)?.[1] ?? '';
   const specs: string[] = [];
   for (const line of section.split('\n')) {
-    const clean = line.split('#')[0].trim();
+    const clean = (line.split('#')[0] ?? '').trim();
     const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*=\s*"([^"]+)"/u.exec(clean);
-    if (m) {
+    if (m && m[1] !== undefined && m[2] !== undefined) {
       const ver = /^[~^=]?(\d+\.\d+\.\d+)$/u.exec(m[2])?.[1] ?? null;
       specs.push(ver ? `${m[1]}@${ver}` : m[1]);
     }

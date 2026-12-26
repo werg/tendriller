@@ -249,7 +249,8 @@ async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (i
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (cursor < items.length) {
       const index = cursor++;
-      results[index] = await fn(items[index]);
+      const item = items[index];
+      if (item !== undefined) results[index] = await fn(item);
     }
   });
   await Promise.all(workers);
@@ -423,7 +424,7 @@ export async function verifyServedPlatform({
     } else if (res.status === 200 && (res.headers.get('content-type') ?? '').toLowerCase().includes('text/html')) {
       const html = await res.text();
       const csp = res.headers.get('content-security-policy');
-      const checked = verifyVerifiedDocument(html, csp, origin, pageBase, expected.manifest);
+      const checked = verifyVerifiedDocument(html, csp, origin, pageBase ?? '', expected.manifest);
       documentCheck = { status: 200, ...checked };
       if (checked.verifiedPage || requireVerifiedPage) {
         problems.push(...checked.problems);

@@ -61,5 +61,5 @@ export function intervening<P extends { id: string; parent?: string | null }>(
   const i = entries.findIndex(p => p.id === base);
   if (!base || i < 0 || i === entries.length - 1) return null;
   const path = entries.slice(i + 1);
-  return path.every((p, j) => p.parent === entries[i + j].id) ? path : null;
+  return path.every((p, j) => p.parent === entries[i + j]?.id) ? path : null;
 }

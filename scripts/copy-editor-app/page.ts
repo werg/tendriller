@@ -205,7 +205,9 @@ updateBtn?.addEventListener('click', async () => {
 });
 
 function currentPageRecord(): SitePageRecord {
-  return pagesByPath.get(currentPath) ?? site.pages[0];
+  const page = pagesByPath.get(currentPath) ?? site.pages[0];
+  if (!page) throw new Error('No editable site pages loaded.');
+  return page;
 }
 
 function currentVars(): Record<string, string> {
@@ -633,6 +635,7 @@ function bindIframeDocument(): void {
 
 function loadPage(path: string, { hash = '', pushHash = true }: { hash?: string; pushHash?: boolean } = {}): void {
   const page = pagesByPath.get(path) ?? site.pages[0];
+  if (!page) return;
   currentPath = page.path;
   pageSelect.value = currentPath;
   local.writeDraft(currentPath, 'page');

@@ -109,6 +109,7 @@ export function createForkShelf<H extends { id?: unknown; discard?: () => unknow
     const i = forks.findIndex(entry => entry.id === id);
     if (i < 0) return false;
     const [entry] = forks.splice(i, 1);
+    if (!entry) return false;
     changed();
     await entry.handle?.discard?.();
     return true;
@@ -183,6 +184,6 @@ export function diffSummary(sections: readonly Pick<DiffSection, 'key' | 'total'
     .map(([key, one]): [number, string] => [count(key), one]).filter(([n]) => n > 0)
     .map(([n, one]) => `${n} ${n === 1 ? one : one === 'process' ? 'processes' : one + 's'}`);
   if (!parts.length) return 'They are the same.';
-  const text = parts.length === 1 ? parts[0] : parts.slice(0, -1).join(', ') + ' and ' + parts.at(-1);
-  return `${text} ${parts.length === 1 && /^1 /u.test(parts[0]) ? 'differs' : 'differ'}.`;
+  const text = parts.length === 1 ? (parts[0] ?? '') : parts.slice(0, -1).join(', ') + ' and ' + parts.at(-1);
+  return `${text} ${parts.length === 1 && /^1 /u.test(parts[0] ?? '') ? 'differs' : 'differ'}.`;
 }

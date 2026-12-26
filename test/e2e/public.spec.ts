@@ -170,20 +170,20 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(checks).toBe(1);
   expect((await client(handle).info() as { version?: { current?: number } }).version?.current).toBe(release.version);
 
-  expect(await page.evaluate(() => 'peers' in (window as any).tendril.host)).toBe(false);
+  expect(await page.evaluate(() => 'peers' in (window as unknown as { tendril: { host: Record<string, unknown> } }).tendril.host)).toBe(false);
 
-  const canonicalBase = await page.evaluate(() => (window as any).tendril.identity.base);
+  const canonicalBase = await page.evaluate(() => (window as unknown as { tendril: { identity: { base: string } } }).tendril.identity.base);
   await publish(handle, 'Second signed release');
   await expect(page.getByRole('heading')).toHaveText('Second signed release', { timeout: 15_000 });
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('Second signed release');
-  expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(false);
+  expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(false);
 
   // Only an explicitly versioned URL retains the old release. Its standard menu
   // must still offer a return to the latest selected release.
   await page.goto(new URL(`_publications/${release.version}/`, canonicalBase).href);
   await expect(page.getByRole('heading')).toHaveText('First signed release');
-  expect(await page.evaluate(() => (window as any).tendril.publication.pinned)).toBe(true);
+  expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('First signed release');
   await page.getByRole('button', { name: 'Page options', exact: true }).click();

@@ -28,10 +28,14 @@ try {
   // Include the engine's declared type dependency as an exact local archive so
   // this check needs no registry access, even with an empty npm cache.
   // The same holds for the tools' one registry dependency, the pinned esbuild-wasm the page build runs.
-  const localArchive = (name: string): string => (JSON.parse(run('npm', [
-    'pack', '--ignore-scripts', '--offline', '--json',
-    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules', name),
-  ])) as Array<{ filename: string }>)[0].filename;
+  const localArchive = (name: string): string => {
+    const packed = (JSON.parse(run('npm', [
+      'pack', '--ignore-scripts', '--offline', '--json',
+      '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules', name),
+    ])) as Array<{ filename: string }>)[0];
+    if (!packed) throw Error(`npm pack produced no archive for ${name}`);
+    return packed.filename;
+  };
   const workersTypes = JSON.parse(readFileSync(join(root, 'node_modules/@cloudflare/workers-types/package.json'), 'utf8')) as PkgJson;
   const esbuildWasm = JSON.parse(readFileSync(join(root, 'node_modules/esbuild-wasm/package.json'), 'utf8')) as PkgJson;
   const typesArchive = localArchive('@cloudflare/workers-types');

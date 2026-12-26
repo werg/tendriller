@@ -24,7 +24,7 @@ const TILES = /^fifteen=((?:[1-9]|1[0-5])(?:\.(?:[1-9]|1[0-5])){0,46})$/u;
 /** The tile numbers of a `fifteen=<tiles>` route segment (1 to 47 slides), or null. */
 export function fifteenMoves(segment: unknown): number[] | null {
   const match = TILES.exec(String(segment ?? ''));
-  return match ? match[1].split('.').map(Number) : null;
+  return match?.[1] ? match[1].split('.').map(Number) : null;
 }
 
 /** What a URL asks the Desktop to open. */

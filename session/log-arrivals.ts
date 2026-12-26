@@ -146,7 +146,10 @@ export function seenDevices(
       for (const signer of trusted) {
         for (const device of confirmed.get(signer) ?? []) trusted.add(device); // a Set visits what is added on the way
       }
-      const open = own.map((k, i) => ({ key: k, id: ids[i] })).filter((d) => !trusted.has(d.id));
+      const open = own.flatMap((k, i) => {
+        const id = ids[i];
+        return id !== undefined && !trusted.has(id) ? [{ key: k, id }] : [];
+      });
       return { news: open.filter((d) => !first.has(d.id)).map((d) => d.key), first: open.filter((d) => first.has(d.id)).map((d) => d.key) };
     },
     /** The person knows these devices: keep that here, and on Home for their other devices. */

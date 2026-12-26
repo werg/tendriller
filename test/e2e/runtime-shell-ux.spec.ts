@@ -124,7 +124,7 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     await shell.getByRole('button', { name: 'Bottom left' }).click();
     await expect(shell).toHaveAttribute('data-h', 'left');
     await page.reload();
-    await page.waitForFunction(() => typeof (window as any).tendril?.ready === 'function');
+    await page.waitForFunction(() => typeof (window as { tendril?: { ready?: () => unknown } }).tendril?.ready === 'function');
     await expect(page.locator('tendril-utility')).toHaveAttribute('data-h', 'left');
 
     await page.setViewportSize({ width: 390, height: 844 });

@@ -166,6 +166,7 @@ export function startTour(ctx: TourContext, { from = 0 } = {}) {
     const list = tourSteps(ctx);
     if (index >= list.length) { controller.stop(); return; }
     const step = list[index];
+    if (!step) { controller.stop(); return; }
     const signal = (stepAbort = new AbortController()).signal;
     const status = part('.tour-status');
     view.dataset.step = step.id;

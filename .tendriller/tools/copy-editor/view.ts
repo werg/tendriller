@@ -320,6 +320,7 @@ export function mount(container: HTMLElement, initialCtx: CopyEditorMountContext
       return;
     }
     const chosen = pages.find(p => p.id === activePageId) ?? pages[0];
+    if (!chosen) return;
     activePageId = chosen.id;
     pageSelect.value = chosen.id;
     iframe.hidden = false;
@@ -469,7 +470,7 @@ export function mount(container: HTMLElement, initialCtx: CopyEditorMountContext
         pageSelect.append(og);
       }
       if (prevVal && pages.some(p => p.id === prevVal)) pageSelect.value = prevVal;
-      else activePageId = pages[0].id;
+      else if (pages[0]) activePageId = pages[0].id;
     }
 
     const edits = state.edits ?? [];

@@ -36,7 +36,7 @@ export function readBoard(bytes: unknown): LifeBoard {
       height > 128 || !Array.isArray(board.seed) || board.seed.length > 64) throw new TypeError('Invalid Life board');
   const seed = board.seed.map((op: number[]) => {
     if (!Array.isArray(op) || op.length < 3 || op.length > 5) throw new TypeError('Invalid Life seed');
-    return [integer(op[0], 11, 'op'), integer(op[1], width - 1, 'x'), integer(op[2], height - 1, 'y'),
+    return [integer(op[0] ?? 0, 11, 'op'), integer(op[1] ?? 0, width - 1, 'x'), integer(op[2] ?? 0, height - 1, 'y'),
       integer(op[3] ?? 0, width - 1, 'a'), integer(op[4] ?? 0, height - 1, 'b')];
   });
   return { width, height, seed };
@@ -85,8 +85,9 @@ export async function createEngine({ board, seats = 1 }: { board?: unknown; seat
     restore(bytes: unknown) {
       if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new TypeError('Life state has the wrong size');
       const h = new Int32Array(bytes.slice(0, 32).buffer);
-      if (h[0] !== MAGIC || h[1] !== width || h[2] !== height || h[3] < 0 || (h[4] !== 0 && h[4] !== 1) ||
-          h[5] < 0 || h[6] < 1 || h[6] > 12 || h[7] < 0 || h[7] >= h[6]) throw new TypeError('Invalid Life state');
+      const h0 = h[0] ?? -1, h1 = h[1] ?? -1, h2 = h[2] ?? -1, h3 = h[3] ?? -1, h4 = h[4] ?? -1, h5 = h[5] ?? -1, h6 = h[6] ?? -1, h7 = h[7] ?? -1;
+      if (h0 !== MAGIC || h1 !== width || h2 !== height || h3 < 0 || (h4 !== 0 && h4 !== 1) ||
+          h5 < 0 || h6 < 1 || h6 > 12 || h7 < 0 || h7 >= h6) throw new TypeError('Invalid Life state');
       new Uint8Array(exports.memory.buffer).set(bytes, 0);
       exports.render();
     },

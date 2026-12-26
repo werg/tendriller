@@ -78,8 +78,8 @@ export function paintIcon(el: HTMLElement, key: string, label = ''): HTMLElement
   el.setAttribute('aria-hidden', 'true');
   el.dataset.icon = key in ICONS ? key : 'app';
   if (spec[0]) {
-    el.style.setProperty('--a', spec[1]);
-    el.style.setProperty('--b', spec[2]);
+    el.style.setProperty('--a', spec[1] ?? null);
+    el.style.setProperty('--b', spec[2] ?? null);
     el.innerHTML = `<svg viewBox="0 0 24 24"><path d="${spec[0]}"/></svg>`;
     // Repainted from a monogram (a reused taskbar button): the letter goes
     delete el.dataset.mono;

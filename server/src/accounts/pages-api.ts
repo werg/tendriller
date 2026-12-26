@@ -3,6 +3,7 @@
  * lifecycle actions. The agent API (`/api/agent/pages`) and MCP share the same list
  * contract: `{ pages, next_cursor, total, usage }`.
  */
+import { parseJson } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
 import { publicBase } from "../urls";
@@ -39,7 +40,7 @@ function sameOrigin(req: Request, env: Env): void {
 async function jsonBody(req: Request): Promise<Record<string, unknown>> {
   if (!(req.headers.get("Content-Type") ?? "").startsWith("application/json")) throw new HttpError(415, "unsupported_media_type", "Expected JSON");
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await readBody(req, 16 * 1024)) || "{}"); }
+  try { body = parseJson(new TextDecoder().decode(await readBody(req, 16 * 1024)) || "{}"); }
   catch { throw new HttpError(400, "bad_json", "Request body is not valid JSON"); }
   if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
   return body;

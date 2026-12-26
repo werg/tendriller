@@ -49,9 +49,11 @@ function localOrigin(extra: string[]): { origin: string; https: boolean } {
   let port = "8787";
   for (let i = 0; i < extra.length; i++) {
     const arg = extra[i];
-    if (arg === "--local-protocol" && extra[i + 1]) protocol = extra[++i];
+    if (!arg) continue;
+    const next = extra[i + 1];
+    if (arg === "--local-protocol" && next) { protocol = next; i++; }
     else if (arg.startsWith("--local-protocol=")) protocol = arg.slice("--local-protocol=".length);
-    else if (arg === "--port" && extra[i + 1]) port = extra[++i];
+    else if (arg === "--port" && next) { port = next; i++; }
     else if (arg.startsWith("--port=")) port = arg.slice("--port=".length);
   }
   return { origin: `${protocol}://localhost:${port}`, https: protocol === "https" };
@@ -81,13 +83,15 @@ function defaultLocalVars(extra: string[]): string[] {
   let hasLocalDevAuth = false;
   for (let i = 0; i < extra.length; i++) {
     const arg = extra[i];
-    if (arg === "--var" && extra[i + 1]?.startsWith("PUBLIC_BASE:")) hasPublicBase = true;
+    if (!arg) continue;
+    const next = extra[i + 1];
+    if (arg === "--var" && next?.startsWith("PUBLIC_BASE:")) hasPublicBase = true;
     else if (arg.startsWith("--var=PUBLIC_BASE:")) hasPublicBase = true;
-    if (arg === "--var" && extra[i + 1]?.startsWith("LOCAL_DEV_AUTH:")) hasLocalDevAuth = true;
+    if (arg === "--var" && next?.startsWith("LOCAL_DEV_AUTH:")) hasLocalDevAuth = true;
     else if (arg.startsWith("--var=LOCAL_DEV_AUTH:")) hasLocalDevAuth = true;
-    if (arg === "--local-protocol" && extra[i + 1]) protocol = extra[++i];
+    if (arg === "--local-protocol" && next) { protocol = next; i++; }
     else if (arg.startsWith("--local-protocol=")) protocol = arg.slice("--local-protocol=".length);
-    else if (arg === "--port" && extra[i + 1]) port = extra[++i];
+    else if (arg === "--port" && next) { port = next; i++; }
     else if (arg.startsWith("--port=")) port = arg.slice("--port=".length);
   }
   const args: string[] = [];

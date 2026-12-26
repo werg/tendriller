@@ -1,4 +1,5 @@
 import { brand, branded } from "../brand";
+import { parseJson } from "../../../contract/json.ts";
 import { recentAccountPages, starterAgentPrompt } from './home-start';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
@@ -287,13 +288,15 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     const resume = url.searchParams.get('resume');
     if (resume?.startsWith('enc:v1:') && resume.length <= 6000) {
       try {
-        const [path, expiresAt] = JSON.parse(await unsealHostConfigSecret(env, resume, resumeContext(account, flow)));
-        if (typeof path === 'string' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) next = safeReturn(path);
+        const parsed = parseJson(await unsealHostConfigSecret(env, resume, resumeContext(account, flow)));
+        const [path, expiresAt] = Array.isArray(parsed) ? parsed : [];
+        if (typeof path === 'string' && typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) next = safeReturn(path);
       } catch { /* An unreadable or expired resume link falls back to the flow's service cookie. */ }
     }
     if (next === null && raw) {
       try {
-        const [owner, path] = JSON.parse(decodeURIComponent(raw));
+        const parsed = parseJson(decodeURIComponent(raw));
+        const [owner, path] = Array.isArray(parsed) ? parsed : [];
         if (owner === account && typeof path === 'string') next = safeReturn(path);
       } catch { /* An expired or invalid continuation returns to the dashboard. */ }
     }

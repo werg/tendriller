@@ -72,13 +72,21 @@ interface McpJsonRpcReply {
   status?: number;
 }
 
+interface McpStructuredContent {
+  applications?: Array<{ applicationId: string }>;
+  materialized?: { outcome?: string | null };
+  operationId?: string;
+  value?: { events?: unknown[] } | Array<{ text?: string; operationId?: string | null }>;
+  [key: string]: unknown;
+}
+
 /** One MCP tools/call; returns { reply, value, error } (error: the structured error code/message). */
 export async function mcpCall(
   world: ChaosWorld,
   token: string,
   name: string,
   args: Record<string, unknown> = {},
-): Promise<{ reply: McpJsonRpcReply; status: number; value?: any; error?: unknown }> {
+): Promise<{ reply: McpJsonRpcReply; status: number; value?: McpStructuredContent; error?: unknown }> {
   const response = await fetch(world.host.service + '/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -87,10 +95,10 @@ export async function mcpCall(
   const reply = await response.json().catch(() => ({ status: response.status })) as McpJsonRpcReply;
   const result = reply?.result;
   if (!response.ok || reply?.error || result?.isError) return { reply, status: response.status, error: result?.structuredContent ?? reply?.error ?? { status: response.status } };
-  return { reply, status: response.status, value: result?.structuredContent };
+  return { reply, status: response.status, value: result?.structuredContent as McpStructuredContent | undefined };
 }
 
-const notesOf = (value: { value?: Array<{ text?: string; operationId?: string | null }> } | undefined) =>
+const notesOf = (value: McpStructuredContent | undefined) =>
   (Array.isArray(value?.value) ? value.value : []).map(note => ({ text: note.text, operationId: note.operationId ?? null }));
 
 /** The connection, connecting again when an earlier mcp.connect failed (the model already counts the page as connected). */
@@ -167,7 +175,9 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
     if (params.events) {
       const history = await mcpCall(world, mcp.token, 'read_application_events', { applicationId: mcp.applicationId, topics: ['note.put'] });
       violations.push(...checkCpuBudgetReply(history.reply));
-      events = history.error ? { error: history.error } : { count: history.value?.value?.events?.length ?? null };
+      const historyVal = history.value?.value;
+      const historyEvents = historyVal && !Array.isArray(historyVal) ? historyVal.events : undefined;
+      events = history.error ? { error: history.error } : { count: historyEvents?.length ?? null };
     }
     if (read.error) return { error: read.error, events, ms: Date.now() - started, violations };
     sample(runtime, 'mcp.read', Date.now() - started);

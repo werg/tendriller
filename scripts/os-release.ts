@@ -71,7 +71,9 @@ export async function verifyOS(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const catalog = buildOSCatalog(process.argv[2], process.argv[3]);
+  const [, , dirArg, commitArg] = process.argv;
+  if (!dirArg || !commitArg) throw Error('Usage: node scripts/os-release.ts <dir> <commit>');
+  const catalog = buildOSCatalog(dirArg, commitArg);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'tag=os-set-' + setId(catalog.archives) + '\n');
   process.stdout.write(osBytes(catalog));
 }

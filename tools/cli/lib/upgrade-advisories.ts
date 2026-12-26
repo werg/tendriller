@@ -346,8 +346,9 @@ export async function collectUpgradeAdvisories(
       || workspaceUpgrade.reasons.includes('core_behind_host');
     addAction(hasConcreteNextAction ? workspaceUpgrade.nextAction : (needsKitUpgrade ? 'tendril workspace upgrade' : workspaceUpgrade.nextAction));
   }
-  if (templatesBehind.length === 1) {
-    addAction(templatesBehind[0].nextAction);
+  const onlyTemplate = templatesBehind[0];
+  if (templatesBehind.length === 1 && onlyTemplate) {
+    addAction(onlyTemplate.nextAction);
   } else if (templatesBehind.length > 1) {
     addAction('tendril page sync-template --std-modules');
   }

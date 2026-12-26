@@ -29,7 +29,9 @@ export async function execute(action: string, text: string, env: NodeJS.ProcessE
     console.log(`Skipping Chronolog release record (${action}): RELEASE_CHANNELS is not configured.`);
     return null;
   }
-  const product = actions[action as keyof typeof actions][0];
+  const actionSpec = actions[action as keyof typeof actions];
+  if (!actionSpec) throw Error('Unknown release action: ' + action);
+  const product = actionSpec[0];
   const item = candidate(text, product);
   if (
     env.GITHUB_SHA !== item.source ||
@@ -73,7 +75,9 @@ export async function execute(action: string, text: string, env: NodeJS.ProcessE
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolvePath(process.argv[1])).href) {
-  const id = await execute(process.argv[2], await readFile(process.argv[3] || 'dist/manifest.json', 'utf8'));
+  const actionArg = process.argv[2];
+  if (!actionArg) throw Error('Usage: node scripts/hosted-release.ts <action> [manifest]');
+  const id = await execute(actionArg, await readFile(process.argv[3] || 'dist/manifest.json', 'utf8'));
   if (id) console.log(id);
 }
 

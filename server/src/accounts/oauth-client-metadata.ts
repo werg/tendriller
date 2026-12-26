@@ -1,3 +1,4 @@
+import { parseJsonObject } from '../../../contract/json.ts';
 import { readBody } from '../http';
 import { reject, type OAuthClient } from './oauth-support';
 
@@ -13,7 +14,7 @@ export async function validateClientMetadata(client: OAuthClient, redirectUri: s
     }
     const bounded = new Request('https://client-metadata.invalid/', { method: 'POST', body: response.body, signal });
     const raw = await readBody(bounded, 16 * 1024, 3500);
-    const document = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+    const document = parseJsonObject(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw), 'client metadata');
     const methods = document.token_endpoint_auth_methods_supported ?? [document.token_endpoint_auth_method ?? 'none'];
     if (document.client_id !== client.id || !Array.isArray(document.redirect_uris) ||
       !document.redirect_uris.includes(redirectUri) || !Array.isArray(methods) || !methods.includes('none')) throw Error();

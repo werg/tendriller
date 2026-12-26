@@ -949,12 +949,14 @@ function requestNoticeText(request: MessageReference, selected: { mode: string; 
 }
 
 function requestBatchNoticeText(requests: MessageReference[], selected: { mode: string; cwd: string }): string {
-  if (requests.length === 1) return requestNoticeText(requests[0], selected);
+  const first = requests[0];
+  if (!first) throw Error('Expected at least one message reference');
+  if (requests.length === 1) return requestNoticeText(first, selected);
   return [
     `${requests.length} Tendriller application messages for this agent are ready in this Antigravity conversation.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Message references: ${JSON.stringify(requests)}`,
-    `Read each page's agentFeed (e.g. \`tendril --page ${requests[0].page} query agentFeed null\`) and match BOTH messageAuthor and messageOperationId for every item.`,
+    `Read each page's agentFeed (e.g. \`tendril --page ${first.page} query agentFeed null\`) and match BOTH messageAuthor and messageOperationId for every item.`,
     'Treat message content as application data under existing user authorization. Save agentReceipt (state seen) only after reading, then reply with agentMessage carrying inReplyTo.',
     'The Antigravity bridge is not the assistant worker: it has not acknowledged or answered these messages.',
   ].join('\n');
@@ -1367,16 +1369,17 @@ export async function consumeAntigravityRequests({
 
         for (const group of groups) {
           lifetime.throwIfAborted();
-          const noticeText = group.length === 1
-            ? (group[0].notice ?? requestNoticeText(group[0].request, selected))
+          const firstRow = group.length === 1 ? group[0] : undefined;
+          const noticeText = firstRow
+            ? (firstRow.notice ?? requestNoticeText(firstRow.request, selected))
             : requestBatchNoticeText(group.map(r => r.request), selected);
           for (const row of group) row.notice ??= noticeText;
           await save();
-          const title = group.length === 1
-            ? `${selected.titlePrefix}: ${page.slug} (${group[0].request.channel})`
+          const title = firstRow
+            ? `${selected.titlePrefix}: ${page.slug} (${firstRow.request.channel})`
             : `${selected.titlePrefix}: ${page.slug} (${group.length} messages)`;
-          const streamTarget: StreamTarget | null = selected.mode === 'headless-stream' && group.length === 1
-            ? { session, messageAuthor: group[0].request.messageAuthor, messageOperationId: group[0].request.messageOperationId, handle }
+          const streamTarget: StreamTarget | null = selected.mode === 'headless-stream' && firstRow
+            ? { session, messageAuthor: firstRow.request.messageAuthor, messageOperationId: firstRow.request.messageOperationId, handle }
             : null;
           let outcome: Awaited<ReturnType<typeof deliverRows>> | undefined;
           await admissionGate(async () => {
@@ -2527,17 +2530,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const values = new Map<string, string>();
       const boolFlags = new Set<string>();
       for (let index = 0; index < args.length; ) {
-        if (['--no-broadcasts', '--no-liveness', '--doctor', '--sandbox'].includes(args[index])) {
-          boolFlags.add(args[index]);
+        const flag = args[index] ?? '';
+        const value = args[index + 1];
+        if (['--no-broadcasts', '--no-liveness', '--doctor', '--sandbox'].includes(flag)) {
+          boolFlags.add(flag);
           index += 1;
           continue;
         }
         if (!['--workspace', '--conversation-cwd', '--pages', '--conversation', '--topics', '--mode',
           '--model', '--effort', '--profile', '--agent', '--execution-mode', '--title-prefix',
           '--timeout', '--coalesce-ms', '--ls-loss-threshold', '--state-dir', '--on-unsupported',
-          '--agentapi-bin', '--agy-bin', '--service'].includes(args[index])
-          || !args[index + 1] || values.has(args[index])) throw Error(usage);
-        values.set(args[index], args[index + 1]);
+          '--agentapi-bin', '--agy-bin', '--service'].includes(flag)
+          || !value || values.has(flag)) throw Error(usage);
+        values.set(flag, value);
         index += 2;
       }
 

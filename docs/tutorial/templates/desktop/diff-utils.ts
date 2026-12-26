@@ -48,7 +48,7 @@ export function diffLines(
 
   const full: DiffRow[] = [];
   for (let i = 0; i < prefix; i++) {
-    full.push({ type: 'ctx', text: a[i], oldLine: i + 1, newLine: i + 1 });
+    full.push({ type: 'ctx', text: a[i] ?? '', oldLine: i + 1, newLine: i + 1 });
   }
 
   let truncated = false;
@@ -62,43 +62,45 @@ export function diffLines(
       const row = i * width, nextRow = (i + 1) * width;
       for (let j = n - 1; j >= 0; j--) {
         dp[row + j] = aMid[i] === bMid[j]
-          ? dp[nextRow + j + 1] + 1
-          : Math.max(dp[nextRow + j], dp[row + j + 1]);
+          ? (dp[nextRow + j + 1] ?? 0) + 1
+          : Math.max(dp[nextRow + j] ?? 0, dp[row + j + 1] ?? 0);
       }
     }
     let i = 0, j = 0;
     while (i < m && j < n) {
       if (aMid[i] === bMid[j]) {
-        full.push({ type: 'ctx', text: aMid[i], oldLine: prefix + i + 1, newLine: prefix + j + 1 });
+        full.push({ type: 'ctx', text: aMid[i] ?? '', oldLine: prefix + i + 1, newLine: prefix + j + 1 });
         i++; j++;
-      } else if (dp[(i + 1) * width + j] >= dp[i * width + (j + 1)]) {
-        full.push({ type: 'del', text: aMid[i], oldLine: prefix + i + 1, newLine: null });
+      } else if ((dp[(i + 1) * width + j] ?? 0) >= (dp[i * width + (j + 1)] ?? 0)) {
+        full.push({ type: 'del', text: aMid[i] ?? '', oldLine: prefix + i + 1, newLine: null });
         i++;
       } else {
-        full.push({ type: 'add', text: bMid[j], oldLine: null, newLine: prefix + j + 1 });
+        full.push({ type: 'add', text: bMid[j] ?? '', oldLine: null, newLine: prefix + j + 1 });
         j++;
       }
     }
-    while (i < m) { full.push({ type: 'del', text: aMid[i], oldLine: prefix + i + 1, newLine: null }); i++; }
-    while (j < n) { full.push({ type: 'add', text: bMid[j], oldLine: null, newLine: prefix + j + 1 }); j++; }
+    while (i < m) { full.push({ type: 'del', text: aMid[i] ?? '', oldLine: prefix + i + 1, newLine: null }); i++; }
+    while (j < n) { full.push({ type: 'add', text: bMid[j] ?? '', oldLine: null, newLine: prefix + j + 1 }); j++; }
   } else {
     truncated = true;
-    for (let i = 0; i < aMid.length; i++) full.push({ type: 'del', text: aMid[i], oldLine: prefix + i + 1, newLine: null });
-    for (let j = 0; j < bMid.length; j++) full.push({ type: 'add', text: bMid[j], oldLine: null, newLine: prefix + j + 1 });
+    for (let i = 0; i < aMid.length; i++) full.push({ type: 'del', text: aMid[i] ?? '', oldLine: prefix + i + 1, newLine: null });
+    for (let j = 0; j < bMid.length; j++) full.push({ type: 'add', text: bMid[j] ?? '', oldLine: null, newLine: prefix + j + 1 });
   }
 
   for (let i = 0; i < suffix; i++) {
     const oldIdx = a.length - suffix + i;
     const newIdx = b.length - suffix + i;
-    full.push({ type: 'ctx', text: a[oldIdx], oldLine: oldIdx + 1, newLine: newIdx + 1 });
+    full.push({ type: 'ctx', text: a[oldIdx] ?? '', oldLine: oldIdx + 1, newLine: newIdx + 1 });
   }
 
   let added = 0, removed = 0;
   const keep: boolean[] = new Array(full.length).fill(false);
   for (let i = 0; i < full.length; i++) {
-    if (full[i].type === 'add') added++;
-    else if (full[i].type === 'del') removed++;
-    if (full[i].type !== 'ctx') {
+    const row = full[i];
+    if (!row) continue;
+    if (row.type === 'add') added++;
+    else if (row.type === 'del') removed++;
+    if (row.type !== 'ctx') {
       const from = Math.max(0, i - context);
       const to = Math.min(full.length - 1, i + context);
       for (let k = from; k <= to; k++) keep[k] = true;
@@ -116,7 +118,7 @@ export function parseFileLocation(raw: string): { path: string; line: number | n
   const line = Number(match[2]);
   const col = match[3] ? Number(match[3]) : null;
   return {
-    path: match[1],
+    path: match[1] ?? '',
     line: Number.isInteger(line) && line >= 1 ? line : null,
     col: col !== null && Number.isInteger(col) && col >= 1 ? col : null,
   };
@@ -139,6 +141,7 @@ export function extractBuildErrorLocation(
     const m = re.exec(text);
     if (!m) continue;
     const rawPath = m[1];
+    if (!rawPath) continue;
     const line = Number(m[2]);
     const col = m[3] ? Number(m[3]) : 1;
     if (!Number.isInteger(line) || line < 1) continue;

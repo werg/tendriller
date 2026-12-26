@@ -50,10 +50,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const args = process.argv.slice(2), values = new Map<string, string>();
     for (let index = 0; index < args.length; index += 2) {
-      if (!['--page', '--allow', '--request'].includes(args[index]) || !args[index + 1] || values.has(args[index])) {
+      const flag = args[index] ?? '';
+      const value = args[index + 1];
+      if (!['--page', '--allow', '--request'].includes(flag) || !value || values.has(flag)) {
         throw Error('Usage: node shared/observation/native.ts --page SLUG --allow DEVICE_ID[,DEVICE_ID] [--request simulated|location]');
       }
-      values.set(args[index], args[index + 1]);
+      values.set(flag, value);
     }
     if (!values.has('--page') || !values.has('--allow')
       || (values.has('--request') && !['simulated', 'location'].includes(values.get('--request')!))) {

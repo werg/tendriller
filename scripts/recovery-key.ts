@@ -58,7 +58,7 @@ export function recoveryKey(file: string, create: boolean = false): RecoveryKeyH
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [action, file, input, confirmed] = process.argv.slice(2);
-  if (!file || !['init', 'public', 'review', 'sign'].includes(action)) {
+  if (!action || !file || !['init', 'public', 'review', 'sign'].includes(action)) {
     throw Error('Use init|public KEY or review|sign KEY REQUEST.json [MESSAGE]');
   }
   const key = recoveryKey(file, action === 'init');
@@ -66,11 +66,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('Public key SHA-256', fingerprint(key.publicKey));
     console.log(key.publicKey);
   } else {
+    if (!input) throw Error('Use review|sign KEY REQUEST.json [MESSAGE]');
     const request = JSON.parse(readFileSync(input, 'utf8')) as RecoveryRequest;
     if (action === 'review') {
       key.review(request);
       console.log(JSON.stringify(request.body, null, 2), request.message);
     } else {
+      if (!confirmed) throw Error('Review the request first and confirm the exact recovery message.');
       console.log(key.authorize(request, confirmed));
     }
   }

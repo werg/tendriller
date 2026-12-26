@@ -1,3 +1,4 @@
+import { parseJson } from "../../../contract/json.ts";
 import type { Env } from '../env';
 import { HttpError, json, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
@@ -105,7 +106,7 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
   if (!cached || cached.configuration !== configuration || cached.signing !== signing || cached.previous !== previous) {
     const task = (async () => {
       if (configuration.length > 65536 || signing.length > 16384 || previous.length > 65536) throw Error('Configuration too large');
-      const input = object(JSON.parse(configuration));
+      const input = object(parseJson(configuration));
       members(input, ['resource', 'clients', 'claudeClients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
       if (input.claudeClients !== undefined && typeof input.claudeClients !== 'boolean') throw Error('Invalid Claude client policy');
       const issuer = publicBase(env), origin = new URL(issuer);
@@ -148,13 +149,13 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       const accessTokenTtlSeconds = input.accessTokenTtlSeconds ?? 300, grantTtlSeconds = input.grantTtlSeconds ?? null;
       if (!Number.isSafeInteger(accessTokenTtlSeconds) || Number(accessTokenTtlSeconds) < 60 || Number(accessTokenTtlSeconds) > 600 ||
           grantTtlSeconds !== null && (!Number.isSafeInteger(grantTtlSeconds) || Number(grantTtlSeconds) < 600 || Number(grantTtlSeconds) > 2592000)) throw Error('Invalid token lifetime');
-      const privateJwk = object(JSON.parse(signing)), active = publicKey(privateJwk, true);
+      const privateJwk = object(parseJson(signing)), active = publicKey(privateJwk, true);
       if (typeof privateJwk.d !== 'string') throw Error('Private signing key is required');
       const privateKey = await crypto.subtle.importKey('jwk', privateJwk as unknown as JsonWebKey,
         { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
       const modulusLength = (privateKey.algorithm as { modulusLength?: number }).modulusLength;
       if (active.alg === 'RS256' && (!Number.isSafeInteger(modulusLength) || modulusLength! < 3072)) throw Error('RSA key is too short');
-      const publicKeys = [active, ...list(previous ? object(JSON.parse(previous)).keys : [], 4).map(value => publicKey(value))];
+      const publicKeys = [active, ...list(previous ? object(parseJson(previous)).keys : [], 4).map(value => publicKey(value))];
       unique(publicKeys.map(key => key.kid));
       const imported = await Promise.all(publicKeys.map(key => crypto.subtle.importKey('jwk', key,
         { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])));

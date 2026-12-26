@@ -237,7 +237,7 @@ export function installSensorWrappers(): SensorTracker {
         settleNative!();
       });
     });
-    Object.defineProperty(acquisition, MEDIA_SETTLED, { value: nativeSettled });
+    void Object.defineProperty(acquisition, MEDIA_SETTLED, { value: nativeSettled });
     return acquisition;
   };
   const md: MediaDevices | undefined = navigator.mediaDevices;

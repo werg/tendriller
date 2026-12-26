@@ -49,8 +49,9 @@ export function verifyAdhocMachoSignature(bytes: Uint8Array | Buffer, { cpu }: {
     }
     offset += size;
   }
-  if (signatures.length !== 1) fail(`The Mach-O must carry exactly one code signature (found ${signatures.length}).`);
-  const [{ dataoff, datasize }] = signatures;
+  const signature = signatures[0];
+  if (signatures.length !== 1 || !signature) fail(`The Mach-O must carry exactly one code signature (found ${signatures.length}).`);
+  const { dataoff, datasize } = signature;
   const linkedit = segments.get('__LINKEDIT');
   const text = segments.get('__TEXT');
   if (!linkedit || !text) fail('The Mach-O has no __TEXT or __LINKEDIT segment.');

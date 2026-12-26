@@ -166,10 +166,10 @@ export async function launchSharedTerminalJob({
     const jobs = snapshot?.jobs as (string & { name?: string; descriptor?: string })[] | undefined;
     const jobEntry = jobs?.find(j => j?.name === program || j === program)
       ?? jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
-    const descriptorRef = snapshot?.jobDescriptors?.[program]
-      ?? snapshot?.jobDescriptors?.[profile.warmTemplate as string]
+    const descriptorRef = (program ? snapshot?.jobDescriptors?.[program] : undefined)
+      ?? (profile.warmTemplate ? snapshot?.jobDescriptors?.[profile.warmTemplate] : undefined)
       ?? jobEntry?.descriptor
-      ?? (snapshot?.os as { packages?: Record<string, { job?: string }> } | undefined)?.packages?.[program]?.job
+      ?? (program ? (snapshot?.os as { packages?: Record<string, { job?: string }> } | undefined)?.packages?.[program]?.job : undefined)
       ?? null;
     if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
       try {

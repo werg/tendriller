@@ -193,7 +193,7 @@ export function mountTunnelPreview(
     b.dataset.vp = key;
     b.setAttribute('aria-pressed', String(viewport === key));
     b.addEventListener('click', () => {
-      viewport = key;
+      viewport = key ?? 'desktop';
       stage.dataset.viewport = viewport;
       for (const btn of vpBtns) btn.setAttribute('aria-pressed', String(btn.dataset.vp === viewport));
     });

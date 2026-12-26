@@ -119,7 +119,8 @@ async function mapBounded<T>(
   const workers = Array.from({ length: limit }, async () => {
     while (index < items.length) {
       const i = index++;
-      await fn(items[i], i);
+      const item = items[i];
+      if (item !== undefined) await fn(item, i);
     }
   });
   await Promise.all(workers);
@@ -195,7 +196,7 @@ export async function publishAssetTree(
     totalBytes += item.bytes.byteLength;
   }
 
-  const canonicalIndex = sorted.map(f => `${f.path}:${manifestFiles[f.path].sha256}`).join('\n');
+  const canonicalIndex = sorted.map(f => `${f.path}:${manifestFiles[f.path]?.sha256 ?? ''}`).join('\n');
   const treeId = await sha256Hex(new TextEncoder().encode(`${TREE_FORMAT}\n${canonicalIndex}`));
   const manifest: AssetManifest = {
     format: TREE_FORMAT,

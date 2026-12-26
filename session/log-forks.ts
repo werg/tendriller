@@ -165,7 +165,7 @@ function collectPublicCasHashes(value: unknown, out: Set<string> = new Set()): S
     const next = pending.pop();
     if (typeof next === 'string') {
       const m = CAS_REF_RE.exec(next);
-      if (m) out.add(m[1]);
+      if (m?.[1]) out.add(m[1]);
       continue;
     }
     if (!next || typeof next !== 'object' || seen.has(next)) continue;
@@ -690,14 +690,18 @@ export async function captureForkSeed(
     for (let cursor = 0; cursor < queue.length;) {
       const wave: string[][] = [];
       while (cursor < queue.length && wave.length < 4) {
-        wave.push(queue.slice(cursor, cursor + 256));
-        cursor += wave[wave.length - 1].length;
+        const chunk = queue.slice(cursor, cursor + 256);
+        wave.push(chunk);
+        cursor += chunk.length;
       }
       const probes = await Promise.all(wave.map((batch) => host.holdsContent(app.logId, publicNames(batch))));
       const local: string[] = [];
       for (let w = 0; w < wave.length; w++) {
-        const held = new Set(probes[w].held);
-        for (const hash of wave[w]) if (!held.has(hash)) local.push(hash);
+        const probe = probes[w];
+        const batch = wave[w];
+        if (!probe || !batch) continue;
+        const held = new Set(probe.held);
+        for (const hash of batch) if (!held.has(hash)) local.push(hash);
       }
       for (let i = 0; i < local.length; i += 8) {
         const part = local.slice(i, i + 8);
@@ -709,7 +713,8 @@ export async function captureForkSeed(
           const { body, links } = transfer.value;
           inlineBytes += body.byteLength;
           if (total + inlineBytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
-          inlineCas.push({ hash: part[j], bytes: body });
+          const hash = part[j];
+          if (hash !== undefined) inlineCas.push({ hash, bytes: body });
           for (const link of links ?? []) {
             if (visited.has(link)) continue;
             if (visited.size >= FORK_MAX_CAS_NODES) throw refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
@@ -892,14 +897,15 @@ export async function seedForkLog(
   const remaining: { topic: string; domain: string; pubBinding: ForkBinding | undefined; topicSeed: ForkTopicSeed | null }[] = [];
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
-    const layoutDomain = copyDomains.has(layoutBindings[topic]?.domain) ? layoutBindings[topic].domain : undefined;
+    const layoutEntry = layoutBindings[topic];
+    const layoutDomain = layoutEntry && copyDomains.has(layoutEntry.domain) ? layoutEntry.domain : undefined;
     const candidateDomain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
     const domain = candidateDomain && copyDomains.has(candidateDomain) ? candidateDomain : defaultDomain;
     const group = app.groupOfTopic(topic);
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
     const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
     const targetBinding = targetByTopic.get(topic);
-    const topicSeed = Object.hasOwn(pending.seeds, topic) ? pending.seeds[topic] : null;
+    const topicSeed = Object.hasOwn(pending.seeds, topic) ? (pending.seeds[topic] ?? null) : null;
     if (canBatch && group === null && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
       const initialState = topicSeed?.kind === 'json' ? topicSeed.state : pubBinding.initialState;
       const target = targetBinding && targetBinding.domain === domain ? targetBinding : null;
@@ -934,7 +940,9 @@ export async function seedForkLog(
     const results = await app.session.bindTopics(batch);
     for (let i = 0; i < batch.length; i++) {
       const res = results[i];
-      const topicName = (Array.isArray(batch[i].topic) ? batch[i].topic[0] : batch[i].topic) as string;
+      const item = batch[i];
+      if (!item) continue;
+      const topicName = (Array.isArray(item.topic) ? item.topic[0] : item.topic) as string;
       if (res?.ok !== true) throw refused(res?.code ?? 'PAGE_FORK_SEED_REJECTED', `Binding ${topicName} was refused: ${res?.code}`);
       pending.done = [...(pending.done ?? []), topicName];
       seeded.push(topicName);
@@ -959,6 +967,7 @@ export async function seedForkLog(
       if (bound.ok !== true) throw refused(bound.code, `Binding native ${topic} was refused: ${bound.code}`);
     } else {
       if (topicSeed) {
+        if (!module) throw refused('PAGE_FORK_SEED_MISSING', `Seeding ${topic} failed: missing seed module.`);
         const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
         if (bound.ok !== true) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
         // The seed is this copy's alone: never offered to the family (a merge back carries only later work).

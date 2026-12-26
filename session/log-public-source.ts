@@ -83,7 +83,9 @@ export async function openPublicSource(
         if (!readable.has(name)) {
           throw refused('PUBLIC_SOURCE_READ_ONLY', `${name} needs a page of your workspace; this page is read without signing in.`);
         }
-        return methods[name](...(args as never[]));
+        const method = methods[name];
+        if (!method) throw refused('PUBLIC_SOURCE_READ_ONLY', `${name} is not available on this public source session.`);
+        return method(...(args as never[]));
       },
     },
   };

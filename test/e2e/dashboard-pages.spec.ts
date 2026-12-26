@@ -187,7 +187,7 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await page.getByLabel('New note').fill(note);
     await page.getByRole('button', {name:'Save note', exact:true}).click();
     await expect(page.locator('body')).toContainText(note, {timeout:30_000});
-    await expect.poll(async () => page.evaluate(() => (globalThis as any).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
+    await expect.poll(async () => page.evaluate(() => (globalThis as unknown as { tendril?: { session?: { status?: { pendingOperations?: number } } } }).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
 
     await page.getByRole('button', {name:'More'}).click();
     await page.getByRole('menuitem', {name:/Devices/}).click();
@@ -238,7 +238,7 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await expect(owner.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await devices();
     await expect(owner.getByText('Central access (host)')).toHaveCount(0, {timeout:30_000});
-    await expect.poll(async () => owner.evaluate(() => (globalThis as any).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
+    await expect.poll(async () => owner.evaluate(() => (globalThis as unknown as { tendril?: { session?: { status?: { pendingOperations?: number } } } }).tendril?.session?.status?.pendingOperations ?? 0), {timeout:30_000}).toBe(0);
     await owner.close();
 
     // A new device now waits for keys, and Home opens the page for it

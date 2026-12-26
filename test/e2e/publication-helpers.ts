@@ -8,7 +8,7 @@ export type AgentSigner = SigningIdentity;
 export type PublicationReceipt = { branch: string; treeRoot: string; uploaded: number; version?: number; bootstrap?: true };
 export type PublishedAssets = Record<string, { body: string | Uint8Array; type: string }>;
 /** An agent's page API (`createAgentClient(...).page(id)`): its `request` reaches `/api/agent/pages/<id>/…`. */
-export type AgentPage = { request(path: string, init?: { method?: string; body?: unknown }): Promise<any> };
+export type AgentPage = { request(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> };
 /** A page log session that may publish (`bind`): the agent program's, for a page whose log exists. */
 export type ReleaseSession = { publishRelease(release: { branch: string; treeRoot: string; entry: string; files: Record<string, { hash: string; size: number; type: string }> }): unknown };
 

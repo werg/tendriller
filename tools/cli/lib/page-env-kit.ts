@@ -63,7 +63,10 @@ async function withVersions(manifest: EnvManifest): Promise<EnvManifest> {
   const [{ addPackages }, { pythonPackages }, { joinRequiredBy }] = await Promise.all([osEdit(), osPython(), osConverge()]);
   const open = new Set(pypi.map(([name]) => name));
   const packages = Object.fromEntries(entries.filter(([name]) => !open.has(name)));
-  for (const [name, spec] of npm) packages[name] = Object.values((await addPackages(null, [spec])).added)[0];
+  for (const [name, spec] of npm) {
+    const added = Object.values((await addPackages(null, [spec])).added)[0];
+    if (added !== undefined) packages[name] = added;
+  }
   const python = Object.fromEntries(Object.entries(packages).filter(([, spec]) => /^(?:pypi|python-lib):/u.test(spec)));
   if (!pypi.length) return { ...manifest, packages };
   const { added, requiredBy: why } = await addPackages({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: { ...pythonPackages, ...python } }, pypi.map(([, spec]) => spec));
@@ -115,7 +118,8 @@ export async function localPageEnvKit(
     let nodes: { hash: string; bytes: Uint8Array }[] = [];
     let size = 0;
     const send = async () => {
-      if (nodes.length) await session.extensions?.call('log.bind', [{ packages: [{ specifier: '@sandbox/' + nodes[0].hash, ref: 'cas:sha256-' + nodes[0].hash, nodes }], topics: {} }]);
+      const first = nodes[0];
+      if (first) await session.extensions?.call('log.bind', [{ packages: [{ specifier: '@sandbox/' + first.hash, ref: 'cas:sha256-' + first.hash, nodes }], topics: {} }]);
       nodes = []; size = 0;
     };
     // Children before parents, so that what a message leaves behind is always whole

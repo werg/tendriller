@@ -122,7 +122,7 @@ export function renderChart({
       else if (kind === 'step') d += `H${x}V${y}`;
       else d += `L${x},${y}`;
     });
-    if (kind === 'area' && points.length > 1) root.append(svg('path', { d: `${d}L${sx(points.at(-1)![0])},${sy(Math.max(lo, 0))}L${sx(points[0][0])},${sy(Math.max(lo, 0))}Z`, fill: color, 'fill-opacity': 0.15, stroke: 'none' }));
+    if (kind === 'area' && points.length > 1) root.append(svg('path', { d: `${d}L${sx(points.at(-1)![0])},${sy(Math.max(lo, 0))}L${sx(points[0]![0])},${sy(Math.max(lo, 0))}Z`, fill: color, 'fill-opacity': 0.15, stroke: 'none' }));
     root.append(svg('path', { d, fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', ...(dashed.includes(item.name) ? { 'stroke-dasharray': '6 4' } : {}) }));
     const last = points.at(-1);
     if (!last) return; // a series with no points yet
@@ -134,7 +134,9 @@ export function renderChart({
   const readout = el('div', '', 'viz-readout'); readout.setAttribute('aria-live', 'polite'); readout.hidden = true;
   const xsSorted = [...new Set(xs)].sort((a, b) => a - b);
   const show = (x: number): number => {
-    const nearest = xsSorted.reduce((best, value) => Math.abs(value - x) < Math.abs(best - x) ? value : best, xsSorted[0]);
+    const firstX = xsSorted[0];
+    if (firstX === undefined) return 0;
+    const nearest = xsSorted.reduce((best, value) => Math.abs(value - x) < Math.abs(best - x) ? value : best, firstX);
     cross.setAttribute('x1', String(sx(nearest))); cross.setAttribute('x2', String(sx(nearest))); cross.setAttribute('visibility', 'visible');
     const values = series.map(item => {
       const sorted = [...item.points].sort((a, b) => a[0] - b[0]);
@@ -154,20 +156,24 @@ export function renderChart({
   });
   root.addEventListener('pointerleave', hide);
   root.setAttribute('tabindex', '0');
-  root.addEventListener('focus', () => { cursor = show(xsSorted[cursor]); });
+  root.addEventListener('focus', () => {
+    const at = xsSorted[cursor];
+    if (at !== undefined) cursor = show(at);
+  });
   root.addEventListener('blur', hide);
   root.addEventListener('keydown', event => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     cursor = Math.max(0, Math.min(xsSorted.length - 1, cursor + (event.key === 'ArrowRight' ? 1 : -1)));
-    show(xsSorted[cursor]);
+    const at = xsSorted[cursor];
+    if (at !== undefined) show(at);
   });
   figure.append(root, readout);
   if (series.length > 1) {
     const legend = el('ul', undefined, 'viz-legend');
     series.forEach((item, index) => {
       const entry = el('li');
-      const swatch = el('span', undefined, 'viz-swatch'); swatch.style.background = colors[index % colors.length];
+      const swatch = el('span', undefined, 'viz-swatch'); swatch.style.background = colors[index % colors.length] ?? '';
       if (dashed.includes(item.name)) swatch.classList.add('viz-dashed');
       entry.append(swatch, document.createTextNode(item.name));
       legend.append(entry);

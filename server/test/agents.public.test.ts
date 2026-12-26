@@ -61,12 +61,12 @@ it('creates an unclaimed agent, lists only its granted pages and claims it and a
   expect((await agentReq(agent.token, 'POST', '/api/agent/pages', { name: 'x', owner: 'other@example.com' })).status).toBe(400);
   const first = await createPage(agent, { name: 'First' }), second = await createPage(agent, { name: 'Second' });
   expect(first).toMatchObject({ name: 'First', claimed: false, api: `https://tendriller.dev/api/agent/pages/${first.id}` });
-  const listed = await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json() as { pages: any[]; next_cursor: string | null };
+  const listed = await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json() as { pages: Array<{ id: string; [key: string]: unknown }>; next_cursor: string | null };
   const ids = [first.id, second.id].sort();
   expect(listed.pages.map(page => page.id)).toEqual(ids);
   expect(listed.pages[0]).toMatchObject({ scopes: expect.arrayContaining(['host:manage', 'publication:write']), granted_by: 'creator',
     lifetime: 'ad_hoc', claimed: false, application: { id: expect.stringMatching(/^[a-f0-9]{64}$/) }, page_url: expect.stringContaining('.tendriller.site/s/') });
-  const after = await (await agentReq(agent.token, 'GET', `/api/agent/pages?cursor=${ids[0]}`)).json() as { pages: any[] };
+  const after = await (await agentReq(agent.token, 'GET', `/api/agent/pages?cursor=${ids[0]}`)).json() as { pages: Array<{ id: string; [key: string]: unknown }> };
   expect(after.pages.map(page => page.id)).toEqual([ids[1]]);
   expect((await agentReq(agent.token, 'GET', '/api/agent/pages?cursor=bad')).status).toBe(400);
 
@@ -90,7 +90,7 @@ it('creates an unclaimed agent, lists only its granted pages and claims it and a
       .toEqual({ owner_account: account, claimed: 1 });
     expect(await inDO(page.id, t => [t.db.get('owner_account', null), typeof t.db.get('claimed_at', null)])).toEqual([account, 'number']);
   }
-  const listedClaimed = await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json() as { pages: any[] };
+  const listedClaimed = await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json() as { pages: Array<{ claimed: boolean }> };
   expect(listedClaimed.pages.map(page => page.claimed)).toEqual([true, true]);
   for (const page of [strangerPage, elsewherePage]) {
     expect(await env.ACCOUNTS.prepare('SELECT owner_account FROM tendrils WHERE id=?').bind(page.id).first()).toEqual({ owner_account: null });
@@ -142,7 +142,7 @@ it('lets the page owner grant and remove account agents, pick primary, and propa
   // Owner can switch primary agent to helper and back, and clear it.
   const setPrimary = await req(h.page_url + '_tendril/agents/primary', { method: 'PUT', headers: json, body: JSON.stringify({ agent_id: helper.agent.id }) });
   expect(setPrimary.status).toBe(200);
-  expect((await setPrimary.json() as any).primary_agent_id).toBe(helper.agent.id);
+  expect((await setPrimary.json() as { primary_agent_id: string }).primary_agent_id).toBe(helper.agent.id);
 
   // Agent can update its own handle + bio via PATCH /api/agent, propagating to granted pages.
   const dup = await agentReq(helper.token, 'PATCH', '/api/agent', { handle: h.agent.handle.toUpperCase() });
