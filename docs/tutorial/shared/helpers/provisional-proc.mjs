@@ -53,6 +53,10 @@ export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTe
  * @property {string | null} [baseStatus]
  * @property {number} [baseStdoutLen]
  * @property {number} [baseStderrLen]
+ * @property {number | null} [baseTtyCols]
+ * @property {number | null} [baseTtyRows]
+ * @property {boolean | null} [baseTtyRaw]
+ * @property {boolean | null} [baseTtyEcho]
  * @property {boolean} [waitForPeer]
  * @property {DriveReads} [expectedReads] a staged draft's file heads
  * @property {string[]} [paths] the files a staged draft depends on
@@ -1039,9 +1043,14 @@ export function createProvisionalProcController({
       draft.baseStep = next.step ?? draft.baseStep;
       draft.baseCheckpointRoot = next.checkpointRoot ?? null;
       if ('status' in next) {
-        draft.baseStatus = next.status ?? null;
-        draft.baseStdoutLen = outputLength(/** @type {ProcRecord} */ (next));
-        draft.baseStderrLen = (/** @type {ProcRecord} */ (next).stderrBytes ?? (typeof /** @type {ProcRecord} */ (next).stderr === 'string' ? /** @type {ProcRecord} */ (next).stderr.length : 0));
+        const rec = /** @type {ProcRecord} */ (next);
+        draft.baseStatus = rec.status ?? null;
+        draft.baseStdoutLen = outputLength(rec);
+        draft.baseStderrLen = (rec.stderrBytes ?? (typeof rec.stderr === 'string' ? rec.stderr.length : 0));
+        draft.baseTtyCols = rec.tty?.cols ?? null;
+        draft.baseTtyRows = rec.tty?.rows ?? null;
+        draft.baseTtyRaw = rec.tty?.raw ?? null;
+        draft.baseTtyEcho = rec.tty?.echo ?? null;
       }
     }
   };
@@ -1397,6 +1406,10 @@ export function createProvisionalProcController({
       batch.baseStatus!=null && committed.status===batch.baseStatus &&
       batch.baseStdoutLen!=null && outputLength(committed)===batch.baseStdoutLen &&
       batch.baseStderrLen!=null && (committed.stderrBytes ?? (typeof committed.stderr === 'string' ? committed.stderr.length : 0))===batch.baseStderrLen &&
+      (committed.tty?.cols ?? null) != null && (committed.tty?.rows ?? null) != null &&
+      ((committed.tty?.cols ?? null) !== (batch.baseTtyCols ?? null) || (committed.tty?.rows ?? null) !== (batch.baseTtyRows ?? null)) &&
+      (committed.tty?.raw ?? null) === (batch.baseTtyRaw ?? null) &&
+      (committed.tty?.echo ?? null) === (batch.baseTtyEcho ?? null) &&
       ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
     const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
@@ -1688,7 +1701,11 @@ export function createProvisionalProcController({
             baseBasis: procBasis(committed),
           baseStatus: committed?.status ?? null,
           baseStdoutLen: outputLength(committed),
-          baseStderrLen: committed?.stderrBytes ?? (typeof committed?.stderr === 'string' ? committed.stderr.length : 0), authorTimeMs: (lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1)) };
+          baseStderrLen: committed?.stderrBytes ?? (typeof committed?.stderr === 'string' ? committed.stderr.length : 0),
+          baseTtyCols: committed?.tty?.cols ?? null,
+          baseTtyRows: committed?.tty?.rows ?? null,
+          baseTtyRaw: committed?.tty?.raw ?? null,
+          baseTtyEcho: committed?.tty?.echo ?? null, authorTimeMs: (lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1)) };
         } else {
           // A staged draft can be minutes old. Order its fact at submission,
           // so an intervening edit is checked against the original heads.
@@ -1885,6 +1902,10 @@ export function createProvisionalProcController({
           baseStatus: committed?.status ?? null,
           baseStdoutLen: outputLength(committed),
           baseStderrLen: committed?.stderrBytes ?? (typeof committed?.stderr === 'string' ? committed.stderr.length : 0),
+          baseTtyCols: committed?.tty?.cols ?? null,
+          baseTtyRows: committed?.tty?.rows ?? null,
+          baseTtyRaw: committed?.tty?.raw ?? null,
+          baseTtyEcho: committed?.tty?.echo ?? null,
           ...(staged ? { expectedReads: /** @type {DriveReads | undefined} */ (/** @type {NonNullable<typeof getDraftReads>} */ (getDraftReads)() ?? undefined), paths: draftPaths(committed) } : {}),
           parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
           dependsOn: operationJournal?.dependencies() ?? [],
