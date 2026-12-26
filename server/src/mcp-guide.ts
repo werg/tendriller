@@ -4,8 +4,8 @@ import { onboardingDescriptor } from './onboarding';
 import { serviceIdentity } from './service-identity';
 import { serviceReadiness } from './service-state';
 
-export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.mjs';
-import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.mjs';
+export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.ts';
+import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.ts';
 export type AssistantGuideTopic = keyof typeof assistantGuides;
 
 // The CLI install commands for this service, ahead of a start or build guide that does not already carry them.

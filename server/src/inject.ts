@@ -1,6 +1,6 @@
 import { pageBrand } from "./brand";
 import runtimeRelease from "./runtime-release.json";
-import type { RuntimeArtifactFeatures } from "../../contract/index.mjs";
+import type { RuntimeArtifactFeatures } from "../../contract/index.ts";
 import { brand, brandAssets, brandHead, brandStyle } from "./brand";
 import { baseThemeCss } from "./accounts/ui";
 export { landingPage } from "./landing";
@@ -35,17 +35,17 @@ export type InjectConfig = {
   base: string;
   version: number;
   features: Features;
-  application: import("../../contract/application.mjs").ApplicationSelection;
+  application: import("../../contract/application.ts").ApplicationSelection;
   /** Published branch metadata for this document load (multi-branch views). */
   branch?: BranchRuntimeInfo;
   /** Asks the owner's page to draw missing home-screen PNG icons (owner only). */
   iconRaster?: { key: string };
   /** Trusted ML-DSA-65 public keys for verifying system-wide signed broadcasts. */
-  broadcastKeys?: import("../../contract/broadcasts.mjs").BroadcastPublicKey[];
+  broadcastKeys?: import("../../contract/broadcasts.ts").BroadcastPublicKey[];
   /** Nonzero when at least one active system broadcast exists on the service. */
   broadcastLatestSeq?: number;
   /** Authenticated access role of this page load ("owner" | "guest" | "display"). */
-  viewerRole?: import("../../contract/index.mjs").Role;
+  viewerRole?: import("../../contract/index.ts").Role;
   /** A visitor without an account, on a page open to anyone (false: the page knows who this is). */
   signedOut?: boolean;
   /** Optional default facet id bound to the share/invite link that opened this page. */
@@ -53,9 +53,9 @@ export type InjectConfig = {
   /** Server-rendered install branding, not part of the runtime configuration. */
   branding?: PageBranding;
   /** The entry document's page Worker and the WASM it compiles at start (boot-hints.ts). */
-  boot?: import("../../contract/index.mjs").RuntimeBootHints;
+  boot?: import("../../contract/index.ts").RuntimeBootHints;
   /** The signed-in viewer's own paranoid notice (paranoid.ts `viewerParanoiaNotice`); never cached. */
-  paranoia?: import("../../contract/index.mjs").ParanoiaNotice;
+  paranoia?: import("../../contract/index.ts").ParanoiaNotice;
 } & ({ publication: PublicationManifest; documentPath: string } | { publication?: null; documentPath: null });
 
 /** Escapes a JSON string for safe inclusion inside a <script> element. */

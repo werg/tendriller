@@ -2,7 +2,7 @@ import { expect, request, type APIRequestContext, type BrowserContext, type Page
 import { createAgentClient } from '../../dist/sdk/client.mjs';
 import { newAgentSigner, publishAssetGraph, registrationKey, registrationWrapKey, type AgentSigner, type PublicationReceipt } from './publication-helpers';
 
-import { LOCAL_WORKER_SERVICE } from '../../scripts/e2e-network.mjs';
+import { LOCAL_WORKER_SERVICE } from '../../scripts/e2e-network.ts';
 export const SERVICE = LOCAL_WORKER_SERVICE;
 export const OWNER = 'owner@example.test';
 export const OWNER_TOKEN = 'tendriller-local-e2e-session';
@@ -64,7 +64,7 @@ export function client(handle: PageHandle) {
         method: init?.method, headers: init?.headers as Record<string, string>,
         data: init?.body as string | undefined,
       });
-      return new Response(response.status() === 204 ? null : await response.body(), {
+      return new Response(response.status() === 204 ? null : new Uint8Array(await response.body()), {
         status: response.status(), headers: response.headers(),
       });
     } }).page(handle.id, { applicationId: handle.application.id });

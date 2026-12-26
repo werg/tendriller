@@ -2,7 +2,7 @@
 // go through in one go, under the storage budgets, and each release after the retained ones reads a
 // handful of rows for each file, not a table for each file.
 import { expect, it } from 'vitest';
-import { preparePublication } from '../../session/publication.mjs';
+import { preparePublication } from '../../session/publication.ts';
 import { usageSample } from '../src/do-quotas';
 import { MAX_FILES_PER_VERSION } from '../src/limits';
 import { api, create, inDO, type Handle } from './helpers';

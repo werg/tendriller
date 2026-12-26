@@ -1,5 +1,5 @@
 import { hasBackup, restoreBackup, saveBackup } from './release-backup';
-import { actions, advance, policy, type State, type Submission } from '../../contract/release-plan.mjs';
+import { actions, advance, policy, type State, type Submission } from '../../contract/release-plan.ts';
 import { TeamLogs, readMethods } from './release-log';
 import { verifyWorkflow } from './release-github';
 import type { Env } from './env';

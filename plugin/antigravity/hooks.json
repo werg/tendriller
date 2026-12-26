@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./hooks/session-start.mjs",
+        "command": "node ./hooks/session-start.ts",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/stop-check.mjs",
+        "command": "node ./hooks/stop-check.ts",
         "timeout": 10
       }
     ]

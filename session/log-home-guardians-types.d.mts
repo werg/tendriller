@@ -1,5 +1,5 @@
-// GuardianAnswers of session/log-home-guardians.mjs, which exports it under the same name: a type-only file, as its names are quoted.
-import type { GuardianContact, GuardianOverview } from './log-home-guardians.mjs';
+// GuardianAnswers of session/log-home-guardians.ts, which exports it under the same name: a type-only file, as its names are quoted.
+import type { GuardianContact, GuardianOverview } from './log-home-guardians.ts';
 
 /** What the host answers on each trusted-contact route (server/src/home-guardians.ts). */
 export interface GuardianAnswers {

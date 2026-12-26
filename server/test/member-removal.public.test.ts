@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { req } from './helpers';
 import { BOTH, NEITHER, can, closePages, member, page } from './helpers/member-page';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
-import { admissionExtensions } from '../../session/log-admission.mjs';
+import { admissionExtensions } from '../../session/log-admission.ts';
 
 afterEach(closePages);
 

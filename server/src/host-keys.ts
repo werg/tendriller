@@ -12,7 +12,7 @@
 // comes back to a person, as when its team is deleted, follows that person's choice again.
 
 import { HttpError, json, readJson } from './http';
-import { homeInboxId } from '../../contract/keyring.mjs';
+import { homeInboxId } from '../../contract/keyring.ts';
 import { keepsCentralAccess, leaveCentralAccess } from './central-access';
 import { publishedInboxKey } from './home-tendrils';
 import { HOME_RECOVERY_SLOT, type RecoveryBackup } from './home-recovery-storage';

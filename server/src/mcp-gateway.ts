@@ -1,6 +1,6 @@
 import { branded } from './brand';
 import { channelNotices } from "./channel-notices";
-import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.mjs";
+import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.ts";
 /**
  * Hosted `/mcp` JSON-RPC gateway, `/v1/apps/:appId/*` HTTPS polling gateway, and `/connections` UI.
  *
@@ -33,13 +33,13 @@ import {
 } from './oauth-outbound/routes';
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { hostedComputerTools } from './mcp-computer';
-import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.mjs';
+import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.ts';
 import { recordAgentFeedback } from './feedback';
-import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
+import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.ts';
 import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
 import { repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
-import { validateSchema } from '../../contract/index.mjs';
+import { validateSchema } from '../../contract/index.ts';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
   clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
@@ -54,8 +54,8 @@ import {
   formatReplyWithoutListen,
   listenLoopInstructions,
   type IncomingFeedMessage,
-} from '../../contract/agent-listen.mjs';
-import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.mjs';
+} from '../../contract/agent-listen.ts';
+import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
 const PROTOCOL = '2025-11-25';

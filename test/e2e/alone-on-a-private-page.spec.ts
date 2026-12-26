@@ -4,8 +4,8 @@
 // is server/test/alone.public.test.ts.)
 import { test as base, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
-import { LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
-import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
+import { LOCAL_WORKER_PORT } from '../../scripts/e2e-network.ts';
+import { localCertificatePin } from '../../scripts/first-app-fixture.ts';
 import { claim, GUEST2_TOKEN, joinWithInvite, localPageUrl, SERVICE, signInFixture } from './local-helpers';
 
 // TENDRILLER_BROWSER=firefox|webkit runs the same cases there. The fake devices, host rules and

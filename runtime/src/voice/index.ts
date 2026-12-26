@@ -1,5 +1,5 @@
-import type { SpeechStatus } from "../../../contract/voice.mjs";
-import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.mjs";
+import type { SpeechStatus } from "../../../contract/voice.d.mts";
+import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { createSpeechOutput } from "./output";
 import { createPreferences } from "./preferences";
 import { SpeechCapture, classifyCaptureError } from "./capture";
@@ -8,8 +8,8 @@ import { WakeWordCapture, type WakeMode, type WakeState } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
 import { acquireMicrophoneSession, type MicrophoneSession } from "./microphone";
 import { loadSpeechResources, SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
-import type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.mjs";
-export type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.mjs";
+import type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.d.mts";
+export type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.d.mts";
 
 export { matchWakePhrase } from "./wakeword";
 export type { WakeMode, WakeState } from "./wakeword";

@@ -1,5 +1,5 @@
 import { test, expect, request, chromium } from '@playwright/test';
-import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.mjs';
+import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.ts';
 import { shortScratch } from './short-scratch';
 import { agent, claim, client, createPage, deletePage, localPageUrl, openClaimed, publish, publishFiles,
   requester, servedVersion, signInFixture, SERVICE, OWNER, OWNER_TOKEN, OTHER_TOKEN, LOGOUT_TOKEN } from './local-helpers';

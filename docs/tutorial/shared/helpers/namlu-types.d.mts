@@ -1,5 +1,5 @@
 /** The shapes of the Namlu page client (namlu.mjs). */
-import type { NamluError } from './namlu.mjs';
+import type { NamluError } from './namlu.ts';
 import type { Hold, Money, Offer, Offered, Payment } from '../vendor/namlu-money/page.js';
 
 /** What the client uses of a page's session. */

@@ -1,4 +1,4 @@
-import { CONTRACT_VERSION, CORE_RELEASE } from '../../contract/index.mjs';
+import { CONTRACT_VERSION, CORE_RELEASE } from '../../contract/index.ts';
 
 // Task vocabulary maps to the real public owner/API, including boundaries that
 // cannot be inferred from a feature name. This is discovery, not a device probe.

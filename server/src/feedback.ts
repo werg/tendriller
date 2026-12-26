@@ -6,7 +6,7 @@ import {
   FEEDBACK_STATUSES,
   normalizeFeedbackReport,
   type FeedbackRecord,
-} from '../../contract/feedback.mjs';
+} from '../../contract/feedback.ts';
 import { HttpError } from './http';
 import type { Env } from './env';
 

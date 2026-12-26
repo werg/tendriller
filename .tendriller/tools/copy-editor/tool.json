@@ -5,9 +5,9 @@
   "icon": "✏️",
   "kind": "editor",
   "topic": "tool/copy-editor",
-  "reducer": "reducer.mjs",
-  "view": "view.mjs",
-  "actions": "actions.mjs",
+  "reducer": "reducer.ts",
+  "view": "view.ts",
+  "actions": "actions.ts",
   "watch": [
     "server/src/site-copy.json",
     "server/src/site-copy.ts",

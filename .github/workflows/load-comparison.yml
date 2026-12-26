@@ -1,7 +1,7 @@
 name: Page loads against the live release
 
 # Whether this commit opens pages slower than the release production runs, measured on one runner:
-# both builds, visit by visit in turns (scripts/bench/paired.mjs), with this commit's bench. Times
+# both builds, visit by visit in turns (scripts/bench/paired.ts), with this commit's bench. Times
 # differ more between GitHub's machines than a regression does, so only this pairing is compared.
 # Red (compare.mjs --gate): a headline time, the requests or their bytes are worse by more than 5%
 # and beyond the noise. No deployment waits for it.
@@ -67,14 +67,14 @@ jobs:
       - name: Restore the candidate from its packages
         if: env.SELF == '' && inputs.packages != ''
         run: |
-          TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.mjs
+          TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.ts
           npm --prefix tools ci
       - name: The commit to compare with
         id: live
         env:
           AGAINST: ${{ inputs.against }}
         run: |
-          commit=${AGAINST:-$(node scripts/bench/live-release.mjs commit)}
+          commit=${AGAINST:-$(node scripts/bench/live-release.ts commit)}
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
@@ -85,7 +85,7 @@ jobs:
         with:
           directory: live-release
       - name: The live release's published packages
-        run: node scripts/bench/live-release.mjs fetch live-release
+        run: node scripts/bench/live-release.ts fetch live-release
       - name: Build the candidate
         if: env.SELF == '' && inputs.packages == ''
         run: npm run build && npm run build:tools
@@ -94,7 +94,7 @@ jobs:
           PAGES: ${{ matrix.pages }}
         run: |
           candidate=$([ -n "$SELF" ] && echo live-release || echo .)
-          measure() { node scripts/bench/paired.mjs --live live-release --candidate "$candidate" --out .results/load-comparison "$@"; }
+          measure() { node scripts/bench/paired.ts --live live-release --candidate "$candidate" --out .results/load-comparison "$@"; }
           # Pairs (runs x rounds) chosen from the measured noise: scripts/bench/README.md
           case "$PAGES" in
             public) measure --runs 25 --rounds 2 -- --scenarios cold,warm,fresh-large ;;
@@ -108,7 +108,7 @@ jobs:
           TITLE: ${{ matrix.pages }} pages, ${{ matrix.candidate }} against the live release ${{ steps.live.outputs.commit }}
         run: |
           files() { ls .results/load-comparison/$1-*.log | sed 's/\.log$/.json/' | paste -sd,; }
-          node scripts/bench/compare.mjs --gate "$(files live)" "$(files candidate)" --title "$TITLE" --summary "$GITHUB_STEP_SUMMARY"
+          node scripts/bench/compare.ts --gate "$(files live)" "$(files candidate)" --title "$TITLE" --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

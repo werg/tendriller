@@ -1,5 +1,5 @@
-import { createApplicationBinding } from "../../contract/application.mjs";
-import type { ApplicationBackend } from "../../contract/application.mjs";
+import { createApplicationBinding } from "../../contract/application.ts";
+import type { ApplicationBackend } from "../../contract/application.ts";
 import { createPageHost } from "./page-host";
 import { runtimeMark } from "./perf";
 import type { Bus, RuntimeCore, TendrilConfig } from "./types";

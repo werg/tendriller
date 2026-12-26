@@ -2,6 +2,6 @@
   "format": "tendriller-page/v1",
   "name": "code-review",
   "title": "Code review board",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html"
 }

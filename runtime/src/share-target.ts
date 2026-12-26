@@ -1,5 +1,5 @@
 // Local-only Web Share Target inbox reader (reads & deletes entries staged by the page service worker).
-import type { RuntimeShareTarget, SharedPayload } from "../../contract/index.mjs";
+import type { RuntimeShareTarget, SharedPayload } from "../../contract/index.ts";
 
 export const SHARE_INBOX_PREFIX = "tendril-share-inbox:";
 

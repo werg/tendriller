@@ -1,5 +1,5 @@
-import type { AgentLiveStatus, HostedMcpConnectInput, PageAgentRoster, PagePersonEntry, PageViewerInfo, RuntimeAgents } from "../../contract/index.mjs";
-import type { AgentsRosterNotice, PageAgentEntry } from "../../contract/publication-watch.mjs";
+import type { AgentLiveStatus, HostedMcpConnectInput, PageAgentRoster, PagePersonEntry, PageViewerInfo, RuntimeAgents } from "../../contract/index.ts";
+import type { AgentsRosterNotice, PageAgentEntry } from "../../contract/publication-watch.ts";
 import type { TendrilConfig } from "./types";
 
 const storageKey = (pageId: string) => `tendril:agents:${pageId}`;

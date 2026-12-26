@@ -27,7 +27,7 @@ permissions:
   actions: read
 
 env:
-  # scripts/test-cache/run.mjs: run every file and compare with what the cache would have reused.
+  # scripts/test-cache/run.ts: run every file and compare with what the cache would have reused.
   TENDRILLER_TEST_CACHE_FULL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)) && '1' || '0' }}
 
 jobs:
@@ -63,8 +63,8 @@ jobs:
           key: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
           restore-keys: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
       - name: Assign every test unit to a shard
-        run: node scripts/test-cache/run.mjs --plan .results/test-plan.json --shards 6 --server-parts 3
-      - run: node scripts/build-output.mjs pack "$RUNNER_TEMP/build-output.tar"
+        run: node scripts/test-cache/run.ts --plan .results/test-plan.json --shards 6 --server-parts 3
+      - run: node scripts/build-output.ts pack "$RUNNER_TEMP/build-output.tar"
       - uses: actions/upload-artifact@v7
         with:
           name: build-output
@@ -105,7 +105,7 @@ jobs:
         with:
           name: test-plan
           path: .results
-      - run: node scripts/build-output.mjs unpack "$RUNNER_TEMP/build-output.tar"
+      - run: node scripts/build-output.ts unpack "$RUNNER_TEMP/build-output.tar"
       - run: npm --prefix tools ci
       - name: Restore the test cache the plan was made with
         if: needs.build.outputs.test_cache_key != ''
@@ -115,7 +115,7 @@ jobs:
           key: ${{ needs.build.outputs.test_cache_key }}
       - name: Run this shard's test units
         run: >-
-          node scripts/test-cache/run.mjs --plan-file .results/test-plan.json --shard ${{ matrix.shard }} --keep-going
+          node scripts/test-cache/run.ts --plan-file .results/test-plan.json --shard ${{ matrix.shard }} --keep-going
           --report .results/test-shard/report.json --new-entries .results/test-shard/entries
       - uses: actions/upload-artifact@v7
         if: always()
@@ -164,7 +164,7 @@ jobs:
       # exactly once; lists each unit as "ran" or "reused from <commit> (inputs <digest>)".
       - name: Verify every test unit ran or was validly reused
         id: summary
-        run: node scripts/test-cache/summary.mjs --plan .results/test-plan.json --reports .results/test-shards --store .cache/test-results
+        run: node scripts/test-cache/summary.ts --plan .results/test-plan.json --reports .results/test-shards --store .cache/test-results
       - id: test-cache
         if: always()
         run: if [ -f .cache/test-results/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
@@ -210,23 +210,23 @@ jobs:
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
       - name: Qualify the local host with the exact release artifacts
         if: matrix.shard == 1
-        run: node scripts/test-dev-host.mjs --artifacts "$GITHUB_WORKSPACE/dist"
+        run: node scripts/test-dev-host.ts --artifacts "$GITHUB_WORKSPACE/dist"
       - name: Qualify self-hosting on the pinned workerd (upgrades, rollback, sudden stops)
         if: matrix.shard == 1
-        run: node scripts/test-self-host.mjs
+        run: node scripts/test-self-host.ts
       - name: Qualify the self-hosted service behind Caddy (certificates, sockets, a browser)
         if: matrix.shard == 1
         run: |
           curl -fsSL -o "$RUNNER_TEMP/caddy.tgz" https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
           echo "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  $RUNNER_TEMP/caddy.tgz" | sha512sum -c -
           tar -xzf "$RUNNER_TEMP/caddy.tgz" -C "$RUNNER_TEMP" caddy
-          node scripts/test-self-host-proxy.mjs --caddy "$RUNNER_TEMP/caddy"
+          node scripts/test-self-host-proxy.ts --caddy "$RUNNER_TEMP/caddy"
       # Actions mounts a temporary home whose owner can differ from the image's
       # active user. Firefox requires its existing home to belong to that user.
       - name: Match temporary home ownership to the container user
@@ -235,7 +235,7 @@ jobs:
         if: matrix.shard == 1
         run: bash scripts/start-ci-audio.sh
       - name: Run browser suite shard ${{ matrix.shard }}/2
-        run: node scripts/test-browser.mjs --part ${{ matrix.shard }}
+        run: node scripts/test-browser.ts --part ${{ matrix.shard }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -265,7 +265,7 @@ jobs:
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
@@ -325,7 +325,7 @@ jobs:
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
@@ -362,7 +362,7 @@ jobs:
         with:
           name: build-output
           path: ${{ runner.temp }}
-      - run: node scripts/build-output.mjs unpack "$RUNNER_TEMP/build-output.tar"
+      - run: node scripts/build-output.ts unpack "$RUNNER_TEMP/build-output.tar"
       - run: npm --prefix tools ci
       # Builds the real executables from the pinned Node and runs them (the core gate leaves these slow, network-bound tests out).
       - run: npm run test:sea
@@ -437,7 +437,7 @@ jobs:
           name: public-packages
           path: dist
       # Restore SDK and runtime before installing tools, which links both from dist/.
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - id: build
@@ -464,7 +464,7 @@ jobs:
           --out .results/performance/bench.json
       - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
-        run: node scripts/bench/gate.mjs --result .results/performance/bench.json
+        run: node scripts/bench/gate.ts --result .results/performance/bench.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -518,13 +518,13 @@ jobs:
       # A normal deployed host advertises these public versioned downloads.
       # Keep intentional unpublished branch previews in their separate workflow.
       - name: Require the exact public release before deployment
-        run: node scripts/check-published-release.mjs
+        run: node scripts/check-published-release.ts
       - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
-      - run: node scripts/check-deployment-artifacts.mjs
+      - run: node scripts/deployment-bundle.ts
+      - run: node scripts/check-deployment-artifacts.ts
       - name: Check that staging is not already ahead of this commit
         id: current
         run: |
@@ -540,15 +540,15 @@ jobs:
       - if: steps.current.outputs.current == 'true'
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.staging.jsonc
       - if: steps.current.outputs.current == 'true'
-        run: node scripts/publish-runtime.mjs --config server/wrangler.staging.jsonc
+        run: node scripts/publish-runtime.ts --config server/wrangler.staging.jsonc
       - if: steps.current.outputs.current == 'true'
         run: >-
-          node scripts/deploy-config.mjs server/wrangler.staging.jsonc
+          node scripts/deploy-config.ts server/wrangler.staging.jsonc
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
       - if: steps.current.outputs.current == 'true'
         id: smoke
         run: |
-          node scripts/check-deployment.mjs https://staging.tendriller.dev --assistant \
+          node scripts/check-deployment.ts https://staging.tendriller.dev --assistant \
             --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID" \
             --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
@@ -557,15 +557,15 @@ jobs:
       # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
         timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
+        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
-      # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
+      # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
-        run: node scripts/open-creation.mjs --config server/wrangler.staging.jsonc
+        run: node scripts/open-creation.ts --config server/wrangler.staging.jsonc
       - name: Verify the assistant guide after the creation decision
         if: steps.current.outputs.current == 'true'
         run: >-
-          node scripts/check-deployment.mjs https://staging.tendriller.dev --assistant
+          node scripts/check-deployment.ts https://staging.tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
       - name: Record verified staging release on Chronolog release log
@@ -574,11 +574,11 @@ jobs:
         # Best effort: the deployment is already live and verified, so a failed record does not undo or block it;
         # the next step makes the failure an error annotation on the run
         continue-on-error: true
-        run: node scripts/hosted-release.mjs record-host-staging dist/manifest.json
+        run: node scripts/hosted-release.ts record-host-staging dist/manifest.json
       - name: Say that the staging release was not recorded
         if: steps.record.outcome == 'failure'
         run: |
-          echo "::error title=Release log record failed::The verified staging release was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.mjs record-host-staging"
+          echo "::error title=Release log record failed::The verified staging release was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.ts record-host-staging"
           echo "### The verified staging release was not recorded on the Chronolog release log" >> "$GITHUB_STEP_SUMMARY"
 
   staging_acceptance:
@@ -631,13 +631,13 @@ jobs:
         with:
           node-version: 24
       - name: Require the exact public release before deployment
-        run: node scripts/check-published-release.mjs
+        run: node scripts/check-published-release.ts
       - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
-      - run: node scripts/check-deployment-artifacts.mjs
+      - run: node scripts/deployment-bundle.ts
+      - run: node scripts/check-deployment-artifacts.ts
       - name: Check that production is not already ahead of this commit
         id: current
         run: |
@@ -653,14 +653,14 @@ jobs:
       - if: steps.current.outputs.current == 'true'
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.production.jsonc
       - if: steps.current.outputs.current == 'true'
-        run: node scripts/publish-runtime.mjs --config server/wrangler.production.jsonc
+        run: node scripts/publish-runtime.ts --config server/wrangler.production.jsonc
       - if: steps.current.outputs.current == 'true'
         run: >-
-          node scripts/deploy-config.mjs server/wrangler.production.jsonc
+          node scripts/deploy-config.ts server/wrangler.production.jsonc
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
       - if: steps.current.outputs.current == 'true'
         run: >-
-          node scripts/check-deployment.mjs https://tendriller.dev --assistant
+          node scripts/check-deployment.ts https://tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
       # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
@@ -668,15 +668,15 @@ jobs:
       # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
         timeout-minutes: 120
-        run: node scripts/fill-shared-images.mjs https://tendriller.dev
+        run: node scripts/fill-shared-images.ts https://tendriller.dev
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
-      # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
+      # database once its checks pass; a pause made since stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
-        run: node scripts/open-creation.mjs --config server/wrangler.production.jsonc
+        run: node scripts/open-creation.ts --config server/wrangler.production.jsonc
       - name: Verify the assistant guide after the creation decision
         if: steps.current.outputs.current == 'true'
         run: >-
-          node scripts/check-deployment.mjs https://tendriller.dev --assistant
+          node scripts/check-deployment.ts https://tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
       - if: steps.current.outputs.current == 'true'
@@ -685,9 +685,9 @@ jobs:
         # Best effort: the deployment is already live and verified, so a failed record does not undo or block it;
         # the next step makes the failure an error annotation on the run
         continue-on-error: true
-        run: node scripts/hosted-release.mjs record-host-production dist/manifest.json
+        run: node scripts/hosted-release.ts record-host-production dist/manifest.json
       - name: Say that the production deployment was not recorded
         if: steps.record.outcome == 'failure'
         run: |
-          echo "::error title=Release log record failed::The verified production deployment was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.mjs record-host-production"
+          echo "::error title=Release log record failed::The verified production deployment was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.ts record-host-production"
           echo "### The verified production deployment was not recorded on the Chronolog release log" >> "$GITHUB_STEP_SUMMARY"

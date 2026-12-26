@@ -1,5 +1,5 @@
 import { branded } from "./brand";
-import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "../../contract/index.mjs";
+import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "../../contract/index.ts";
 import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
 import { watchNameNotice } from "./name-notice";

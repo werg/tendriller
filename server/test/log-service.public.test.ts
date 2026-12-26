@@ -26,7 +26,7 @@ import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { CHRONOLOG_PROTOCOL, createAuthorityEntry, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews } from '../src/log-service';
-import { firstCentralAccess } from '../../session/log-central-access.mjs';
+import { firstCentralAccess } from '../../session/log-central-access.ts';
 import { hostAnchorsLog, refuseSettlement, testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 

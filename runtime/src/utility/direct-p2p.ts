@@ -1,4 +1,4 @@
-import type { RuntimeApi } from "../../../contract/index.mjs";
+import type { RuntimeApi } from "../../../contract/index.ts";
 import { getAttachedDirectP2pExtensions, onDirectP2pReady, type DirectP2pExtensionsCaller } from "../direct-p2p-bridge";
 import { renderQrSvg } from "../qr";
 import { btn, clearChildren, el } from "./dom";

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import type { BrowserContext } from '@playwright/test';
-import { preflightStaging, STAGING_ORIGIN } from '../../scripts/staging-preflight.mjs';
+import { preflightStaging, STAGING_ORIGIN } from '../../scripts/staging-preflight.ts';
 
 export const staging = STAGING_ORIGIN;
 

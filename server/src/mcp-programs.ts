@@ -4,7 +4,7 @@
 // from the results they signed. A command that landed after one its author had not seen yet has no
 // signed result for the state it met, so there the server's copy of the page ends.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { isStopError, type StoppedCommand } from '../../contract/page-stops.mjs';
+import { isStopError, type StoppedCommand } from '../../contract/page-stops.ts';
 import { HttpError } from './http';
 
 /** What V8 says in a Worker about any program a page brings. */

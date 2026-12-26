@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 
-// scripts/bootstrap/main.mjs
+// scripts/bootstrap/main.ts
 import { createHash as createHash2 } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { freemem, platform, arch, tmpdir, totalmem } from "node:os";
 import { join as join2, resolve as resolve2 } from "node:path";
 import { parseArgs } from "node:util";
 
-// contract/release-verify.mjs
+// contract/release-verify.ts
 import { createHash } from "node:crypto";
 import { mkdirSync, openSync, closeSync, writeFileSync, fsyncSync, renameSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, parse, basename } from "node:path";
 
-// contract/archive.mjs
+// contract/archive.ts
 import { gunzipSync, gzipSync } from "node:zlib";
 var BLOCK = 512;
 var encoder = new TextEncoder();
@@ -41,12 +41,14 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
   let offset = 0;
   let totalBytes = 0;
   let paxPath = null;
-  let headers = 0, ended = false;
+  let headers = 0;
+  let ended = false;
   while (offset + BLOCK <= tar.byteLength) {
     const header = tar.subarray(offset, offset + BLOCK);
     if (header.every((byte) => byte === 0)) {
-      if (paxPath !== null || offset + BLOCK * 2 > tar.byteLength || !tar.subarray(offset).every((byte) => byte === 0))
+      if (paxPath !== null || offset + BLOCK * 2 > tar.byteLength || !tar.subarray(offset).every((byte) => byte === 0)) {
         throw fail("ARCHIVE_CORRUPT", "Invalid tar end marker.");
+      }
       ended = true;
       break;
     }
@@ -61,7 +63,9 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
     const typeFlag = header[156];
     const size = parseOctal(header, 124, 12);
     const dataEnd = offset + size;
-    if (!Number.isSafeInteger(dataEnd) || offset + Math.ceil(size / BLOCK) * BLOCK > tar.byteLength) throw fail("ARCHIVE_CORRUPT", "Truncated tar entry payload.");
+    if (!Number.isSafeInteger(dataEnd) || offset + Math.ceil(size / BLOCK) * BLOCK > tar.byteLength) {
+      throw fail("ARCHIVE_CORRUPT", "Truncated tar entry payload.");
+    }
     const payload = tar.subarray(offset, dataEnd);
     offset += Math.ceil(size / BLOCK) * BLOCK;
     if (typeFlag === 120) {
@@ -70,12 +74,14 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
         const space = payload.indexOf(32, cursor);
         const lengthText = decoder.decode(payload.subarray(cursor, space));
         const length = Number(lengthText);
-        if (space < cursor || !/^[1-9][0-9]*$/u.test(lengthText) || !Number.isSafeInteger(length) || length <= space - cursor + 1 || cursor + length > payload.length || payload[cursor + length - 1] !== 10)
+        if (space < cursor || !/^[1-9][0-9]*$/u.test(lengthText) || !Number.isSafeInteger(length) || length <= space - cursor + 1 || cursor + length > payload.length || payload[cursor + length - 1] !== 10) {
           throw fail("ARCHIVE_CORRUPT", "Invalid PAX record length.");
+        }
         const record = decoder.decode(payload.subarray(space + 1, cursor + length - 1));
         const equal = record.indexOf("=");
         if (equal < 1) throw fail("ARCHIVE_CORRUPT", "Invalid PAX record.");
-        const key = record.slice(0, equal), value = record.slice(equal + 1);
+        const key = record.slice(0, equal);
+        const value = record.slice(equal + 1);
         if (key === "path") paxPath = value;
         if (key === "size" || key === "linkpath") throw fail("ARCHIVE_UNSUPPORTED_ENTRY", "PAX size/link overrides are unsupported.");
         cursor += length;
@@ -108,7 +114,7 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
   return files;
 }
 
-// contract/release-verify.mjs
+// contract/release-verify.ts
 var RELEASE_DOWNLOAD_LIMITS = Object.freeze({
   metadataBytes: 1024 * 1024,
   artifactBytes: 64 * 1024 * 1024,
@@ -149,13 +155,17 @@ function createReleaseDownloader(baseUrl, {
 } = {}) {
   const base = String(baseUrl).replace(/\/+$/u, "");
   const parsedBase = new URL(base);
-  if (parsedBase.protocol !== "https:" || parsedBase.username || parsedBase.password || parsedBase.port || parsedBase.search || parsedBase.hash || !allowedHosts.has(parsedBase.hostname))
+  if (parsedBase.protocol !== "https:" || parsedBase.username || parsedBase.password || parsedBase.port || parsedBase.search || parsedBase.hash || !allowedHosts.has(parsedBase.hostname)) {
     throw fail2("release_expectation_invalid", "Require an allowed public HTTPS release base URL.");
+  }
   const lifetime = signal ? AbortSignal.any([signal, AbortSignal.timeout(limits.timeoutMs)]) : AbortSignal.timeout(limits.timeoutMs);
-  let totalBytes = 0, executableTotal = 0, artifacts = 0;
+  let totalBytes = 0;
+  let executableTotal = 0;
+  let artifacts = 0;
   async function download(file, expectedHash, expectedSize, retain = false) {
-    if (typeof file !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file) || expectedHash !== void 0 && !SHA256_RE.test(expectedHash) || expectedSize !== void 0 && (!Number.isSafeInteger(expectedSize) || expectedSize < 0))
+    if (typeof file !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file) || expectedHash !== void 0 && !SHA256_RE.test(expectedHash) || expectedSize !== void 0 && (!Number.isSafeInteger(expectedSize) || expectedSize < 0)) {
       throw fail2("release_expectation_invalid", "Require a release asset filename and valid hash/size expectations.");
+    }
     if (++artifacts > limits.artifacts) throw fail2("release_size_limit", "Release asset count exceeds its bound.");
     const initial = new URL(`${base}/${file}`);
     const executable = isExecutableAsset(file);
@@ -207,10 +217,7 @@ function createReleaseDownloader(baseUrl, {
         }
       }
     } catch (error) {
-      const code = (
-        /** @type {{ readonly code?: unknown } | null | undefined} */
-        error?.code
-      );
+      const code = error?.code;
       if (typeof code === "string" && code.startsWith("release_")) throw error;
       throw fail2("release_download_failed", `Public release asset ${file} could not be read completely.`);
     }
@@ -230,17 +237,15 @@ function createReleaseDownloader(baseUrl, {
   });
 }
 function ensureSafeDirectory(path) {
-  const full = resolve(path), root = parse(full).root;
+  const full = resolve(path);
+  const root = parse(full).root;
   let current = root;
   for (const segment of full.slice(root.length).split(/[\\/]/u).filter(Boolean)) {
     current = join(current, segment);
     try {
       mkdirSync(current);
     } catch (error) {
-      if (
-        /** @type {NodeJS.ErrnoException} */
-        error.code !== "EEXIST"
-      ) throw error;
+      if (error.code !== "EEXIST") throw error;
     }
     const stat = lstatSync(current);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw fail2("ARCHIVE_PATH_UNSAFE", "Extraction requires real directories, without symbolic links.");
@@ -252,10 +257,7 @@ function writeVerifiedFileAtomic(targetPath, bytes) {
   try {
     if (lstatSync(full).isSymbolicLink()) throw fail2("ARCHIVE_PATH_UNSAFE", "Refusing a symbolic link destination.");
   } catch (error) {
-    if (
-      /** @type {NodeJS.ErrnoException} */
-      error.code !== "ENOENT"
-    ) throw error;
+    if (error.code !== "ENOENT") throw error;
   }
   const temp = `${full}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const fd = openSync(temp, "wx", 420);
@@ -310,7 +312,7 @@ function extractVerifiedTarGz(archiveBytes, targetDirectory, {
   return Object.freeze({ written, preserved, sha256: sha256Hex(bytes) });
 }
 
-// scripts/bootstrap/main.mjs
+// scripts/bootstrap/main.ts
 var EXIT = Object.freeze({ READY: 0, CAPABILITY_MISSING: 2, INTEGRITY_FAILURE: 3, LOCK_CONFLICT: 4 });
 var SHA256_RE2 = /^[a-f0-9]{64}$/u;
 var COMMIT_RE = /^[a-f0-9]{40}$/u;
@@ -323,7 +325,8 @@ var fail3 = (exitCode, code, message, extra = {}) => Object.assign(new Error(mes
 var MINIMUM_NODE_MAJOR = 24;
 async function run() {
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0], 10);
-  if (!process.versions.bun && !globalThis.Deno && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {
+  const denoGlobal = globalThis.Deno;
+  if (!process.versions.bun && !denoGlobal && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {
     throw fail3(
       EXIT.CAPABILITY_MISSING,
       "node_unsupported",
@@ -373,7 +376,7 @@ async function run() {
     });
   }
   let serviceOrigin = null;
-  let readinessState = "project_prepared";
+  const readinessState = "project_prepared";
   if (values.origin) {
     const parsed = new URL(values.origin);
     if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname))) {
@@ -418,19 +421,18 @@ async function run() {
     log(`Fetching pinned release manifest from ${base}/manifest.json`);
     const downloader = createReleaseDownloader(base);
     const manifestBytes = await downloader.download("manifest.json", void 0, void 0, true);
-    const manifest = JSON.parse(
-      /** @type {Buffer} */
-      manifestBytes.toString("utf8")
-    );
+    if (!manifestBytes) throw fail3(EXIT.INTEGRITY_FAILURE, "manifest_missing", "Downloaded release manifest was empty.");
+    const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
     if (manifest.source_commit !== values.release || !manifest.first_app?.file) {
       throw fail3(EXIT.INTEGRITY_FAILURE, "manifest_mismatch", "Downloaded manifest does not match pinned --release commit.");
     }
-    const firstApp = manifest.artifacts?.find((a) => a.role === "first-app" && a.file === manifest.first_app.file);
-    if (!firstApp || !SHA256_RE2.test(firstApp.sha256) || !Number.isSafeInteger(firstApp.size) || firstApp.size < 0) {
+    const firstApp = manifest.artifacts?.find((a) => a.role === "first-app" && a.file === manifest.first_app?.file);
+    if (!firstApp || !firstApp.file || !firstApp.sha256 || !SHA256_RE2.test(firstApp.sha256) || !Number.isSafeInteger(firstApp.size) || (firstApp.size ?? -1) < 0) {
       throw fail3(EXIT.INTEGRITY_FAILURE, "manifest_missing_first_app", "Manifest is missing verified first-app artifact metadata.");
     }
     log(`Downloading verified ${firstApp.file} (${firstApp.size} bytes)`);
     const kit = await downloader.download(firstApp.file, firstApp.sha256, firstApp.size, true);
+    if (!kit) throw fail3(EXIT.INTEGRITY_FAILURE, "first_app_missing", "Downloaded first-app archive was empty.");
     extracted = extractVerifiedTarGz(kit, projectDir, { expectedSha256: firstApp.sha256, preserveExisting: preservePrivate });
   }
   const hasRetainedIdentity = existsSync(join2(projectDir, ".tendriller", "agent", "signing-key.json")) || existsSync(join2(projectDir, ".tendriller", "agent", "credential.json"));
@@ -447,15 +449,16 @@ async function run() {
   }, null, 2) + "\n");
 }
 run().catch((error) => {
-  const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : /^(ARCHIVE_|release_)/u.test(error?.code ?? "") ? EXIT.INTEGRITY_FAILURE : 1;
+  const err = error;
+  const exitCode = Number.isInteger(err?.exitCode) ? err?.exitCode : /^(ARCHIVE_|release_)/u.test(err?.code ?? "") ? EXIT.INTEGRITY_FAILURE : 1;
   process.exitCode = exitCode;
   process.stdout.write(JSON.stringify({
     ok: false,
     exitCode,
     error: {
-      code: error?.code ?? "bootstrap_failed",
-      message: error?.message ?? String(error),
-      ...error?.viableRoutes ? { viableRoutes: error.viableRoutes } : {}
+      code: err?.code ?? "bootstrap_failed",
+      message: err?.message ?? String(error),
+      ...err?.viableRoutes ? { viableRoutes: err.viableRoutes } : {}
     }
   }, null, 2) + "\n");
 });

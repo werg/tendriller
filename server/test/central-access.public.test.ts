@@ -20,8 +20,8 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
-import { syncCentralAccess } from '../../session/log-central-access.mjs';
-import { openLogPage } from '../../session/log-page.mjs';
+import { syncCentralAccess } from '../../session/log-central-access.ts';
+import { openLogPage } from '../../session/log-page.ts';
 
 const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', quietMs: 300, intervalMs: 20 };
 

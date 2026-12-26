@@ -6,11 +6,11 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
-import { HOME_INBOX_ENTRY } from '../../session/log-home.mjs';
+import { HOME_INBOX_ENTRY } from '../../session/log-home.ts';
 import { keyringPublicKeys, pageAccessSummary, pageLogId } from '../src/log-service';
 import { centralAccessOffer } from '../src/central-access';
 import { createTeam, deleteTeam, transferPageToTeam } from '../src/teams';
-import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.mjs';
+import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';
 import { alone, centralOff, close, enter, enterByInvite, first, homeAndPage, homeOf, open, openHome, ownerOf, person, redeem, running, texts, throughHome, until, write, type Device, type HomeDevice } from './helpers/alone';
 

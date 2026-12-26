@@ -17,10 +17,10 @@ on:
       - 'tools/**'
       - 'docs/tutorial/**'
       - '.github/workflows/runtime-matrix.yml'
-      - 'scripts/test/portable-platform.test.mjs'
-      - 'scripts/test/ipc-lock-safety.test.mjs'
-      - 'scripts/test/serverless-lifetime.test.mjs'
-      - 'scripts/test/archive-safety.test.mjs'
+      - 'scripts/test/portable-platform.test.ts'
+      - 'scripts/test/ipc-lock-safety.test.ts'
+      - 'scripts/test/serverless-lifetime.test.ts'
+      - 'scripts/test/archive-safety.test.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'test/artifacts/chronolog-peer-session-*.tgz'
@@ -60,6 +60,6 @@ jobs:
       - name: Qualify portable IPC and storage fences (not reducer SQL, browser, RTC or deployment)
         env:
           NODE_OPTIONS: --max-old-space-size=256
-        run: node --test --test-concurrency=1 scripts/test/portable-platform.test.mjs scripts/test/ipc-lock-safety.test.mjs scripts/test/serverless-lifetime.test.mjs
+        run: node --test --test-concurrency=1 scripts/test/portable-platform.test.ts scripts/test/ipc-lock-safety.test.ts scripts/test/serverless-lifetime.test.ts
       - name: Standalone copied executable smoke check
         run: node scripts/tendriller-bootstrap.mjs --probe-only

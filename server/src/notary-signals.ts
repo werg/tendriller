@@ -1,5 +1,5 @@
 import { LOG_CHANGED_SIGNAL, type RelayedSignal } from '@chronolog/peer-session/log-service';
-import { forSignalSocket } from '../../contract/signal-delivery.mjs';
+import { forSignalSocket } from '../../contract/signal-delivery.ts';
 
 /** How long the relay holds a signal (Chronolog's `SIGNAL_TTL_MS`). */
 const SIGNAL_TTL_MS = 120_000;

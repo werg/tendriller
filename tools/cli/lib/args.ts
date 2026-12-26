@@ -1,0 +1,126 @@
+// Minimal argument parser. Flags in BOOLEAN never take a value; every other
+// `--flag` takes the next argument (or `--flag=value`). `--` ends flag parsing.
+// Short flags: -f (file), -h (help).
+//
+// A switch missing here silently takes the next argument as its value (`--from-dir --message M`
+// fails, `--from-dir dir` eats the folder). tools/cli/test/args.test.mjs keeps this set in step
+// with the help text: every flag written bare in a `[...]` group there, and every flag the CLI reads
+// with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
+
+const SWITCHES = [
+  "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
+  "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
+  "open", "public", "latest", "pack", "verify", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
+  "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
+  "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hidden", "restricted", "archived", "apply", "lift",
+  // session, hub, tunnel & on-demand daemon
+  "on-demand", "no-auto-agent", "passive", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
+  // source & os
+  "publish-preview", "auto", "move-log", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
+  // shared browser companion (`tendril share`)
+  "no-write-approval", "allow-private-net", "readable", "fast",
+  // platform verification (`tendril verify`)
+  "include-aliases", "require-verified-page",
+] as const;
+export const BOOLEAN: Set<string> = new Set(SWITCHES);
+/** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
+export const REPEATABLE = new Set(["param"]);
+
+// The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
+const VALUES = [
+  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "apps", "arg", "artifacts", "as",
+  "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
+  "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
+  "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
+  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
+  "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
+  "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
+  "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
+  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
+  "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
+  "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
+  "role", "room", "rooms", "runs", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
+  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spaces", "spec", "state", "status", "steps",
+  "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
+  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "upstream", "url", "value",
+  "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",
+] as const;
+
+export type ValueFlag = typeof VALUES[number];
+export type BooleanFlag = typeof SWITCHES[number];
+/** What `parseArgs` yields: a switch is a boolean, any other flag its text. */
+export type Flags = Partial<Record<BooleanFlag, boolean>> & Partial<Record<ValueFlag, string>> & { param?: string[] };
+export interface CommandLine {
+  cmd: string | undefined;
+  args: string[];
+  flags: Flags;
+}
+
+const SHORT: Record<string, string> = { f: "file", h: "help", p: "pretty" };
+
+export function parseArgs(argv: string[]): CommandLine {
+  const pos: string[] = [];
+  const flags: Record<string, string | boolean | string[]> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (pos[0] === 'logs' && a === '-f') { flags.follow = true; continue; }
+    if (pos[0] === 'exec' && pos.length === 1 && (a === '-it' || a === '-ti' || a === '-i' || a === '-t')) {
+      // A TTY already forwards stdin. Accept -i -t and -t -i like -it.
+      if (a !== '-i') {
+        flags.tty = true;
+        delete flags.stdin;
+      } else if (!flags.tty) flags.stdin = true;
+      continue;
+    }
+    // Once the program is named its remaining flags belong to the guest.
+    if (pos[0] === 'exec' && pos.length === 2) { pos.push(...argv.slice(i)); break; }
+    if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
+    if (a.startsWith("--") && a.length > 2) {
+      let name = a.slice(2);
+      let value: string | undefined;
+      const eq = name.indexOf("=");
+      if (eq >= 0) { value = name.slice(eq + 1); name = name.slice(0, eq); }
+      if (BOOLEAN.has(name)) {
+        flags[name] = value === undefined ? true : !/^(0|false|no)$/i.test(value);
+      } else {
+        if (value === undefined) {
+          const nextMissing = i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1]);
+          if (pos[0] === 'share' && nextMissing && (name === 'profile' || name === 'cdp')) {
+            value = name === 'profile' ? 'own' : 'auto';
+          } else {
+            if (nextMissing) throw new Error(`--${name} needs a value`);
+            value = argv[++i];
+          }
+        }
+        flags[name] = REPEATABLE.has(name) ? [...((flags[name] as string[] | undefined) ?? []), value] : value;
+      }
+      continue;
+    }
+    if (/^-[a-zA-Z]$/.test(a)) {
+      const name = SHORT[a[1]];
+      if (!name) throw new Error(`unknown flag ${a}`);
+      if (BOOLEAN.has(name)) flags[name] = true;
+      else {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1])) throw new Error(`${a} needs a value`);
+        flags[name] = argv[++i];
+      }
+      continue;
+    }
+    pos.push(a);
+  }
+  return { cmd: pos[0], args: pos.slice(1), flags: flags as Flags };
+}
+
+export function intFlag(v: string, name: string, dflt?: number): number;
+export function intFlag(v: string | undefined, name: string, dflt: number): number;
+export function intFlag(v: string | undefined, name: string, dflt?: undefined): number | undefined;
+export function intFlag(v: string | undefined, name: string, dflt?: number): number | undefined {
+  if (v === undefined) return dflt;
+  const n = Number(v);
+  if (String(v).trim() === "" || !Number.isSafeInteger(n)) {
+    throw Object.assign(new Error(`--${name} must be a safe integer`), { exit: 64 });
+  }
+  return n;
+}

@@ -16,10 +16,10 @@ import { savePublicationOffline } from "./publication";
 import { createInstallation } from "./installation";
 import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
 import type { TendrilConfig } from "./types";
-import type { RuntimeApi, RuntimeServices } from "../../contract/index.mjs";
+import type { RuntimeApi, RuntimeServices } from "../../contract/index.ts";
 import { createTransportBinding } from "./transport";
 import { attachErrorReporter, createErrorTracker } from "./errors";
-import { createSignalBinding } from "../../contract/signals.mjs";
+import { createSignalBinding } from "../../contract/signals.ts";
 import { createWakeLockLease } from "./wake-lock";
 import { createShareTarget } from "./share-target";
 import { createNotifications } from "./notifications";
@@ -32,7 +32,7 @@ import { requestDirectP2pOpen } from "./direct-p2p-bridge";
 async function registerServiceWorker(
   cfg: TendrilConfig,
   core: ReturnType<typeof createCore>,
-  getPublication: () => import("../../contract/index.mjs").PublicationManifest | null | undefined = () => cfg.publication,
+  getPublication: () => import("../../contract/index.ts").PublicationManifest | null | undefined = () => cfg.publication,
 ): Promise<ServiceWorkerRegistration | null> {
   if (!("serviceWorker" in navigator) || !getPublication()) return null;
   if (window.__TENDRIL_NO_SW__) return null;
@@ -69,8 +69,8 @@ async function registerServiceWorker(
 }
 
 export interface RuntimeOptions {
-  application?: import("../../contract/application.mjs").ApplicationBackend;
-  signals?: import("../../contract/signals.mjs").Signals;
+  application?: import("../../contract/application.ts").ApplicationBackend;
+  signals?: import("../../contract/signals.ts").Signals;
   /** Open the page's publication watch and switch to a newly selected release at the next safe point (the hosted tendril.js entry does). */
   watchPublication?: boolean;
   /** Show the paranoid-preference notice the host put in this viewer's document (`cfg.paranoia`; the hosted tendril.js entry does). */
@@ -108,7 +108,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   guardLiveHistoryNavigation(cfg, pinned);
   const fetchLatestPublication = async () => {
     const infoPath = cfg.branch?.id ? `info?branch=${encodeURIComponent(cfg.branch.id)}` : "info";
-    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.mjs").PublicationManifest | null }>(infoPath);
+    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.ts").PublicationManifest | null }>(infoPath);
     return {
       version: typeof info?.version === "number" ? info.version : 0,
       publication: info?.publication ?? null,
@@ -120,7 +120,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   // If the user already opted into offline caching, mirror hot-swapped publications
   // into the existing Service Worker cache in the background (never registers a new SW).
-  const syncHotSwappedOfflineCache = (publication: import("../../contract/index.mjs").PublicationManifest | null | undefined) => {
+  const syncHotSwappedOfflineCache = (publication: import("../../contract/index.ts").PublicationManifest | null | undefined) => {
     if (!publication || typeof navigator === "undefined" || !("serviceWorker" in navigator) || window.__TENDRIL_NO_SW__) return;
     const expectedScope = new URL(cfg.base, location.href).href;
     void navigator.serviceWorker.getRegistration(expectedScope).then(existing => {
@@ -204,7 +204,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.branch ? { branch: Object.freeze({ ...cfg.branch, base: new URL(cfg.branch.base, location.href).href, readable: Object.freeze([...cfg.branch.readable]) }) } : {}),
   });
-  let mountedFacetsCatalog: readonly import("../../contract/index.mjs").FacetDescriptor[] = Object.freeze([]);
+  let mountedFacetsCatalog: readonly import("../../contract/index.ts").FacetDescriptor[] = Object.freeze([]);
   const observe = () => observeCapabilities(() => tracker.status().active, report => core.bus.emit("capabilities", report));
   let capabilityObserver: ReturnType<typeof observe> | null = observe();
   const sensorChanged = () => {

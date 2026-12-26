@@ -1,4 +1,4 @@
-import type { InstallationStatus, RuntimeInstallation } from "../../contract/index.mjs";
+import type { InstallationStatus, RuntimeInstallation } from "../../contract/index.ts";
 
 interface InstallPromptEvent extends Event {
   prompt(): Promise<unknown>;

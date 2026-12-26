@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { RUNTIME_RESOURCES } from "../../runtime/resources.mjs";
+import { RUNTIME_RESOURCES } from "../../runtime/resources.ts";
 
 /** Real browser capture/DSP/adapter; only the microphone source is injected WAV PCM. */
 export async function serveWakePipeline(realModel: boolean) {

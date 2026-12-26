@@ -1,8 +1,8 @@
-// The types of session/native.mjs, which exports each of them under the same name.
+// The types of session/native.ts, which exports each of them under the same name.
 import type { LogOwnerPort, connectLogApplication } from '@chronolog/peer-session/log-service';
-import type { LocalIpcDescriptor } from './ipc.mjs';
-import type { BlobCapableSession } from './publication-blobs.mjs';
-import type { PublicationAsset } from './publication.mjs';
+import type { LocalIpcDescriptor } from './ipc.ts';
+import type { BlobCapableSession } from './publication-blobs.ts';
+import type { PublicationAsset } from './publication.ts';
 
 export type NativeCapability = 'commands' | 'queries' | 'events' | 'content' | 'signals' | 'operations' | 'diagnostics' | 'admission' | 'extensions' | 'publish' | 'replication';
 /** What a binding's clients may do on the owner they attach to. */

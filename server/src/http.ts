@@ -1,6 +1,6 @@
 // HTTP helpers: JSON responses, consistent errors, CORS, bounded body reading.
-import { ContractError } from "../../contract/index.mjs";
-import type { ErrorResponse } from "../../contract/index.mjs";
+import { ContractError } from "../../contract/index.ts";
+import type { ErrorResponse } from "../../contract/index.ts";
 
 export class HttpError extends Error {
   constructor(

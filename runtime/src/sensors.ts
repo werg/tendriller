@@ -3,8 +3,8 @@
 // one stop switch. Wrappers are installed during runtime bootstrap, synchronously
 // from tendril.js before any page script runs.
 
-import type { SensorKind, SensorStatus, ResourcePhase, RegisteredSensorOptions, RegisteredSensorHandle, RegisteredSensorStatus } from "../../contract/index.mjs";
-export type { SensorKind, SensorStatus, ResourcePhase, RegisteredSensorOptions, RegisteredSensorHandle, RegisteredSensorStatus } from "../../contract/index.mjs";
+import type { SensorKind, SensorStatus, ResourcePhase, RegisteredSensorOptions, RegisteredSensorHandle, RegisteredSensorStatus } from "../../contract/index.ts";
+export type { SensorKind, SensorStatus, ResourcePhase, RegisteredSensorOptions, RegisteredSensorHandle, RegisteredSensorStatus } from "../../contract/index.ts";
 
 export interface SensorTracker {
   /** Observed use and unanswered acquisitions are separate, coherent views. */

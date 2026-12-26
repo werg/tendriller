@@ -3,7 +3,7 @@
 import type { Tendril } from './tendril';
 import { serviceIdentityForPage } from './notary-log';
 import { sha256Hex } from './ids';
-import type { State } from '../../contract/release-plan.mjs';
+import type { State } from '../../contract/release-plan.ts';
 
 type Row = { k: string; v: string };
 const encoder = new TextEncoder();

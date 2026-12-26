@@ -1,8 +1,8 @@
-// Types of session/log-home.mjs, which exports them under the same names: a type-only file, so that the
+// Types of session/log-home.ts, which exports them under the same names: a type-only file, so that the
 // declarations of other packages name `@tendriller/core/log-home` for them.
-import type { LogApplicationSession } from './log-primitives.mjs';
-import type { HomeSeal, PageAccessSummary } from './log-home.mjs';
-import type { HomeSealAnswer } from './log-home-keyring.mjs';
+import type { LogApplicationSession } from './log-primitives.ts';
+import type { HomeSeal, PageAccessSummary } from './log-home.ts';
+import type { HomeSealAnswer } from './log-home-keyring.ts';
 
 /** The host's word that a device is an account's. */
 type JoinAttestation = NonNullable<NonNullable<Parameters<LogApplicationSession['requestRecovery']>[0]>['attestation']>;

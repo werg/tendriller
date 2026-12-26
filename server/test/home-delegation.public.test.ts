@@ -17,7 +17,7 @@ import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
-import { HOME_SETUP_FORMAT, HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
+import { HOME_SETUP_FORMAT, HOME_SETUP_KEY } from '../../contract/home-setup.ts';
 import { sha256Hex } from '../src/ids';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;

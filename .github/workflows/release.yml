@@ -27,8 +27,8 @@ jobs:
       - name: Verify the qualified graph before publication
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
-        run: node scripts/deployment-bundle.mjs
+        run: node scripts/deployment-bundle.ts
       - name: Publish source-qualified immutable assets, manifest last
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/publish-release.mjs "$GITHUB_REF" SHA256SUMS
+        run: node scripts/publish-release.ts "$GITHUB_REF" SHA256SUMS

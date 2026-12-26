@@ -4,8 +4,8 @@ import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type Pag
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
 import { createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
-import { forSignalSocket } from '../../contract/signal-delivery.mjs';
-import { findSourceCommit } from '../../contract/source-commits.mjs';
+import { forSignalSocket } from '../../contract/signal-delivery.ts';
+import { findSourceCommit } from '../../contract/source-commits.ts';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
@@ -44,7 +44,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
 import { logServiceOriginRule, publicBase } from './urls';
-import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../../contract/keyring.mjs';
+import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../../contract/keyring.ts';
 import { noteEventWrite } from './mcp-events';
 import { notifyPageLogWrite, openWaits } from './mcp-wait-hold';
 import type { Tendril } from './tendril';
@@ -61,7 +61,7 @@ import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { noteTeamHomeLog } from './home-tendrils';
-import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
+import { HOME_SETUP_KEY } from '../../contract/home-setup.ts';
 import { deviceBrowsers, holdOwnerDevices, noteDeviceBrowser } from './device-browsers';
 import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';

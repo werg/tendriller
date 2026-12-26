@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { callbackUrl, publicAddress, signedHeaders, webhookKey } from '../src/mcp-event-webhook';
 import { commandIsFor } from '../src/mcp-events';
-import { shouldAgentRespond, type AgentMessage } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { shouldAgentRespond, type AgentMessage } from '../../docs/tutorial/shared/helpers/agent-requests.ts';
 
 const secret = (start = 0, length = 32) => 'whsec_' + btoa(String.fromCharCode(...Array.from({ length }, (_, i) => start + i)));
 

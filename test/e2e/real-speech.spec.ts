@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { test, expect } from "@playwright/test";
-import { wordErrorRate } from "./speech-fixture.mjs";
+import { wordErrorRate } from "./speech-fixture.ts";
 
 test("pinned Cactus WASM and Whistle model recognize silence and a known spoken sentence", async ({ page }) => {
   test.skip(process.env.E2E_REAL_SPEECH !== "1", "Use npm run test:e2e:speech-real; CI also runs the cached model workflow");

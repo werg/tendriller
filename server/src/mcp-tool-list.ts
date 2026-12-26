@@ -6,7 +6,7 @@
  * and local `tendril mcp-stdio`). Every tool either reads or writes (no combined legacy aliases).
  * `server/test/mcp-directory.public.test.ts` enforces Anthropic connector directory rules.
  */
-import { mcpToolRepeatable, mcpToolTitle } from '../../contract/mcp-registry.mjs';
+import { mcpToolRepeatable, mcpToolTitle } from '../../contract/mcp-registry.ts';
 import { isClaudeClient } from './accounts/oauth-known-clients';
 
 export const toolTitle = (name: string): string => mcpToolTitle(name);

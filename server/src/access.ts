@@ -1,6 +1,6 @@
 // Authentication resolves identity. Authorization and activity recording are explicit.
 import { browserEndedSql } from './accounts/browsers';
-import type { Role } from "../../contract/index.mjs";
+import type { Role } from "../../contract/index.ts";
 import type { Link, Tendril } from "./tendril";
 import { HttpError } from "./http";
 import { AGENT_ID_RE, sha256Hex } from "./ids";

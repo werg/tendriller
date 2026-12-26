@@ -1,9 +1,9 @@
-// The types of session/os-bridge.mjs, which exports each of them under the same name.
+// The types of session/os-bridge.ts, which exports each of them under the same name.
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import type { LogSubmission } from '@chronolog/peer-session/log-service';
-import type { DriveChunk, DriveStat, OsTopicState, SandboxCommandResult, SandboxReader } from '../contract/sandbox-tools-types.mjs';
-import type { VfsWriteEntry } from '../contract/vfs-write-tree.mjs';
-import type { ChronologView } from '../contract/view-protocol.mjs';
+import type { DriveChunk, DriveStat, OsTopicState, SandboxCommandResult, SandboxReader } from '../contract/sandbox-tools-types.d.mts';
+import type { VfsWriteEntry } from '../contract/vfs-write-tree.ts';
+import type { ChronologView } from '../contract/view-protocol.ts';
 
 /** How a write folded; `outcomes` says it for each of its updates. */
 export interface OsWriteOutcome {

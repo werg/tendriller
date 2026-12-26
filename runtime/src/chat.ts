@@ -9,7 +9,7 @@ import type {
   RuntimeChatOptions,
   RuntimeChatSnapshot,
   RuntimeChatStream,
-} from "../../contract/index.mjs";
+} from "../../contract/index.ts";
 import type { TendrilConfig } from "./types";
 
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;

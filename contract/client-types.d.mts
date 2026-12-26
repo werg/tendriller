@@ -1,6 +1,6 @@
-import type { ServiceDescriptor, WireContracts } from './index.mjs';
-import type { ApplicationSelection } from './application.mjs';
-import type { BroadcastAudience, BroadcastFeedResult, BroadcastPublicKey, ChangelogResponse, ClientVersions, SignedBroadcast } from './broadcasts.mjs';
+import type { ServiceDescriptor, WireContracts } from './index.ts';
+import type { ApplicationSelection } from './application.ts';
+import type { BroadcastAudience, BroadcastFeedResult, BroadcastPublicKey, ChangelogResponse, ClientVersions, SignedBroadcast } from './broadcasts.ts';
 /** A page as the host lists it: name, page_url and application are null while the page's details are momentarily unavailable. */
 export type AgentPage = WireContracts['agentPage'] & { granted?: boolean };
 /** A page the host has just created or granted. */

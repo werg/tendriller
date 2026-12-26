@@ -1,10 +1,10 @@
-import type { RuntimeApi } from "../../../contract/index.mjs";
+import type { RuntimeApi } from "../../../contract/index.ts";
 import { createVoice, type VoiceConsentMode } from "./index";
 import { SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES, SPEECH_MODEL_BYTES } from "./resources";
 import { MAX_WAKE_SESSION_MS } from "./microphone";
 import { utilityBottom, utilityMaxWidth, utilityRight, utilityTop } from "../utility-layout";
-import type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.mjs";
-export type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.mjs";
+import type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.d.mts";
+export type { VoiceControls, VoiceControlsOptions } from "../../../contract/voice.d.mts";
 
 const LANGUAGE_NAMES: Record<string, [string, string]> = {
   en: ["en-US", "English"],

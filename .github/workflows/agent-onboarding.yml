@@ -32,12 +32,12 @@ jobs:
       - name: Read the canonical public session pin
         id: session
         working-directory: core
-        run: node scripts/session-pin.mjs
+        run: node scripts/session-pin.ts
       - uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: core/dist
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         working-directory: core
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}

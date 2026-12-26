@@ -111,7 +111,7 @@ jobs:
         working-directory: source
         env:
           TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
-        run: node scripts/fetch-artifacts.mjs
+        run: node scripts/fetch-artifacts.ts
       - name: Install branch dependencies
         if: steps.before_build.outputs.current == 'true'
         working-directory: source
@@ -140,7 +140,7 @@ jobs:
             const { rotatePreviews } = require(`${process.env.GITHUB_WORKSPACE}/controller/.github/scripts/branch-preview.cjs`);
             await rotatePreviews({ github, context, core, branch: process.env.PREVIEW_BRANCH,
               remove: async previous => execFileSync(process.execPath,
-                [`${process.env.GITHUB_WORKSPACE}/controller/scripts/branch-preview.mjs`, 'delete', '--branch', previous],
+                [`${process.env.GITHUB_WORKSPACE}/controller/scripts/branch-preview.ts`, 'delete', '--branch', previous],
                 { cwd: `${process.env.GITHUB_WORKSPACE}/controller`, stdio: 'inherit' }) });
       - name: Start preview deployment record
         if: steps.current.outputs.current == 'true'
@@ -162,7 +162,7 @@ jobs:
           PREVIEW_GOOGLE_CLIENT_SECRET: ${{ secrets.PREVIEW_GOOGLE_CLIENT_SECRET }}
           PREVIEW_TURNSTILE_SITE_KEY: ${{ secrets.PREVIEW_TURNSTILE_SITE_KEY }}
           PREVIEW_TURNSTILE_SECRET_KEY: ${{ secrets.PREVIEW_TURNSTILE_SECRET_KEY }}
-        run: node controller/scripts/branch-preview.mjs deploy --branch "$PREVIEW_BRANCH" --sha "$PREVIEW_SHA" --source "$GITHUB_WORKSPACE/source"
+        run: node controller/scripts/branch-preview.ts deploy --branch "$PREVIEW_BRANCH" --sha "$PREVIEW_SHA" --source "$GITHUB_WORKSPACE/source"
       - name: Publish preview result
         if: always() && steps.deployment.outputs.id != ''
         uses: actions/github-script@v9
@@ -214,7 +214,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: node scripts/branch-preview.mjs delete --branch "$PREVIEW_BRANCH"
+        run: node scripts/branch-preview.ts delete --branch "$PREVIEW_BRANCH"
       - name: Mark preview deployments inactive
         if: steps.current.outputs.current == 'true'
         uses: actions/github-script@v9

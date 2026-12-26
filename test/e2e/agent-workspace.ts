@@ -7,10 +7,10 @@ import { existsSync } from 'node:fs';
 import { cp, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
-import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.mjs';
+import { TUTORIAL_FILES } from '../../scripts/onboarding.ts';
+import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.ts';
 import { localPageUrl, requester, SERVICE } from './local-helpers';
-import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.ts';
 
 const execute = promisify(execFile);
 

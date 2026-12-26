@@ -3,8 +3,8 @@
 // no application hold, active IME composition, active pointer gesture, or typed draft defers it.
 // Whenever an update is deferred or pinned, listeners immediately receive `phase: "deferred" | "pinned"`
 // with human-readable `reasons` so the UI surfaces a deterministic "Update now" notice.
-import { watchPublicationUpdates as watchPublicationSelection, type AgentsRosterNotice, type McpSyncNotice } from "../../contract/publication-watch.mjs";
-import type { PublicationUpdate, PublicationUpdatePhase } from "../../contract/index.mjs";
+import { watchPublicationUpdates as watchPublicationSelection, type AgentsRosterNotice, type McpSyncNotice } from "../../contract/publication-watch.ts";
+import type { PublicationUpdate, PublicationUpdatePhase } from "../../contract/index.ts";
 import { documentUrl } from "./document";
 import type { TendrilConfig } from "./types";
 import type { PublicationChangeOutcome } from "./slots";

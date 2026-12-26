@@ -1,4 +1,4 @@
-import type { PublicationManifest } from "../../contract/index.mjs";
+import type { PublicationManifest } from "../../contract/index.ts";
 
 const failure = (code: string, message: string) => Object.assign(new Error(message), { code });
 

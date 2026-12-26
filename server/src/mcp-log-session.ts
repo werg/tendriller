@@ -24,7 +24,7 @@ import { sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mc
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
 import { pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
-import { withStops } from '../../contract/page-stops.mjs';
+import { withStops } from '../../contract/page-stops.ts';
 
 /**
  * A command's result as the device that sent it signed it, as every device of a page takes it
@@ -313,7 +313,7 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 
 /** Public, read-only release log connection for the scheduled MCP notice refresh. */
 export async function readMcpAdvisories(pin: { logId: string; logUrl: string; domain: string; viewName: string; expectedCadenceMs: number }, fetcher: typeof fetch) {
-  const { readVerifiedReleaseChannel } = await import('../../contract/release-channel-read.mjs');
+  const { readVerifiedReleaseChannel } = await import('../../contract/release-channel-read.ts');
   const signal = AbortSignal.timeout(20_000);
   return readVerifiedReleaseChannel(
     { logId: pin.logId, logUrl: pin.logUrl, domain: pin.domain, viewName: pin.viewName, authPolicy: 'quorum', expectedCadenceMs: pin.expectedCadenceMs },

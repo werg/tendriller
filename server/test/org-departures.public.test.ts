@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { inDO, req } from './helpers';
 import { BOTH, NEITHER, can, closePages, lastNote, member, page, webhook } from './helpers/member-page';
-import { admissionExtensions, type Departure } from '../../session/log-admission.mjs';
+import { admissionExtensions, type Departure } from '../../session/log-admission.ts';
 import { invitedAccounts, syncGitHubOrgGroups } from '../src/groups/org-groups';
 import { noteInvited } from '../src/groups/org-members';
 

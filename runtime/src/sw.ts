@@ -2,7 +2,7 @@ import { encodePublicationPath, validPublicationPath } from "./paths";
 // A publication owns an immutable page/runtime asset graph. Live APIs are never
 // cached. Client-to-publication bindings survive worker restarts, so a deferred
 // reload cannot mix an old executing page with a new component or runtime.
-import type { PublicationManifest, PublicationAsset } from "../../contract/index.mjs";
+import type { PublicationManifest, PublicationAsset } from "../../contract/index.ts";
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
 const SCOPE = sw.registration.scope;

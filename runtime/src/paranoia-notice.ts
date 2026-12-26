@@ -7,7 +7,7 @@
 // on the viewer's own page it says how to turn paranoid mode on. Nothing is written to any log,
 // and the dismissal stays in this browser. The notice lives in a closed shadow root: page code
 // cannot read it casually, though page code runs in the same document and can observe layout.
-import type { ParanoiaNotice } from "../../contract/index.mjs";
+import type { ParanoiaNotice } from "../../contract/index.ts";
 import type { TendrilConfig } from "./types";
 
 interface ViewerParanoia { owner: boolean; trades: readonly string[] }

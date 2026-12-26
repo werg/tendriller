@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { build } from "../../scripts/lib/esbuild.mjs";
+import { build } from "../../scripts/lib/esbuild.ts";
 import { test, expect } from "@playwright/test";
 
 // The kit dashboard and feedback helpers in a real DOM (keyboard, pointer, layout). The page's chat

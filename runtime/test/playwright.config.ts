@@ -1,6 +1,6 @@
 // Runtime tests: npx playwright test --config runtime/test/playwright.config.ts  (after npm run build)
 import { defineConfig, devices } from "@playwright/test";
-import { testWorkers } from "../../scripts/lib/test-workers.mjs";
+import { testWorkers } from "../../scripts/lib/test-workers.ts";
 
 export default defineConfig({
   testDir: ".",

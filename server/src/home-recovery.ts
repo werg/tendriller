@@ -3,8 +3,8 @@
 // `keyring:recovery`); every account or passkey copy of it is kept under its enrollment (the
 // keyring key's hash), so a new code leaves earlier copies unusable.
 import { deviceSubjectOf, principalOfSubject } from './log-authority';
-import { sealKeyBytes } from '../../contract/key-envelope.mjs';
-import { recoveryEnrollmentId } from '../../contract/keyring.mjs';
+import { sealKeyBytes } from '../../contract/key-envelope.ts';
+import { recoveryEnrollmentId } from '../../contract/keyring.ts';
 import { forgetCentralChoice } from './central-access';
 import { accountHostKeys, allowHostKeys } from './host-keys';
 import { HttpError, json, readJson } from './http';

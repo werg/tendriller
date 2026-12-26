@@ -5,7 +5,7 @@ import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { generateConnectionKey, sealHostConfigSecret } from '../src/oauth-outbound/crypto';
 import { resolveProvider } from '../src/oauth-outbound/providers';
 import type { Env } from '../src/env';
-import { unsealAgentTokens, consumeConnectionCallbackFragment } from '../../contract/connections.mjs';
+import { unsealAgentTokens, consumeConnectionCallbackFragment } from '../../contract/connections.ts';
 import { sha256Hex } from '../src/ids';
 import { applyPlanToAccount } from '../src/billing/entitlements';
 import { route } from '../src/router';

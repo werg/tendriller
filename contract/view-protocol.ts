@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Pure portable codecs and validators for bidirectional Tendriller <-> chronolog-os protocols:
+ * - `chronolog-view/v1`: declarative native HTML widget tree (metrics, tables, diffs, SVG, forms, buttons)
+ */
+
+/** A widget of a view. Fields other than `type` depend on it; the renderer checks each one it reads. */
+export interface ViewNode {
+  readonly type: string;
+  readonly children?: readonly ViewNode[];
+  readonly [field: string]: unknown;
+}
+
+export interface ChronologView {
+  readonly format: 'chronolog-view/v1';
+  readonly root: ViewNode;
+  readonly [field: string]: unknown;
+}
+
+export const VIEW_PROTOCOL_FORMAT = 'chronolog-view/v1' as const;
+
+export const VIEW_NODE_TYPES: ReadonlySet<string> = Object.freeze(new Set([
+  'stack',
+  'row',
+  'card',
+  'heading',
+  'text',
+  'badge',
+  'metrics',
+  'table',
+  'diff',
+  'code',
+  'markdown',
+  'svg',
+  'form',
+  'button',
+  'divider',
+  'progress',
+  'list',
+]));
+
+const MAX_VIEW_DEPTH = 16;
+const MAX_VIEW_NODES = 400;
+const MAX_STRING_BYTES = 128 * 1024;
+
+/** Whether `value` is a view with a known root widget (its children are not checked). */
+export function isChronologView(value: unknown): value is ChronologView {
+  if (!value || typeof value !== 'object') return false;
+  const { format, root } = value as { format?: unknown; root?: { type?: unknown } | null };
+  return Boolean(
+    format === VIEW_PROTOCOL_FORMAT &&
+    root &&
+    typeof root === 'object' &&
+    typeof root.type === 'string' &&
+    VIEW_NODE_TYPES.has(root.type),
+  );
+}
+
+/** Validate a `chronolog-view/v1` payload within safe rendering bounds. */
+export function validateChronologView(doc: unknown): { ok: true; nodeCount: number } | { ok: false; error: string } {
+  if (!isChronologView(doc)) {
+    return { ok: false, error: `Expected object with format="${VIEW_PROTOCOL_FORMAT}" and valid root node` };
+  }
+  let count = 0;
+  const checkNode = (value: unknown, depth: number): string | null => {
+    if (!value || typeof value !== 'object') return 'Node must be an object';
+    const node = value as { readonly [field: string]: unknown };
+    if (depth > MAX_VIEW_DEPTH) return 'View tree exceeds maximum nesting depth';
+    if (++count > MAX_VIEW_NODES) return 'View tree exceeds maximum node count';
+    if (typeof node.type !== 'string' || !VIEW_NODE_TYPES.has(node.type)) {
+      return `Unsupported view node type: ${String(node.type)}`;
+    }
+    for (const key of ['text', 'title', 'code', 'markdown', 'svg', 'diff', 'label']) {
+      const text = node[key];
+      if (typeof text === 'string' && text.length > MAX_STRING_BYTES) {
+        return `Field "${key}" exceeds maximum string size`;
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        const err = checkNode(child, depth + 1);
+        if (err) return err;
+      }
+    }
+    return null;
+  };
+  const err = checkNode(doc.root, 0);
+  return err ? { ok: false, error: err } : { ok: true, nodeCount: count };
+}
+
+/** Extract a `chronolog-view/v1` JSON object from tool stdout or a `proc.frame`. */
+export function parseChronologViewFromOutput(raw: unknown): ChronologView | null {
+  if (isChronologView(raw)) return raw;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isChronologView(parsed)) return parsed;
+    } catch { /* ignore */ }
+  }
+  // Also support fenced or last-line JSON emission after normal CLI logs
+  const lines = trimmed.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('{') || !line.includes(VIEW_PROTOCOL_FORMAT)) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (isChronologView(parsed)) return parsed;
+    } catch { /* ignore */ }
+  }
+  return null;
+}

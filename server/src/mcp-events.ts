@@ -6,7 +6,7 @@
 // time, so a scan and a delivery never overlap.
 
 import { decodeAnyEntry, hexToBytes, readContents, readEntry, type LogEntry, type StoredLogEntry } from '@chronolog/peer-session';
-import { isAddressedToAgent } from '../../contract/agent-routing.mjs';
+import { isAddressedToAgent } from '../../contract/agent-routing.ts';
 import { activeGrant } from './accounts/oauth-data';
 import { pageAgents } from './agent-grants';
 import { selectedApplication } from './application';

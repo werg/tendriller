@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "chronolog-desktop",
   "title": "Chronolog OS",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "worker": {
     "derive": "submitters",
     "settlement": "os",
@@ -41,7 +41,7 @@
   "compactWorker": false,
   "modules": [
     "sim",
-    "worker-extensions.mjs"
+    "worker-extensions.ts"
   ],
   "copy": [
     "AGENTS.md",
@@ -51,7 +51,7 @@
     "doom-engine.mjs",
     "fifteen.json",
     "life-engine.json",
-    "life-engine.mjs",
+    "life-engine.ts",
     "life.json",
     "notebook.json",
     "os-image.json",

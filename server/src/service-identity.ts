@@ -1,4 +1,4 @@
-import { CORE_RELEASE } from '../../contract/index.mjs';
+import { CORE_RELEASE } from '../../contract/index.ts';
 import type { Env } from './env';
 import runtime from './runtime-release.json';
 import { isBranchPreview, publicBase } from './urls';

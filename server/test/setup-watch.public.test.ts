@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { api, create, inDO, req } from './helpers';
 import { notifySetupChanged } from '../src/setup-watch';
-import { SETUP_WATCH_PROTOCOL } from '../../contract/setup.mjs';
+import { SETUP_WATCH_PROTOCOL } from '../../contract/setup.ts';
 const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': SETUP_WATCH_PROTOCOL };
 const next = (socket: WebSocket) => new Promise<any>(resolve => socket.addEventListener('message', e => resolve(JSON.parse(e.data as string)), { once: true }));
 

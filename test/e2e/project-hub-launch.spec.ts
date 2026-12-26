@@ -5,7 +5,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
-import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.mjs';
+import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.ts';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, SERVICE, signInFixture } from './local-helpers';
 

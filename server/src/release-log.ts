@@ -16,7 +16,7 @@ import {
 import { publicNames } from './log-authority';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { products, initial, type State, type Candidate } from '../../contract/release-plan.mjs';
+import { products, initial, type State, type Candidate } from '../../contract/release-plan.ts';
 import type { Tendril } from './tendril';
 
 const TEAM_RELEASE_REDUCER = `export default {

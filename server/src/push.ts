@@ -1,5 +1,5 @@
 // Zero-dependency Web Push (RFC 8292 VAPID ES256 + RFC 8291 aes128gcm) using standard Web Crypto.
-import type { Role } from "../../contract/index.mjs";
+import type { Role } from "../../contract/index.ts";
 import type { Env } from "./env";
 import type { Tendril } from "./tendril";
 import { HttpError } from "./http";

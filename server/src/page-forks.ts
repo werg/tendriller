@@ -16,7 +16,7 @@ import { HOUR } from './limits';
 import { allocateFork, allocateTransitoryFork, findAllocatedPage, type AllocatedOwnerPage, type RoomStyle, type RoomVisibility } from './owner-pages';
 import { requireWritesOpen } from './service-state';
 import { pageOriginForLabel, pageUrl } from './urls';
-import { validateSchema, schemas } from '../../contract/index.mjs';
+import { validateSchema, schemas } from '../../contract/index.ts';
 
 export const DEFAULT_TRANSITORY_PARTICIPANT_CAP = 10;
 

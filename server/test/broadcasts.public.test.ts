@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { agentReq, BASE, create, createAgent, inDO, req } from "./helpers";
 import { HUB_PROTOCOL } from "../src/agents";
 import { sha256Hex } from "../src/ids";
-import { generateBroadcastKeyPair, verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.mjs";
+import { generateBroadcastKeyPair, verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.ts";
 import { listActiveBroadcasts, publicBroadcastKeys } from "../src/broadcasts";
 import { hostedReducerSandbox } from "../src/mcp-log-session";
 import type { Env } from "../src/env";
@@ -357,7 +357,7 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
 });
 
 it('a pinned host serves cached quorum advisories separately and refuses older cuts', async () => {
-  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.mjs');
+  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.ts');
   const { refreshChannelNotices, channelNotices } = await import('../src/channel-notices');
   const fixture = await releaseChannelFixture('channel/production', { sandbox: () => hostedReducerSandbox() });
   const host = { FILES: env.FILES, OFFICIAL_RELEASE_CHANNEL_LOG_ID: fixture.source.logId,
@@ -375,7 +375,7 @@ it('a pinned host serves cached quorum advisories separately and refuses older c
 });
 
 it('channel notices are read from R2 once a minute per isolate, and at once after a refresh publishes', async () => {
-  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.mjs');
+  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.ts');
   const { refreshChannelNotices, channelNotices, CHANNEL_NOTICES_TTL_MS } = await import('../src/channel-notices');
   const fixture = await releaseChannelFixture('channel/production', { sandbox: () => hostedReducerSandbox() });
   let gets = 0;

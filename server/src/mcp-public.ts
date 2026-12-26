@@ -19,7 +19,7 @@
  *   in Room Chat.
  */
 import { bindApplicationSession, type ApplicationDefinition } from '@chronolog/peer-session';
-import { principalIdOf } from '../../contract/principal.mjs';
+import { principalIdOf } from '../../contract/principal.ts';
 import {
   MemoryBytesStore,
   createLogIdentity,
@@ -33,7 +33,7 @@ import {
   clampListenSeconds,
   extractNewFeedMessages,
   listenLoopInstructions,
-} from '../../contract/agent-listen.mjs';
+} from '../../contract/agent-listen.ts';
 import {
   PROGRAM_TOOLS,
   buildAgentMessageInput,
@@ -41,13 +41,13 @@ import {
   finalizeListenResult,
   formatAgentMessageOutcome,
   parsePresenceArgs,
-} from '../../contract/page-mcp.mjs';
+} from '../../contract/page-mcp.ts';
 import {
   dispatchSandboxMcpTool,
   isSandboxMcpTool,
   sandboxMcpToolAccess,
-} from '../../contract/sandbox-mcp.mjs';
-import { bytesToHex, hexToBytes, hmacSha256 } from '../../contract/codec.mjs';
+} from '../../contract/sandbox-mcp.ts';
+import { bytesToHex, hexToBytes, hmacSha256 } from '../../contract/codec.ts';
 import { openAnonymousWrites } from './log-authority';
 import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
 import { pageDefinition } from './log-definition';

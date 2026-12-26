@@ -1,10 +1,10 @@
 name: Desktop e2e matrix
 
-# The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.mjs, one variant per
+# The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.ts, one variant per
 # DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly and on
 # demand. A run per push took the runners a deploy was waiting for.
 #
-# A variant passes only on positive evidence (scripts/desktop-e2e-ci.mjs): a TAP summary that says
+# A variant passes only on positive evidence (scripts/desktop-e2e-ci.ts): a TAP summary that says
 # every test the file declares passed, none failed, skipped, todo or cancelled, the variant's own
 # scenario among them, and a clean exit. A run that did not finish, or whose flag no longer selects
 # its scenario, fails. The OS packages are the archives pinned in test/artifacts/external.json,
@@ -60,15 +60,15 @@ jobs:
         id: playwright
       - run: npm run build:artifacts
         id: build
-      - run: node scripts/desktop-e2e-ci.mjs inputs --variant ${{ matrix.variant }}
+      - run: node scripts/desktop-e2e-ci.ts inputs --variant ${{ matrix.variant }}
         id: inputs
-      - run: node scripts/desktop-e2e-ci.mjs run --variant ${{ matrix.variant }} --out "$OUT"
+      - run: node scripts/desktop-e2e-ci.ts run --variant ${{ matrix.variant }} --out "$OUT"
         id: run
       - name: Job summary
         if: always()
         env:
           STEPS: ${{ toJSON(steps) }}
-        run: node scripts/desktop-e2e-ci.mjs report --variant ${{ matrix.variant }} --out "$OUT"
+        run: node scripts/desktop-e2e-ci.ts report --variant ${{ matrix.variant }} --out "$OUT"
       - name: Upload the result
         if: always()
         uses: actions/upload-artifact@v7
@@ -108,4 +108,4 @@ jobs:
       - name: Matrix summary
         env:
           MATRIX_RESULT: ${{ needs.e2e.result }}
-        run: node scripts/desktop-e2e-ci.mjs summary --results results --matrix-result "$MATRIX_RESULT"
+        run: node scripts/desktop-e2e-ci.ts summary --results results --matrix-result "$MATRIX_RESULT"

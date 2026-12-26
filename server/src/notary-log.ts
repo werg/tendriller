@@ -312,7 +312,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 }
 
 import { createLogServiceHandler, decodeLogValue, decodeLogWire, encodeLogValue, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
-import { bytesToHex } from '../../contract/codec.mjs';
+import { bytesToHex } from '../../contract/codec.ts';
 import { anchorDutyAfterWrite } from './log-anchors';
 import { type AuthorityRegisters, type Level, cachedGenesis, decodeAnyEntry, deviceSubjectOf, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, principalOfSubject, registersParanoid } from './log-authority';
 import { refuseHeldDevice } from './held-devices';

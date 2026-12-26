@@ -12,10 +12,10 @@
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
 import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
-import { principalIdOf } from '../../contract/principal.mjs';
+import { principalIdOf } from '../../contract/principal.ts';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
-import { readHistoryEvents } from '../../contract/history-events.mjs';
+import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -23,22 +23,22 @@ import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, 
 import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
-import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
+import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
-import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
-import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.mjs';
-import { createSourceRepo, readSourceTreeText } from '../../contract/source.mjs';
-import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.mjs';
+import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
+import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.ts';
+import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
+import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
 import {
   discoverLogTools,
-} from '../../contract/sandbox-tools.mjs';
+} from '../../contract/sandbox-tools.ts';
 import {
   dispatchSandboxMcpTool,
   isSandboxMcpTool,
   sandboxMcpToolAccess,
-} from '../../contract/sandbox-mcp.mjs';
+} from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription, endEventSubscriptions } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
@@ -62,10 +62,10 @@ import {
   formatReplyWithoutListen,
   shouldListenAfter,
   type IncomingFeedMessage,
-} from '../../contract/agent-listen.mjs';
+} from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
-import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.mjs';
+import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { hostedCallError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {

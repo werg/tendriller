@@ -44,7 +44,7 @@ export interface UpstreamContext {
   readonly sandbox?: () => QuickJsSandbox;
   readonly builtins?: BuiltinRuntime;
   readonly signal?: AbortSignal;
-  readonly openUpstream?: typeof import('./source-upstreams.mjs').openUpstream;
+  readonly openUpstream?: typeof import('./source-upstreams.ts').openUpstream;
 }
 /** A pinned commit, checked and in memory. */
 export interface FetchedPin {

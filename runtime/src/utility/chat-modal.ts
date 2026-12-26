@@ -5,13 +5,13 @@ import type {
   RuntimeChatAttachment,
   RuntimeChatMessage,
   RuntimeChatStream,
-} from "../../../contract/index.mjs";
-import { KEYS_LATE_MS } from "../../../contract/limits.mjs";
-import { createChatFeed } from "../../../session/chat-feed.mjs";
+} from "../../../contract/index.ts";
+import { KEYS_LATE_MS } from "../../../contract/limits.ts";
+import { createChatFeed } from "../../../session/chat-feed.ts";
 import { chatView, mentionName } from "../chat";
 import { admissionMember, openToRead } from "../transport";
-import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.mjs";
-import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
+import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.ts";
+import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.ts";
 import { btn, clearChildren, el, handleColor, iconEl, setData } from "./dom";
 import { addressedDraft, roomThreads, codeBlock, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
 

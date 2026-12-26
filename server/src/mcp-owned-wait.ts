@@ -11,7 +11,7 @@
  */
 import { HttpError } from './http';
 import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
-import { formatOwnedWaitText } from '../../contract/agent-listen.mjs';
+import { formatOwnedWaitText } from '../../contract/agent-listen.ts';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 

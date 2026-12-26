@@ -1,5 +1,5 @@
 import { releaseChannelSource } from './descriptor';
-import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.mjs';
+import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.ts';
 /**
  * Home provisioning: reserve Personal or Organization Home setup shells with zero local CLI
  * (`provisionHomeWithSteward`). Only the owner's browser opens Home's page log; the host never

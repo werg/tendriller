@@ -3,7 +3,7 @@
 // Each case is one way in, through the service's own routes as a browser takes them (helpers/alone.ts).
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
+import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { applyPlanToAccount } from '../src/billing/entitlements';
 import { recordGoogleWorkspaceDomain } from '../src/groups/org-groups';
 import { BASE, create, createPage, inDO, req, type Handle } from './helpers';

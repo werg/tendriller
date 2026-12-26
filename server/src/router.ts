@@ -8,7 +8,7 @@ import { runtimeAsset, immutableAsset, COMPRESSED_RUNTIME_FILE } from "./runtime
 import runtimeRelease from "./runtime-release.json";
 import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
-import { schemaDocument } from "../../contract/index.mjs";
+import { schemaDocument } from "../../contract/index.ts";
 // Worker router: authenticates nothing per-tendril itself; it routes to the Durable Object.
 import type { Env } from "./env";
 import { routeAuth, serviceSession } from "./accounts/auth";

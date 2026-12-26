@@ -1,7 +1,7 @@
 // How a hosted source tool reaches the pages an application builds on (contract/source-upstreams.mjs).
 // Requests are an anonymous visitor's: a page on this service answers through this Worker's own
 // router, under the rules any visitor meets; another service over HTTPS, never through a redirect.
-import type { UpstreamContext } from '../../contract/source-upstreams.mjs';
+import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import type { Env } from './env';
 import { HttpError } from './http';
 import { hostedReducerSandbox } from './mcp-log-session';

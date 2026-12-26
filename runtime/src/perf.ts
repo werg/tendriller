@@ -1,6 +1,6 @@
 // Local, no-network performance inspection: the `tendril:*` boot timeline (page and
 // session Worker phases recorded by `@tendriller/core/timeline`) plus navigation timing.
-import type { RuntimePerf } from "../../contract/index.mjs";
+import type { RuntimePerf } from "../../contract/index.ts";
 
 const PREFIX = "tendril:";
 const round = (value: number) => Math.round(value * 10) / 10;

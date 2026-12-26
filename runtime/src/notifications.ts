@@ -1,5 +1,5 @@
 // Opt-in Web Push notification management and PWA App Badging (zero eager network work).
-import type { NotificationStatus, RuntimeInstallation, RuntimeNotifications } from "../../contract/index.mjs";
+import type { NotificationStatus, RuntimeInstallation, RuntimeNotifications } from "../../contract/index.ts";
 
 function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64Url.length % 4)) % 4);

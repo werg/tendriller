@@ -1,4 +1,4 @@
-import { RESOURCE_LIMITS } from "../../contract/limits.mjs";
+import { RESOURCE_LIMITS } from "../../contract/limits.ts";
 export const MB = 1024 * 1024;
 /** Default per-account caps; configurable in service_state (NULL = unlimited). */
 export const ACTIVE_PAGE_LIMIT = 20;

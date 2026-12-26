@@ -58,14 +58,14 @@ jobs:
         run: |
           node --input-type=module -e 'import assert from "node:assert/strict";import{readFile}from"node:fs/promises";import{createHash}from"node:crypto";const s=process.env.EXPECTED_SOURCE;assert.match(s,/^[a-f0-9]{40}$/);const b=await readFile("dist/manifest.json");assert.equal(createHash("sha256").update(b).digest("hex"),process.env.EXPECTED_MANIFEST_SHA256);assert.equal(JSON.parse(b).source_commit,s);'
       - name: Restore the exact sealed deployment before the read-only container mount
-        run: node scripts/deployment-bundle.mjs
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       - run: docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
-      - run: node test/e2e/network-qualification/run.mjs --cpus 2 --memory-mib 2048 --output "$RUNNER_TEMP/network-controls"
-      - run: node test/e2e/network-qualification/run.mjs --cpus 2 --memory-mib 2048 --browser-controls --output "$RUNNER_TEMP/network-browser-controls"
+      - run: node test/e2e/network-qualification/run.ts --cpus 2 --memory-mib 2048 --output "$RUNNER_TEMP/network-controls"
+      - run: node test/e2e/network-qualification/run.ts --cpus 2 --memory-mib 2048 --browser-controls --output "$RUNNER_TEMP/network-browser-controls"
       - name: Exercise the restored kit under real packet faults and browser lifecycle changes
-        run: node test/e2e/network-qualification/run.mjs --cpus 2 --memory-mib 3072 --artifact-root "$GITHUB_WORKSPACE" --profile suite --output "$RUNNER_TEMP/network-first-app"
+        run: node test/e2e/network-qualification/run.ts --cpus 2 --memory-mib 3072 --artifact-root "$GITHUB_WORKSPACE" --profile suite --output "$RUNNER_TEMP/network-first-app"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

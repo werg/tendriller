@@ -1,0 +1,136 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { openSharedSigner, openAgentWrapKeys, reenrollWorkspace } from '../lib/workspace.ts';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
+
+test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced credential, releases page refs and never deletes local device stores', async t => {
+  const dir = tempDir(t, 'ws-reenroll-');
+
+  const agentDir = join(dir, '.tendriller/agent');
+  const pageDir = join(dir, '.tendriller/pages/aaaaaaaaaaaa');
+  await mkdir(agentDir, { recursive: true });
+  await mkdir(pageDir, { recursive: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
+  const wrap = await openAgentWrapKeys(join(agentDir, 'wrap-key.json'), { create: true });
+
+  await writeFile(join(dir, 'tendriller.json'), JSON.stringify({
+    schemaVersion: 1,
+    service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: 'Old bio' },
+    pages: { notes: { id: 'aaaaaaaaaaaa' } },
+  }, null, 2));
+  await writeFile(join(agentDir, 'credential.json'), JSON.stringify({
+    schemaVersion: 1,
+    service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: 'Old bio' },
+    token: 'ta_' + 'a'.repeat(32),
+    publicKey: signer.publicKey,
+    wrapKey: wrap.publicKey,
+  }, null, 2));
+  await writeFile(join(pageDir, 'log.sqlite'), 'retained-local-v1-bytes');
+
+  const newCredFile = join(dir, '.tendriller/new-cred.json');
+  const newAgentId = 'ag_' + 'b'.repeat(26);
+  const newToken = 'ta_' + 'b'.repeat(32);
+  await writeFile(newCredFile, JSON.stringify({
+    id: newAgentId,
+    handle: 'atlas',
+    bio: 'New bio',
+    token: newToken,
+  }));
+
+  const fakeFetch: typeof fetch = async (url, init) => {
+    const auth = new Headers(init?.headers).get('Authorization');
+    if (String(url).endsWith('/api/agent') && auth === `Bearer ${newToken}`) {
+      return new Response(JSON.stringify({ id: newAgentId, handle: 'atlas', bio: 'New bio' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: { code: 'unauthorized' } }), { status: 401 });
+  };
+
+  const result = await reenrollWorkspace(dir, {
+    service: 'https://service.example',
+    credential: newCredFile,
+    fetch: fakeFetch,
+  });
+
+  assert.equal(result.reenrolled, true);
+  assert.equal(result.publicKey, signer.publicKey, 'Ed25519 signing key must be preserved');
+  assert.equal(result.wrapKey, wrap.publicKey, 'X25519 wrap key must be preserved');
+  assert.deepEqual(result.releasedPageSlugs, ['notes']);
+  assert.ok(result.archivedCredential);
+
+  // Local device store must remain untouched and never silently deleted or replaced.
+  assert.equal(await readFile(join(pageDir, 'log.sqlite'), 'utf8'), 'retained-local-v1-bytes');
+
+  // New credential and cleared page map saved cleanly.
+  const nextCfg = JSON.parse(await readFile(join(dir, 'tendriller.json'), 'utf8'));
+  assert.equal(nextCfg.agent.id, newAgentId);
+  assert.deepEqual(nextCfg.pages, {});
+  const nextCred = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
+  assert.equal(nextCred.wrapKey, wrap.publicKey);
+});
+
+// A workspace stores one validated ML-KEM-768 public key and its private seed.
+async function workspaceWithWrapRecord(t: TestContext, wrapRecord: { publicKey: string; privateKey: string }) {
+  const dir = tempDir(t, 'ws-reenroll-wrap-');
+  const agentDir = join(dir, '.tendriller/agent');
+  await mkdir(agentDir, { recursive: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
+  await writeFile(join(agentDir, 'wrap-key.json'), JSON.stringify(wrapRecord, null, 2) + '\n', { mode: 0o600 });
+  await writeFile(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
+  await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrapRecord.publicKey }));
+  return { dir, agentDir, signer };
+}
+const ownerReenroll = (dir: string, registered: { wrapKey: string }[]) => reenrollWorkspace(dir, {
+  service: 'https://service.example', owner: 'owner@example.com',
+  fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/readiness') return Response.json({ schemaVersion: 1, serviceOrigin: 'https://service.example', mode: 'open',
+      environment: { id: 'https://service.example', label: 'Test', kind: 'deployment' },
+      creation: { available: true, code: null, message: 'Open', nextAction: 'Proceed' }, writes: { available: true, code: null, message: 'Open', nextAction: 'Proceed' },
+      checkedAt: new Date().toISOString(), readinessUrl: 'https://service.example/api/readiness', statusUrl: 'https://service.example/status',
+      build: { coreRelease: '0.3.0-rc.17', sourceCommit: '4'.repeat(40), compositionId: 'f'.repeat(64), runtimeId: 'd'.repeat(64) } });
+    if (path === '/api/service') return Response.json({ contract: 3, core_release: '0.3.0-rc.17', limits: {}, attestationKey: 'ab'.repeat(1952) });
+    if (path === '/api/agents' && init?.method === 'POST') {
+      registered.push(JSON.parse(String(init.body)));
+      return Response.json({ id: 'ag_' + 'c'.repeat(26), handle: 'atlas', token: 'ta_' + 'c'.repeat(32), account_state: 'unclaimed' }, { status: 201 });
+    }
+    return Response.json({ error: { code: 'not_found', message: path } }, { status: 404 });
+  },
+});
+
+test('reenroll retains one ML-KEM-768 pair and registers exactly its public key', async t => {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const pair = await createWrapKeyPair();
+  const record = { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
+  const { dir, agentDir, signer } = await workspaceWithWrapRecord(t, record);
+  const registered: { wrapKey: string }[] = [];
+  const result = await ownerReenroll(dir, registered);
+  assert.equal(result.publicKey, signer.publicKey);
+  assert.equal(result.wrapKey, record.publicKey);
+  assert.match(result.wrapKey, /^[0-9a-f]{2368}$/);
+  const saved = JSON.parse(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'));
+  assert.deepEqual(saved, record);
+  assert.equal((await stat(join(agentDir, 'wrap-key.json'))).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(agentDir)).filter(name => name.endsWith('.tmp')), []);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].wrapKey, record.publicKey);
+  const credential = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
+  assert.equal(credential.wrapKey, record.publicKey);
+  assert.deepEqual(await openAgentWrapKeys(join(agentDir, 'wrap-key.json')), record);
+  assert.equal((await ownerReenroll(dir, registered)).wrapKey, record.publicKey);
+});
+
+test('reenroll refuses mismatched ML-KEM-768 public and private keys without modifying storage', async t => {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const pair = await createWrapKeyPair(), other = await createWrapKeyPair();
+  const damaged = { publicKey: other.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
+  const { dir, agentDir } = await workspaceWithWrapRecord(t, damaged);
+  const before = await readFile(join(agentDir, 'wrap-key.json'), 'utf8');
+  await assert.rejects(ownerReenroll(dir, []), { code: 'agent_wrap_key_invalid' });
+  assert.equal(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'), before);
+});

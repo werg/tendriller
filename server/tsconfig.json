@@ -11,13 +11,16 @@
       "@cloudflare/vitest-plugin/types"
     ],
     "strict": true,
-    "allowJs": true,
+    "allowJs": false,
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
+  "references": [
+    { "path": "../tsconfig.core-ref.json" }
+  ],
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",

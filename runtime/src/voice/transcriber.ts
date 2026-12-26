@@ -1,8 +1,8 @@
-import type { RuntimeApi } from "../../../contract/index.mjs";
+import type { RuntimeApi } from "../../../contract/index.ts";
 import { loadSpeechResources, SPEECH_LANGUAGES } from "./resources";
 import { getSharedSpeechWorker, type SharedSpeechWorker } from "./shared-worker";
-import type { StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.mjs";
-export type { StreamTranscriptSegment, StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.mjs";
+import type { StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.d.mts";
+export type { StreamTranscriptSegment, StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "../../../contract/voice.d.mts";
 
 interface QueuedSegment {
   readonly samples: Float32Array;

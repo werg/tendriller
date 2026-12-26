@@ -11,7 +11,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createAuthorityEntry } from '@chronolog/peer-session';
-import { preparePublication } from '../../session/publication.mjs';
+import { preparePublication } from '../../session/publication.ts';
 import { deleteUnreferencedContent, servedVersion, storeContent, storeContents } from '../src/files';
 import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFiles } from '../src/shared-files';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';

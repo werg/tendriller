@@ -12,9 +12,9 @@ import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { closeAllHubSubscribers, deleteHubSubscriber, getHubSubscriber, hubStreamKey, listHubSubscribers, type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef } from './hub-streams';
-import { applicationSelection } from '../../contract/application.mjs';
+import { applicationSelection } from '../../contract/application.ts';
 import { selectedApplication } from './application';
-import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
+import { RESOURCE_LIMITS } from '../../contract/limits.ts';
 import runtimeRelease from './runtime-release.json';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
@@ -63,8 +63,8 @@ import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
 import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, lastActiveAt, noteActivity } from './page-archive';
-import type { Role } from '../../contract/index.mjs';
-export type { Role } from '../../contract/index.mjs';
+import type { Role } from '../../contract/index.ts';
+export type { Role } from '../../contract/index.ts';
 
 export interface Link {
   id: string;

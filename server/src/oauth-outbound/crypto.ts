@@ -7,7 +7,7 @@
  */
 import { base64url } from '../accounts/oauth-support';
 import { bytesToHex, hexToBytes, unbase64url } from '../mcp-crypto';
-import { sealKeyEnvelope, openKeyEnvelope } from '../../../contract/key-envelope.mjs';
+import { sealKeyEnvelope, openKeyEnvelope } from '../../../contract/key-envelope.ts';
 import { HttpError } from '../http';
 
 const encoder = new TextEncoder();

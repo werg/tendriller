@@ -1,4 +1,4 @@
-import type { ApplicationBackend, ApplicationOperation } from '../contract/application.mjs';
+import type { ApplicationBackend, ApplicationOperation } from '../contract/application.ts';
 
 export type ChatAction = 'agentReaction' | 'agentDecide' | 'agentRoom';
 

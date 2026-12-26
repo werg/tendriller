@@ -1,5 +1,5 @@
 import type { Env } from './env';
-import { actions, audience, repositories, type Submission } from '../../contract/release-plan.mjs';
+import { actions, audience, repositories, type Submission } from '../../contract/release-plan.ts';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const need = (condition: unknown, detail: string) => {

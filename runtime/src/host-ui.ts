@@ -13,7 +13,7 @@ import type {
   RuntimeHostUiOptions,
   RuntimePageOptionsSection,
   RuntimePageOptionsStatus,
-} from "../../contract/index.mjs";
+} from "../../contract/index.ts";
 
 export type HostUiSettings = Readonly<{ pageOptions: "floating" | "page"; nameNotice: "runtime" | "page" }>;
 

@@ -1,4 +1,4 @@
-import type { RuntimeTransport, TransportDiagnosticConnection, TransportDiagnosticReport } from '../../contract/transport-diagnostics.mjs';
+import type { RuntimeTransport, TransportDiagnosticConnection, TransportDiagnosticReport } from '../../contract/transport-diagnostics.d.mts';
 
 const VIA: Record<TransportDiagnosticConnection['via'][number], string> = {
   neighbour: 'a neighbour on this page', group: 'shares an open window', requested: 'in your call', accepted: 'asked to connect',

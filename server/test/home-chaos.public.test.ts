@@ -13,12 +13,12 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { openKeyBytes } from '../../contract/key-envelope.mjs';
-import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.mjs';
+import { openKeyBytes } from '../../contract/key-envelope.ts';
+import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.ts';
 import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex } from '@chronolog/peer-session';
-import type { HomeSetup } from '../../contract/home-setup.mjs';
+import type { HomeSetup } from '../../contract/home-setup.ts';
 import { createJoinCode, setAgentGrant } from '../src/agents';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from '../src/home-tendrils';
 import { sha256Hex } from '../src/ids';

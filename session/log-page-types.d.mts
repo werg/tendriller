@@ -1,12 +1,12 @@
-// The types of session/log-page.mjs, which exports each of them under the same name.
+// The types of session/log-page.ts, which exports each of them under the same name.
 import type { BytesStore } from '@chronolog/peer-session';
 import type { LogApplicationSession, LogPrincipalIdentity, LogServiceApi, OpenLogApplicationOptions, SettlementPolicy, connectLogService, notaryPolicy } from '@chronolog/peer-session/log-service';
-import type { FetchDepartures, InviteEmail } from './log-admission.mjs';
-import type { CentralAccessOffer } from './log-central-access.mjs';
-import type { ForkIdentity, ForkSeed } from './log-forks.mjs';
-import type { HomeSealRef, HomeSealRoute } from './log-home-keyring.mjs';
-import type { PageNameChoiceInput, PageNameInfo, PageNames } from './log-names.mjs';
-import type { IcePolicy } from './ice-policy.mjs';
+import type { FetchDepartures, InviteEmail } from './log-admission.ts';
+import type { CentralAccessOffer } from './log-central-access.ts';
+import type { ForkIdentity, ForkSeed } from './log-forks.ts';
+import type { HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
+import type { PageNameChoiceInput, PageNameInfo, PageNames } from './log-names.ts';
+import type { IcePolicy } from './ice-policy.ts';
 
 /** The windows of a settlement policy (`slackMs`, `intervalMs`, `maxFutureSkewMs`): never who signs. */
 export type SettlementTiming = NonNullable<Parameters<typeof notaryPolicy>[1]>;
@@ -154,7 +154,7 @@ export interface OpenLogPageOptions {
   readonly stateDefinition?: (body: { readonly definition: PageInterface }) => Promise<unknown>;
   /** Declared key groups (`tendril.json` "groups"), fixed when the log is created. */
   readonly groups?: Readonly<Record<string, unknown>> | null;
-  /** A copy of another page: its seed (session/log-forks.mjs), asked for once, before the log is created. */
+  /** A copy of another page: its seed (session/log-forks.ts), asked for once, before the log is created. */
   readonly forkSeed?: ((context: { readonly identity: ForkIdentity }) => Promise<ForkSeed | null>) | null;
   /** The host's `_tendril/log/name` route (GET without a body; POST a choice). */
   readonly fetchName?: (body?: PageNameChoiceInput) => Promise<PageNameInfo>;
@@ -218,7 +218,7 @@ export interface OpenedLogPage {
   readonly background: Promise<{ readonly failures: readonly PageStepFailure[] }>;
   /** The host's fresh sign-in attestation for this device and the page's account (signed-in pages only). */
   signIn?(): Promise<JoinAttestation>;
-  /** The name this person shows on the page (session/log-names.mjs). */
+  /** The name this person shows on the page (session/log-names.ts). */
   readonly names: PageNames;
 }
 

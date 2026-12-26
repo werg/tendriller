@@ -1,6 +1,6 @@
 // A live, permission-aware description of this browser. Never prompts for access.
-import type { Capability, CapabilityReport } from "../../contract/index.mjs";
-export type { Capability, CapabilityReport } from "../../contract/index.mjs";
+import type { Capability, CapabilityReport } from "../../contract/index.ts";
+export type { Capability, CapabilityReport } from "../../contract/index.ts";
 
 const definitions: Record<string, { available: () => boolean; permission?: string; tap?: boolean; note?: string }> = {
   camera: { available: () => !!navigator.mediaDevices?.getUserMedia, permission: "camera", tap: true },

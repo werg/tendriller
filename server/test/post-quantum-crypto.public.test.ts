@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   bytesToHex, createWrapKeyPair, mldsa65PublicKeyFromSeedSync as signingPublicKey,
 } from '@chronolog/peer-session';
-import { sealKeyEnvelope } from '../../contract/key-envelope.mjs';
+import { sealKeyEnvelope } from '../../contract/key-envelope.ts';
 import {
   generateWrapKeyPair, sealHostedKeys, unsealHostedKeys, sealTokenWrapKey, unsealTokenWrapKey,
   type HostedKeyMaterial,

@@ -1,9 +1,9 @@
-// The types of session/log-forks.mjs, which exports each of them under the same name.
+// The types of session/log-forks.ts, which exports each of them under the same name.
 import type { DomainLogGenesis, LogApplicationSession } from '@chronolog/peer-session/log-service';
-import type { KeyEnvelope } from '../contract/key-envelope.mjs';
-import type { CapturedRelease } from '../contract/private-publication.mjs';
-import type { WireContracts } from './browser-forks.mjs';
-import type { KeyGroupPolicy } from './log-groups.mjs';
+import type { KeyEnvelope } from '../contract/key-envelope.ts';
+import type { CapturedRelease } from '../contract/private-publication.ts';
+import type { WireContracts } from './browser-forks.ts';
+import type { KeyGroupPolicy } from './log-groups.ts';
 
 /** A topic's program and configuration as a copy binds it again. */
 export interface ForkBinding {
@@ -46,7 +46,7 @@ export interface ForkLayout {
 }
 
 /** A place in a log's family commands: per public domain, the last final one taken. */
-export type FamilyPlace = import('./log-public-reader.mjs').FamilyPlace;
+export type FamilyPlace = import('./log-public-reader.ts').FamilyPlace;
 
 /** What a copy of a page starts with: one seed command per topic the source device could read. */
 export interface ForkSeed {

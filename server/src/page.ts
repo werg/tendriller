@@ -1,5 +1,5 @@
 import { watchPublication } from "./publication-watch";
-import { PROGRAM_TOOLS } from "../../contract/page-mcp.mjs";
+import { PROGRAM_TOOLS } from "../../contract/page-mcp.ts";
 import { PEER_ROUTE, handlePeers } from "./peers";
 import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.

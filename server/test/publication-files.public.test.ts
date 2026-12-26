@@ -9,7 +9,7 @@ import { computeBlobDagHash, QuickJsSandbox } from '@chronolog/peer-session/kern
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { preparePublication } from '../../session/publication.mjs';
+import { preparePublication } from '../../session/publication.ts';
 import { servedVersion } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
 

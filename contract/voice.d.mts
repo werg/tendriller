@@ -1,5 +1,5 @@
 /** Optional voice & on-device ASR contract. Application presentation remains page-owned. */
-import type { RuntimeApi } from "./index.mjs";
+import type { RuntimeApi } from "./index.ts";
 export interface VoicePreferences {
   /** Session permission, never persisted or synchronized between tabs. */
   audio: boolean; language: string | null; voice: "browser" | "neural";

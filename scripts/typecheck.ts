@@ -1,0 +1,38 @@
+#!/usr/bin/env node
+// Type-check every authored TypeScript project: server, runtime, contract, tutorial (kit,
+// templates, consumers), tools (CLI, session, contract, scripts), tests, and strict (all shipped
+// code with strict null checks), plus enforce the no-new-JS guardrail.
+import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { findDisallowedJs } from './check-no-js.ts';
+
+const root = resolve(import.meta.dirname, '..');
+const disallowed = findDisallowedJs(root);
+if (disallowed.length > 0) {
+  console.error(
+    `Disallowed JavaScript files found (${disallowed.length}). Author all code in TypeScript (.ts):\n` +
+      disallowed.map(f => `  ${f}`).join('\n'),
+  );
+  process.exit(1);
+}
+
+const tsc = join(root, 'node_modules/typescript/bin/tsc');
+// Emit composite declarations for shared multi-runtime `contract/` + `session/` so Workers-only
+// `server/tsconfig.json` type-checks cleanly against their real declarations without DOM globals.
+const coreRef = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.core-ref.json'], { cwd: root, stdio: 'inherit' });
+if (coreRef.status !== 0) process.exit(coreRef.status ?? 1);
+
+const projects: readonly { readonly name: string; readonly config: string }[] = [
+  { name: 'server', config: 'server/tsconfig.json' },
+  { name: 'runtime', config: 'runtime/tsconfig.json' },
+  { name: 'contract', config: 'contract/tsconfig.json' },
+  { name: 'tutorial', config: 'docs/tutorial/tsconfig.check.json' },
+  { name: 'tools', config: 'tsconfig.tools.json' },
+  { name: 'tests', config: 'tsconfig.tests.json' },
+  { name: 'strict', config: 'tsconfig.strict.json' },
+];
+for (const { config } of projects) {
+  const args = [tsc, '-p', config, '--noEmit'];
+  const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}

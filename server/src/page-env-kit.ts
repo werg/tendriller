@@ -4,7 +4,7 @@
 import { decodeCasBody, decodeCasNode } from '@chronolog/peer-session/kernel';
 import { diffEnv, joinRequiredBy, planRemoval, removalNote, removalRefusal } from '@chronolog/wasm-os/converge';
 import { lockNixCatalogue, nixSpecAttr, readNixCatalogueRoot, searchNixPackages, unavailable, type CatalogueList } from '@chronolog/wasm-os/nix-catalogue';
-import type { PageEnvKit } from '../../contract/sandbox-tools-types.mjs';
+import type { PageEnvKit } from '../../contract/sandbox-tools-types.d.mts';
 import type { Env } from './env';
 import { HttpError } from './http';
 import { readSharedNode, releaseCatalogueRoots } from './shared-content';

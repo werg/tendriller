@@ -23,7 +23,7 @@ import { unbase64url } from './mcp-crypto';
 import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { pageLogId } from './log-service';
 import { humanMemberKeyTest, lastEntryCursors, logDomains, scanAuthors } from './owner-writes';
-import { WAIT_MESSAGES_TOOL, formatListenText } from '../../contract/agent-listen.mjs';
+import { WAIT_MESSAGES_TOOL, formatListenText } from '../../contract/agent-listen.ts';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 

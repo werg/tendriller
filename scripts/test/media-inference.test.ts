@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import type { SignalPayload } from '@tendriller/core/signals';
+import { createPeerInferenceClient, type InferenceCandidate, type InferenceSession } from '../../docs/tutorial/shared/media/inference-client.ts';
+import { servePeerInference, type InferenceInput, type InferenceReply } from '../../docs/tutorial/shared/media/inference-service.ts';
+import { preparePhotoSource } from '../../docs/tutorial/templates/notes/evidence.ts';
+import { createInferenceProvider } from '../../docs/tutorial/shared/media/provider-openai.ts';
+import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, deviceFingerprint, sha256, type EvidenceReference, type InferenceRequest } from '../../docs/tutorial/shared/media/inference-protocol.ts';
+import type { Thrown } from './helpers/present.ts';
+
+interface SignalEnvelope {
+  scope: string;
+  authorId: string;
+  topic: string;
+  payload: unknown;
+  sentAtMs?: number;
+}
+
+interface ListenerEntry {
+  topics: readonly string[];
+  queue: SignalEnvelope[];
+  wake: (() => void) | null;
+}
+
+const applicationId = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
+const stranger = browser.slice(0, -2) + 'dd', workerLookalike = native.slice(0, -2) + 'dd';
+const [browserFingerprint, nativeFingerprint, strangerFingerprint] = await Promise.all([browser, native, stranger].map(deviceFingerprint));
+const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+async function until(predicate: () => boolean): Promise<void> {
+  const deadline = performance.now() + 1_000;
+  while (!predicate()) {
+    assert.ok(performance.now() < deadline, 'Expected observable result did not arrive.');
+    // Web Crypto runs off-thread. Yield by elapsed time rather than counting
+    // immediate callbacks, which can all finish before a digest is scheduled.
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+}
+function deferred<T = unknown>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+// Transport/content fixtures preserve public API shapes. Cryptographic peer
+// verification is tested by the page-log integration gate below.
+function network() {
+  const listeners = new Set<ListenerEntry>(), content = new Map<string, Uint8Array>(), sent: SignalEnvelope[] = [], reads: EvidenceReference[] = [], commands: unknown[][] = [];
+  let counter = 0;
+  const deliver = (envelope: SignalEnvelope): void => {
+    const captured = structuredClone(envelope); sent.push(captured);
+    for (const listener of listeners) if (listener.topics.includes(captured.topic)) { listener.queue.push(captured); listener.wake?.(); }
+  };
+  type TestInferenceSession = Omit<InferenceSession, 'signals'> & {
+    readonly signals: {
+      send(topic: string, payload: unknown, options?: { signal?: AbortSignal }): Promise<unknown>;
+      subscribe: InferenceSession['signals']['subscribe'];
+    };
+    command(...args: unknown[]): never;
+  };
+  const endpoint = (deviceId: string): TestInferenceSession => ({
+    applicationId, identity: { publicKey: deviceId },
+    command(...args: unknown[]): never { commands.push(args); throw Error('Inference must never submit an application command.'); },
+    signals: {
+      async send(topic: string, payload: unknown, options: { signal?: AbortSignal } = {}) {
+        options.signal?.throwIfAborted();
+        // A page-log signal as the page session presents it
+        deliver({ scope: applicationId, authorId: deviceId, topic, payload, sentAtMs: Date.now() });
+      },
+      subscribe({ topics, signal }: { topics: readonly string[]; signal?: AbortSignal }) {
+        return { async *[Symbol.asyncIterator]() {
+          const item: ListenerEntry = { topics, queue: [], wake: null }; listeners.add(item);
+          const wake = () => item.wake?.(); signal?.addEventListener('abort', wake);
+          try {
+            while (!signal?.aborted) {
+              if (item.queue.length) yield structuredClone(item.queue.shift()!);
+              else await new Promise<void>(resolve => { item.wake = resolve; if (signal?.aborted || item.queue.length) resolve(); });
+            }
+          } finally { listeners.delete(item); signal?.removeEventListener('abort', wake); }
+        } };
+      },
+    },
+    content: {
+      async put(bytes: Uint8Array, { mediaType }: { mediaType: string }): Promise<EvidenceReference> {
+        const id = (++counter).toString(16).padStart(64, '0');
+        content.set(id, bytes.slice());
+        return { profile: 'authored-content-v1', applicationId, id, epoch: '0'.repeat(64), bytes: bytes.length, mediaType };
+      },
+      // The one read path: verified bytes, or null when no source holds the content.
+      async get(reference: EvidenceReference, { signal }: { signal?: AbortSignal } = {}): Promise<Uint8Array | null> {
+        reads.push(reference); signal?.throwIfAborted();
+        return content.get(reference.id)?.slice() ?? null;
+      },
+    },
+  });
+  return { endpoint, sent, reads, commands, content, deliver };
+}
+async function candidate(text = 'reviewed image'): Promise<InferenceCandidate> {
+  const blob = new Blob([text], { type: 'image/png' });
+  return { id: crypto.randomUUID(), blob, sha256: await sha256(await blob.arrayBuffer()), context: { task: 'original', revision: { sequence: 3 } } };
+}
+async function request(net: ReturnType<typeof network>, id = crypto.randomUUID()): Promise<InferenceRequest> {
+  const evidence = await candidate(), session = net.endpoint(browser), bytes = new Uint8Array(await evidence.blob.arrayBuffer());
+  const reference = await session.content.put(bytes, { mediaType: evidence.blob.type, signal: new AbortController().signal }) as EvidenceReference;
+  return { workerFingerprint: nativeFingerprint, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference, context: evidence.context, prompt: 'Suggest a short editable description.' };
+}
+const replyFor = (net: ReturnType<typeof network>, id: string, kind?: string) =>
+  net.sent.filter(item => item.topic === topics.reply && (item.payload as InferenceReply).requestId === id && (!kind || (item.payload as InferenceReply).kind === kind));
+
+/** The stored reference an analysis or a saved source names. */
+const referenceOf = (source: { reference?: unknown }): { id?: string; mediaType?: string } => source.reference as { id?: string; mediaType?: string };
+
+test('inference identities require the complete signing key and routing hashes include its final byte', async () => {
+  assert.equal(browserFingerprint, createHash('sha256').update(Buffer.from(browser, 'hex')).digest('hex'));
+  assert.notEqual(browserFingerprint, strangerFingerprint);
+  assert.notEqual(nativeFingerprint, await deviceFingerprint(workerLookalike));
+  const net = network();
+  for (const invalid of ['a'.repeat(62), browser.slice(0, -2), browser.toUpperCase(), browser.slice(0, -1) + 'z']) {
+    assert.throws(() => createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: invalid, prompt: 'Describe.' }), { code: 'invalid' });
+    assert.throws(() => servePeerInference({ session: net.endpoint(native), allowedDevices: [invalid], infer: async () => ({}) }), { code: 'invalid' });
+  }
+});
+
+test('inference uses immutable session content, returns a suggestion, and deduplicates within the budget', async t => {
+  const net = network(), calls: InferenceInput[] = [];
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 1,
+    infer: async value => { calls.push(value); return { text: 'Review this proposed description.' }; } });
+  t.after(() => service.close());
+  const client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Describe the image.' });
+  t.after(() => client.close());
+  const evidence = await candidate();
+  const analysis = await client.analyze({ candidate: evidence });
+  assert.deepEqual(analysis.suggestion, { text: 'Review this proposed description.' });
+  assert.equal(analysis.source.candidateId, evidence.id); assert.equal(analysis.source.sha256, evidence.sha256);
+  assert.equal(referenceOf(analysis.source).id, calls[0].source.contentId);
+  assert.equal(calls.length, 1); assert.equal(new TextDecoder().decode(calls[0].bytes), 'reviewed image');
+  assert.deepEqual(calls[0].context, evidence.context); assert.equal(calls[0].source.sha256, evidence.sha256);
+  assert.equal('session' in calls[0], false); assert.equal('command' in calls[0], false); assert.deepEqual(net.commands, []);
+  const original = net.sent.find(item => item.topic === topics.request)!.payload as InferenceRequest;
+  assert.equal(original.workerFingerprint, nativeFingerprint);
+  assert.equal('workerDeviceId' in original, false);
+  assert.equal((replyFor(net, original.requestId)[0].payload as InferenceReply).recipientFingerprint, browserFingerprint);
+  await net.endpoint(browser).signals.send(topics.request, original);
+  await until(() => replyFor(net, original.requestId).length === 2); assert.equal(calls.length, 1);
+  await net.endpoint(browser).signals.send(topics.request, { ...original, prompt: 'Changed intent with the same identity.' });
+  await until(() => replyFor(net, original.requestId).some(item => (item.payload as { code?: string }).code === 'conflict'));
+  const another = { ...original, requestId: crypto.randomUUID() };
+  await net.endpoint(browser).signals.send(topics.request, another);
+  await until(() => replyFor(net, another.requestId).some(item => (item.payload as { code?: string }).code === 'budget'));
+  assert.equal(calls.length, 1); assert.equal(service.snapshot().admitted, 1);
+});
+
+test('inference trusts authenticated envelope identity, not payload roles or a claimed device', async t => {
+  const net = network(), calls: InferenceInput[] = [];
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], infer: async value => { calls.push(value); return { text: 'allowed' }; } });
+  t.after(() => service.close());
+  const input = await request(net);
+  await net.endpoint(stranger).signals.send(topics.request, { ...input, authorId: browser, role: 'owner' });
+  await net.endpoint(stranger).signals.send(topics.request, input);
+  net.deliver({ scope: 'e'.repeat(64), authorId: browser, topic: topics.request, payload: input });
+  await net.endpoint(browser).signals.send(topics.request, { ...input, workerFingerprint: strangerFingerprint });
+  await flush(); await flush(); assert.equal(net.reads.length, 0); assert.equal(calls.length, 0);
+  await net.endpoint(browser).signals.send(topics.request, input);
+  await until(() => replyFor(net, input.requestId, 'suggestion').length === 1); assert.equal(calls.length, 1);
+});
+
+test('invalid sizes/scopes are refused before reads and mismatched evidence never reaches a provider', async t => {
+  const net = network(), calls: InferenceInput[] = [];
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 3,
+    infer: async value => { calls.push(value); return { text: 'unexpected' }; } });
+  t.after(() => service.close());
+  const input = await request(net);
+  await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, bytes: 9 * 1024 * 1024 } });
+  await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, applicationId: stranger } });
+  await net.endpoint(browser).signals.send(topics.request, { ...input, context: { oversized: 'x'.repeat(5000) } });
+  const combinedOversize = { ...input, prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters), context: { text: 'x'.repeat(4000) } };
+  assert(jsonBytes(combinedOversize.context) <= INFERENCE_LIMITS.contextBytes);
+  assert(jsonBytes(combinedOversize) > INFERENCE_LIMITS.wireBytes);
+  await net.endpoint(browser).signals.send(topics.request, combinedOversize);
+  await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, mediaType: 'audio/webm;codecs=opus' } });
+  await flush(); await flush(); assert.equal(net.reads.length, 0); assert.equal(service.snapshot().admitted, 0);
+  const corrupt = { ...input, sha256: 'f'.repeat(64) };
+  await net.endpoint(browser).signals.send(topics.request, corrupt);
+  await until(() => replyFor(net, input.requestId).some(item => (item.payload as { code?: string }).code === 'source'));
+  assert.equal(calls.length, 0); assert.deepEqual(net.commands, []);
+});
+
+test('cancel is caller-bound, covers reordered requests, and never frees an unsettled provider slot', async t => {
+  const net = network(), result = deferred<object>(), calls: InferenceInput[] = [];
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser, stranger], maxRequests: 3,
+    infer: async value => { calls.push(value); return result.promise; } });
+  t.after(async () => { result.resolve({ text: 'settled' }); await service.close(); });
+  const cancelled = await request(net);
+  await net.endpoint(browser).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: cancelled.requestId });
+  await net.endpoint(browser).signals.send(topics.request, cancelled);
+  await until(() => replyFor(net, cancelled.requestId).some(item => (item.payload as { code?: string }).code === 'cancelled'));
+  assert.equal(calls.length, 0);
+  const input = await request(net); await net.endpoint(browser).signals.send(topics.request, input);
+  await until(() => calls.length === 1);
+  await net.endpoint(stranger).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: input.requestId }); await flush();
+  assert.equal(calls[0].signal.aborted, false, 'Another authorized caller cannot cancel this caller.');
+  await net.endpoint(browser).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: input.requestId });
+  await until(() => calls[0].signal.aborted); assert.equal(service.snapshot().active, 1);
+  const next = await request(net); await net.endpoint(browser).signals.send(topics.request, next);
+  await until(() => replyFor(net, next.requestId).some(item => (item.payload as { code?: string }).code === 'busy'));
+  result.resolve({ text: 'late suggestion must not survive Cancel' });
+  await until(() => replyFor(net, input.requestId).some(item => (item.payload as { code?: string }).code === 'cancelled'));
+  assert.equal(replyFor(net, input.requestId, 'suggestion').length, 0); assert.equal(calls.length, 1);
+});
+
+test('client ignores wrong signers and stale sources, and cancellation discards late replies', async () => {
+  const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Describe.' });
+  const cancel = new AbortController(), evidence = await candidate();
+  const analyzing = client.analyze({ candidate: evidence, signal: cancel.signal });
+  const rejected = assert.rejects(analyzing, { name: 'AbortError' });
+  await until(() => net.sent.some(item => item.topic === topics.request));
+  const input = net.sent.find(item => item.topic === topics.request)!.payload as InferenceRequest;
+  const response = { recipientFingerprint: browserFingerprint, requestId: input.requestId, candidateId: input.candidateId, sha256: input.sha256,
+    contentId: input.reference.id, kind: 'suggestion', suggestion: { text: 'unaccepted result' } };
+  await net.endpoint(workerLookalike).signals.send(topics.reply, response);
+  await net.endpoint(native).signals.send(topics.reply, { ...response, recipientFingerprint: strangerFingerprint });
+  await net.endpoint(native).signals.send(topics.reply, { ...response, sha256: 'f'.repeat(64) });
+  await net.endpoint(native).signals.send(topics.reply, { ...response, candidateId: 'another-candidate' });
+  await flush(); cancel.abort(); await rejected;
+  assert(net.sent.some(item => item.topic === topics.cancel && (item.payload as { requestId?: string }).requestId === input.requestId));
+  await net.endpoint(native).signals.send(topics.reply, response); await flush();
+  assert.deepEqual(net.commands, []); client.close();
+});
+
+test('client backs off on local cache contention before sending exactly one approved inference request', async t => {
+  const net = network(), session = net.endpoint(browser), calls: InferenceInput[] = [], writes: { bytes: Uint8Array; mediaType: string }[] = [];
+  const put = session.content.put;
+  session.content.put = async (bytes, options) => {
+    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType });
+    assert.equal(net.sent.filter(item => item.topic === topics.request).length, 0);
+    if (writes.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
+    if (writes.length === 2) throw Object.assign(Error('Cache is busy'), { code: 'CONTENT_CACHE_CONTENTION' });
+    return put(bytes, options);
+  };
+  const service = servePeerInference({ session: net.endpoint(native), allowedDevices: [browser], maxRequests: 1,
+    infer: async value => { calls.push(value); return { text: 'Ready to review.' }; } });
+  t.after(() => service.close());
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  const evidence = await candidate(), analysis = await client.analyze({ candidate: evidence });
+  assert.equal((analysis.suggestion as { text?: string }).text, 'Ready to review.');
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
+  assert.equal(calls.length, 1);
+  assert.equal(net.sent.filter(item => item.topic === topics.request).length, 1);
+  assert.deepEqual(net.commands, []);
+});
+
+test('client does not dispatch after aborting cache preparation or retry an unrelated failure', async t => {
+  const net = network(), session = net.endpoint(browser), evidence = await candidate();
+  const client = createPeerInferenceClient({ session, workerDeviceId: native, prompt: 'Describe.' });
+  t.after(() => client.close());
+  let attempts = 0;
+  session.content.put = async () => { attempts++; throw Error('CONTENT_KEY_MISSING'); };
+  await assert.rejects(client.analyze({ candidate: evidence }), /CONTENT_KEY_MISSING/);
+  assert.equal(attempts, 1);
+  const controller = new AbortController();
+  session.content.put = async () => { attempts++; throw Error('CONTENT_CACHE_CONTENTION'); };
+  const candidateResult = assert.rejects(client.analyze({ candidate: evidence, signal: controller.signal }), { name: 'AbortError' });
+  await until(() => attempts === 2);
+  controller.abort();
+  await candidateResult;
+  assert.equal(attempts, 2);
+  assert.deepEqual(net.sent, []);
+});
+
+test('OpenAI adapter uses the selected model, native credential and bounded suggestion-only HTTP contract', async () => {
+  const captured: { url: unknown; options: RequestInit & { headers: Record<string, string>; body: string } }[] = [], secret = 'native-secret-sentinel';
+  assert.throws(() => createInferenceProvider({ model: 'selected-model', apiKey: '' }), /OPENAI_API_KEY/);
+  assert.throws(() => createInferenceProvider({ apiKey: secret }), /--model/);
+  const infer = createInferenceProvider({ apiKey: secret, model: 'explicit-model', fetch: async (url, options) => {
+    captured.push({ url, options: options as RequestInit & { headers: Record<string, string>; body: string } });
+    return new Response(JSON.stringify({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Editable result' }] }] }));
+  } });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await infer({ bytes: new Uint8Array([1, 2]), mediaType: 'image/png', prompt: 'Describe.', signal }), { text: 'Editable result' });
+  const { url, options } = captured[0], body = JSON.parse(options.body);
+  assert.equal(url, 'https://api.openai.com/v1/responses'); assert.equal(options.headers.Authorization, `Bearer ${secret}`);
+  assert.equal(options.signal, signal); assert.equal(options.redirect, 'error'); assert.equal(body.model, 'explicit-model');
+  assert.equal(body.store, false); assert.equal(body.max_output_tokens, 600); assert.equal(body.tools, undefined);
+  assert.equal(body.input[0].content[1].image_url, 'data:image/png;base64,AQI='); assert(!options.body.includes(secret));
+  const failing = createInferenceProvider({ apiKey: secret, model: 'explicit-model', fetch: async () => new Response('private provider diagnostic', { status: 401 }) });
+  await assert.rejects(failing({ bytes: new Uint8Array([1]), mediaType: 'image/png', prompt: 'Describe.', signal }), (error: Thrown) => /HTTP 401/.test(error.message) && !error.message.includes('private provider diagnostic'));
+});
+
+
+test('audio inference rejects oversized or unsupported media before transport and the OpenAI image provider rejects audio before HTTP', async () => {
+  const net = network();
+  const client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native, prompt: 'Transcribe.', maxEvidenceBytes: 64 });
+  for (const [type, size] of [['audio/webm', 65], ['audio/mpeg', 2], ['video/webm', 2]] as [string, number][]) {
+    const blob = new Blob([new Uint8Array(size)], { type });
+    await assert.rejects(client.analyze({ candidate: { id: crypto.randomUUID(), blob,
+      sha256: await sha256(await blob.arrayBuffer()), context: null } }), { code: 'invalid' });
+  }
+  assert.equal(net.sent.length, 0); assert.equal(net.content.size, 0); client.close();
+  let requests = 0;
+  const provider = createInferenceProvider({ apiKey: 'private-test-key', model: 'selected-image-model', fetch: async () => { requests++; throw Error('Unexpected HTTP request.'); } });
+  await assert.rejects(provider({ bytes: new Uint8Array([1]), mediaType: 'audio/ogg', prompt: 'Transcribe.', signal: new AbortController().signal }), /Unsupported provider input/);
+  assert.equal(requests, 0);
+});
+
+
+test('maximum inference payloads cross a page log\'s relayed signals and content without changing evidence bytes', { timeout: 30_000 }, async t => {
+  const cleanup: (() => unknown)[] = [];
+  t.after(async () => { for (const close of cleanup.reverse()) await close(); });
+  const [{ pageClient, pageLogHost }, { agentPipe }] = await Promise.all([import('./page-log-fixture.ts'), import('../../docs/tutorial/shared/helpers/agent-pipe.ts')]);
+  // The page user's device and the worker agent's device on one private page log
+  const host = pageLogHost(), pipe = agentPipe();
+  cleanup.push(() => host.close());
+  const open = async (account: string) => pageClient(await host.open({ account, imports: pipe.imports, topics: pipe.topics, syncIntervalMs: 50 }));
+  const pageSession = await open('acct:owner'), workerSession = await open('agent:worker');
+  // The page device seals the page key to the worker's
+  await host.syncAll();
+  const sentRequests: number[] = [], sentReplies: number[] = [];
+  const measured = (session: InferenceSession, sent: number[]): InferenceSession => new Proxy(session, { get(target, key) {
+    if (key !== 'signals') return Reflect.get(target, key);
+    return { ...target.signals, send(topic: string, payload: SignalPayload, options?: { signal?: AbortSignal }) { sent.push(new TextEncoder().encode(JSON.stringify(payload)).length); return target.signals.send(topic, payload, options); },
+      subscribe: (options: { topics: readonly string[]; signal?: AbortSignal }) => target.signals.subscribe(options) };
+  } });
+  const received: InferenceInput[] = [], suggestion = { text: 'x'.repeat(INFERENCE_LIMITS.suggestionBytes - jsonBytes({ text: '' })) };
+  assert.equal(jsonBytes(suggestion), INFERENCE_LIMITS.suggestionBytes);
+  const service = servePeerInference({ session: measured(workerSession, sentReplies), allowedDevices: [pageSession.identity.publicKey], infer: async value => {
+    received.push(value); return suggestion;
+  } });
+  cleanup.push(() => service.close());
+  const prompt = '漢'.repeat(INFERENCE_LIMITS.promptCharacters);
+  const client = createPeerInferenceClient({ session: measured(pageSession, sentRequests), workerDeviceId: workerSession.identity.publicKey, prompt, timeoutMs: 5000 });
+  cleanup.push(async () => client.close());
+  const bytes = new Uint8Array(65_537).map((_, index) => index % 251), blob = new Blob([bytes], { type: 'audio/webm;codecs=opus' });
+  const evidence = { id: crypto.randomUUID(), blob, type: blob.type, sha256: await sha256(bytes), context: { text: '' } };
+  const expectedRequest = { workerFingerprint: await deviceFingerprint(workerSession.identity.publicKey), requestId: '0'.repeat(36),
+    candidateId: evidence.id, sha256: evidence.sha256, reference: { profile: 'authored-content-v1', applicationId: pageSession.applicationId,
+      id: '0'.repeat(64), epoch: '0'.repeat(64), bytes: bytes.length, mediaType: 'audio/webm' }, context: evidence.context, prompt };
+  evidence.context.text = 'x'.repeat(INFERENCE_LIMITS.wireBytes - jsonBytes(expectedRequest));
+  assert.equal(jsonBytes(expectedRequest), INFERENCE_LIMITS.wireBytes);
+  assert(jsonBytes(evidence.context) <= INFERENCE_LIMITS.contextBytes);
+  const result = await client.analyze({ candidate: evidence });
+  assert.equal(referenceOf(result.source).mediaType, 'audio/webm');
+  assert.equal(result.source.sha256, evidence.sha256);
+  assert.equal(evidence.blob.type, 'audio/webm;codecs=opus', 'The local capture metadata is preserved.');
+  assert.equal(received[0].mediaType, 'audio/webm');
+  assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
+  assert.deepEqual(result.suggestion, suggestion);
+  assert.equal(client.phase, 'complete');
+  // The notes Save path reuses the already analyzed reference without storing the bytes again.
+  const saveSignal = new AbortController().signal;
+  const saved = await preparePhotoSource({
+    applicationId: pageSession.applicationId,
+    content: { put() { assert.fail('Save must not store an analyzed photo a second time'); } },
+  }, { candidate: evidence, source: result.source as Parameters<typeof preparePhotoSource>[1]['source'], signal: saveSignal });
+  assert.equal(referenceOf(saved).id, referenceOf(result.source).id);
+  assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
+  assert.equal(sentRequests.length, 1); assert.equal(sentReplies.length, 1);
+  // The log service relays a signal of at most 64 KiB; both directions fit well within it
+  assert(sentRequests[0] >= INFERENCE_LIMITS.wireBytes); assert(sentRequests[0] <= 16_384); assert(sentReplies[0] <= 16_384);
+  t.diagnostic(JSON.stringify({ requestPayloadBytes: INFERENCE_LIMITS.wireBytes, requestSignalBytes: sentRequests[0], replySignalBytes: sentReplies[0] }));
+});

@@ -3,8 +3,8 @@
 // fetched twice. The other suites run in Chromium, so what only Firefox or WebKit refuses shows here.
 import { test, expect, chromium, firefox, webkit, type Browser, type Page } from '@playwright/test';
 import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
-import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
-import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
+import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.ts';
+import { localCertificatePin } from '../../scripts/first-app-fixture.ts';
 import { SERVICE } from './local-helpers';
 
 // The configuration's launch options and permissions are Chromium's

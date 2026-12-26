@@ -1,7 +1,7 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { testWorkers } from "../scripts/lib/test-workers.mjs";
+import { testWorkers } from "../scripts/lib/test-workers.ts";
 import { defineConfig } from "vitest/config";
 
 const here = dirname(fileURLToPath(import.meta.url));

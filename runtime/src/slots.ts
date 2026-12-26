@@ -5,7 +5,7 @@ import type {
   PublicationUpdate,
   SlotContext,
   SlotModule,
-} from "../../contract/index.mjs";
+} from "../../contract/index.ts";
 import type { TendrilConfig } from "./types";
 import { encodePublicationPath, validPublicationPath } from "./paths";
 

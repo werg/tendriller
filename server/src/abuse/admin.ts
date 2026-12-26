@@ -7,7 +7,7 @@ import { accountSuspendedNotice, ownerNotice } from "./notices";
 import ipaddr from "ipaddr.js";
 import { servicePage } from "../accounts/ui";
 import { createBroadcast, fleetVersionSummary, listAllBroadcastsForAdmin, publicBroadcastKeys, revokeBroadcast } from "../broadcasts";
-import { BROADCAST_AUDIENCES, BROADCAST_KINDS, BROADCAST_SEVERITIES } from "../../../contract/broadcasts.mjs";
+import { BROADCAST_AUDIENCES, BROADCAST_KINDS, BROADCAST_SEVERITIES } from "../../../contract/broadcasts.ts";
 
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const page = (body: string, status = 200) => servicePage("Review", body, "", status);

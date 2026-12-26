@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { create, inDO, ownerHeaders, req } from './helpers';
-import { openLogPage } from '../../session/log-page.mjs';
-import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
-import { setAccess } from '../../session/log-admission.mjs';
+import { openLogPage } from '../../session/log-page.ts';
+import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-requests.ts';
+import { setAccess } from '../../session/log-admission.ts';
 import {
   MemoryBytesStore as LogMemoryStore,
   createBuiltinRuntime,

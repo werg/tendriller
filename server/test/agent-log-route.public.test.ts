@@ -4,10 +4,10 @@ import { LOG_WIRE_TYPE, connectLogService, createLog, createLogIdentity, decodeL
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAgentClient } from '../../contract/client.mjs';
-import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
-import { homeInboxId } from '../../contract/keyring.mjs';
-import { openLogPage } from '../../session/log-page.mjs';
+import { createAgentClient } from '../../contract/client.ts';
+import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
+import { homeInboxId } from '../../contract/keyring.ts';
+import { openLogPage } from '../../session/log-page.ts';
 import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
 import type { Env } from '../src/env';
 import { agentReq, base64urlKey, create, createAgent, createPage, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';

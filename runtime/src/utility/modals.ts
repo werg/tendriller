@@ -1,6 +1,6 @@
 import { branded } from "../brand";
 import { chatView } from "../chat";
-import type { CapabilityReport, RuntimeApi } from "../../../contract/index.mjs";
+import type { CapabilityReport, RuntimeApi } from "../../../contract/index.ts";
 import { MCP_DISCONNECT_NEEDS_ADMIN } from "../agents";
 import { encodePublicationPath } from "../paths";
 import { renderQrSvg } from "../qr";

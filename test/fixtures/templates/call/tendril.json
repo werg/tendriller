@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "call",
   "title": "Call page",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html",
   "modules": [
     "facets",

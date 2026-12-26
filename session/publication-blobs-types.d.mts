@@ -1,7 +1,7 @@
-// The types of session/publication-blobs.mjs, which exports each of them under the same name.
+// The types of session/publication-blobs.ts, which exports each of them under the same name.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { CasMirrorClient } from '@chronolog/peer-session/mirror';
-import type { PublicationFile } from './publication.mjs';
+import type { PublicationFile } from './publication.ts';
 
 /** One file of a release, named by the SHA-256 of its bytes. */
 export type PublicationFileDescriptor = PublicationFile;

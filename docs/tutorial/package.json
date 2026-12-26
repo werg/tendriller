@@ -6,11 +6,11 @@
     "node": ">=24"
   },
   "scripts": {
-    "page:new": "node setup.mjs new",
+    "page:new": "node setup.ts new",
     "init": "tendril page init",
     "build": "tendril page build",
     "deploy": "tendril page publish",
-    "demo": "node setup.mjs demo",
+    "demo": "node setup.ts demo",
     "agent": "tendril agent run",
     "status": "tendril status",
     "logs": "tendril logs"

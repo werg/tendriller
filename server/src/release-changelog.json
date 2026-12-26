@@ -8,7 +8,7 @@
       "agents",
       "mcp"
     ],
-    "humanNotices": "Manual one-off operator broadcasts only (/admin or scripts/broadcast.mjs); automated release entries never target human UI banners."
+    "humanNotices": "Manual one-off operator broadcasts only (/admin or scripts/broadcast.ts); automated release entries never target human UI banners."
   },
   "entries": [
     {

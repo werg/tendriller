@@ -1,4 +1,4 @@
-import type { RuntimeErrorEntry, RuntimeErrors } from "../../contract/index.mjs";
+import type { RuntimeErrorEntry, RuntimeErrors } from "../../contract/index.ts";
 
 export const PAGE_ERROR_SIGNAL_TOPIC = "tendril/page/error";
 

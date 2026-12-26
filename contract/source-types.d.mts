@@ -1,7 +1,7 @@
 import type { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session';
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { LogContent } from '@chronolog/peer-session/log-service';
-import type { PrivateReleasesState } from './private-publication.mjs';
+import type { PrivateReleasesState } from './private-publication.ts';
 /**
  * A page log session as the repository uses it: the page's content, its topic queries and writes,
  * and the page owner's extensions (`source.meta|init`, `branches.list|setPolicy|route`,

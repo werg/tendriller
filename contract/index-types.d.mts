@@ -187,13 +187,13 @@ export interface JsonSchema {
 export type RuntimeConfiguration = {
   id: string; base: string; version: number;
   features: RuntimeArtifactFeatures & { shared_by: string };
-  application: import("./application.mjs").ApplicationSelection;
+  application: import("./application.ts").ApplicationSelection;
   /** Published branch metadata for this document load. */
   branch?: BranchRuntimeInfo;
   /** Owner pages only: draw the page's icon SVGs into 512px PNGs for Android home-screen installs. */
   iconRaster?: { key: string };
   /** Trusted service ML-DSA-65 public keys for verifying signed system broadcasts. */
-  broadcastKeys?: import("./broadcasts.mjs").BroadcastPublicKey[];
+  broadcastKeys?: import("./broadcasts.ts").BroadcastPublicKey[];
   /** Latest active system broadcast sequence number (omitted or 0 when no broadcasts are active, avoiding eager page fetches). */
   broadcastLatestSeq?: number;
   /** Authenticated access role of the current page load ("owner" | "guest" | "display"). */
@@ -376,7 +376,7 @@ export interface PageViewerInfo {
 }
 export interface PageAgentRoster {
   readonly primary_agent_id: string | null;
-  readonly agents: readonly import("./publication-watch.mjs").PageAgentEntry[];
+  readonly agents: readonly import("./publication-watch.ts").PageAgentEntry[];
   readonly can_manage?: boolean;
   readonly dashboard?: string;
   readonly connections?: string;
@@ -576,7 +576,7 @@ export interface RuntimeAgents {
   refresh(): Promise<PageAgentRoster>;
   setPrimary(agentId: string | null): Promise<PageAgentRoster>;
   onChange(listener: (roster: PageAgentRoster) => void): () => void;
-  resolveHandle(handleOrKey: string): import("./publication-watch.mjs").PageAgentEntry | null;
+  resolveHandle(handleOrKey: string): import("./publication-watch.ts").PageAgentEntry | null;
   reportLiveStatus(map: Record<string, AgentLiveStatus>): void;
   readonly canConnectMcp: boolean;
   registerMcpConnector(connector: (input: HostedMcpConnectInput) => Promise<unknown>): () => void;
@@ -590,13 +590,13 @@ export interface RuntimeAgents {
 export interface RuntimeBroadcastEntry {
   readonly id: string;
   readonly seq: number;
-  readonly kind: import("./broadcasts.mjs").BroadcastKind;
-  readonly severity: import("./broadcasts.mjs").BroadcastSeverity;
+  readonly kind: import("./broadcasts.ts").BroadcastKind;
+  readonly severity: import("./broadcasts.ts").BroadcastSeverity;
   readonly title: string;
   readonly summary: string;
   readonly body: string;
   readonly docs_url: string | null;
-  readonly action: import("./broadcasts.mjs").BroadcastAction | null;
+  readonly action: import("./broadcasts.ts").BroadcastAction | null;
   readonly dismissible: boolean;
   readonly created_at: number;
   readonly expires_at: number | null;
@@ -617,8 +617,8 @@ export interface HostServices {
 }
 export interface RuntimeServices {
   readonly host: HostServices;
-  readonly signals: import("./signals.mjs").SignalBinding;
-  readonly application: import("./application.mjs").ApplicationBinding;
+  readonly signals: import("./signals.ts").SignalBinding;
+  readonly application: import("./application.ts").ApplicationBinding;
   /** Page-level agent roster (handles, bios, primary selection, live status). */
   readonly agents: RuntimeAgents;
   /** Shared reactive chat state bridged to the floating Talk/Assistant modal. */

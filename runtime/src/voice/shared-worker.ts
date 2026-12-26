@@ -1,7 +1,7 @@
 // Shared per-tab Cactus Whistle WASM worker pool and audio-to-16kHz-PCM decoder.
 // Consolidates dictation, tap-to-talk, meeting stream transcription, and local wake spotting
 // onto a single verified ~18 MB WASM worker per tab.
-import type { RuntimeArtifactFeatures } from "../../../contract/index.mjs";
+import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import type { SpeechReply } from "./resources";
 
 type SpeechResources = NonNullable<RuntimeArtifactFeatures["speech"]>;
@@ -63,7 +63,13 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   private progressListeners = new Set<(text: string) => void>();
   private pending = new Map<number, { resolve: (v: SpeechReply) => void; reject: (e: Error) => void }>();
 
-  constructor(private readonly workerUrl: string, private readonly onIdle: () => void) {}
+  private readonly workerUrl: string;
+  private readonly onIdle: () => void;
+
+  constructor(workerUrl: string, onIdle: () => void) {
+    this.workerUrl = workerUrl;
+    this.onIdle = onIdle;
+  }
 
   get supportsStreaming(): boolean { return this.streamingSupported; }
 

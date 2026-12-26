@@ -1,5 +1,5 @@
-import { createTransportDiagnostics } from '../../session/transport-diagnostics.mjs';
-import type { RuntimeTransport, TransportDiagnostics, TransportDiagnosticSource, TransportDiagnosticReport } from '../../contract/transport-diagnostics.mjs';
+import { createTransportDiagnostics } from '../../session/transport-diagnostics.ts';
+import type { RuntimeTransport, TransportDiagnostics, TransportDiagnosticSource, TransportDiagnosticReport } from '../../contract/transport-diagnostics.d.mts';
 import { describeTransportPeer, type AdmissionMembers, type PeerDirectory } from './transport-peers';
 
 type AgentRoster = () => PeerDirectory['agents'];

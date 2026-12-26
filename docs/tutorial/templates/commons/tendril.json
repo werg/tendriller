@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "commons",
   "title": "Commons",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html",
   "worker": {
     "derive": "submitters",

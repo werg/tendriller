@@ -1,7 +1,7 @@
 // What a host serves at the address of a verified page (docs/VERIFIED_PAGES.md): its own document, a policy that
 // lets only the platform's code run, and anything else that was ever published there apart from it.
 import { describe, expect, it } from 'vitest';
-import { parsePlatformManifest, verifyVerifiedDocument } from '../../contract/platform-manifest.mjs';
+import { parsePlatformManifest, verifyVerifiedDocument } from '../../contract/platform-manifest.ts';
 import { createVersion, storeContent, type VersionFile } from '../src/files';
 import { create, inDO, req } from './helpers';
 

@@ -1,5 +1,5 @@
-import { CONTRACT_VERSION, CORE_RELEASE, RESOURCE_LIMITS } from '../../contract/index.mjs';
-import { normalizeReleaseChannelSource } from '../../contract/release-channel.mjs';
+import { CONTRACT_VERSION, CORE_RELEASE, RESOURCE_LIMITS } from '../../contract/index.ts';
+import { normalizeReleaseChannelSource } from '../../contract/release-channel.ts';
 import type { Env } from './env';
 import { hostAttestationKey } from './host-attestation';
 /** Limits of the page host and the host attestation key pages pin. */

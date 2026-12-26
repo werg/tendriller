@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { build } from "../../../scripts/lib/esbuild.mjs";
+import { build } from "../../../scripts/lib/esbuild.ts";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";

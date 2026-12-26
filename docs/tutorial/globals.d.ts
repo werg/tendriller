@@ -1,6 +1,6 @@
 // Page globals the kit and templates share with the runtime shell (runtime/src/types.ts).
 import type {} from '@tendriller/core/browser';
-import type { PageConfiguration as ShippedPageConfiguration } from './shared/helpers/boot-fetch.mjs';
+import type { PageConfiguration as ShippedPageConfiguration } from './shared/helpers/boot-fetch.ts';
 
 declare global {
   /** The page's public `configuration.json` (helpers/boot-fetch.mjs states it). */
@@ -36,8 +36,8 @@ declare global {
     readonly connection?: { readonly saveData?: boolean; readonly effectiveType?: string };
   }
 
-  /** An element found by selector or id (helpers/page-element.mjs states it). */
-  type PageElement = import('./shared/helpers/page-element.mjs').PageElement;
+  /** An element found by selector or id (helpers/page-element.ts states it). */
+  type PageElement = import('./shared/helpers/page-element.ts').PageElement;
 
   interface Window {
     /** The runtime's boot configuration, inlined in the page's document (runtime/src/types.ts `TendrilConfig`). */

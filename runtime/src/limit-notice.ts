@@ -15,7 +15,7 @@ import {
   type ClassifiedLimit,
   type LimitNoticeInput,
   type QuotaWarning,
-} from "../../contract/limits.mjs";
+} from "../../contract/limits.ts";
 import type { TendrilConfig } from "./types";
 
 export interface LimitNoticeHandle {

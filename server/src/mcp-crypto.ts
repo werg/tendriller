@@ -12,9 +12,9 @@ import { base64url } from './accounts/oauth-support';
 import { HttpError } from './http';
 
 import { createWrapKeyPair, MLKEM_SEED_BYTES, isSigningPublicKeyHex, mldsa65PublicKeyFromSeedSync } from '@chronolog/peer-session';
-import { sealKeyEnvelope, openKeyEnvelope } from '../../contract/key-envelope.mjs';
+import { sealKeyEnvelope, openKeyEnvelope } from '../../contract/key-envelope.ts';
 
-import { bytesToHex, hexToBytes as decodeHex } from '../../contract/codec.mjs';
+import { bytesToHex, hexToBytes as decodeHex } from '../../contract/codec.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

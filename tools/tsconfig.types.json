@@ -3,5 +3,5 @@
   "extends": "../tsconfig.strict.json",
   "compilerOptions": { "noEmit": false, "noCheck": true, "declaration": true, "emitDeclarationOnly": true, "rootDir": "..", "outDir": "../.build/tools-types" },
   "include": ["../docs/tutorial/*.d.ts", "../scripts/types/node.d.ts"],
-  "files": ["preview/lib/preview.mjs", "cli/lib/pack.mjs", "cli/lib/runtime-bundle.mjs", "cli/lib/session.mjs", "cli/lib/workspace.mjs", "cli/lib/page-publish.mjs", "cli/lib/source-git.mjs"]
+  "files": ["preview/lib/preview.ts", "cli/lib/pack.ts", "cli/lib/runtime-bundle.ts", "cli/lib/session.ts", "cli/lib/workspace.ts", "cli/lib/page-publish.ts", "cli/lib/source-git.ts"]
 }

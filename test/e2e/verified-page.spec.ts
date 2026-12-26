@@ -4,8 +4,8 @@ import { test, expect, chromium, firefox, webkit, type Browser, type Page } from
 import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
-import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
-import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
+import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.ts';
+import { localCertificatePin } from '../../scripts/first-app-fixture.ts';
 import { SERVICE } from './local-helpers';
 
 test.use({ launchOptions: {}, permissions: [] });

@@ -1,5 +1,5 @@
-import type { RuntimeApi, RuntimeServices, RuntimeConfiguration, RuntimeLocalEventMap } from '../../contract/index.mjs';
-import type { SpeechStatus } from '../../contract/voice.mjs';
+import type { RuntimeApi, RuntimeServices, RuntimeConfiguration, RuntimeLocalEventMap } from '../../contract/index.ts';
+import type { SpeechStatus } from '../../contract/voice.d.mts';
 export type TendrilConfig = RuntimeConfiguration;
 /** The page's own events, and the ones runtime parts raise among themselves. */
 export interface BusEvents extends RuntimeLocalEventMap { "mcp-sync": unknown; tts: SpeechStatus; tts_speaking: { speaking: boolean; completed: boolean } }

@@ -111,7 +111,7 @@ jobs:
         with:
           name: chaos-public-packages
           path: dist
-      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci

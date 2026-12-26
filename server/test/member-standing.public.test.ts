@@ -12,10 +12,10 @@ import { createPage, inDO, req } from './helpers';
 import { BOTH, NEITHER, can, closePages, member, page, webhook } from './helpers/member-page';
 import { sha256Hex } from '../src/ids';
 import { logServiceHost } from '../src/log-service';
-import { homeRoster } from '../../session/log-home.mjs';
-import { homeKeyringIdentity } from '../../session/log-home-keyring.mjs';
-import { homeDelegationGrants, publishHomeDelegation } from '../../session/log-home-delegation.mjs';
-import { syncCentralAccess } from '../../session/log-central-access.mjs';
+import { homeRoster } from '../../session/log-home.ts';
+import { homeKeyringIdentity } from '../../session/log-home-keyring.ts';
+import { homeDelegationGrants, publishHomeDelegation } from '../../session/log-home-delegation.ts';
+import { syncCentralAccess } from '../../session/log-central-access.ts';
 
 afterEach(async () => { vi.restoreAllMocks(); await closePages(); });
 

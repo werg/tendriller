@@ -1,5 +1,5 @@
-import type { HostServices } from "../../contract/index.mjs";
-import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from "../../contract/limits.mjs";
+import type { HostServices } from "../../contract/index.ts";
+import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from "../../contract/limits.ts";
 import type { TendrilConfig } from "./types";
 
 /** Explicit page-host operations. Constructing this object performs no I/O. */

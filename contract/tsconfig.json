@@ -1,7 +1,17 @@
 {
   "compilerOptions": {
-    "target": "es2022", "module": "nodenext", "moduleResolution": "nodenext",
-    "lib": ["es2023", "dom"], "strict": true, "allowJs": true, "noEmit": true, "skipLibCheck": true
+    "target": "es2022",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2023", "dom"],
+    "types": ["node"],
+    "strict": true,
+    "allowJs": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "isolatedModules": true
   },
-  "include": ["*.d.mts"]
+  "include": ["*.ts", "*.d.mts", "test/**/*.ts"]
 }

@@ -1,4 +1,4 @@
-import { applicationSelection, type ApplicationSelection } from '../../contract/application.mjs';
+import { applicationSelection, type ApplicationSelection } from '../../contract/application.ts';
 import { HttpError } from './http';
 import type { Tendril } from './tendril';
 

@@ -9,7 +9,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
 const HASH_RE = /^pbkdf2_sha256\$([1-9][0-9]{4,6})\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/;
 const MAX_PBKDF2_ITERATIONS = 100_000;
 
-import { fromBase64Url, toBase64Url } from "../../../contract/codec.mjs";
+import { fromBase64Url, toBase64Url } from "../../../contract/codec.ts";
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

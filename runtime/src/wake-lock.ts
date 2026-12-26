@@ -1,5 +1,5 @@
 // Managed Screen Wake Lock tied into tendril.sensors cooperative tracking.
-import type { RegisteredSensorHandle, RegisteredSensorOptions } from "../../contract/index.mjs";
+import type { RegisteredSensorHandle, RegisteredSensorOptions } from "../../contract/index.ts";
 
 export interface WakeLockOptions {
   label?: string;

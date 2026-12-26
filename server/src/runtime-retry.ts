@@ -10,6 +10,6 @@
 // probe makes a reload into an error page unlikely, not impossible: on a first visit (no service
 // worker yet) the reload itself can still meet a 5xx, which only a person reloading recovers.
 // A loaded runtime (`window.tendril`) is left alone.
-import { RUNTIME_RETRY_CODE } from "../../contract/platform-scripts.mjs";
+import { RUNTIME_RETRY_CODE } from "../../contract/platform-scripts.ts";
 
 export const RUNTIME_RETRY_SCRIPT = `<script>${RUNTIME_RETRY_CODE}</script>`;

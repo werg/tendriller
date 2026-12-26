@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "notes",
   "title": "Page",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html",
   "configuration": {
     "optionalAnalysisPeer": "$signer.publicKey"

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import { assertValid, CORE_RELEASE } from '../../contract/index.mjs';
+import { assertValid, CORE_RELEASE } from '../../contract/index.ts';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { apiJson, BASE, create, req, signInAsOwner } from './helpers';

@@ -1,4 +1,4 @@
-import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
 import { beforeAll, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
@@ -12,10 +12,10 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import { openLogPage } from '../../session/log-page.mjs';
-import { pageOwnerExtensions } from '../../session/log-admission.mjs';
-import { branchExtensions } from '../../session/publication.mjs';
-import { createSourceRepo } from '../../contract/source.mjs';
+import { openLogPage } from '../../session/log-page.ts';
+import { pageOwnerExtensions } from '../../session/log-admission.ts';
+import { branchExtensions } from '../../session/publication.ts';
+import { createSourceRepo } from '../../contract/source.ts';
 import { sealHostedKeys } from '../src/mcp-crypto';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';

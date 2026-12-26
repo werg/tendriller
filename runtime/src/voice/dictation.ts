@@ -1,6 +1,6 @@
 // First-class ergonomic on-device ASR helpers for normal Tendriller page code.
 // Shares the verified per-tab Cactus Whistle WASM worker so apps never double-load the model.
-import type { RuntimeApi } from "../../../contract/index.mjs";
+import type { RuntimeApi } from "../../../contract/index.ts";
 import { loadSpeechResources } from "./resources";
 import { decodeAudioToPcm16k, getSharedSpeechWorker } from "./shared-worker";
 import {
@@ -10,8 +10,8 @@ import {
   type AsrEngineId,
 } from "./asr-engine";
 import { createVoice } from "./index";
-import type { BindDictationOptions, DictationBinding } from "../../../contract/voice.mjs";
-export type { BindDictationOptions, DictationBinding } from "../../../contract/voice.mjs";
+import type { BindDictationOptions, DictationBinding } from "../../../contract/voice.d.mts";
+export type { BindDictationOptions, DictationBinding } from "../../../contract/voice.d.mts";
 
 export type TranscriptEvent =
   | {

@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "copy-editor",
   "title": "Tendriller Copy Editor",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "worker": {},
   "copy": [
     "site-pages.json",

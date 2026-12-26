@@ -1,5 +1,5 @@
 import { defineConfig } from "@playwright/test";
-import { installLocalWorkerDns, LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_SERVICE } from "../../scripts/e2e-network.mjs";
+import { installLocalWorkerDns, LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_SERVICE } from "../../scripts/e2e-network.ts";
 
 // This config loads in both the runner (webServer readiness) and test workers
 // (APIRequestContext); Chromium's resolver flag only covers browser requests.

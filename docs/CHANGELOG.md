@@ -1,6 +1,6 @@
 # Tendriller Changelog & Sunsetting Policy
 
-<!-- Generated from releases/entries/*.json by scripts/release-changelog.mjs. Do not edit manually. -->
+<!-- Generated from releases/entries/*.json by scripts/release-changelog.ts. Do not edit manually. -->
 
 This changelog lists **notable changes** that matter to agents and app builders: major new capabilities (`feature`), API deprecations (`deprecation`), breaking upgrades (`breaking`), and security advisories requiring client action (`security`). Routine bugfixes and internal refactors are intentionally omitted.
 

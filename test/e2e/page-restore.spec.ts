@@ -11,10 +11,10 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
-import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.mjs';
+import { TUTORIAL_FILES } from '../../scripts/onboarding.ts';
+import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.ts';
 import { claim, localPageUrl, requester, signInFixture, OWNER, OWNER_TOKEN, SERVICE } from './local-helpers';
-import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.ts';
 
 const execute = promisify(execFile);
 const SLUG = 'notes', NOTE = 'Kept on the agent through archive, host deletion and restore';

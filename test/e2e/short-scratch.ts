@@ -1,5 +1,5 @@
 import { mkdir, open, rm } from 'node:fs/promises';
-import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.ts';
 
 /**
  * Full Chrome binds a Unix socket (SingletonSocket) under its profile and temp directories, and the kernel

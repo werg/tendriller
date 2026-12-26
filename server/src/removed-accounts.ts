@@ -6,7 +6,7 @@
  * The log says it with the group `grp:removed` (session/log-removal.mjs, the only writer). This module
  * is the only reader on the host. From Chronolog 0.4 on a ban does this, and both go.
  */
-import { REMOVED_GROUP } from '../../contract/removed-group.mjs';
+import { REMOVED_GROUP } from '../../contract/removed-group.ts';
 import { accountOfDevice, accountPageRole, decodeEntry, deviceSubjectOf, holdsPageGrant, principalOfSubject, readEntry, type AuthorityRegisters } from './log-authority';
 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');

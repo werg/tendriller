@@ -5,7 +5,7 @@ import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { allocateFork } from '../src/owner-pages';
 import { versionTreeRoot } from '../src/release-tree';
-import { preparePublication } from '../../session/publication.mjs';
+import { preparePublication } from '../../session/publication.ts';
 import { sharedFileKey } from '../src/shared-files';
 
 describe('One-click Remix / Fork isolation', () => {

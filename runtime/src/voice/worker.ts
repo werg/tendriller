@@ -1,7 +1,7 @@
 // Runs the pinned Cactus Whistle engine entirely in this page's worker.
 // Supports both native streaming (_cactus_stream_transcribe_process / _cactus_stream_transcribe_stop)
 // and bounded batch/wake detection, backed by an origin-scoped Cache Storage model cache.
-import { RUNTIME_FEATURES } from "../../resources.mjs";
+import { RUNTIME_FEATURES } from "../../resources.ts";
 import { matchWakePhrase } from "./wakeword";
 
 /** The members of the Emscripten engine this worker calls. */

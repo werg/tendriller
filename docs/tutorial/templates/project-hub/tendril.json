@@ -2,7 +2,7 @@
   "format": "tendriller-page/v1",
   "name": "project-hub",
   "title": "Project Command Center",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html",
   "modules": [
     "facets"

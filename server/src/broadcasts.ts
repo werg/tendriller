@@ -22,8 +22,8 @@ import {
   type BroadcastSeverity,
   type ClientVersions,
   type SignedBroadcast,
-} from '../../contract/broadcasts.mjs';
-import { CORE_RELEASE } from '../../contract/index.mjs';
+} from '../../contract/broadcasts.ts';
+import { CORE_RELEASE } from '../../contract/index.ts';
 import releaseChangelog from './release-changelog.json';
 import type { Env } from './env';
 import { HttpError } from './http';

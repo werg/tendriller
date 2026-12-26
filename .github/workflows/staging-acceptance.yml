@@ -34,9 +34,9 @@ jobs:
       # Commons opens before the host holds every image root of its release whole
       - name: Wait until staging holds every release OS image whole
         timeout-minutes: 32
-        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev --wait --bound 1800
+        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --wait --bound 1800
       - name: Verify selected live source and open readiness before fixture work
-        run: node scripts/review/preflight.mjs --source-only --origin https://staging.tendriller.dev
+        run: node scripts/review/preflight.ts --source-only --origin https://staging.tendriller.dev
 
   acceptance:
     needs: [readiness]
@@ -60,11 +60,11 @@ jobs:
           name: public-packages
           path: dist
       - if: inputs.manifest_sha256 != ''
-        run: node scripts/deployment-bundle.mjs
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       - if: inputs.manifest_sha256 == ''
-        run: node scripts/download-release.mjs
+        run: node scripts/download-release.ts
       - name: Install the pinned Chronolog session consumer from the verified release graph
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
@@ -76,5 +76,5 @@ jobs:
           E2E_MOBILE_MATRIX: '1'
         run: |
           export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
-          node scripts/check-deployment.mjs https://staging.tendriller.dev
-          node scripts/run-staging-acceptance.mjs
+          node scripts/check-deployment.ts https://staging.tendriller.dev
+          node scripts/run-staging-acceptance.ts

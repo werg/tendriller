@@ -7,9 +7,9 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from '@playwright/test';
 import { Agent, WebSocket, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
-import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
+import { TUTORIAL_FILES } from '../../scripts/onboarding.ts';
 import { SERVICE, OWNER, localPageUrl, type PageHandle } from './local-helpers';
-import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.ts';
 
 const SLUG = 'stock';
 
@@ -89,7 +89,6 @@ export async function prepareSqlTutorial(consumer?: string) {
     const saved = JSON.parse(await readFile(recordPath, 'utf8'));
     await writeFile(recordPath, JSON.stringify({ ...saved, page_url: localPageUrl(saved) }), { mode: 0o600 });
     const { pageContext } = await load('node_modules/@tendriller/kit/local.mjs');
-    const pageModule = (name: string) => load(`pages/${SLUG}/${name}`);
     const context = await pageContext(SLUG);
     const credential = JSON.parse(await readFile(join(workspaceRoot, '.tendriller/agent/credential.json'), 'utf8'));
     const handle: PageHandle = { id: created.id, page_url: created.page_url, api: `${SERVICE}/api/agent/pages/${created.id}`,

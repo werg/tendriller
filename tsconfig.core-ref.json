@@ -1,0 +1,24 @@
+// Composite declaration project for `contract/` and `session/` so target-specific projects
+// (such as `server/tsconfig.json`, which compiles against pure `@cloudflare/workers-types`
+// without DOM globals) type-check against the real emitted declarations of shared multi-runtime
+// modules rather than re-checking browser/DOM bodies under Workers types.
+{
+  "extends": "./tsconfig.strict.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": ".build/core-ref",
+    "tsBuildInfoFile": ".build/core-ref/tsconfig.tsbuildinfo"
+  },
+  "include": [
+    "contract/*.ts",
+    "contract/*.d.mts",
+    "session/*.ts",
+    "session/*.d.mts",
+    "scripts/types/node.d.ts"
+  ],
+  "exclude": ["**/node_modules", "**/dist", "**/test"]
+}

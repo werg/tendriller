@@ -1,4 +1,4 @@
-import { advance, audience } from '../../contract/release-plan.mjs';
+import { advance, audience } from '../../contract/release-plan.ts';
 import { verifyWorkflow } from '../src/release-github';
 
 import { expect, it } from 'vitest';
@@ -10,7 +10,7 @@ import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.mjs';
+import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.ts';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {

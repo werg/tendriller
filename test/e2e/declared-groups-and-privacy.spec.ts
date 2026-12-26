@@ -13,8 +13,8 @@ import { test as base, expect } from '@playwright/test';
 import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createAgentWorkspace } from './agent-workspace';
-import { LOCAL_WORKER_PORT } from '../../scripts/e2e-network.mjs';
-import { localCertificatePin } from '../../scripts/first-app-fixture.mjs';
+import { LOCAL_WORKER_PORT } from '../../scripts/e2e-network.ts';
+import { localCertificatePin } from '../../scripts/first-app-fixture.ts';
 import {
   claim,
   localPageUrl,

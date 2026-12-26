@@ -1,12 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { startServer } from '../lib/preview.mjs';
+import { startServer } from '../lib/preview.ts';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
-import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } from '../../cli/lib/runtime-bundle.mjs';
+import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } from '../../cli/lib/runtime-bundle.ts';
 import { MockServer } from '../../../runtime/test/mock-server';
 import { savedForOffline } from '../../../runtime/test/publication';
-import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
 test('authored pages keep their own interaction and relative assets without a protocol emulator', async ({ page }) => {
   const root = ownedTempDir('authored-browser-preview-');
@@ -51,7 +51,7 @@ test('a pinned SDK page on a branch boots a new module Worker again offline', as
     protocol: RUNTIME_PAGE_PROTOCOL, root: 'page', entry: 'src/main.ts', workerEntry: 'src/worker.ts', configuration: { applicationId },
   } });
   const server = new MockServer();
-  const fixture = server.create({ branch: 'review', noSw: false, html: Buffer.from(built.get('index.html')).toString() });
+  const fixture = server.create({ branch: 'review', noSw: false, html: Buffer.from(built.get('index.html')!).toString() });
   for (const [path, bytes] of built) {
     if (path === 'index.html') continue;
     fixture.files[path] = { body: Buffer.from(bytes).toString(), type: path.endsWith('.json') ? 'application/json' : 'text/javascript' };

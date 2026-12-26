@@ -7,8 +7,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { expect, test } from "@playwright/test";
 import { NAMLU_CALLBACK_PATH, namluCallback } from "../../server/src/namlu-callback";
 // @ts-expect-error an untyped test helper
-import { fakeNamlu, TRIPS } from "../../scripts/test/helpers/fake-namlu.mjs";
-import { listen, namluServer } from "../../scripts/test/helpers/namlu-server.mjs";
+import { fakeNamlu, TRIPS } from "../../scripts/test/helpers/fake-namlu.ts";
+import { listen, namluServer } from "../../scripts/test/helpers/namlu-server.ts";
 
 const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>Connect</button><button>Allow</button><output></output>
 <script type="module">

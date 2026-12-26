@@ -1,7 +1,7 @@
-// The types of session/tunnel.mjs, which exports each of them under the same name.
+// The types of session/tunnel.ts, which exports each of them under the same name.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import type { KeyEnvelope } from '../contract/key-envelope.mjs';
-import type { LogSignal } from './page-session.mjs';
+import type { KeyEnvelope } from '../contract/key-envelope.ts';
+import type { LogSignal } from './page-session.ts';
 
 /** A signal as the tunnel reads it. Chronolog names no expiry on a received one: an announcement then lives 25 s. */
 export type TunnelSignal = Pick<LogSignal, 'payload' | 'authorId'> & { readonly expiresAtMs?: number; readonly ttlMs?: number };

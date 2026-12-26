@@ -1,7 +1,7 @@
 // Push-to-talk recording and in-browser streaming Cactus Whistle transcription.
 // Uses direct 16 kHz PCM capture via AudioWorklet with live streaming partials when supported,
 // keeping MediaRecorder only as a legacy fallback when AudioWorklet fails to initialize.
-import type { RuntimeArtifactFeatures } from "../../../contract/index.mjs";
+import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { mediaRequestSettled } from "../sensors";
 import { SPEECH_LANGUAGES } from "./resources";
 import { decodeAudioToPcm16k, type SharedSpeechWorker, type SpeechStreamHandle, type SpeechStreamPartial } from "./shared-worker";
@@ -118,9 +118,22 @@ export class SpeechCapture {
   private initAbort: AbortController | null = null;
   private transcribeAbort: AbortController | null = null;
 
-  constructor(private h: CaptureHandlers, private lang: () => string,
-    private base: string, private speech: RuntimeArtifactFeatures["speech"],
-    private workletUrl?: string, private sharedWorker?: SharedSpeechWorker) {
+  private h: CaptureHandlers;
+  private lang: () => string;
+  private base: string;
+  private speech: RuntimeArtifactFeatures["speech"];
+  private workletUrl?: string;
+  private sharedWorker?: SharedSpeechWorker;
+
+  constructor(h: CaptureHandlers, lang: () => string,
+    base: string, speech: RuntimeArtifactFeatures["speech"],
+    workletUrl?: string, sharedWorker?: SharedSpeechWorker) {
+    this.h = h;
+    this.lang = lang;
+    this.base = base;
+    this.speech = speech;
+    this.workletUrl = workletUrl;
+    this.sharedWorker = sharedWorker;
     const hasAudioWorklet = !!workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
     const hasMediaRecorder = typeof MediaRecorder !== "undefined" && !!window.OfflineAudioContext;
     this.mode = !!speech && !!navigator.mediaDevices?.getUserMedia && (hasAudioWorklet || hasMediaRecorder) && !!window.Worker ? "local" : null;

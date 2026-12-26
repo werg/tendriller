@@ -2,6 +2,6 @@
   "format": "tendriller-page/v1",
   "name": "session",
   "title": "Session page",
-  "entry": "page.mjs",
+  "entry": "page.ts",
   "html": "index.html"
 }

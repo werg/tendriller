@@ -1,5 +1,5 @@
-import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.mjs";
-import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from "../../resources.mjs";
+import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.ts";
+import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from "../../resources.ts";
 
 /** Disclosures and verification use the same immutable registry as publication. */
 export const SPEECH_DOWNLOAD_BYTES = RUNTIME_RESOURCES.reduce((sum, resource) => sum + resource.size, 0);
@@ -30,7 +30,7 @@ export async function loadSpeechResources(runtime: RuntimeApi, signal?: AbortSig
     }
     const base = new URL(runtime.identity.base, location.href);
     const absolute = (path: string) => new URL(path, base).href;
-    return { ...pinned, url: absolute(pinned.url), engine: { ...pinned.engine,
+    return { ...pinned, languages: [...pinned.languages], url: absolute(pinned.url), engine: { ...pinned.engine,
       script: absolute(pinned.engine.script), wasm: absolute(pinned.engine.wasm) } };
   } finally {
     clearTimeout(timer);

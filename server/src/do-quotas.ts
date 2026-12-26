@@ -3,7 +3,7 @@ import { cachedAccountEntitlements } from './billing/entitlements';
 import type { Env } from './env';
 import { HttpError } from './http';
 import { TtlCache } from './isolate-cache';
-import { formatQuotaWarning, QUOTA_WARNING_HEADER } from '../../contract/limits.mjs';
+import { formatQuotaWarning, QUOTA_WARNING_HEADER } from '../../contract/limits.ts';
 
 export { QUOTA_WARNING_HEADER };
 

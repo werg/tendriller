@@ -12,7 +12,7 @@ import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { notifyPublicationWatchers } from './publication-watch';
 import { setVersionTreeRoot } from './release-tree';
-import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
+import { RESOURCE_LIMITS } from '../../contract/limits.ts';
 import type { Tendril } from './tendril';
 
 /** Asset bytes one request may carry (base64 in JSON); a larger release sends several. */

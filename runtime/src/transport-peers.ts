@@ -1,4 +1,4 @@
-import type { TransportPeerDescription } from '../../contract/transport-diagnostics.mjs';
+import type { TransportPeerDescription } from '../../contract/transport-diagnostics.d.mts';
 
 /** The subset of the owner's signed admission state (`@tendriller/core/admission`) used to name links. */
 export interface AdmissionMembers {

@@ -16,21 +16,21 @@ on:
       - "runtime/test/utility-layout.spec.ts"
       - "server/src/runtime-assets.ts"
       - "contract/voice.d.mts"
-      - "contract/index.mjs"
+      - "contract/index.ts"
       - "contract/index-types.d.mts"
-      - "scripts/e2e-speech-assets.mjs"
-      - "scripts/install-runtime-resources.mjs"
-      - "scripts/dev.mjs"
-      - "scripts/qualify-speech-node.mjs"
-      - "scripts/generate-speech-fixture.mjs"
-      - "scripts/generate-wake-fixtures.mjs"
-      - "scripts/build.mjs"
+      - "scripts/e2e-speech-assets.ts"
+      - "scripts/install-runtime-resources.ts"
+      - "scripts/dev.ts"
+      - "scripts/qualify-speech-node.ts"
+      - "scripts/generate-speech-fixture.ts"
+      - "scripts/generate-wake-fixtures.ts"
+      - "scripts/build.ts"
       - "package.json"
       - "package-lock.json"
       - "test/e2e/real-speech.spec.ts"
       - "test/e2e/local-wake-real.spec.ts"
       - "test/e2e/wake-pipeline-fixture.ts"
-      - "test/e2e/speech-fixture.mjs"
+      - "test/e2e/speech-fixture.ts"
       - "test/e2e/speech-real.playwright.config.ts"
       - "test/fixtures/speech/**"
       - ".github/workflows/speech-model.yml"
@@ -45,21 +45,21 @@ on:
       - "runtime/test/utility-layout.spec.ts"
       - "server/src/runtime-assets.ts"
       - "contract/voice.d.mts"
-      - "contract/index.mjs"
+      - "contract/index.ts"
       - "contract/index-types.d.mts"
-      - "scripts/e2e-speech-assets.mjs"
-      - "scripts/install-runtime-resources.mjs"
-      - "scripts/dev.mjs"
-      - "scripts/qualify-speech-node.mjs"
-      - "scripts/generate-speech-fixture.mjs"
-      - "scripts/generate-wake-fixtures.mjs"
-      - "scripts/build.mjs"
+      - "scripts/e2e-speech-assets.ts"
+      - "scripts/install-runtime-resources.ts"
+      - "scripts/dev.ts"
+      - "scripts/qualify-speech-node.ts"
+      - "scripts/generate-speech-fixture.ts"
+      - "scripts/generate-wake-fixtures.ts"
+      - "scripts/build.ts"
       - "package.json"
       - "package-lock.json"
       - "test/e2e/real-speech.spec.ts"
       - "test/e2e/local-wake-real.spec.ts"
       - "test/e2e/wake-pipeline-fixture.ts"
-      - "test/e2e/speech-fixture.mjs"
+      - "test/e2e/speech-fixture.ts"
       - "test/e2e/speech-real.playwright.config.ts"
       - "test/fixtures/speech/**"
       - ".github/workflows/speech-model.yml"
@@ -88,10 +88,10 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/tendriller-e2e/speech-4.0.0
-          key: ${{ runner.os }}-speech-${{ hashFiles('scripts/e2e-speech-assets.mjs', 'runtime/resources.mjs') }}
+          key: ${{ runner.os }}-speech-${{ hashFiles('scripts/e2e-speech-assets.ts', 'runtime/resources.mjs') }}
       # Cache hits are still SHA-256 verified; an unavailable download fails the
       # job instead of turning a missing real-model check into a passing skip.
-      - run: node scripts/e2e-speech-assets.mjs
+      - run: node scripts/e2e-speech-assets.ts
       - name: Install Playwright browsers and Linux audio output
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* /etc/apt/sources.list.d/microsoft-prod.sources*

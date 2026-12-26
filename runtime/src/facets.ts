@@ -4,7 +4,7 @@ import type {
   MountFacetsOptions,
   MountedFacets,
   MountedSlot,
-} from "../../contract/index.mjs";
+} from "../../contract/index.ts";
 import type { TendrilConfig } from "./types";
 import type { SlotManager } from "./slots";
 import { resolveDocumentUrl } from "./document";

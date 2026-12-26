@@ -1,4 +1,4 @@
-import type { RuntimeConfiguration } from "../../contract/index.mjs";
+import type { RuntimeConfiguration } from "../../contract/index.ts";
 import { encodePublicationPath, validPublicationPath } from "./paths";
 
 /** A publication is shared by its documents; each runtime has one explicit document context. */

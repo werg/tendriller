@@ -1,4 +1,4 @@
-import type { RuntimeArtifactFeatures } from "../../../contract/index.mjs";
+import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import type { WakeState } from "./wakeword";
 import { matchWakePhrase } from "./wakeword";
 import { MAX_WAKE_SAMPLES, PCM_RATE } from "./pcm";
@@ -69,7 +69,11 @@ export class LocalWakeCapture {
   private settings: LocalWakeSettings | null = null;
   private removeTrackListeners: Array<() => void> = [];
 
-  constructor(private readonly handlers: LocalWakeHandlers) {}
+  private readonly handlers: LocalWakeHandlers;
+
+  constructor(handlers: LocalWakeHandlers) {
+    this.handlers = handlers;
+  }
   static supported(): boolean {
     return !!audioConstructor() && typeof AudioWorkletNode !== "undefined" && typeof Worker !== "undefined"
       && !!navigator.mediaDevices?.getUserMedia && typeof WebAssembly !== "undefined";
