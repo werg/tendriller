@@ -29,6 +29,7 @@ export default defineConfig({
     "tts-integration.spec.ts",
     "call-direct.spec.ts",
     "approval-devices.spec.ts",
+    "home-vault.spec.ts",
   ],
   timeout: 45_000,
   workers: 1,

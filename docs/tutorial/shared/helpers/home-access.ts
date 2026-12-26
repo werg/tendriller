@@ -247,11 +247,11 @@ export function mountHomeListNote(
       return node;
     };
     root.replaceChildren(
-      h('strong', 'Your pages have not heard of the latest change'),
+      h('strong', signer ? 'Confirm this device on another one' : 'Your pages have not heard of the latest change'),
       h('p', { style: 'margin:0' }, signer
-        ? 'They take Home’s list of people only from devices they know, and this one is not among them yet. Open Home once on the device you made it on, or on another device of an owner that is.'
+        ? 'So far this device has only signed in, and pages take changes of Home’s people from confirmed devices alone. Open Home on a device you already use, go to Devices & access and choose “That was me” for this one.'
         : `Home could not send its list of people: ${accessFeedback(failure)} Until it can, pages keep the list they have.`),
-      ...(signer ? [h('p.ds-muted', { style: 'margin:0' }, 'If no such device is left, use your recovery code here. If that does not help either, this Home has to be made anew: use Recover or replace Home.')] : []),
+      ...(signer ? [h('p.ds-muted', { style: 'margin:0' }, 'If you have no such device any more, use your recovery code here. If that does not help either, this Home has to be made anew: use Recover or replace Home.')] : []),
       h(
         'div',
         { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },

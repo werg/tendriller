@@ -825,7 +825,7 @@ export async function joinExistingPage(
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
       ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
-      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril os chat wait\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
+      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 
@@ -1369,7 +1369,7 @@ export async function openWorkspace({
       const loadNative = (): Promise<typeof NativePageModule> => importSharedKitModule<typeof NativePageModule>(root, 'native-page');
       if (source.manifest) {
         const domainPath = resolveEntryPath(source.directory, 'domain');
-        const verified = verifiedOf(source.manifest, source.directory);
+        const verified = verifiedOf(source.manifest, source.directory, source.params);
         const domain = verified
           ? (await importSharedKitModule<typeof VerifiedOwnerKit>(root, 'helpers/verified-owner')).verifiedDomain(verified) as Record<string, unknown>
           : domainPath ? await import(pathToFileURL(domainPath).href) as Record<string, unknown> : {};

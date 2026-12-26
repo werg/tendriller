@@ -35,6 +35,13 @@ live.subscribe(({ value }) => render(value));    // the rows now and whenever th
 trips.onStatus(status => { banner.textContent = syncState(status).text; });
 ```
 
+**Sign in with Home.** `connection.signInWithHome({ homeUrl })`, from a click, connects the page without
+a Namlu sign-in: it asks Namlu for a `chronolog/home-signin/v1` challenge, the person's Home answers it in a
+window with the identity they pick, and Namlu verifies the answer. It needs a Namlu service that answers
+`/auth/home/challenge` and `/auth/home/verify`, and a Home that holds a [vault](MEMBERSHIP.md#homes-vault).
+The window can answer today only with a pseudonym, on a device that holds the vault and has synced the
+Membership Roll.
+
 **A Space is a session** like the page's own log, so `createLiveView`, `syncState` and `zeroRecordState`
 work the same for both.
 

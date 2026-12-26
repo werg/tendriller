@@ -15,7 +15,8 @@ export const ALLOWED_JS_FILES: ReadonlyMap<string, string> = new Map([
   ['docs/tutorial/templates/desktop/doom-engine.mjs', 'Emscripten-generated Freedoom engine output (typed in doom-engine.d.mts)'],
   ['scripts/tendriller-bootstrap.mjs', 'Generated standalone bootstrap artifact (built from scripts/bootstrap/*.ts)'],
   ['tools/sea/launcher.cjs', 'Node Single Executable Application (SEA) CommonJS entrypoint glue'],
-  ['test/e2e/fixtures/verified-money/verified/rules.mjs', 'Lean-compiled verified-app reducer fixture'],
+  ['docs/tutorial/templates/verified-board/verified/rules.mjs', 'Lean-compiled verified-app reducer'],
+  ['docs/tutorial/templates/verified-money/verified/rules.mjs', 'Lean-compiled verified-app reducer'],
   ['test/e2e/fixtures/verified-stars/verified/rules.mjs', 'Lean-compiled verified-app reducer fixture'],
 ]);
 

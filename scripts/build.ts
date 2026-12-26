@@ -493,8 +493,8 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  // The verified board has its proved app with it, which the first-app download needn't carry
-  cpSync(join(root, 'docs/tutorial/templates/verified-board'), join(kit, 'templates/verified-board'), { recursive: true });
+  // The verified templates have their proved apps with them, which the first-app download needn't carry
+  for (const name of ['verified-board', 'verified-money']) cpSync(join(root, 'docs/tutorial/templates', name), join(kit, 'templates', name), { recursive: true });
   // Ship desktop template code, visual assets & core metadata in @tendriller/kit without embedding
   // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; stored separately in docs/tutorial/templates/desktop-assets/).
   const DESKTOP_KIT_ASSETS = new Set([
@@ -824,7 +824,11 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
     tendrilManifest.worker && typeof tendrilManifest.worker === 'object' && !Array.isArray(tendrilManifest.worker)
       ? tendrilManifest.worker
       : {};
-  const homeDisabledWorkerImports = new Set(['./local-sandbox.mjs', './os-tools-worker.mjs', './browser-os-setup.mjs']);
+  const homeDisabledWorkerImports = new Set([
+    './local-sandbox.ts', './local-sandbox.mjs',
+    './os-tools-worker.ts', './os-tools-worker.mjs',
+    './browser-os-setup.ts', './browser-os-setup.mjs',
+  ]);
   const tendrillerPackages: Plugin = {
     name: 'tendriller-packages',
     setup(builder) {
@@ -1079,7 +1083,9 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       return [bundleName, resolved];
     }),
   );
-  const isolatedEntries = new Set(['kit-private-shell', 'kit-verified-worker']);
+  // Loaded on demand and by few pages, and complete by themselves: no page's shared files are split for them
+  const standaloneEntries = ['core-home-signin', 'chronolog-zk-seat'].filter(name => Object.hasOwn(entryMap, name));
+  const isolatedEntries = new Set(['kit-private-shell', 'kit-verified-worker', ...standaloneEntries]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
   const sdkCommon = {
     outdir: sdkOut,
@@ -1104,6 +1110,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       chunkNames: 'chunks/[name]-[hash]',
       metafile: true,
     }),
+    ...standaloneEntries.map(name => build({ ...sdkCommon, entryPoints: { [name]: entryMap[name] }, splitting: false })),
     ...(Object.hasOwn(entryMap, 'kit-private-shell')
       ? [
           build({
@@ -1114,10 +1121,10 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
               {
                 name: 'external-private-shell-lazy',
                 setup(b) {
-                  b.onResolve({ filter: /^\.\/devices-view\.mjs$/ }, args =>
+                  b.onResolve({ filter: /^\.\/devices-view\.(?:ts|mjs)$/ }, args =>
                     args.kind === 'dynamic-import' ? { path: './kit-devices-view.mjs', external: true } : undefined,
                   );
-                  b.onResolve({ filter: /^\.\/page-api\.mjs$/ }, args =>
+                  b.onResolve({ filter: /^\.\/page-api\.(?:ts|mjs)$/ }, args =>
                     args.kind === 'dynamic-import' ? { path: './kit-page-api.mjs', external: true } : undefined,
                   );
                 },
@@ -1137,7 +1144,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
               {
                 name: 'external-page-worker',
                 setup(b) {
-                  b.onResolve({ filter: /^\.\/page-worker\.mjs$/ }, () => ({ path: './kit-page-worker.mjs', external: true }));
+                  b.onResolve({ filter: /^\.\/page-worker\.(?:ts|mjs)$/ }, () => ({ path: './kit-page-worker.mjs', external: true }));
                 },
               },
               ...sdkCommon.plugins,

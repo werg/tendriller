@@ -159,7 +159,6 @@ export function mcpToolTitle(name: string): string {
 export function mcpToolRepeatable(name: string, properties: object, required: readonly string[]): boolean {
   return !MCP_NON_REPEATABLE_TOOLS.has(name) && (!Object.hasOwn(properties, 'operationId') || required.includes('operationId'));
 }
-
 export interface McpSplitSandboxTool {
   readonly method: string;
   readonly ops?: readonly string[];

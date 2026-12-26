@@ -234,7 +234,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
     onError: (error: unknown) => context.report({ admission: 'roles_failed', code: typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'roles_failed' }),
   });
   // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, store, groups: groups ?? null });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, store, groups: groups ?? null });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys

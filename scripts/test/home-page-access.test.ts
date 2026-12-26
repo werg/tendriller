@@ -141,7 +141,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   const homeMethods = homeExtensions(homeDevice.app, {
     identity: homeDevice.identity, backup: fake(async () => ({})),
     inbox: async (input?: { wrapKeyHex: string }) => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
-    pages: homePageRoutes(HOME, host.homeFetch),
+    pages: homePageRoutes(HOME, host.homeFetch, 'https://service.example/invite/homeaaaaaaaa/'),
   }).methods;
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
 
@@ -170,6 +170,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.ok('fragment' in invite, 'an owner invites at once, with no proposal');
   assert.equal(invite.carriesKeys, true);
   assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
+  assert.equal(invite.link, `https://service.example/invite/${PAGE_ID}/${invite.inviteId}#${invite.fragment}`, 'they sign in at the service, as the page shows itself to nobody it does not know');
   const bound = await homeMethods['homePages.invite'](PAGE_ID, { role: 'writer', email: 'friend@example.test' });
   assert.ok('fragment' in bound, 'and binds the email invite');
   assert.equal(host.emailBindings.get(present(bound.inviteId)), 'friend@example.test');
@@ -524,7 +525,12 @@ test('a device names the devices of its own account that joined while it was awa
   // Nor does the laptop's, while the phone does not know the laptop; once it does, one confirmation was enough
   await phone.until(() => (phone.app.topic('homeAccess') as { confirmed?: Record<string, unknown[]> } | undefined)?.confirmed?.[laptop.key]?.length === 2);
   assert.deepEqual((await phone.notices()).map(n => n.devices).flat().sort(), [laptop.key, tablet.key].sort());
+  // A device that only signed in does no more than write, and those that it calls its person's do no more for it. The word of the one that made Home counts for the log too
+  await phone.app.sync();
+  assert.deepEqual([laptop, tablet].map(d => phone.app.can('bind', d.key)), [false, false]);
   await phone.confirm([laptop.key]);
+  await laptop.until(() => laptop.app.can('bind'));
+  assert.deepEqual([laptop, tablet].map(d => laptop.app.can('bind', d.key)), [true, false]);
   assert.deepEqual(await phone.notices(), []);
   for (const open of [phone, laptop, tablet]) await open.app.close();
 });

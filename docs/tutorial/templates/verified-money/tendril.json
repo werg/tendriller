@@ -1,11 +1,11 @@
 {
   "format": "tendriller-page/v1",
-  "name": "money",
-  "title": "Points",
+  "name": "verified-money",
+  "title": "{{title}}",
   "verified": {
     "module": "Money",
     "topic": "money",
     "releases": "app",
-    "currency": "points"
+    "currency": "{{currency}}"
   }
 }

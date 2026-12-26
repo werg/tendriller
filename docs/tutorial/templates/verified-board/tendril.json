@@ -3,8 +3,9 @@
   "name": "verified-board",
   "title": "{{title}}",
   "verified": {
-    "module": "Board",
+    "module": "Tasks",
     "topic": "board",
-    "releases": "app"
+    "releases": "app",
+    "owner": true
   }
 }

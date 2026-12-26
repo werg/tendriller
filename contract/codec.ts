@@ -59,6 +59,10 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * Compute HMAC-SHA256 using WebCrypto (works in browsers, Cloudflare Workers, and Node 24+).
  */
 export async function hmacSha256(keyBytes: Uint8Array, messageBytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  // `Uint8Array.from` of a text is a 0 for every letter: messages that differ would get the same code
+  if (!ArrayBuffer.isView(keyBytes) || !ArrayBuffer.isView(messageBytes)) {
+    throw new TypeError('hmacSha256 takes bytes: encode a text first');
+  }
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, Uint8Array.from(messageBytes)));
 }

@@ -16,7 +16,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/connect-view`** A state-aware connection card for createOwnerConnection.
   `mountConnectionView`
 - **`@tendriller/kit/connection`** Optional presentation controller for local owner opening, not a peer authoring gate.
-  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `waitingApprovalWords`
+  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `visitsPage`, `waitingApprovalWords`
 - **`@tendriller/kit/helpers/access-feedback`**
   `accessFeedback`, `inviteLinkHint`, `onlyWayIn`, `rejectionFeedback`
 - **`@tendriller/kit/helpers/activity-progress`** Unified >1s progress indication for Chronolog OS and Tendriller pages.
@@ -133,7 +133,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `servePageWorker`
 - **`@tendriller/kit/helpers/passkey`** Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).
   `passkeyButton`, `passkeyScope`, `passkeySupported`
-- **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint for `createLiveView(session, derive, { persistKey, storage.
+- **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint, from the snapshot a page kept of what it last derived.
   `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `savePersistedSnapshot`, `syncState`, `zeroRecordState`
 - **`@tendriller/kit/helpers/pinned-interface`** A declared command or query (`defineCommand`, `defineQuery`).
   `pinApplicationInterface`

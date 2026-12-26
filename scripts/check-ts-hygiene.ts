@@ -61,9 +61,7 @@ const ALLOWED_PROD_ANY: ReadonlyMap<string, number> = new Map([
 ]);
 
 /** Intentional `@ts-nocheck` allowlist (generated / foreign-target files only). */
-const ALLOWED_SUPPRESSIONS: ReadonlySet<string> = new Set([
-  'docs/tutorial/templates/verified-board/verified/rules.ts',
-]);
+const ALLOWED_SUPPRESSIONS: ReadonlySet<string> = new Set([]);
 
 export function findTsHygieneViolations(root: string): string[] {
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', '*.ts', '*.tsx', '*.mts', '*.cts', '*.d.ts', '*.d.mts'], {

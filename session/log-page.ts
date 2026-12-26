@@ -469,12 +469,14 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
     const module = map[spec.module];
     if (!module) throw Object.assign(Error(`Topic ${topic} names module ${spec.module}, which the page does not import`), { code: 'PAGE_LOG_MODULE_MISSING' });
     const exportName = spec.export ?? 'default';
+    const topicBuiltins = spec.builtins ?? {};
     const have = current.get(topic);
-    if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, {}) &&
+    if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, topicBuiltins) &&
       configText(have.config) === configText(spec.config)) continue;
     const domain = domainOf(topic);
     if (!domain) throw Object.assign(Error(`Topic ${topic} is in none of the log's domains`), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
     binds.push({ domain, topic, module, exportName, imports: map,
+      ...(Object.keys(topicBuiltins).length ? { builtins: { ...topicBuiltins } } : {}),
       ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}), ...(spec.config != null ? { config: spec.config } : {}) });
   }
   // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this

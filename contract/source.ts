@@ -17,8 +17,10 @@ import {
   parseCasRef,
   readBlobDag,
   sha1Bytes,
-} from '@chronolog/peer-session/kernel';
-import type { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session';
+  type ApprovalRule,
+  type Approver,
+  type GitIdentity,
+} from '@chronolog/peer-session';
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { CasNode, ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import type { Caught as BaseCaught } from './index-types.d.mts';

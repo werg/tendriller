@@ -176,7 +176,10 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   await app.publishRelease({ branch: 'supervisor', treeRoot: `cas:sha256-${cSup.treeHash}`, entry: 'index.html', files: releaseFileRecord(supFiles) });
   const branches = branchExtensions(app);
   await branches.methods['branches.setPolicy']('supervisor', { read: { mode: 'restricted', accounts: ['acct:boss'], hidden: true } });
-  await branches.methods['branches.route']('account:acct:boss', 'supervisor');
+  // An account as Chronolog's authority names it, which is what a page's own-branch view sends
+  assert.deepEqual(await branches.methods['branches.route']('account:acct:boss', 'supervisor'), { key: 'acct:acct:boss', branch: 'supervisor' });
+  await assert.rejects(() => branches.methods['branches.route']('nobody', 'supervisor'),
+    (err: Thrown) => err?.code === 'route_key_invalid');
   await assert.rejects(
     () => branches.methods['branches.setPolicy']('supervisor', { write: { mode: 'restricted' }, read: { mode: 'all' } }),
     (err: Thrown) => err?.code === 'branch_write_policy_unported',

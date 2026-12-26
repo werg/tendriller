@@ -19,7 +19,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
 import type { ApplicationDefinition } from '@chronolog/peer-session';
-import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import type { OpenedLogPage, OpenLogPageOptions, PageLogInfo } from '@tendriller/core/log-page';
@@ -109,7 +109,6 @@ export interface OpenedRelease {
   lazy?: readonly { readonly path: string }[];
   treeRoot?: string;
 }
-
 const documentPrestart = (() => {
   if (self.name !== PRESTART_NAME) return null;
   const modules = new Map<string, { promise: Promise<WebAssembly.Module | null>; resolve: (module: WebAssembly.Module | null) => void }>();
@@ -547,7 +546,7 @@ export function servePageWorker({
           });
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/kernel')]);
+          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/sandbox')]);
           sqliteHintStore = store;
           // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
           // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.
@@ -617,7 +616,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = configuration.upstreamStart as { log?: unknown } | undefined;
@@ -696,7 +695,7 @@ export function servePageWorker({
                 identity: opened.identity,
                 backup: homeRecoveryBackup(base),
                 inbox: homeInboxRoute(base),
-                pages: homePageRoutes(base),
+                pages: homePageRoutes(base, undefined, opened.page.invitesAt),
                 central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
                 hostKeys: hostKeysRoute(base),
                 roster: rosterDelegationSource(base),

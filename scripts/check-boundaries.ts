@@ -27,7 +27,7 @@ const authorityImports = new Set([
 // imports and the `-types.d.mts` files may also name the types of those entry points.
 const contractCodecImports = new Map<string, Set<string>>([
   // Canonical 64-hex PrincipalId / 3904-hex pubkey identity helpers shared across all layers
-  ['contract/principal.ts', new Set(['@chronolog/peer-session'])],
+  ['contract/principal.ts', new Set(['@chronolog/peer-session/canonical'])],
   // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
   ['contract/signatures.ts', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
@@ -48,8 +48,9 @@ const contractCodecImports = new Map<string, Set<string>>([
   // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
   ['contract/sandbox-tools.ts', new Set(['@chronolog/wasm-os/run-output', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/proc-debugger.ts', new Set(['@chronolog/wasm-os/run-output'])],
-  // A source directory is stored as a content list; the session is named for its type only
-  ['contract/content-batch.ts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  // A source directory is stored as a content list; the session is named for its type only.
+  // Every page loads this, so it takes the light entry and not the kernel
+  ['contract/content-batch.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // Public v2 CBOR entries are decoded with Chronolog's entry codec
   ['contract/source-commits.ts', new Set(['@chronolog/peer-session'])],
@@ -90,7 +91,7 @@ const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/p
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/[^/]+\.mjs$/.test(input);
-const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {
   for (const path of walk(join(root, directory))) {
     if (!/\.(ts|mjs|mts)$/.test(path)) continue;

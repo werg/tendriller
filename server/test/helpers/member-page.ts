@@ -122,7 +122,8 @@ export async function can(device: LogApplicationSession, from: LogApplicationSes
   const notes = async (app: LogApplicationSession) => await app.query('notes', null) as string[];
   const note = `note ${++written}`, mine = `note ${++written}`;
   await from.write('notes', 'add', note); await from.sync();
-  await device.sync().catch(() => {});
+  // A device that has just joined starts the topic from its checkpoint beside its first sync, and `caughtUp` waits for that
+  await device.sync().then(() => device.caughtUp()).catch(() => {});
   const read = await notes(device).then(list => list.includes(note), () => false);
   await device.write('notes', 'add', mine).catch(() => {});
   await device.sync().catch(() => {});

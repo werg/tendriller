@@ -13,7 +13,7 @@ export const tellVerified = async (
 ) => tell(verified, {
   ...files,
   checker: await ours('lean-program.wasm'),
-  ...(verified.currency === undefined ? {} : { ledger: await ours('ledger.wasm') }),
+  ...(verified.currency === undefined ? {} : { ledger: { program: await ours('ledger.wasm'), accounts: await ours('account.wasm') } }),
 });
 
 /**

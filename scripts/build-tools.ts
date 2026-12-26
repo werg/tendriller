@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
 linkBuiltPackages(root);
@@ -91,6 +92,16 @@ const sourceReaders: Plugin = {
   },
 };
 
+// What makes a device's id from its key is a few lines of Chronolog's: bundled, so that a command that
+// opens no session starts without Chronolog installed.
+const deviceIds: Plugin = {
+  name: 'device-ids',
+  setup(builder) {
+    const path = fileURLToPath(import.meta.resolve('@chronolog/peer-session/canonical'));
+    builder.onResolve({ filter: /^@chronolog\/peer-session\/canonical$/ }, () => ({ path }));
+  },
+};
+
 async function bundle(source: string, target: string, plugins: Plugin[] = []): Promise<void> {
   const result = await build({
     absWorkingDir: root,
@@ -126,7 +137,7 @@ async function bundle(source: string, target: string, plugins: Plugin[] = []): P
       '@tendriller/kit',
       '@tendriller/kit/*',
     ],
-    plugins: [embeddedRuntime, sourceReaders, ...plugins],
+    plugins: [embeddedRuntime, sourceReaders, deviceIds, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
   });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);

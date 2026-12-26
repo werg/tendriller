@@ -1817,7 +1817,6 @@ async function refreshFacetsPanel() {
 
   const current = st;
   const isVaultProver = current.tier === 'vault_prover' && current.holdsVault;
-  const canInitVault = !current.vaultInitialized && Boolean(admissionState?.administrator);
   const activeDevices = current.devices.filter(d => !d.revokedAtMs);
 
   // 1. Membership Roll standing & guardian vault-backup badge card
@@ -1847,6 +1846,9 @@ async function refreshFacetsPanel() {
     placeholder: 'Place to refresh passes for (optional, e.g. space:...)',
   }) as HTMLInputElement;
 
+  const requestKey = (request: { deviceId: string; facetId: string; place: string }) => JSON.stringify([request.deviceId, request.facetId, request.place]);
+  const shownRequests = new Set(current.passRequests.map(requestKey));
+
   const syncBtn: HTMLButtonElement = el('button.ds-btn.sm', {
     type: 'button',
     onclick: async () => {
@@ -1855,14 +1857,25 @@ async function refreshFacetsPanel() {
         const origin = rollOriginInput.value.trim();
         await homeCall('homeFacets.syncRoll', origin ? { rollOrigin: origin } : {});
         const place = syncPlaceInput.value.trim();
-        if (place && isVaultProver && current.vaultInitialized) {
-          const season = `season-${Math.floor(Date.now() / (7 * 86_400_000))}`;
+        let made = 0;
+        if (isVaultProver && current.vaultInitialized) {
+          const { season, passRequests } = await homeCall('homeFacets.status') as HomeFacetsStatus;
           const seasonEndMs = Date.now() + 7 * 86_400_000;
-          for (const facet of current.facets.filter(f => f.kind === 'zk_pseudonym')) {
-            await homeCall('homeFacets.mintSeasonalDelegations', { facetId: facet.facetId, place, season, seasonEndMs });
+          const wanted = new Map<string, { facetId: string; place: string; targetDeviceIds?: string[] }>();
+          // Only what stood on this card when the button was pressed; a request that came since waits for the next press.
+          for (const { facetId, place: at, deviceId } of passRequests.filter(r => shownRequests.has(requestKey(r)))) {
+            const key = JSON.stringify([facetId, at]);
+            const one = wanted.get(key) ?? { facetId, place: at, targetDeviceIds: [] };
+            one.targetDeviceIds?.push(deviceId);
+            wanted.set(key, one);
+          }
+          if (place) for (const { facetId } of current.facets.filter(f => f.kind === 'zk_pseudonym')) wanted.set(JSON.stringify([facetId, place]), { facetId, place });
+          for (const one of wanted.values()) {
+            const { minted } = await homeCall('homeFacets.mintSeasonalDelegations', { ...one, season, seasonEndMs }) as { minted: unknown[] };
+            made += minted.length;
           }
         }
-        toast('Membership Roll synced and seasonal passes refreshed.');
+        toast(made ? `Membership Roll synced. ${made === 1 ? '1 pass' : `${made} passes`} made.` : 'Membership Roll synced.');
         await refreshFacetsPanel();
       } catch (error) {
         toast(messageOf(error) || 'Could not sync Membership Roll.', { tone: 'danger' });
@@ -1877,8 +1890,10 @@ async function refreshFacetsPanel() {
       el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
         el('strong', 'Membership Roll & Vault Standing'),
         isVaultProver
-          ? badge('Vault Prover', 'ok')
-          : badge('Daily Delegated — s_lasting never on this device', 'info'),
+          ? badge('Holds the vault', 'ok')
+          : current.canInitVault
+            ? badge('No vault yet', 'warn')
+            : badge('Daily device', 'info'),
         current.guardianRecoveryCoversVault
           ? badge('Guardian vault backup active', 'ok')
           : badge('No guardian vault backup yet', 'warn'),
@@ -1887,10 +1902,10 @@ async function refreshFacetsPanel() {
     el('p.ds-muted', { style: 'margin:0' },
       current.vault
         ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}${current.roll?.epoch !== null && current.roll?.epoch !== undefined ? ` · Roll epoch ${current.roll.epoch} (${current.roll.seatsCount ?? 0} seats)` : ''}`
-        : canInitVault
+        : current.canInitVault
           ? 'Initialize your encrypted Membership Roll vault to mint zero-knowledge pseudonym passes for your daily devices.'
-          : 'This daily device cannot read s_lasting. Initialize and sync the vault from a Vault Prover device.'),
-    ...(canInitVault
+          : 'This device never gets the secrets behind your pseudonyms. A device that holds the vault gives it passes, or lets it hold the vault too.'),
+    ...(current.canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
           rollOriginInput, rollLogIdInput, seatInput, handleInput),
         el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
@@ -1915,7 +1930,13 @@ async function refreshFacetsPanel() {
       : [el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
           rollOriginInput,
           syncPlaceInput,
-          syncBtn)]),
+          syncBtn),
+        ...(isVaultProver && current.passRequests.length
+          ? [el('ul', { 'aria-label': 'Devices that ask for a pass', style: 'margin:0;padding-left:1.1rem;font-size:.86rem' },
+              ...current.passRequests.map(r => el('li',
+                el('strong', current.devices.find(d => d.deviceId === r.deviceId)?.label ?? r.deviceId),
+                ` asks for a pass to ${r.place} as “${current.facets.find(f => f.facetId === r.facetId)?.label ?? r.facetId}”.`)))]
+          : [])]),
   );
 
   // 2. Device × Facet capability matrix card
@@ -1948,9 +1969,56 @@ async function refreshFacetsPanel() {
         }, icon('plus'), el('span', 'Add private pseudonym')))
     : null;
 
+  // A device lists itself; one that holds the vault then decides what it may do, and whether it holds the vault too
+  const ownEntry = current.devices.find(d => d.deviceId === current.deviceId);
+  const deviceNameInput = el('input.ds-input', { type: 'text', maxLength: 64, placeholder: 'Name of this device, e.g. Phone', 'aria-label': 'Name of this device' }) as HTMLInputElement;
+  const listDeviceBtn = el('button.ds-btn.secondary.sm', {
+    type: 'button',
+    dataset: { action: 'list-device' },
+    onclick: async () => {
+      const label = deviceNameInput.value.trim();
+      if (!label) { deviceNameInput.focus(); return; }
+      listDeviceBtn.disabled = true;
+      try {
+        await homeCall('homeFacets.registerDevice', { tier: 'daily_delegated', label });
+        toast(`“${label}” is on the list. Give it access from a device that holds the vault.`);
+        await refreshFacetsPanel();
+      } catch (error) {
+        toast(messageOf(error) || 'Could not list this device.', { tone: 'danger' });
+      } finally {
+        listDeviceBtn.disabled = false;
+      }
+    },
+  }, icon('plus'), el('span', 'List this device')) as HTMLButtonElement;
+  const listDeviceRow = ownEntry || current.canInitVault
+    ? null
+    : el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' }, deviceNameInput, listDeviceBtn);
+
+  const vaultHolderButton = (dev: HomeFacetsStatus['devices'][number]): HTMLButtonElement => {
+    const holds = dev.tier === 'vault_prover';
+    const button = el('button.ds-btn.secondary.sm', {
+      type: 'button',
+      dataset: { action: holds ? 'take-vault' : 'give-vault', device: dev.deviceId },
+      onclick: async () => {
+        if (!(await confirmInPlace(button, holds
+          ? { message: `“${dev.label}” can no longer open the vault. If you no longer trust it, use the emergency rotation below instead: it may have kept the secrets.`, confirmLabel: 'Take vault away', cancelLabel: 'Keep' }
+          : { message: `Open this tab on “${dev.label}”. Is “Code of this device” there ${dev.checkCode}? It will hold all your pseudonyms’ secrets.`, confirmLabel: 'Same code, give it the vault', cancelLabel: 'Cancel', tone: 'neutral' }))) return;
+        try {
+          await homeCall('homeFacets.setVaultHolder', { deviceId: dev.deviceId, holdsVault: !holds, checkCode: dev.checkCode });
+          toast(holds ? `“${dev.label}” no longer holds the vault.` : `“${dev.label}” holds the vault too.`);
+        } catch (error) {
+          toast(messageOf(error) || 'Could not change who holds the vault.', { tone: 'danger' });
+        }
+        await refreshFacetsPanel();
+      },
+    }, icon('key'), el('span', holds ? 'Take vault away' : 'Let it hold the vault')) as HTMLButtonElement;
+    return button;
+  };
+  const vaultHolderCount = activeDevices.filter(d => d.tier === 'vault_prover').length;
+
   const matrixRows = el('div', { style: 'display:flex;flex-direction:column;gap:.75rem' });
-  if (activeDevices.length === 0 || current.facets.length === 0) {
-    matrixRows.append(el('p.ds-muted', { style: 'margin:0' }, 'No devices or facets registered yet.'));
+  if (activeDevices.length === 0) {
+    matrixRows.append(el('p.ds-muted', { style: 'margin:0' }, 'No devices listed yet.'));
   } else {
     for (const dev of activeDevices) {
       const facetCards = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.6rem' });
@@ -1960,7 +2028,7 @@ async function refreshFacetsPanel() {
         const activeRole = grant && !grant.revokedAtMs ? grant.role : null;
 
         const roleSelect = el('select.ds-input', {
-          style: 'width:auto;padding:.2rem .45rem;font-size:.8rem',
+          style: 'width:auto;padding:.2rem 1.7rem .2rem .45rem;font-size:.8rem',
           disabled: !isVaultProver,
           onchange: async () => {
             const val = roleSelect.value;
@@ -2035,7 +2103,10 @@ async function refreshFacetsPanel() {
           el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
             el('strong', dev.label),
             dev.deviceId === current.deviceId ? badge('This device', 'accent') : null,
-            dev.tier === 'vault_prover' ? badge('Vault Prover', 'ok') : badge('Daily Delegated', 'info'),
+            dev.tier === 'vault_prover' ? badge('Holds the vault', 'ok') : badge('Daily device', 'info'),
+            el('span.ds-muted', { style: 'font-size:.78rem' }, dev.deviceId === current.deviceId ? 'Code of this device: ' : 'Code: ',
+              el('code', { dataset: { checkCode: dev.deviceId } }, dev.checkCode)),
+            isVaultProver && (dev.tier !== 'vault_prover' || vaultHolderCount > 1) ? vaultHolderButton(dev) : null,
           ),
           facetCards,
         ),
@@ -2046,17 +2117,19 @@ async function refreshFacetsPanel() {
   const matrixCard = el('section.ds-card',
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
-        el('strong', 'Device × Facet Capability Matrix'),
-        whatsThis('Control which devices can sign in with each Named or ZK Pseudonym facet and which capabilities they hold. Daily delegated devices can never hold Prover access or s_lasting.'),
+        el('strong', 'What each device may sign in as'),
+        whatsThis('Which of your names and pseudonyms each device can use, and what it may do with them. A daily device works with passes and never has the secrets.'),
       ),
     ),
+    ...(ownEntry?.revokedAtMs ? [el('p.ds-muted', { style: 'margin:0' }, 'This device was removed from the list.')] : []),
+    ...(listDeviceRow ? [listDeviceRow] : []),
     ...(addFacetRow ? [addFacetRow] : []),
     matrixRows,
   );
 
   // 3. Two-Path Recovery Controls card
   const targetDeviceSelect = el('select.ds-input', { style: 'max-width:260px' },
-    el('option', { value: '' }, 'No specific device (rotate secret only)'),
+    el('option', { value: '' }, 'Which device? (optional)'),
     ...activeDevices.map(d => el('option', { value: d.deviceId }, `${d.label} (${d.tier === 'vault_prover' ? 'Vault' : 'Daily'})`)),
   ) as HTMLSelectElement;
 
@@ -2066,20 +2139,20 @@ async function refreshFacetsPanel() {
     onclick: async () => {
       const removeDeviceId = targetDeviceSelect.value || undefined;
       if (!(await confirmInPlace(lostDailyBtn, {
-        message: 'Rotate s_changing to revoke the lost daily device? All your ZK pseudonyms (M) stay intact.',
-        confirmLabel: 'Rotate s_changing & keep pseudonyms',
+        message: 'Make a new secret, so that the lost device’s passes end? Your pseudonyms stay the same.',
+        confirmLabel: 'New secret, same pseudonyms',
         cancelLabel: 'Cancel',
       }))) return;
       try {
         const rotated = (await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string };
         const digestNote = rotated?.newChangingDigestHex ? ` Publish new changing digest ${rotated.newChangingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-secret).` : '';
-        toast(`Rotated s_changing — pseudonyms preserved.${digestNote}`, { duration: 9000 });
+        toast(`The lost device is out. Your pseudonyms are the same.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
-        toast(messageOf(error) || 'Could not rotate s_changing.', { tone: 'danger' });
+        toast(messageOf(error) || 'Could not make a new secret.', { tone: 'danger' });
       }
     },
-  }, icon('key'), el('span', 'Lost daily device (revoke device & keep pseudonyms)')) as HTMLButtonElement;
+  }, icon('key'), el('span', 'I lost a daily device')) as HTMLButtonElement;
 
   const emergencyVaultBtn: HTMLButtonElement = el('button.ds-btn.danger.sm', {
     type: 'button',
@@ -2087,25 +2160,25 @@ async function refreshFacetsPanel() {
     onclick: async () => {
       const removeDeviceId = targetDeviceSelect.value || undefined;
       if (!(await confirmInPlace(emergencyVaultBtn, {
-        message: 'Emergency vault compromise: rotate BOTH s_changing and s_lasting? This clears all seasonal passes and creates brand-new pseudonyms going forward.',
-        confirmLabel: 'Rotate lasting secret (new pseudonyms)',
+        message: 'Make both secrets new? All passes end, and from now on places see you under new pseudonyms.',
+        confirmLabel: 'New secrets, new pseudonyms',
         cancelLabel: 'Cancel',
       }))) return;
       try {
         const rotated = (await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string; newLastingDigestHex?: string };
         const digestNote = rotated?.newLastingDigestHex ? ` Publish new lasting digest ${rotated.newLastingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-lasting).` : '';
-        toast(`Emergency rotation complete — lasting generation incremented and stale passes cleared.${digestNote}`, { duration: 9000 });
+        toast(`Both secrets are new. Give your daily devices new passes.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
-        toast(messageOf(error) || 'Could not rotate lasting secret.', { tone: 'danger' });
+        toast(messageOf(error) || 'Could not make new secrets.', { tone: 'danger' });
       }
     },
-  }, icon('shield'), el('span', 'Emergency vault compromise (rotate lasting secret — creates new pseudonyms)')) as HTMLButtonElement;
+  }, icon('shield'), el('span', 'I lost a device that held the vault')) as HTMLButtonElement;
 
   const recoveryCard = el('section.ds-card',
-    el('div.ds-section-head', el('strong', 'Two-Path Secret Recovery')),
+    el('div.ds-section-head', el('strong', 'If you lost a device')),
     el('p.ds-muted', { style: 'margin:0' },
-      'Choose the recovery path matching what happened. Losing a daily device only requires rotating s_changing (keeping all your pseudonyms). Only rotate s_lasting if a Vault Prover device holding s_lasting was compromised.'),
+      'A lost daily device costs you only its passes, and your pseudonyms stay. After losing a device that held the vault, you need new secrets, and with them come new pseudonyms.'),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' }, targetDeviceSelect),
     el('div', { style: 'display:flex;gap:.6rem;flex-wrap:wrap' }, lostDailyBtn, emergencyVaultBtn),
   );
@@ -3752,7 +3825,11 @@ function acceptGuardianInvite(state: AdmissionState): void {
 }
 
 function renderAdmissionRecoveryBanner(state: AdmissionState): void {
+  const reads = (at: AdmissionState | null) => at?.phase === 'admitted' && !waitsForKeys(at);
+  const changed = reads(admissionState) !== reads(state);
   admissionState = state;
+  // Whoever opened this tab before the device was let in sees it fill once it is
+  if (changed && activeTab === 'facets') void refreshFacetsPanel();
   updateAccessSetup();
   acceptGuardianInvite(state);
   const contacts = renderContactsRecovery(state);

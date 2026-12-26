@@ -38,6 +38,8 @@ export interface PageLogInfo {
   readonly role: string | null;
   readonly mayCreate?: boolean;
   readonly owner?: string | null;
+  /** Where the service takes the page's invitations, up to the invite's id. */
+  readonly invitesAt?: string;
   /** The invite a guest came through, redeemed on the log. */
   readonly invite?: unknown;
   /** Set on a shared room. */
@@ -68,6 +70,8 @@ export interface PageTopicBinding {
   readonly initialState?: unknown;
   /** Signed into the binding: the program's `ctx.config`. */
   readonly config?: unknown;
+  /** Builtin capabilities granted to the topic's program (for example `{ 'chronolog:crypto': 'crypto@6' }`). */
+  readonly builtins?: Readonly<Record<string, string>>;
   /** The domain the topic folds in (1–16 lowercase letters and digits), apart from the app's topics. */
   readonly domain?: string;
   /** The most that one entry in that domain may spend being computed, where Chronolog's own limit is too little, as for a ledger. A log fixes it as it begins. */

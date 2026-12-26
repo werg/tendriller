@@ -2,7 +2,7 @@
 /** The names of each file of `@tendriller/kit`. */
 export const KIT_FILES = Object.freeze({
   '@tendriller/kit/connect-view': 'mountConnectionView',
-  '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission waitingApprovalWords',
+  '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission visitsPage waitingApprovalWords',
   '@tendriller/kit/helpers/access-feedback': 'accessFeedback inviteLinkHint onlyWayIn rejectionFeedback',
   '@tendriller/kit/helpers/activity-progress': 'createActivityTracker formatActivityBytes mountActivityHud',
   '@tendriller/kit/helpers/agent-connect': 'createAgentConnectGuide directAgentPrompt',

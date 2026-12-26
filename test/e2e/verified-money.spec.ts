@@ -1,15 +1,16 @@
 // A verified page with money of its own (docs/VERIFIED_PAGES.md): its owner begins a currency, people say which passkey is theirs, and
 // one pays another. Each payment is signed in the service's approval window and never by the page.
 import { test, expect, chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { cp } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { createAgentWorkspace, type AgentWorkspace } from './agent-workspace';
 import { LOCAL_WORKER_HOST_RULES, LOCAL_WORKER_PORT } from '../../scripts/e2e-network.ts';
 import { localCertificatePin } from '../../scripts/first-app-fixture.ts';
 import { SERVICE } from './local-helpers';
 
 test.use({ launchOptions: {}, permissions: [] });
-const NAME = `money-${process.pid}`, OWNER = `${NAME}@example.test`, FRIEND = `friend-${NAME}@example.test`;
+const NAME = `money-${process.pid}`, OWNER = `${NAME}@example.test`, FRIEND = `friend-${NAME}@example.test`, THIRD = `third-${NAME}@example.test`;
 let ws: AgentWorkspace, url: string, invited: string, id: string, browser: Browser;
 const signIn = async (page: Page, email: string) => {
   await page.getByLabel('Local dev email (no password)').fill(email);
@@ -20,8 +21,7 @@ test.beforeAll(async () => {
   test.setTimeout(240_000);
   ws = await createAgentWorkspace('e2e-verified-');
   await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', NAME);
-  await cp(new URL('./fixtures/verified-money', import.meta.url), join(ws.app, 'pages/money'), { recursive: true });
-  const created = await ws.tendril('page', 'new', 'money', '--name', 'Points', '--handle', `keeper-${process.pid}`);
+  const created = await ws.tendril('page', 'new', 'money', '--template', 'verified-money', '--param', 'title=Points', '--param', 'currency=points', '--handle', `keeper-${process.pid}`);
   id = created.id ?? created.page?.id;
   await ws.tendril('page', 'publish', 'money', '--init');
   url = await ws.patchPageUrl(id);
@@ -80,7 +80,7 @@ async function person(email: string, name: string) {
 }
 
 test('the owner begins a currency, and people pay one another by passkey', async () => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   const ada = await person(OWNER, 'Ada'), bea = await person(FRIEND, 'Bea');
   await ada.open();
   await expect(ada.page.getByText('This page has no points yet')).toBeVisible({ timeout: 90_000 }).catch(async error => { throw new Error(`${error.message}\nThe page said: ${ada.said.join('\n')}\nIt shows: ${await ada.page.locator('body').innerText()}`); });
@@ -101,21 +101,25 @@ test('the owner begins a currency, and people pay one another by passkey', async
   await expect(ada.page.getByText('Done', { exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(bea.page.getByText('12.50 points').first()).toBeVisible({ timeout: 60_000 });
 
-  // Small ones need no passkey once some is set aside, up to that
+  // Up to a daily limit, this device pays without the passkey
   await ada.press('OK');
-  await ada.press('Set some aside');
-  await ada.page.getByLabel('Limit').fill('20');
+  await ada.press('Set a daily limit');
+  await ada.page.getByLabel('A day').fill('20');
+  await ada.page.getByLabel('Put in').fill('50');
   await ada.press('Go on');
-  await expect(ada.page.getByText('All that this device can pay')).toBeVisible();
-  await ada.approve(() => ada.press('Set it aside'), /^Sign/u);
+  await expect(ada.page.getByText('This device can pay each day')).toBeVisible();
+  await ada.approve(() => ada.press('Allow it'), /^(Sign|Allow)/u);
+  await expect(ada.page.getByText('Done', { exact: true })).toBeVisible({ timeout: 60_000 }).catch(async error => { throw new Error(`${error.message}\nThe page said: ${ada.said.join('\n')}\nIt shows: ${await ada.page.locator('body').innerText()}`); });
   await ada.press('OK');
-  await expect(ada.page.getByText('This device: 20.00 points')).toBeVisible({ timeout: 60_000 });
+  await expect(ada.page.getByText('Without your passkey: 50.00 points')).toBeVisible({ timeout: 60_000 });
+  await expect(ada.page.getByText('20.00 points left today', { exact: false })).toBeVisible();
   await ada.press('Bea');
   await ada.page.getByLabel('Amount').fill('5');
   await expect(ada.page.getByText('This goes out at once.')).toBeVisible();
   await ada.press('Pay 5.00 points to Bea (directory)');
   await ada.press('OK');
-  await expect(ada.page.getByText('This device: 15.00 points')).toBeVisible({ timeout: 60_000 });
+  await expect(ada.page.getByText('Without your passkey: 45.00 points')).toBeVisible({ timeout: 60_000 });
+  await expect(ada.page.getByText('15.00 points left today', { exact: false })).toBeVisible();
   await expect(bea.page.getByText('17.50 points').first()).toBeVisible({ timeout: 60_000 });
 
   // Whoever is removed is out at once
@@ -125,7 +129,40 @@ test('the owner begins a currency, and people pay one another by passkey', async
   await ada.press('Remove them');
   await expect(ada.page.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0, { timeout: 60_000 });
 
+  // The page's owner makes a link, and whoever has it joins
+  await ada.press('Invite');
+  await expect(ada.page.getByText('Whoever has the link, and only the first who does')).toBeVisible();
+  await ada.press('Make the link');
+  const link = ada.page.getByLabel('Invitation link');
+  await expect(link).toHaveValue(/#/u, { timeout: 60_000 });
+  const cyd = await person(THIRD, 'Cyd');
+  await cyd.open(await link.inputValue());
+  await cyd.joins();
+
+  // and says what they may do
+  const may = ada.page.getByRole('combobox', { name: 'What Cyd may do' });
+  await expect(may).toHaveText('Can edit', { timeout: 60_000 });
+  await may.click();
+  await ada.page.getByRole('option', { name: 'Can read' }).click();
+  await expect(ada.page.getByText('Change what somebody may do here')).toBeVisible();
+  await ada.press('Change it');
+  await expect(may).toHaveText('Can read', { timeout: 60_000 });
+
+  // A new version waits until the owner has seen its number and lets it in. (The same app in other bytes is another version)
+  // To have one of its own, the page first gets its own copy of the template's files.
+  await ws.tendril('page', 'eject', 'money');
+  const file = join(ws.app, 'pages/money/verified/app.release');
+  await writeFile(file, gzipSync(gunzipSync(await readFile(file)), { level: 1 }));
+  const handed = await ws.tendril('page', 'publish', 'money', '--hand-in');
+  expect(handed.handedIn).toBe(true);
+  await expect(ada.page.getByText('A new version of this page waits for you')).toBeVisible({ timeout: 60_000 });
+  await ada.press('See what it is');
+  await expect(ada.page.getByText(handed.number, { exact: true })).toBeVisible();
+  await ada.press('Let it in');
+  await expect(ada.page.getByText('A new version of this page waits for you')).toHaveCount(0, { timeout: 90_000 });
+  expect((await ws.tendril('page', 'publish', 'money', '--hand-in')).handedIn).toBe(false); // it runs that one now
+
   // It is on the log, and the page knows the passkey again
   await ada.page.reload();
-  await expect(ada.page.getByText('967.50 points').first()).toBeVisible({ timeout: 90_000 });
+  await expect(ada.page.getByText('937.50 points').first()).toBeVisible({ timeout: 90_000 });
 });

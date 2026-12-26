@@ -635,17 +635,20 @@ export function mountDevices({
   /** A device of the person's own account they have not seen here yet, or, the first time, all of them. */
   const ownNotice = (item: OwnNotice) => {
     const first = item.kind === 'own-devices', keys = item.devices.map((d) => d.publicKey);
-    const removeOne = (d: OwnNotice['devices'][number]) => button('Remove', async (event) => {
-      if (!await ask(event.currentTarget as HTMLButtonElement, { message: `Remove ${d.label} (${short(d.publicKey)})? It stops getting new changes; the page key is rotated. If it wasn’t you, also change how you sign in: whoever has your account can sign in again.`, yes: 'Remove', action: 'remove-own' })) return;
-      try {
-        const result = await call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', d.publicKey);
-        toast(result?.proposed ? 'Proposed: other approvers can endorse the removal.' : `Removed ${d.label}`);
-      } catch { /* The action error is displayed by call(). */ }
-    }, { className: 'ds-btn sm', dataset: { action: 'remove-own' } });
-    const known = button(first ? 'OK' : 'That was me', () => { void call('admission.confirmDevices', keys).catch(() => {}); }, { className: 'ds-btn ghost sm', dataset: { action: 'confirm-own' } });
+    const removeOne = (d: OwnNotice['devices'][number]) => {
+      const remove = button('Remove', async () => {
+        if (!await ask(remove as HTMLButtonElement, { message: `Remove ${d.label} (${short(d.publicKey)})? It stops getting new changes; the page key is rotated. If it wasn’t you, also change how you sign in: whoever has your account can sign in again.`, yes: 'Remove', action: 'remove-own' })) return;
+        try {
+          const result = await call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', d.publicKey);
+          toast(result?.proposed ? 'Proposed: other approvers can endorse the removal.' : `Removed ${d.label}`);
+        } catch { /* The action error is displayed by call(). */ }
+      }, { className: 'ds-btn sm', dataset: { action: 'remove-own' } });
+      return remove;
+    };
+    const known = button(first ? 'These are mine' : 'That was me', () => { void call('admission.confirmDevices', keys).catch(() => {}); }, { className: 'ds-btn ghost sm', dataset: { action: 'confirm-own' } });
     return element('li', { dataset: { kind: item.kind } }, icon('devices'), first
-      ? element('span', {}, 'Your devices with access to this page:', element('ul', {}, ...item.devices.map((d) => element('li', {}, element('span', { textContent: `${cameIn(d)}.` }), state?.administrator ? removeOne(d) : null))))
-      : element('span', { textContent: `${joinedBefore(item) ? 'New since you were last here' : 'New device'}: ${cameIn(item.devices[0])}. Was that you?` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
+      ? element('span', {}, 'Your devices with access to this page. If they are all yours, each can do here what you can:', element('ul', {}, ...item.devices.map((d) => element('li', {}, element('span', { textContent: `${cameIn(d)}.` }), state?.administrator ? removeOne(d) : null))))
+      : element('span', { textContent: `${joinedBefore(item) ? 'New since you were last here' : 'New device'}: ${cameIn(item.devices[0])}. Was that you? Then it can do here what you can.` }), known, !first && state?.administrator ? removeOne(item.devices[0]) : null);
   };
   const departureId = (item: Departure): string => `departed:${item.accountId}:${item.since}`;
   const departureText = (item: Departure): string => `${item.label} ${item.reason === 'left' ? `left ${item.groupName} on ${new Date(item.since).toLocaleDateString()}`

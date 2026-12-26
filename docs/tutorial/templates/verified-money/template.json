@@ -1,0 +1,31 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "verified-money",
+  "version": "1.0.0",
+  "title": "Verified money",
+  "description": "A page with a currency of its own, all of it one proved app: people pay one another, each payment is signed by a passkey in the service's own window, and up to a daily limit a device pays by itself.",
+  "icon": "🪙",
+  "choose": [
+    "points, credits or shares that people on a page pay one another",
+    "a page where money moves only by what somebody saw and pressed"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Points",
+      "description": "Page name shown in the browser and the dashboard"
+    },
+    "currency": {
+      "type": "string",
+      "maxLength": 32,
+      "default": "points",
+      "description": "What the money is called: letters, digits, spaces, dots and dashes. It is part of what the money is, so it can't be changed once the page is published"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🪙",
+    "themeColor": "#3b4fd8"
+  }
+}

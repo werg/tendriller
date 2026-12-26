@@ -171,7 +171,7 @@ Afterwards the device holds no `chronolog-*` IndexedDB database and no key of th
 
 A page that accepts anonymous writes (`--access write-anonymous`: anyone with the link reads and writes without signing in) takes them as guest writes (no join; each fact is signed by the visitor's key and checked by every replica), and the page's log service stores each write within the page's guest limits (`tendril page guests`).
 
-A guest write sorts by the author time its signer chose, like any other. Anchor statements close history: a write that reaches no settlement signer within the backdating window is refused as `late`. Above the latest final cut, a later offline input can still sort earlier and revise provisional outcomes.
+A guest write sorts by the author time its signer chose, like any other. Anchor statements close history: a write that reaches the settlement signers after they closed its date is refused as `late`, and the device writes it again under a new date. Above the latest final cut, a later offline input can still sort earlier and revise provisional outcomes.
 
 ## Durable storage
 

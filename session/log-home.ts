@@ -155,6 +155,8 @@ export interface PageAccessSummary {
 export interface HomePageRoutes {
   url: (pageId: string, sub: string) => string;
   logUrl: (pageId: string) => string;
+  /** Where the service takes the page's invitations. */
+  invitesAt?: (pageId: string) => string | null;
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   /** The account's pages that have a log. */
   list?: () => Promise<string[]>;
@@ -741,7 +743,7 @@ export function homeExtensions(
         } catch (error) { await close(); if (unauthorized(error)) return null; throw error; }
         if (!page.isMember()) { await close(); return null; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), routes.fetch as typeof fetch);
-        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), self: registersOf(app)?.accounts.get(app.id) ?? null });
+        const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), invitesAt: routes.invitesAt?.(pageId) ?? null, self: registersOf(app)?.accounts.get(app.id) ?? null });
         return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, keepKeys, close };
       };
       // A device of the page may replace its Home keyring just then: the page has another one now
@@ -1282,10 +1284,12 @@ export function homeExtensions(
  * Home's route to the account's pages' logs (`_tendril/account/t/<page>/log/<sub>` on Home's origin):
  * `json(pageId, sub, body?)` reads (GET) or posts, `logUrl(pageId)` is the page's log service for
  * `connectLogService`.
+ * `invitesAt`: where the service takes Home's own invitations (`PageLogInfo`): it takes the pages' beside them.
  */
 export function homePageRoutes(
   base: string | URL,
   fetcher: typeof globalThis.fetch = globalThis.fetch,
+  invitesAt: string | null = null,
 ): HomePageRoutes & { list(): Promise<string[]>; signOut: SignOut } {
   const url = (pageId: string, sub: string) => {
     if (!/^[a-z2-7]{12}$/u.test(pageId ?? '')) throw refused('HOME_PAGE_INVALID', 'Unknown page.');
@@ -1295,6 +1299,7 @@ export function homePageRoutes(
   return {
     url,
     logUrl: pageId => url(pageId, '').replace(/\/$/u, ''),
+    invitesAt: pageId => (invitesAt ? new URL(`../${pageId}/`, invitesAt).href : null),
     fetch: doFetch,
     /** The account's active pages that have a log (ids), from the account overview. */
     async list() {

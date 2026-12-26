@@ -20,7 +20,7 @@ type Content = LogApplicationSession['content'];
 
 /** What retention and recovery use of a page log's session: whichever of its parts it has. */
 export interface BlobCapableSession {
-  readonly content?: Partial<Pick<Content, 'put' | 'get' | 'pin' | 'unpin'> & { readonly store: Pick<Content['store'], 'pruneCache'> }>;
+  readonly content?: Partial<Pick<Content, 'put' | 'get' | 'pin' | 'unpin'> & { store(): Promise<Pick<Awaited<ReturnType<Content['store']>>, 'pruneCache'>> }>;
   /** The page log's CAS (`LogApplicationSession.cas`): where a release's tree node is read. */
   readonly cas?: { get(hash: string, partition?: 'public'): Promise<{ readonly bytes: Uint8Array } | null> };
   /** One captured view of the page log, released after each scan. */

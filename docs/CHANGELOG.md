@@ -26,6 +26,96 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-26-verified-pages-money"></a>
+
+### 2026-12-26 · [Feature] Verified pages can have money of their own
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-verified-pages-money` · Changelog only
+
+`"currency"` in `"verified"` gives an app a ledger beside its topic. Payments are signed with a passkey in the service's approval window, and small ones by the device itself, up to a daily limit that the passkey set.
+
+`tendril page new <slug> --template verified-money` makes one; `--param currency=…` names its money. Whoever runs such a page sees who is on it, says what each may do, invites by a link, removes people, and lets in new versions of the app that somebody hands in with `tendril page publish <slug> --hand-in`. Each of these is a sheet whose words the page is held to. The daily limit is kept by the ledger, whatever the device signs.
+
+Reference: [/docs/VERIFIED_PAGES.md](https://tendriller.dev/docs/VERIFIED_PAGES.md)
+
+<a id="2026-12-26-shown-rows-replace-observations"></a>
+
+### 2026-12-26 · [Breaking] Signed rows take the place of page observations
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-shown-rows-replace-observations` · Changelog only
+
+`session.observations` and `session.outbox` are gone. A page shows signed rows to another page with `session.show`, and the other one names it with `session.setSource`.
+
+The receiving program reads the rows as `tx.shown`, already checked. `session.sources()` lists the logs a page follows for people's rights.
+
+Chronolog also moves verified data between the domains of one log and between logs: rows of another domain in a write, exports, messages a program sends with `outbox`, and proofs in zero knowledge.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
+<a id="2026-12-26-one-name-per-mcp-tool"></a>
+
+### 2026-12-26 · [Breaking] The old names of split tools and `os chat wait` are gone
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-one-name-per-mcp-tool` · Changelog only
+
+`page_fs`, `page_notebook`, `page_env` and `account_action` are no longer accepted, and `tendril os chat wait` is retired.
+
+Use `page_fs_read` or `page_fs_write`, `page_notebook_read`, `page_env_read` or `page_env_write`, and `account_actions_read` or `account_action_run`; refresh your assistant's tool list. Instead of `tendril os chat wait` use `tendril listen <slug>`, `tendril hub wait` or `tendril session wait`.
+
+Also fixed: two hosted MCP guest sessions whose ids differed only in letters got the same signing key; a branch route named `account:<id>` was refused; commands that open no session needed Chronolog installed.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
+<a id="2026-12-26-lighter-pages"></a>
+
+### 2026-12-26 · [Breaking] A page loads what runs processes only if it runs one
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-lighter-pages` · Changelog only
+
+`content.store` is a method now: `await app.content.store()`. A page with a log starts with 884 KB instead of 1,124 KB (compressed).
+
+`@chronolog/peer-session/kernel` adds what runs processes. Import it only in a page that runs them; a Worker that makes its own sandbox takes `QuickJsSandbox` from `@chronolog/peer-session/sandbox`.
+
+Reference: [/docs/BROWSER_API.md](https://tendriller.dev/docs/BROWSER_API.md)
+
+<a id="2026-12-26-invite-links-any-page"></a>
+
+### 2026-12-26 · [Feature] Invite links for anyone work on every page
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-invite-links-any-page` · Changelog only
+
+A link for anyone, or for several people, now goes through the service's invite route, like one for an email address. On a page that isn't open to everybody it ended at "This page belongs to another account".
+
+`admission.invite` answers with `link` for these too, and so does `homePages.invite` in Home. Links made before in the devices panel or in Home don't get people in: make new ones.
+
+Reference: [/docs/SESSION_BOOTSTRAP.md](https://tendriller.dev/docs/SESSION_BOOTSTRAP.md)
+
+<a id="2026-12-26-home-vault-and-sign-in"></a>
+
+### 2026-12-26 · [Feature] Home's vault, and Sign in with Home
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-home-vault-and-sign-in` · Changelog only
+
+Home can keep a vault for pseudonyms, apart from the owner's daily devices, and answer a site's `chronolog/home-signin/v1` challenge in a window of its own.
+
+In Home's **Facets & Sign-in** tab a device lists itself with **List this device**, and a device that holds the vault lets it hold the vault or takes it away. Compare the code both devices show first. Only a holder decides, and the last holder can't be taken away.
+
+A page asks a person's Home to sign them in with `requestHomeSignIn` from `@tendriller/core/home-signin`; a Namlu page uses `connection.signInWithHome`. The window answers with a pseudonym: at once on a device that holds the vault and has synced the Membership Roll, and on a daily device after **Ask for a pass**, which a device with the vault then makes.
+
+Reference: [/docs/MEMBERSHIP.md#homes-vault](https://tendriller.dev/docs/MEMBERSHIP.md#homes-vault)
+
+<a id="2026-12-26-desktop-live-editing"></a>
+
+### 2026-12-26 · [Feature] Desktop: edit it live, fork running work, browse Nix packages
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-desktop-live-editing` · Changelog only
+
+**Edit Desktop Live** opens the Desktop's `/src` beside Live Preview, **Fork live** forks a running job or simulation side by side, and the terminal has Ctrl+R history search.
+
+The command palette also has a searchable Nix package browser, Time Travel marks events on its scrubber and shows line differences, and the status bar shows how many devices are linked directly.
+
+Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_INTEGRATION.md)
+
 <a id="2026-12-25-verified-pages"></a>
 
 ### 2026-12-25 · [Feature] Verified pages: only a proved app writes to the log

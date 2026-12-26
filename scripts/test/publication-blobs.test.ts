@@ -226,7 +226,7 @@ test('the pinner evicts what nothing references once the cache is over its budge
   t.after(() => host.close());
   const session = pageClient(await host.open({ account: 'agent:keeper', imports: pipe.imports, topics: pipe.topics }));
   for (let i = 0; i < 4; i++) await session.content.put(new Uint8Array(1000).fill(i + 1));
-  const cached = async () => (await session.content.store.stats()).totalBytes;
+  const cached = async () => (await (await session.content.store()).stats()).totalBytes;
   assert.ok(await cached() >= 4000, `cached ${await cached()}`);
   const pinner = attachAgentContentPinner(session, { maxBytes: 2000 });
   t.after(() => pinner.close());

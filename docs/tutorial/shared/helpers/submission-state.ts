@@ -1,6 +1,7 @@
 /**
  * UI eligibility follows local signing/storage prerequisites, never peers, views or finality.
  */
+import { visitsPage } from '../connection.ts';
 
 export interface SubmissionFacts {
   attached: boolean;
@@ -33,6 +34,7 @@ export interface SubmissionApplicationStatus {
 
 export interface SubmissionAdmissionState {
   readonly phase?: string;
+  readonly access?: string;
   readonly keysLate?: boolean;
   readonly members?: readonly { readonly self?: boolean; readonly reader?: boolean; readonly writer?: boolean }[];
 }
@@ -52,15 +54,18 @@ export function createSubmissionState(onChange: (snapshot: SubmissionSnapshot) =
   };
 
   const snapshot = (): SubmissionSnapshot => {
-    const permitted = !state.readOnly && (!state.admissionPhase || state.admissionPhase === 'admitted');
+    const visiting = state.admissionPhase === 'visiting';
+    const readOnly = state.readOnly || (visiting && !state.keyReady);
+    const permitted = !readOnly && (!state.admissionPhase || state.admissionPhase === 'admitted' || visiting);
     const available = state.attached && state.keyReady && state.storageReady && permitted;
     const keyMessage = state.admissionPhase === 'checking' ? 'Checking this device’s access. You can keep typing.'
       : state.admissionPhase === 'removed' ? 'This browser was removed from the page, so it can’t make changes. Its copy and keys are deleted here once the removal is confirmed.'
       : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for approval. Your draft is kept; see Devices & access.'
-      : state.readOnly ? 'You can read this page but not change it. Ask an administrator for edit access.'
+      : readOnly ? 'You can read this page but not change it. Ask an administrator for edit access.'
       : 'This device is waiting to be admitted to the page. Your draft is kept; see Devices & access to let it in.';
     return Object.freeze({
       ...state,
+      readOnly,
       available,
       canSubmit: available && !state.working,
       canInspect: state.attached && !state.working && Boolean(state.selected),
@@ -86,7 +91,7 @@ export function createSubmissionState(onChange: (snapshot: SubmissionSnapshot) =
       update({ keyReady: status.canAuthor === true, storageReady: status.phase !== 'closed' });
     },
     admission(admissionState: SubmissionAdmissionState | null | undefined): void {
-      const phase = admissionState?.phase ?? null;
+      const phase = visitsPage(admissionState) ? 'visiting' : admissionState?.phase ?? null;
       const self = admissionState?.members?.find(member => member.self);
       update({ admissionPhase: phase, keysLate: admissionState?.keysLate === true, readOnly: phase === 'admitted' && self?.writer === false });
     },

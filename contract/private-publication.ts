@@ -869,9 +869,9 @@ export async function sealRememberedRelease(
   if (target.public || !readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key.');
   const record = knownRelease(app, release);
   const bytes = new TextEncoder().encode(JSON.stringify(record));
-  const ref = await app.content.store.put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
+  const ref = await (await app.content.store()).put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
     ...(target.key === 'default' || target.group === null ? {} : { group: target.group }) });
-  await app.content.store.pin(ref);
+  await (await app.content.store()).pin(ref);
   return JSON.parse(JSON.stringify(ref)) as ContentRef;
 }
 
@@ -881,7 +881,7 @@ export async function openRememberedRelease(
   { ref }: { readonly ref?: ContentRef } = {},
 ): Promise<PrivateRelease | null> {
   try {
-    const bytes = await app.content.store.get(ref as ContentRef, { localOnly: true });
+    const bytes = await (await app.content.store()).get(ref as ContentRef, { localOnly: true });
     return bytes instanceof Uint8Array ? knownRelease(app, JSON.parse(new TextDecoder().decode(bytes)) as PrivateRelease) : null;
   } catch { return null; }
 }
@@ -891,7 +891,7 @@ export async function forgetRememberedRelease(
   app: LogApplicationSession,
   { ref }: { readonly ref?: ContentRef } = {},
 ): Promise<boolean> {
-  try { await app.content.store.unpin(ref as ContentRef); } catch { /* Not held. */ }
+  try { await (await app.content.store()).unpin(ref as ContentRef); } catch { /* Not held. */ }
   return true;
 }
 

@@ -628,8 +628,7 @@ async function boot() {
     if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }
 
-  // A background tab re-derives nothing; it catches up once when shown. The last view paints
-  // at once on the next visit.
+  // A background tab re-derives nothing; it catches up once when shown.
   const live = createLiveView(session, derive, {
     pauseWhenHidden: true,
     onError: error => { $('status').textContent = `Not current: ${(error as Error).message}`; },

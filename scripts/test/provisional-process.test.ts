@@ -34,7 +34,7 @@ import {
 import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.ts';
 import { readDesktopProcessBasis } from '../../docs/tutorial/templates/desktop/startup.ts';
 import { localSandboxExtensions, type ProcState } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
-import type { VfsContent } from '../../session/os-bridge-types.mjs';
+import type { VfsContent } from '../../session/os-bridge-types.d.mts';
 import { fake, type Fake } from './helpers/fake.ts';
 
 const pid = 'term';
@@ -143,7 +143,8 @@ async function makeLog(
       topic: 'procs',
       module: await putProcTreeProgram(app.cas),
       imports,
-      config: { derive: { descriptors: [descriptorRef] } },
+      // As an OS binds it: a write may keep the clock that its trial saw
+      config: { derive: { descriptors: [descriptorRef] }, clockBehindMs: 86_400_000 },
     });
     assert.equal(binding.ok, true, 'code' in binding ? String(binding.code) : undefined);
     await app.sync();
@@ -247,7 +248,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
     },
   });
   assert.equal(simulations.length, 1);
-  assert.deepEqual(simulations.at(-1), task.intent.submission);
+  // It goes out as it was tried, and names that trial, so that nothing runs again
+  const { from, ...asked } = task.intent.submission as typeof task.intent.submission & { from?: { operationId?: string } };
+  assert.deepEqual(simulations.at(-1), asked);
+  assert.equal(from?.operationId, 'proc.enter');
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]), [['procs', 'deliver']]);
   // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)
   assert.deepEqual(task.intent.submission.expects, []);

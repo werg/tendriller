@@ -93,7 +93,7 @@ export async function putSourceObjects(
  * (contract/vfs-write-tree.ts).
  */
 async function putDriveList(app: LogApplicationSession, text: Uint8Array, names: readonly string[]): Promise<string> {
-  const { hash } = (await app.content.store.put(text, { visibility: 'public' })) as { hash: string };
+  const { hash } = (await (await app.content.store()).put(text, { visibility: 'public' })) as { hash: string };
   const { root, nodes } = contentListNodes(casRef(hash), names);
   for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
   // What the host does not take now goes with the write that declares the list

@@ -441,15 +441,16 @@ export function openSpaces<Name extends string>(
     const sourceEntries = Object.entries(options.sources) as [string, NamluOptions<Name>['sources'][Name]][];
     const firstSpaceId = request.spaceId ?? sourceEntries.find(([, s]) => UUID_RE.test(s.space))?.[1].space;
     const place = firstSpaceId ? `space:${firstSpaceId}` : 'namlu:api';
-    const challengeRes = await send(`${service}/auth/home/challenge`, {
+    const postJson = (path: string, body: unknown, token?: string) => send(`${service}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        place,
-        spaceId: firstSpaceId ?? null,
-        allowNamed: request.preferredFacetKind !== 'zk_pseudonym',
-        allowZkPseudonym: true,
-      }),
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    const challengeRes = await postJson('/auth/home/challenge', {
+      place,
+      spaceId: firstSpaceId ?? null,
+      allowNamed: request.preferredFacetKind !== 'zk_pseudonym',
+      allowZkPseudonym: true,
     });
     const challengeBody = asObject(challengeRes.body);
     if (!challengeRes.ok || !challengeBody?.challenge) {
@@ -473,25 +474,20 @@ export function openSpaces<Name extends string>(
       throw new NamluError('home_required', 'Provide homeUrl or signChallenge for Sign in with Home.');
     }
 
-    const verifyRes = await send(`${service}/auth/home/verify`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        challenge,
-        assertion,
-        spaceId: firstSpaceId ?? null,
-      }),
+    const verifyRes = await postJson('/auth/home/verify', {
+      challenge,
+      assertion,
+      spaceId: firstSpaceId ?? null,
     });
     const verifyBody = asObject(verifyRes.body);
     if (!verifyRes.ok || typeof verifyBody?.access_token !== 'string') {
       throw failure(verifyRes.status, verifyRes.body);
     }
     if (firstSpaceId && request.joinKey) {
-      await send(`${service}/spaces/${encodeURIComponent(firstSpaceId)}/enrollments`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${verifyBody.access_token}` },
-        body: JSON.stringify({ joinKey: request.joinKey, ...(request.displayLabel ? { displayLabel: request.displayLabel } : {}) }),
-      });
+      await postJson(`/spaces/${encodeURIComponent(firstSpaceId)}/enrollments`, {
+        joinKey: request.joinKey,
+        ...(request.displayLabel ? { displayLabel: request.displayLabel } : {}),
+      }, verifyBody.access_token);
     }
     const identity = asObject(verifyBody.identity);
     const caps = asObject(identity?.caps);

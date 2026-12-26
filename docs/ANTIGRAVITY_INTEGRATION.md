@@ -47,6 +47,7 @@ Follow the standard flow with the standalone `tendril` binary ([install it](tool
 
 ```sh
 tendril workspace init --service https://tendriller.dev --owner you@example.com --handle atlas
+tendril template install inventory --from global
 tendril page new tracker --template inventory --name "Team Tracker"
 tendril agent run
 ```

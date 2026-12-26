@@ -168,6 +168,7 @@ Workspace (one agent credential and signing key for many pages):
   page init|build|publish <slug> [--sandbox] [--all-branches]  Initialize genesis (optional --access/--paranoid/…), build dist/ (Oxc Wasm + /_tendril/sdk/* for declarative pages, --sandbox=false for compatibility), or sign and publish (--all-branches publishes every declared branchGroups branch)
        [--init]                       With page publish, initialize and publish main with the page's configured build.
        [--bootstrap]                  With page publish on a browser-first encrypted page whose log does not exist yet, publish the initial public owner-setup UI.
+       [--hand-in]                    With page publish on a verified page, for whoever may write but not publish: a new version of its app waits until an owner lets it in on the page.
        [--publication auto|encrypted|public]  Auto encrypts Notes, Session and generic-worker bundles on initialized private logs. Encrypted releases use the publisher builder. Omit --sandbox.
   page checkpoint <slug> [--domain NAME]  Publish a fresh log checkpoint so cold opens stay fast
   page info <slug> [--show-url]         Alias for tendril --page <slug> info [--show-url]
@@ -386,7 +387,7 @@ const flagsByCommand: Record<string, string[]> = {
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
   host: ['dir', 'origin', 'pages', 'port', 'email', 'release', 'artifacts', 'server', 'value'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -585,7 +586,7 @@ async function attachJoined({ root, joinedResult, joinedSlug, flags, signal }: {
     ...(daemon ? { daemon } : {}),
     ...joinedResult,
     next: joinedSlug
-      ? `Connected to "${joinedSlug}". Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat wait\`.`
+      ? `Connected to "${joinedSlug}". Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril listen ${joinedSlug}\`.`
       : joinedResult.next,
   };
 }
@@ -862,7 +863,7 @@ async function workspaceCommand(
         name: ctxName,
         url: cleanUrl,
         current: ctx.current,
-        next: `Selected public room "${ctxName}" (${cleanUrl}). Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat wait --label "${flags.handle || 'Agent'}"\`.`,
+        next: `Selected public room "${ctxName}" (${cleanUrl}). Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat read\` for answers. To wait for them, run \`tendril mcp-stdio --url ${cleanUrl}\` and call \`wait_for_messages\`.`,
       };
     }
     // Private / account-enrolled page (or account-level join code without a page target):
@@ -987,7 +988,7 @@ async function workspaceCommand(
           if (typeof flags['reply-to'] === 'string' && flags['reply-to'].trim()) {
             const rawRef = flags['reply-to'].trim();
             const sep = rawRef.indexOf(':');
-            if (sep <= 0 || sep === rawRef.length - 1) throw invalid('--reply-to must be <authorHex>:<operationId> (use the `replyTo` field returned by `tendril os chat wait`)');
+            if (sep <= 0 || sep === rawRef.length - 1) throw invalid('--reply-to must be <authorHex>:<operationId> (both are in what `tendril os chat read` prints)');
             const refAuthor = rawRef.slice(0, sep);
             const refOpId = rawRef.slice(sep + 1);
             inReplyTo = { author: refAuthor, operationId: refOpId };
@@ -1022,7 +1023,7 @@ async function workspaceCommand(
             topic: chatTopic,
             cursor,
             result,
-            next: `Re-arm Room Chat listener with \`tendril os chat wait --after ${cursor}\`.`,
+            next: 'Wait for the answer with `tendril listen <slug>`, or in an open room with `wait_for_messages` over MCP.',
           };
         }
         if (sub === 'receipt') {
@@ -1439,6 +1440,12 @@ async function workspaceCommand(
       const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
       const pubGroup = typeof flags.group === 'string' ? flags.group.trim() : flags.group;
       const explicitBranch = typeof flags.branch === 'string' ? flags.branch.trim() : flags.branch;
+
+      if (flags['hand-in']) {
+        if (flags.init || flags.bootstrap || flags['all-branches'] || explicitBranch || pubMode || pubGroup || flags['skip-public-shell'] || flags.sandbox !== undefined) throw invalid('Use page publish --hand-in alone: it hands in the app of a verified page, and publishes nothing.');
+        const { handInWorkspacePage } = await import('./page-publish.ts');
+        return { slug, ...await handInWorkspacePage(workspace, slug, { signal }) };
+      }
 
       let result;
       let extraBranches = null;
@@ -2420,11 +2427,9 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   tendril os snapshot [--path /shared]                           Desktop meta, open windows, files, Live Preview errors
   tendril os chat read [--limit N]                               Read Room Chat messages and latest cursor
   tendril os chat send "<text>" [--handle NAME] [--reply-to AUTHOR:OPID] [--room main]
-                                                                 Post to Room Chat (or reply in-thread; returns cursor for \`chat wait\`)
+                                                                 Post to Room Chat (or reply in-thread)
   tendril os chat receipt --reply-to AUTHOR:OPID --state seen|thinking|done
                                                                  Update status on a Room Chat message while working
-  tendril os chat wait [--after CURSOR] [--label NAME] [--handle NAME] [--timeout 300] [--replay-pending]
-                                                                 Hold live presence, auto-send seen receipt, and exit on the next incoming message
   tendril os presence list                                       List currently online peers and agents
   tendril os presence announce --label NAME [--phase inspecting] [--summary TEXT] [--path /shared] [--hold SEC]
   tendril os fs list|read|write|delete <path> [--text TEXT | --file LOCAL]

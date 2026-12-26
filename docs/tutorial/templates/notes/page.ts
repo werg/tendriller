@@ -579,7 +579,7 @@ function renderConnection() {
   else if (retryNotice) { text = retryNotice; tone = 'warn'; }
   else if (submission.snapshot.admissionPhase === 'checking') { text = 'Checking this device’s access…'; tone = 'info'; }
   else if (submission.snapshot.readOnly) { text = 'You can read this notebook, but not edit it.'; tone = 'info'; }
-  else if (lastStatus && (!lastStatus.canAuthor || keysLate() || (admissionState && admissionState.phase !== 'admitted'))) {
+  else if (lastStatus && (!lastStatus.canAuthor || keysLate() || (submission.snapshot.admissionPhase && !['admitted', 'visiting'].includes(submission.snapshot.admissionPhase)))) {
     needsAccess = true; tone = 'warn';
     const access = describeAdmissionStatus(lastStatus, admissionState);
     text = access.phase === 'key-required' ? access.detail ?? '' : 'This browser cannot write to the notebook yet. Check Devices and access.';
@@ -589,7 +589,7 @@ function renderConnection() {
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
-    ready: openError || !lastStatus || waitingForKeys() || (submission.snapshot.admissionPhase && submission.snapshot.admissionPhase !== 'admitted') ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
+    ready: openError || !lastStatus || waitingForKeys() || (submission.snapshot.admissionPhase && !['admitted', 'visiting'].includes(submission.snapshot.admissionPhase)) ? '' : submission.snapshot.readOnly ? 'read' : lastStatus.canAuthor ? 'author' : '',
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? '';
   accessButton.hidden = !needsAccess; reconnect.hidden = !openError;

@@ -1,5 +1,5 @@
 // Page building, initialization, /src seeding, and public/encrypted release publishing.
-import { releaseVerifiedApp, verifiedOf, writeVerifiedPage, type Verified } from './verified-page.ts';
+import { handInVerifiedApp, releaseVerifiedApp, verifiedOf, writeVerifiedPage, type Verified } from './verified-page.ts';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -316,7 +316,7 @@ async function pageBuildPlan(
 
 async function folderBuildPlan(workspace: Workspace, slug: string, context: PageContext, pageDir: string): Promise<BuildPlan> {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
-  const verified = verifiedOf(source.manifest, source.directory);
+  const verified = verifiedOf(source.manifest, source.directory, source.params);
   if (verified) {
     const { pageConfiguration } = await import('./page-config.ts');
     return {
@@ -342,7 +342,7 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
       throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.ts/build.mjs, or an index.html. If the page was made on another machine, its source is still there: get it with tendril source checkout ${slug}, or copy pages/${slug} over.`);
     }
   }
-  const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
+  const rawParams = source.params ?? {};
   const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
   const params = manifestUpstream && !Array.isArray(manifestUpstream) && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
   const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
@@ -589,7 +589,7 @@ async function initializePageSource(
   // The domain says only what a page log reads; anything else fails here by name
   ensureKitPackageResolution(workspace.root);
   const domainScript = resolveEntryPath(resolved.directory, 'domain');
-  const verified = verifiedOf(resolved.manifest, resolved.directory);
+  const verified = verifiedOf(resolved.manifest, resolved.directory, resolved.params);
   const domain: DomainModule | null = verified
     ? (await importSharedKitModule<typeof VerifiedOwnerKit>(workspace.root, 'helpers/verified-owner')).verifiedDomain(verified)
     : domainScript
@@ -1360,6 +1360,26 @@ export async function buildAndPublishWorkspacePage(
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
   return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, derivation, skipPublicShell, sandbox, attach, signal, timings });
+}
+
+/**
+ * Hands in a new version of a verified page's app, for an owner to let in on the page (docs/VERIFIED_PAGES.md "New versions"). Nothing is published by that.
+ */
+export async function handInWorkspacePage(
+  workspace: Workspace,
+  slug: string,
+  { context, attach, signal }: { context?: PageContext; attach?: Attach; signal?: AbortSignal } = {},
+) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const plan = await pageBuildPlan(workspace, slug, page);
+  const verified = 'verified' in plan ? plan.verified : null;
+  if (!verified) throw failure('verified_invalid', `pages/${slug} is no verified page, so there is no app to hand in. Publish it with \`tendril page publish ${slug}\`.`);
+  const { withSession } = await import('./session.ts');
+  const kit = await importSharedKitModule<typeof VerifiedOwnerKit>(workspace.root, 'helpers/verified-owner');
+  return withSession((options: { signal?: AbortSignal }) => (attach ?? ((ref, o) => attachOrOpenPageSession(workspace, ref, page, o)))(slug, options), async ({ session }) => {
+    const is = await handInVerifiedApp(session, plan.source.directory, verified, kit);
+    return { ...is, next: is.handedIn ? `An owner lets it in on the page. Tell them its number, ${is.number}, and that of its words, ${is.words}, in another way than on the page, so that they can compare.` : 'The page has this version already, or it waits for an owner.' };
+  }, { signal });
 }
 
 function usesAutomaticPrivateRelease(plan: BuildPlan, target: PublicationTarget): boolean {

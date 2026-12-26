@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-26-lighter-pages",
+  "date": "2026-12-26",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "A page loads what runs processes only if it runs one",
+  "summary": "`content.store` is a method now: `await app.content.store()`. A page with a log starts with 884 KB instead of 1,124 KB (compressed).",
+  "body": "`@chronolog/peer-session/kernel` adds what runs processes. Import it only in a page that runs them; a Worker that makes its own sandbox takes `QuickJsSandbox` from `@chronolog/peer-session/sandbox`.",
+  "docs_url": "/docs/BROWSER_API.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

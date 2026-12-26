@@ -25,13 +25,14 @@ import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite,
 import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, ownRecoveryCodes, thisDevice } from './log-approval.ts';
 import { governanceExtensions, governed } from './log-governance.ts';
 import { approvalRole, homeListsAccount } from './log-home-delegation.ts';
-import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removable, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks } from './log-removal.ts';
+import { letBackIn, letDeviceBackIn, mayBan, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.ts';
 import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.ts';
 import type { MadeGrant, MadeInvite } from './log-made-by.ts';
 import { recoveryExtensions } from './log-recovery.ts';
 import { nameExtensions } from './log-names.ts';
 import type { PageNames } from './log-names.ts';
 import { refusalExtensions } from './log-refusals.ts';
+import { shownExtensions } from './log-shown.ts';
 import { approveWithKeyring, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.ts';
 import { arrivalsOf, seenDevices } from './log-arrivals.ts';
 import type { Arrival, ArrivalWay } from './log-arrivals.ts';
@@ -624,16 +625,17 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
  * `inviteSignIn` is the sign-in it redeems one with, so that the person's other devices get in too.
- * `store` is this device's own, where it keeps which devices the person has seen (without one there
- * are no `own-device` notices); `home`: this is the person's Home; `ownDevicesAfterMs`: how long
- * after the opening it looks for them. `refresh` asks the host again what it offers this page, and
- * acts on it (openLogPage's `refreshRoles`).
+ * `invitesAt`: where the service takes invitations (`PageLogInfo`). `store` is this device's own,
+ * where it keeps which devices the person has seen (without one there are no `own-device` notices);
+ * `home`: this is the person's Home; `ownDevicesAfterMs`: how long after the opening it looks for
+ * them. `refresh` asks the host again what it offers this page, and acts on it (openLogPage's `refreshRoles`).
  */
 export function admissionExtensions(
   app: LogApplicationSession,
-  { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS }: {
+  { onJoined = async () => {}, inviteEmail = null, invitesAt = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS }: {
     onJoined?: () => Promise<unknown>;
     inviteEmail?: InviteEmail | null;
+    invitesAt?: string | null;
     inviteSignIn?: OpenedLogPage['inviteSignIn'];
     departures?: FetchDepartures | null;
     joinName?: () => Promise<string | undefined>;
@@ -769,11 +771,18 @@ export function admissionExtensions(
     },
     /** Followed-release notices this device has not shown yet (`app.releaseNotices()`): withdrawn, refused, or waiting for an administrator. */
     'releases.notices': async () => (typeof app.releaseNotices === 'function' ? [...await app.releaseNotices()] : []),
-    /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
+    /**
+     * The person says that these devices of their account are theirs (an `own-device` notice). One that only signed in can do no more than
+     * write until a confirmed device of the same person says so on the log: this one does, if it is one. Then it names them no more.
+     */
     'admission.confirmDevices': async (devices: readonly string[]) => {
       const members = new Set((await app.members()).map(m => m.principalHex));
       const theirs = devices.map(key => principalOfSubject(deviceSubjectOf(key))).filter(id => members.has(id));
       const theirKeys = new Set<string>(theirs);
+      const regs = registersOf(app), own = regs?.accounts.get(app.id);
+      if (regs && own !== undefined && regs.settledJoins.get(app.id) !== false) {
+        for (const id of theirs) if (regs.settledJoins.get(id) === false && regs.accounts.get(id) === own) await app.confirmDevice(id);
+      }
       await seen?.confirm(theirs);
       // One that came while the page was open has a notice of that too
       for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirKeys.has(n.publicKey)) notices.splice(i, 1); }
@@ -798,7 +807,8 @@ export function admissionExtensions(
       const fragment = `invite=${invite.token}`;
       // An email invite opens through the service's invite route, which checks the signed-in address
       // (the host keeps the binding; the log keeps role, uses and expiry). Withdraw it if binding fails.
-      let link: string | null = null;
+      // So does any other to a page that isn't open to everybody: without an account the host shows nobody that page
+      let link: string | null = invitesAt && accessOf(app) === 'private' ? `${invitesAt}${invite.inviteId}#${fragment}` : null;
       if (email !== null && inviteEmail) {
         try { link = `${(await inviteEmail({ inviteId: invite.inviteId, email })).link}#${fragment}`; } catch (error) {
           await app.revokeInvite(invite.inviteId).catch(() => {});
@@ -1011,8 +1021,9 @@ export function admissionExtensions(
       await letBackIn(app, accountId, roleOf(role ?? 'writer'));
       return state();
     },
-    /** Who is here that this device's person can remove, and removing one of them, whether they have an account here or not. */
-    'admission.removable': () => removable(app, self),
+    /** The others that are here and what they may do, whether they have an account here or not; giving one of them another role; and removing them. */
+    'admission.people': () => otherPeople(app, self).map(({ role, ...who }) => ({ ...who, role: VIEW_ROLE[role] ?? 'writer' })),
+    'admission.setRole': async (who: string, role: RoleInput) => { const { unconfirmed } = await setPersonRole(app, who, roleOf(role), self); return { ...await state(), unconfirmed }; },
     'admission.removePerson': async (who: string) => { await removePerson(app, who, self); return state(); },
     /** Remove a person: every device of the account, which stays out until `admission.letBackIn` (session/log-removal.ts). */
     'admission.removeAccount': async (accountId: string) => {
@@ -1119,7 +1130,7 @@ export function admissionExtensions(
   // A log with a quorum (session/log-governance.ts) turns these into proposals its approvers endorse:
   // they then answer `{ proposed, state }`
   const byName = methods as Record<string, (...args: never[]) => unknown>;
-  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
+  for (const name of ['admission.approve', 'admission.setRole', 'admission.removePerson', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
     const direct = byName[name];
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
@@ -1130,8 +1141,8 @@ export function admissionExtensions(
   }
   const access: OwnerAccess = {
     'admission.throughKeyring': 'read', 'admission.takeBack': 'write', 'admission.takeOverBack': 'write', 'admission.confirmDevice': 'write', 'releases.notices': 'read',
-    'admission.state': 'read', 'admission.removable': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
-    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.removePerson': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
+    'admission.state': 'read', 'admission.people': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
+    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.setRole': 'write', 'admission.removePerson': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.recoveryCode.set': 'write', 'admission.recoveryCode.open': 'read',
@@ -1175,16 +1186,17 @@ export function admissionExtensions(
 
 /**
  * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
- * `recovery.*`, `refusals.*` and `page.*` (a command the page stopped at) methods and, when the
+ * `recovery.*`, `refusals.*`, `shown.*` and `page.*` (a command the page stopped at) methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
 export function pageOwnerExtensions(
   app: LogApplicationSession,
-  { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, store = null, groups: givenGroups = null, refresh = null, home = false, upstreams: reach = undefined }: {
+  { definition = null, onJoined, inviteEmail, invitesAt, inviteSignIn, departures = null, signIn, names = null, store = null, groups: givenGroups = null, refresh = null, home = false, upstreams: reach = undefined }: {
     definition?: unknown;
     onJoined?: () => Promise<unknown>;
     inviteEmail?: InviteEmail | null;
+    invitesAt?: string | null;
     inviteSignIn?: OpenedLogPage['inviteSignIn'];
     departures?: FetchDepartures | null;
     signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never;
@@ -1196,7 +1208,7 @@ export function pageOwnerExtensions(
     upstreams?: UpstreamReach;
   } = {},
 ) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: givenGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, invitesAt, inviteSignIn, departures, groups: givenGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
@@ -1206,6 +1218,7 @@ export function pageOwnerExtensions(
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const refusals = refusalExtensions(app);
+  const shown = shownExtensions(app);
   const stops = stopExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
@@ -1247,8 +1260,8 @@ export function pageOwnerExtensions(
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' } satisfies OwnerAccess,
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...shown.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...shown.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' } satisfies OwnerAccess,
     subscribe: (emit: (message: unknown) => void) => { const ends = [admission, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
     close: () => { refusals.close(); },
   };

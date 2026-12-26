@@ -1,9 +1,9 @@
 {
   "format": "tendriller-template/v1",
   "name": "verified-board",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Verified board",
-  "description": "A task board whose whole screen is one proved app: nothing else on the page can write to its log, and the log takes a new version only with a proof that each change is what the pressed control said.",
+  "description": "A task board whose whole screen is one proved app: nothing else on the page can write to its log, and the log takes a new version only with a proof that each change is what the pressed control said. Under the board its owner says who is here, invites people and lets in new versions.",
   "icon": "📋",
   "choose": [
     "a page where every write has to be what somebody saw and pressed",

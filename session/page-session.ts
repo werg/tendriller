@@ -8,6 +8,7 @@ import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } f
 import { withStops, type PageStops } from '../contract/page-stops.ts';
 import { principalIdOf } from '../contract/principal.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
+import type { PageShown } from './log-shown.ts';
 import { pagePresence, type PagePresence } from './presence.ts';
 import { followRefusedWrites, type RefusedWrites } from './refused-writes.ts';
 
@@ -98,6 +99,9 @@ export interface PageSessionFields {
   readonly signals: PageSignals;
   readonly extensions: RemoteLogApplication['extensions'];
   readonly groups?: PageGroups;
+  readonly show: PageShown['show'];
+  readonly setSource: PageShown['setSource'];
+  readonly sources: PageShown['sources'];
   /** What this device wrote and the page refused, until it was told. */
   readonly refusedWrites: RefusedWrites;
 }
@@ -113,15 +117,24 @@ export interface PageSessionOptions {
 }
 
 /**
+ * Whether this device waits to be let in. Somebody who only visits a page that anyone may read is no
+ * member of it either, and waits for nobody: Chronolog says where it may not read (`status.standing`).
+ */
+const waitsOutside = (
+  session: Pick<LogSession, 'isMember'>,
+  status: Pick<LogApplicationStatus, 'standing'>,
+): boolean => !session.isMember() && Boolean(status.standing);
+
+/**
  * How far this device has caught up with the page, for zero-record copy and sync badges. Before the
  * first sync, a browser that says it is offline makes it `unknown`: Chronolog's `status.online` is
  * whether the session means to sync, and it keeps trying (a host on this machine still answers).
  */
 export function pageHistory(
   session: Pick<LogSession, 'isMember' | 'status'>,
-  status: Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online'> = session.status,
+  status: Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online' | 'standing'> = session.status,
 ): PageStatus['extensions']['history'] {
-  if (!session.isMember()) return 'awaiting-admission';
+  if (waitsOutside(session, status)) return 'awaiting-admission';
   if (status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined) return 'current';
   return status.online && globalThis.navigator?.onLine !== false ? 'catching-up' : 'unknown';
 }
@@ -143,12 +156,12 @@ export function pageStatus(
   session: Pick<LogSession, 'isMember' | 'status' | 'peers'>,
   status: LogApplicationStatus = session.status,
 ): PageStatus {
-  const member = session.isMember();
+  const visits = !session.isMember() && !status.standing && status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined;
   // A member waits for a key (a passkey, the host's courier or a member online seals it) while
   // Chronolog names one it misses (`missingKeys`, so `awaitingKeys`): a fact it stopped reading at,
   // the current key of a group it holds, or the key a write of its own waits for. A member that is
   // admitted is not yet one that can read and write. A remote session's status says the same
-  const ready = (member || status.canAuthor) && !status.awaitingKeys;
+  const ready = (session.isMember() || visits || status.canAuthor) && !status.awaitingKeys;
   return Object.freeze({
     ...status,
     keyState: ready ? 'ready' : 'missing-keys',
@@ -288,6 +301,12 @@ export function pageSession<S extends LogSession>(
     visibility: (target: Parameters<PageGroups['visibility']>[0]) =>
       extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]) as Promise<GroupVisibility>,
   }) : undefined;
+  // Rows for another page to check, and the logs this page goes by, as its owner serves them (session/log-shown.ts)
+  const shown: Record<string, unknown> = extensions?.call ? {
+    show: (...args: unknown[]) => extensions.call('shown.show', args),
+    setSource: (...args: unknown[]) => extensions.call('shown.setSource', args),
+    sources: () => extensions.call('shown.sources', []),
+  } : {};
   const { refusedWrites, noted } = followRefusedWrites(session, extensions);
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
@@ -332,6 +351,7 @@ export function pageSession<S extends LogSession>(
       if (property === 'content') return content;
       if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
+      if (typeof property === 'string' && Object.hasOwn(shown, property)) return shown[property];
       if (property === 'changes') return (options: { signal?: AbortSignal } = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;

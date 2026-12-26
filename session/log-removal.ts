@@ -1,5 +1,5 @@
-// Removing a person from a page: one implementation for "Remove" (a person's last device, or all of
-// them), a departure (`admission.removeDeparted`) and Home.
+// The people of a page: who is here, what they may do, and removing one of them: one implementation for
+// "Remove" (a person's last device, or all of them), a departure (`admission.removeDeparted`) and Home.
 //
 // Removing a person is one fact on the page's log: it removes their devices, takes the roles and lists
 // that name the account, and puts it in `grp:removed`. The host serves an account in that group
@@ -13,7 +13,7 @@ import { authorityStateOf, capable, principalOfSubject, undominated } from '@chr
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession } from './log-primitives.ts';
-import { PAGE, accountRoleOf, accountSubject, liveGrants, registersOf, submitAssertions } from './log-grants.ts';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountSubject, liveGrants, registersOf, replaceGrantAssertions, strongestRole, submitAssertions } from './log-grants.ts';
 import { PERSON_ACCOUNT, homeListsAccount } from './log-home-delegation.ts';
 import { REMOVED_GROUP } from '../contract/removed-group.ts';
 
@@ -33,10 +33,10 @@ export const mayBan = (app: LogApplicationSession): boolean => {
 };
 
 /**
- * Refuse to ban whoever can do more on the page than this device: the account by what names it, and
+ * Refuse to ban or change the role of whoever can do more on the page than this device: the account by what names it, and
  * every device of it by what the device holds.
  */
-export function requireOutranks(app: LogApplicationSession, subject: string): void {
+export function requireOutranks(app: LogApplicationSession, subject: string, doing = 'remove'): void {
   const regs = registersOf(app);
   if (regs === null) return;
   const accountId = subject.startsWith('acct:')
@@ -51,7 +51,7 @@ export function requireOutranks(app: LogApplicationSession, subject: string): vo
   const at = Date.now();
   if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => undominated(state, me, s, at) !== null)) return;
   const owner = devices.some(m => m.role === 'owner') || accountRoleOf(regs, accountId) === 'owner';
-  throw refused('OUTRANKED', owner ? 'Only an owner can remove an owner.' : 'This person can do more on this page than you, so only an owner can remove them.');
+  throw refused('OUTRANKED', owner ? `Only an owner can ${doing} an owner.` : `This person can do more on this page than you, so only an owner can ${doing} them.`);
 }
 
 /**
@@ -122,20 +122,45 @@ export async function removeDevice(
 }
 
 /**
- * The people that `removePerson` takes off the page until somebody lets them in again, with what they call themselves:
- * by their account, or by their device if they came with an invitation that is joined without one.
+ * The other people of the page, whom `removePerson` takes off it until somebody lets them in again and `setPersonRole` gives a role, with what they call themselves and the strongest
+ * role that they or a device of theirs has: by their account, or by their device if they came with an invitation that is joined without one. Neither this device's person nor the page's creator is one of them.
  */
-export function removable(app: LogApplicationSession, self?: string | null): { who: string; name: string }[] {
-  const people = new Map<string, string>();
-  for (const { accountId, displayName, keyringScope, principalHex } of app.members()) {
-    if (keyringScope !== undefined || principalHex === app.id) continue;
-    if (!accountId) people.set(principalHex, displayName || '');
-    else if (keepsOut(app, accountId, self)) people.set(accountId, people.get(accountId) || displayName || '');
+export function otherPeople(app: LogApplicationSession, self?: string | null): { who: string; name: string; role: string }[] {
+  const people = new Map<string, { name: string; role: string }>(), regs = registersOf(app);
+  for (const { accountId, displayName, keyringScope, principalHex, role } of app.members()) {
+    if (keyringScope !== undefined || principalHex === app.id || (accountId && !keepsOut(app, accountId, self))) continue;
+    const who = accountId || principalHex, had = people.get(who);
+    people.set(who, { name: had?.name || displayName || '', role: strongestRole([had?.role ?? 'reader', role ?? 'reader', accountRoleOf(regs, accountId) ?? 'reader']) ?? 'reader' });
   }
-  return [...people].map(([who, name]) => ({ who, name }));
+  return [...people].map(([who, is]) => ({ who, ...is }));
 }
 
-/** Remove somebody that `removable` names. */
+/**
+ * Give somebody that `otherPeople` names a role on the page, in one fact: by their account, and what their devices held by themselves goes, such as the role of the invitation that they came with.
+ * Refused where something else gives them their role, since it would stay theirs.
+ * Returns `{ unconfirmed }`: devices of theirs that have less for now (one that came by signing in alone does no more than write until somebody confirms it via `app.confirmDevice`).
+ */
+export async function setPersonRole(
+  app: LogApplicationSession,
+  who: string,
+  role: string,
+  self?: string | null,
+): Promise<{ unconfirmed: number }> {
+  if (!otherPeople(app, self).some(p => p.who === who)) throw refused('PERSON_NOT_HERE', 'This person is not here any more, or it is you.');
+  const theirs = () => app.members().filter(m => m.principalHex === who || m.accountId === who);
+  const devices = theirs().map(m => deviceSubjectOf(m.principalHex)), subject = devices.includes(deviceSubjectOf(who)) ? deviceSubjectOf(who) : accountSubject(who);
+  if (homeListsAccount(app, who)) throw refused('ROLE_IN_HOME', 'This person has their role through the list of the Home this page follows. Change it there.');
+  if (memberships(app).some(m => m.member === subject && m.group === OWNERS_GROUP)) throw refused('ROLE_OF_OWNER', 'This person owns the page. What owners may do is changed for all of them together.');
+  requireOutranks(app, subject === accountSubject(who) ? subject : who, 'change the role of');
+  const regs = registersOf(app);
+  await submitAssertions(app, [...replaceGrantAssertions(regs, subject, role), ...devices.filter(d => d !== subject).flatMap(d => replaceGrantAssertions(regs, d, null))]);
+  if (theirs().some(m => m.role !== null && m.role !== role && strongestRole([m.role, role]) === m.role)) {
+    throw refused('ROLE_ELSEWHERE', 'They have this role now, but still may do more here through a group or an organization that this page names.');
+  }
+  return { unconfirmed: theirs().filter(m => m.role !== role && registersOf(app)?.settledJoins.get(m.principalHex) === false).length };
+}
+
+/** Remove somebody that `otherPeople` names. */
 export const removePerson = (
   app: LogApplicationSession,
   who: string,

@@ -197,17 +197,18 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           chat: "agent/message",
         },
         mcpTools: {
-          observe: ["describe_application", "desktop_snapshot", "page_env_read", "page_fs_read", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
+          observe: ["describe_application", "desktop_snapshot", "page_fs_read", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
           act: ["announce_presence", "page_fs_write", "desktop_open_app", "desktop_draw_excalidraw", "call_application_command", "agent_message"],
           // Over HTTP a page runs no programs: these need `tendril mcp-stdio --url` (mcp-programs.ts)
           actWithCli: [...PROGRAM_TOOLS],
-          adminUpgrade: ["page_env_write", "desktop_install_app"],
+          adminUpgrade: ["page_env_read", "page_env_write", "desktop_install_app"],
         },
         cliCommands: [
           `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,
           `tendril os snapshot ${targetFlag}`,
           `tendril os chat send ${targetFlag} --handle agent "Hello!"`,
-          `tendril listen ${targetFlag} --handle agent`,
+          // `listen` is for a page of the agent's workspace; in an open room an agent waits over MCP
+          ...(principal.openPublic ? [] : [`tendril listen <slug>`]),
           `tendril os presence announce ${targetFlag} --label Agent --phase inspecting --summary "Connected to VM"`,
           `tendril os env list ${targetFlag}`,
           ...(!transitory ? [
@@ -217,8 +218,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
         ],
         listenLoop: {
           topic: "agent/message",
-          command: `tendril listen ${targetFlag} --handle agent`,
-          cursorField: "cursor",
+          tool: "wait_for_messages",
+          ...(principal.openPublic ? {} : { command: "tendril listen <slug>" }),
           rearm: true,
         },
       };

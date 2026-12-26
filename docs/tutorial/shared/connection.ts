@@ -30,6 +30,8 @@ export interface ConnectionAdmission {
   readonly homeUnlock?: unknown;
   /** A recovery code of this person's lets the device in. */
   readonly homeRecoveryEnabled?: boolean;
+  /** Who reads and writes without an invitation: `private`, `read`, `write` or `write-anonymous`. */
+  readonly access?: string;
   readonly keysLate?: boolean;
   readonly keysNeedMember?: boolean;
   readonly savedWrites?: number;
@@ -203,11 +205,21 @@ function waitingProgress(status: ConnectionStatus | null | undefined, admission:
   return '';
 }
 
+/** Somebody who opened a page that anyone may read, and is no member of it: they wait for nobody. */
+export const visitsPage = (
+  admission: { readonly phase?: string | null; readonly access?: string } | null | undefined,
+): boolean => admission?.phase === 'waiting-admission' && admission.access !== undefined && admission.access !== 'private';
+
 function describeAccess(status: ConnectionStatus | null | undefined, admission: ConnectionAdmission | null): ConnectionDescription {
   const phase = admission?.phase ?? null;
   // A member keeps its page and goes on writing locally; only the host stopped serving it
   if (phase !== 'removed' && String(admission?.error ?? '').includes('PRINCIPAL_SUSPENDED'))
     return { phase: phase === 'admitted' ? 'connected' : 'key-required', ...(phase ? { admissionPhase: phase } : {}), membershipEnded: true, notice: MEMBERSHIP_ENDED.detail, ...MEMBERSHIP_ENDED };
+  if (visitsPage(admission)) {
+    return status?.canAuthor ? { phase: 'connected', admissionPhase: 'visiting', title: 'Open to everyone', detail: 'Anyone can read this page and add to it.' }
+      : { phase: 'connected', admissionPhase: 'visiting', readOnly: true, title: 'Read-only access',
+        detail: admission?.access === 'read' ? 'Anyone can read this page. Only its members can change it.' : 'Anyone can read this page. Sign in to add to it.' };
+  }
   if (admission && phase === 'waiting-admission') {
     const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
       : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'

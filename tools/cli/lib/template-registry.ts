@@ -778,6 +778,7 @@ export async function instanceSource(template: Template, instance: PageInstance,
     output,
     instance,
     template,
+    params: instance.params ?? {},
     manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null,
   };
 }

@@ -1331,6 +1331,9 @@ export async function checkLogInvite(tendril: Tendril, inviteId: string, token: 
   return { role: invite.role, expiresAtMs: invite.expiresAtMs, branch: registers.routes.get(`invite:${inviteId}`) ?? null };
 }
 
+/** The service's address for the page's invitations: signing in there with one gets somebody to a page that isn't open to everybody (accounts/page.ts `routeInvite`). */
+const invitesAt = (tendril: Tendril): string => `${publicBase(tendril.env)}/invite/${tendril.tid}/`;
+
 /**
  * Bind a log invite to an email address (the page owner or a managing agent): the service's invite
  * route then hands the page link only to a signed-in account with that address. It only narrows
@@ -1350,7 +1353,7 @@ async function handleInviteEmail(tendril: Tendril, req: Request): Promise<Respon
   const existing = inviteEmail(tendril, inviteId);
   if (existing !== null && existing !== email) throw new HttpError(409, 'invite_bound', 'That invite is bound to another address');
   tendril.db.set(`invite_email:${inviteId}`, email);
-  return json({ inviteId, email, link: `${publicBase(tendril.env)}/invite/${tendril.tid}/${inviteId}` });
+  return json({ inviteId, email, link: `${invitesAt(tendril)}${inviteId}` });
 }
 
 /**
@@ -1385,7 +1388,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     }
     const about = owner || agent.manage ? await knownPageOwner(tendril) : null;
     return json({
-      logId, ...(genesisWire ? { genesisWire } : {}), ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
+      logId, ...(genesisWire ? { genesisWire } : {}), ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', invitesAt: invitesAt(tendril), creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
       // Where this agent reaches the log when its network does not reach the page's own host
       agentLogUrls: agentLogUrls(tendril.env, tendril.tid),
       // An agent appears under its handle on the page, with no prompt
@@ -1765,6 +1768,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...settlementWindows(tendril),
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
+      ...(principal?.accountId ? { invitesAt: invitesAt(tendril) } : {}),
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
       ...(principal?.accountId ? { name } : {}),
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
