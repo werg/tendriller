@@ -56,7 +56,7 @@ function unpackTarGz(compressedBytes, { maxTotalBytes = 128 * 1024 * 1024, maxEn
     offset += BLOCK;
     const recordedChecksum = parseOctal(header, 148, 8);
     let computed = 0;
-    for (let i = 0; i < BLOCK; i++) computed += i >= 148 && i < 156 ? 32 : header[i];
+    for (let i = 0; i < BLOCK; i++) computed += i >= 148 && i < 156 ? 32 : header[i] ?? 0;
     if (computed !== recordedChecksum) throw fail("ARCHIVE_CHECKSUM_INVALID", "Tar header checksum verification failed.");
     const rawName = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/u, "");
     const rawPrefix = decoder.decode(header.subarray(345, 500)).replace(/\0.*$/u, "");
