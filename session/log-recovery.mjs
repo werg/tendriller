@@ -135,6 +135,32 @@ export function requestRecovery(app, { label, attestation } = {}) {
 }
 
 /**
+ * Complete threshold guardian recovery and optionally run `onKeyring(keyring)` in Worker RAM
+ * (e.g., to decrypt Home's `homeVault` recovery box) before zeroing the rebuilt keyring.
+ * @param {LogApplicationSession} app
+ * @param {((keyring: import('./log-primitives.mjs').LogPrincipalIdentity) => Promise<unknown> | unknown) | null} [onKeyring]
+ * @returns {Promise<{ readonly role: string | null, readonly keys: number, readonly vaultRecovered?: boolean }>}
+ */
+export async function completeRecoveryWithKeyring(app, onKeyring = null) {
+  if (!onKeyring) return app.completeRecovery();
+  const entrance = await app.session.entrance();
+  const keyring = await entrance.completeRecovery();
+  try {
+    const keys = await app.unlockWith(keyring);
+    if (keys > 0) await app.caughtUp();
+    else await app.sync();
+    if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
+    const extra = await onKeyring(keyring);
+    const self = app.members().find(m => m.principalHex === app.id);
+    const vaultRecovered = Boolean(extra && typeof extra === 'object' && 'recovered' in extra && extra.recovered === true);
+    return { role: self?.role ?? null, keys, ...(extra && typeof extra === 'object' ? { vaultRecovered } : {}) };
+  } finally {
+    keyring.signingSeed.fill(0);
+    keyring.wrapSecretKey.fill(0);
+  }
+}
+
+/**
  * The `recovery.*` owner methods of a page Worker or agent program:
  * - `recovery.status`: guardians, pending requests (label, ready time, shares of threshold, match
  *   code) and this device's own request;
@@ -145,15 +171,24 @@ export function requestRecovery(app, { label, attestation } = {}) {
  * - `recovery.approve(device)` as a guardian whose key is this device's own;
  * - `recovery.cancel(device?)` (an admitter, a device of the recovered account, or the requester).
  * @param {LogApplicationSession} app
- * @param {{ signIn?: (() => Promise<JoinAttestation | undefined>) | null }} [options]
+ * @param {{
+ *   signIn?: (() => Promise<JoinAttestation | undefined>) | null,
+ *   onGuardiansChanged?: (() => Promise<unknown> | unknown) | null,
+ *   onRecoveredKeyring?: ((keyring: import('./log-primitives.mjs').LogPrincipalIdentity) => Promise<unknown> | unknown) | null,
+ * }} [options]
  */
-export function recoveryExtensions(app, { signIn = null } = {}) {
+export function recoveryExtensions(app, { signIn = null, onGuardiansChanged = null, onRecoveredKeyring = null } = {}) {
   return {
     methods: {
       'recovery.status': async () => recoveryStatus(app),
-      'recovery.setup': (/** @type {GuardiansInput} */ input) => setGuardians(app, input),
+      'recovery.setup': async (/** @type {GuardiansInput} */ input) => {
+        const res = await setGuardians(app, input);
+        if (!('proposed' in res) && onGuardiansChanged) await onGuardiansChanged();
+        return res;
+      },
       'recovery.clear': async () => {
         const proposal = await app.setGuardians(null);
+        if (!proposal && onGuardiansChanged) await onGuardiansChanged();
         return proposal ? { proposed: proposal } : recoveryStatus(app);
       },
       /**
@@ -175,7 +210,7 @@ export function recoveryExtensions(app, { signIn = null } = {}) {
         await app.cancelRecovery(device ?? app.id);
         return recoveryStatus(app);
       },
-      'recovery.complete': () => app.completeRecovery(),
+      'recovery.complete': () => completeRecoveryWithKeyring(app, onRecoveredKeyring),
     },
     access: /** @type {import('./log-primitives.mjs').OwnerAccess} */ ({
       'recovery.status': 'read', 'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.request': 'write',

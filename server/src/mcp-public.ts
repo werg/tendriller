@@ -126,12 +126,14 @@ function pageMcpSecret(t: Tendril): Uint8Array {
   return fresh;
 }
 
+const UTF8 = new TextEncoder();
+
 async function deriveGuestSeeds(t: Tendril, sessionId: string): Promise<{ signingSeed: Uint8Array; wrapSeed: Uint8Array }> {
   const secret = pageMcpSecret(t);
   const [signingSeed, wrapA, wrapB] = await Promise.all([
-    hmacSha256(secret, `${t.tid}:${sessionId}:sign`),
-    hmacSha256(secret, `${t.tid}:${sessionId}:wrap:0`),
-    hmacSha256(secret, `${t.tid}:${sessionId}:wrap:1`),
+    hmacSha256(secret, UTF8.encode(`${t.tid}:${sessionId}:sign`)),
+    hmacSha256(secret, UTF8.encode(`${t.tid}:${sessionId}:wrap:0`)),
+    hmacSha256(secret, UTF8.encode(`${t.tid}:${sessionId}:wrap:1`)),
   ]);
   const wrapSeed = new Uint8Array(64);
   wrapSeed.set(wrapA, 0);

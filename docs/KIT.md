@@ -18,7 +18,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/connection`** Optional presentation controller for local owner opening, not a peer authoring gate.
   `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `waitingApprovalWords`
 - **`@tendriller/kit/helpers/access-feedback`** Human-facing recovery instructions.
-  `accessFeedback`, `inviteLinkHint`, `onlyWayIn`
+  `accessFeedback`, `inviteLinkHint`, `onlyWayIn`, `rejectionFeedback`
 - **`@tendriller/kit/helpers/activity-progress`** Unified >1s progress indication for Chronolog OS and Tendriller pages.
   `createActivityTracker`, `formatActivityBytes`, `mountActivityHud`
 - **`@tendriller/kit/helpers/agent-connect`** Connect an agent.
@@ -104,7 +104,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/markdown`** Safe, zero-dependency DOM Markdown renderer for Tendriller chat, plans, and widgets.
   `MARKDOWN_STYLE`, `renderInlineMarkdown`, `renderMarkdown`
 - **`@tendriller/kit/helpers/member-names`** How a page shows who someone is.
-  `MAX_NAME`, `anonymousLabel`, `keyAlias`, `memberLabel`, `memberLabels`, `validName`
+  `MAX_NAME`, `anonymousLabel`, `bindSessionIdentity`, `keyAlias`, `memberLabel`, `memberLabels`, `validName`
 - **`@tendriller/kit/helpers/name-line`** The name line.
   `mountNameLine`, `nameLineText`
 - **`@tendriller/kit/helpers/namlu`** Shared Postgres databases ("Spaces") on Namlu, from a page.
@@ -189,7 +189,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `TUNNEL_ANNOUNCE_TOPIC`, `TUNNEL_REQ_TOPIC`, `TUNNEL_RES_TOPIC`, `TUNNEL_WS_TOPIC`, `createTunnelClient`, `mountTunnelPreview`, `normalizeTunnelId`, `previewOriginForTunnel`, `sanitizeTunnelPath`, `watchTunnels`
 - **`@tendriller/kit/helpers/upstream-upgrade`** @tendriller/kit/helpers/upstream-upgrade — Agent-free fast-forward upgrade banner, sticky Published Branch View Preview Bar (`P~upgrade-*` / `#~upgrade-*`), 1-click append-only Rollback, and Boot-Failure Watchdog recovery.
   `mountBootRollbackPrompt`, `mountRollbackControl`, `mountUpgradePreviewBar`, `mountUpstreamUpdateBanner`
-  `downloadObservation`, `mountObservation`, `observationStatusLabel`, `shareObservation`, `verifierUrl`, `watchObservation`
 - **`@tendriller/kit/helpers/vfs-bridge`** Reusable `chronolog/vfs` bridge reducer for shared Tendriller workspaces.
   `createVfsBridge`
 - **`@tendriller/kit/helpers/view-renderer`** Safe, zero-dependency native HTML renderer for `chronolog-view/v1`.

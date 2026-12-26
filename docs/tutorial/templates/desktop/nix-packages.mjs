@@ -97,16 +97,18 @@ export function openNixPackagesDialog({ installedPackages, runInTerminal, isShar
             title: `Run ${item.run}`,
             onClick: () => { dialogRef?.close('run'); void runInTerminal(item.run); },
           })
-        : button('Install', {
+        : button(isShared() ? 'Install' : 'Shared VM only', {
             size: 'sm',
             variant: 'ghost',
-            title: `Run pkg add ${item.name} in Terminal`,
-            onClick: () => { dialogRef?.close('install'); void runInTerminal(`pkg add ${item.name}`); },
+            disabled: !isShared(),
+            title: isShared() ? `Run pkg add ${item.name} in Terminal` : 'Launch a Shared VM to install extra nixpkgs tools',
+            onClick: () => { if (!isShared()) return; dialogRef?.close('install'); void runInTerminal(`pkg add ${item.name}`); },
           });
       row.append(info, actionBtn);
       return row;
     });
     if (q && !filtered.some(p => p.name === q)) {
+      const shellQuote = (/** @type {string} */ s) => `'${s.replace(/'/gu, "'\\''")}'`;
       const custom = document.createElement('div');
       custom.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:9px;border:1px dashed var(--os-line-strong)';
       const lbl = document.createElement('span');
@@ -115,7 +117,7 @@ export function openNixPackagesDialog({ installedPackages, runInTerminal, isShar
       const go = button(`pkg search ${q}`, {
         size: 'sm',
         variant: 'primary',
-        onClick: () => { dialogRef?.close('search'); void runInTerminal(`pkg search ${q}`); },
+        onClick: () => { dialogRef?.close('search'); void runInTerminal(`pkg search ${shellQuote(q)}`); },
       });
       custom.append(lbl, go);
       rows.push(custom);

@@ -30,10 +30,10 @@ import { upstreamLayers } from './source-layers.mjs';
 /** @typedef {import('./source-types.mjs').SourcePublished} SourcePublished */
 /** @typedef {import('./source-types.mjs').SourcePublication} SourcePublication */
 /** @typedef {import('./source-types.mjs').SourceState} SourceState */
-/** @typedef {import('./source-types.mjs').MainApproval} MainApproval */
-/** @typedef {import('./source-types.mjs').SourceRecoveryReview} SourceRecoveryReview */
+/** @typedef {import('./source-types.mjs').SourceApprovalStatus} SourceApprovalStatus */
 /** @typedef {import('./source-types.mjs').SourceRefs} SourceRefs */
-/** @import { GitIdentity } from '@chronolog/peer-session' */
+/** @import { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session' */
+/** @import { ApprovalObject } from '@chronolog/peer-session/approval' */
 /** @import { ContentAddressedStore } from '@chronolog/peer-session/kernel' */
 /** @import { PrivateReleasesState } from './private-publication.mjs' */
 /** @import { PreparedCommit, SourceOwnerAnswers, SourceQueryAnswers, SourceCommitRow, SourceTreeEntry, SourceTreeNode, StoredTree } from './source-types.mjs' */
@@ -934,11 +934,17 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /**
    * @param {string | undefined} operationId @param {Readonly<Record<string, unknown>>} input
    * @param {readonly PreparedCommit[]} [commits] those `input` stores: the write declares their directories
+   * @param {Approver} [approved]
    */
-  async function submit(operationId, input, commits = []) {
+  async function submit(operationId, input, commits = [], approved = undefined) {
     await init();
     const content = [...new Set(commits.map(c => parseCasRef(c.treeRef)))];
-    const op = await session.submit({ ...(operationId ? { operationId } : {}), updates: [{ topic, input }], ...(content.length ? { content } : {}) });
+    const op = await session.submit({
+      ...(operationId ? { operationId } : {}),
+      updates: [{ topic, input }],
+      ...(content.length ? { content } : {}),
+      ...(approved !== undefined ? { approved } : {}),
+    });
     const settled = await op.materialized();
     if (settled.outcome !== 'accepted') {
       throw failure(settled.rejectionCode ?? 'source_rejected', `Source update rejected: ${settled.rejectionCode ?? 'rejected'}`, { opId: op.id });
@@ -1073,6 +1079,78 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
   }
 
+  /** @returns {Promise<SourceApprovalStatus>} */
+  async function readApproval() {
+    const rule = typeof session.approval === 'function'
+      ? await session.approval()
+      : (await ownerCall('source.meta', [topic])).approval ?? null;
+    return { rule, guarded: Boolean(rule && rule.on.includes(`topic:${topic}`)) };
+  }
+
+  /**
+   * Lazily index Git tree and blob objects reachable from `commitShas` so `/passkey/approve`
+   * (`openApproval({ object })`) can independently verify every commit, tree and file by SHA-1.
+   * @type {Map<string, Uint8Array>}
+   */
+  const approvalTrees = new Map();
+  /** @type {Map<string, { readonly ref: SourceObjectRef, readonly path: string }>} */
+  const approvalBlobs = new Map();
+  /** @type {Set<string>} */
+  const indexedCommits = new Set();
+
+  /** @param {string | null | undefined} sha */
+  async function indexCommitObjects(sha) {
+    if (!sha || indexedCommits.has(sha)) return;
+    const commit = await commitOf(sha);
+    if (!commit) return;
+    indexedCommits.add(sha);
+    /** @param {string} treeSha @param {SourceObjectRef | null} treeRef @param {string} prefix */
+    const visit = async (treeSha, treeRef, prefix) => {
+      if (approvalTrees.has(treeSha)) return;
+      const node = await readTree(treeSha, treeRef);
+      approvalTrees.set(treeSha, encodeGitTree(node.entries));
+      for (const entry of node.entries) {
+        const path = prefix + entry.name;
+        if (entry.mode === TREE_MODE) {
+          await visit(entry.sha, entry.ref, `${path}/`);
+        } else if (entry.mode !== GITLINK_MODE && entry.ref) {
+          approvalBlobs.set(entry.sha, { ref: entry.ref, path });
+        }
+      }
+    };
+    await visit(commit.treeSha, commit.treeRef, '');
+  }
+
+  /**
+   * Resolve an object requested by the passkey approval window (`@chronolog/peer-session/approval`).
+   * Serves Git commits, raw Git trees, and blobs from this repository, forwarding everything else
+   * to `session.approvalObject`.
+   * @param {ApprovalObject} what
+   * @param {MergeReview} [review]
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async function approvalObject(what, review = undefined) {
+    if (what && typeof what === 'object' && 'git' in what) {
+      const git = /** @type {{ readonly git: 'commit' | 'tree' | 'blob', readonly sha: string }} */ (what);
+      if (git.git === 'commit') {
+        const commit = await commitOf(git.sha);
+        if (commit) await indexCommitObjects(commit.sha);
+        return commit?.raw ?? null;
+      }
+      if (review) {
+        await indexCommitObjects(review.base);
+        await indexCommitObjects(review.head);
+      }
+      if (git.git === 'tree') return approvalTrees.get(git.sha) ?? null;
+      if (git.git === 'blob') {
+        const found = approvalBlobs.get(git.sha);
+        return found ? readBlob(git.sha, found.ref, found.path) : null;
+      }
+      return null;
+    }
+    return typeof session.approvalObject === 'function' ? session.approvalObject(what) : null;
+  }
+
   return Object.freeze(/** @satisfies {SourceRepo} */ ({
     get privateLog() { return meta?.privateLog === true; },
     isPrivateLog,
@@ -1082,29 +1160,99 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     isInitialized: isBound,
     repositories: async () => (await sourceMeta()).repositories,
     repositoryInfo: () => ownerCall('source.meta', [topic]),
-    sealProgram: server => ownerCall('source.seal', [topic, server]),
-    mainApproval: () => query({ kind: 'mainApproval' }),
-    async protectMain({ mode, server, recovery }) {
-      return submit(undefined, { action: 'protectMain', mode, server, recovery });
+    sealProgram: () => ownerCall('source.seal', [topic]),
+    approval: readApproval,
+    async protectMain({ origin, need, approved }) {
+      if (typeof session.setApproval !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
+      await init();
+      const target = `topic:${topic}`;
+      const current = (await readApproval()).rule;
+      const on = [...new Set([...(current?.on ?? []), target])].sort();
+      /** @type {ApprovalRule} */
+      const next = {
+        origin,
+        on,
+        ...(need === 2 ? { need: 2 } : current?.need === 2 && need !== 1 ? { need: 2 } : {}),
+        ...(current?.by ? { by: current.by } : {}),
+      };
+      await session.setApproval(next, approved !== undefined ? { approved } : undefined);
+      return (await readApproval()).rule;
     },
-    async recoveryReview({ server, recovery }) {
-      const review = await query({ kind: 'recoveryReview', topic, owner: self(), server, recovery });
-      if (!review) throw failure('source_recovery_invalid', 'Check the server and fresh recovery public keys.');
-      return review;
-    },
-    async recoverMain({ server, recovery, signature }) {
-      return submit(undefined, { action: 'recoverMain', server, recovery, signature });
+    async unprotectMain({ approved } = {}) {
+      if (typeof session.setApproval !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
+      const target = `topic:${topic}`;
+      const current = (await readApproval()).rule;
+      if (!current || !current.on.includes(target)) return current;
+      const on = current.on.filter(item => item !== target);
+      const next = on.length > 0 ? { ...current, on } : null;
+      await session.setApproval(next, approved !== undefined ? { approved } : undefined);
+      return (await readApproval()).rule;
     },
     async mergeReview(branch) {
-      const from = branch.startsWith('refs/heads/') ? branch : 'refs/heads/' + branch;
-      const review = await query({ kind: 'mergeReview', from, topic, author: self() });
-      if (!review) throw failure('source_review_unavailable', 'Check the enrolled device, proposal branch and fast-forward history.');
-      return review;
+      const from = branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
+      const summary = await query({ kind: 'summary' });
+      const defaultBranch = summary?.defaultBranch || 'main';
+      const ref = `refs/heads/${defaultBranch}`;
+      if (from === ref) throw failure('source_review_invalid', `Proposal branch must differ from ${defaultBranch}.`);
+      /** @type {Map<string, { readonly sha: string, readonly opId?: string }>} */
+      const headRefs = new Map();
+      /** @type {string | undefined} */
+      let cursor;
+      do {
+        const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(cursor ? { cursor } : {}) });
+        for (const entry of page?.refs ?? []) headRefs.set(entry.name, entry);
+        cursor = page?.cursor ?? undefined;
+      } while (cursor);
+      const sourceRef = headRefs.get(from);
+      if (!sourceRef) throw failure('source_review_unavailable', `Branch ${from} was not found.`);
+      const baseRef = headRefs.get(ref) ?? null;
+      if (baseRef && baseRef.sha !== sourceRef.sha) {
+        const check = await query({ kind: 'ancestry', ancestor: baseRef.sha, descendant: sourceRef.sha });
+        if (!check?.isAncestor) {
+          throw failure('source_review_not_fast_forward', `${from} is not a fast-forward of ${ref}. Rebase or merge ${defaultBranch} into ${from} first.`);
+        }
+      }
+      const headCommit = await requireCommit(sourceRef.sha);
+      return {
+        topic,
+        defaultBranch,
+        ref,
+        from,
+        base: baseRef?.sha ?? null,
+        baseRevision: baseRef?.opId ?? null,
+        head: headCommit.sha,
+        treeHash: headCommit.treeHash,
+      };
     },
-    async mergeMain(review, { issued, signature }) {
-      if (review?.body?.topic !== topic || review.body.log !== (await sourceMeta()).logId) throw failure('source_review_invalid');
-      return submit(undefined, { action: 'mergeMain', ref: 'refs/heads/main', from: review.from, message: review.message, issued, signature });
+    async mergeMain(review, { approved, operationId = `source-merge-${crypto.randomUUID()}` } = {}) {
+      if (!review || review.topic !== topic || !SHA1_RE.test(review.head ?? '')) throw failure('source_review_invalid', 'Invalid merge review.');
+      await indexCommitObjects(review.base);
+      await indexCommitObjects(review.head);
+      const last = await submit(
+        operationId,
+        {
+          action: 'push',
+          ref: review.ref,
+          newSha: review.head,
+          expectedOldSha: review.base,
+          expectedRevision: review.baseRevision,
+          cas: true,
+        },
+        [],
+        approved,
+      );
+      const record = await query({ kind: 'request', author: self(), operationId: last.operationId ?? operationId });
+      return {
+        operationId: last.operationId ?? operationId,
+        opId: last.id,
+        ref: review.ref,
+        sha: review.head,
+        outcome: 'updated',
+        conflictRef: null,
+        ...(record ?? {}),
+      };
     },
+    approvalObject,
     summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
     /** `{ defaultBranch, refs: [{ name, sha, opId? }], cursor }`, 256 per page. */

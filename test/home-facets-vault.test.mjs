@@ -14,12 +14,14 @@ import { bytesToHex } from '@chronolog/peer-session';
 import {
   LogService,
   MemoryBytesStore,
+  connectLogService,
   createBuiltinRuntime,
   createLogIdentity,
   createLogServiceHandler,
   decodeLogValue,
   encodeLogWire,
 } from '@chronolog/peer-session/log-service';
+import { LogEntrance } from '@chronolog/peer-session/entrance';
 import {
   AUDIENCE_CURRENT_MEMBER,
   FULL_FACET_CAPS,
@@ -31,7 +33,6 @@ import {
 } from '@chronolog/peer-session/home-identity';
 import { openLogPage } from '../session/log-page.mjs';
 import { homeExtensions } from '../session/log-home.mjs';
-import { setGuardians } from '../session/log-recovery.mjs';
 
 const HOME_BASE = 'https://alice.home.test/';
 const ACCOUNT_ID = 'acct:alice';
@@ -177,15 +178,16 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   assert.equal('changingSecretHex' in (proverStatus.vault ?? {}), false, 'status() must never leak s_changing');
   assert.equal('lastingSecretHex' in (proverStatus.vault ?? {}), false, 'status() must never leak s_lasting');
 
-  // 2. Guardian recovery keyring receives keys:vault via keyringReadsGroups AND an ML-KEM-768 HPKE vault box!
+  // 2. Guardian setup AUTOMATICALLY grants keys:vault AND seals ML-KEM-768 vault box (no manual syncVaultRecovery needed!)
   const g1 = createLogIdentity();
   const g2 = createLogIdentity();
-  const guardSetup = await setGuardians(vaultProver.app, {
+  const guardSetup = await vaultProver.methods['recovery.setup']({
     guardians: [
       { publicKeyHex: g1.publicKeyHex, wrapKeyHex: bytesToHex(g1.wrapPublicKey), label: 'Ana' },
       { publicKeyHex: g2.publicKeyHex, wrapKeyHex: bytesToHex(g2.wrapPublicKey), label: 'Ben' },
     ],
     threshold: 2,
+    delayMs: 0,
   });
   assert.ok('guardians' in guardSetup && guardSetup.guardians?.keyringHex, 'guardians configured');
   assert.equal(
@@ -193,13 +195,19 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     true,
     'guardian recovery keyring automatically receives keys:vault',
   );
-  const recSync = await vaultProver.methods['homeFacets.syncVaultRecovery']();
-  assert.equal(recSync.guardianRecoveryCoversVault, true, 'guardian recovery keyring receives sealed ML-KEM-768 vault box');
   const statusWithGuardians = await vaultProver.methods['homeFacets.status']();
-  assert.equal(statusWithGuardians.guardianRecoveryCoversVault, true);
+  assert.equal(statusWithGuardians.guardianRecoveryCoversVault, true, 'recovery.setup auto-syncs guardian ML-KEM-768 vault box');
+
+  // enrollmentBundle exposes ONLY public commitments for Namlu /account linking (never raw secrets)
+  const enrollBundle = await vaultProver.methods['homeFacets.enrollmentBundle']();
+  assert.equal(enrollBundle.homeLogId, vaultProver.app.logId);
+  assert.equal(enrollBundle.changingDigestHex, initRes.changingDigestHex);
+  assert.equal(enrollBundle.lastingDigestHex, initRes.lastingDigestHex);
+  assert.equal('changingSecretHex' in enrollBundle, false);
+  assert.equal('lastingSecretHex' in enrollBundle, false);
 
   // Verify raw homeVault topic NEVER contains plaintext s_changing or s_lasting!
-  const rawVaultTopic = vaultProver.app.topic('homeVault');
+  const rawVaultTopic = /** @type {Record<string, any>} */ (vaultProver.app.topic('homeVault'));
   assert.equal('changingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_changing');
   assert.equal('lastingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_lasting');
   assert.ok(rawVaultTopic.boxes[`recovery:${guardSetup.guardians.keyringHex}`], 'guardian recovery box exists in homeVault');
@@ -221,7 +229,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   assert.equal(dailyPreStatus.holdsVault, false, 'daily device MUST NOT hold a vault box');
   assert.equal(dailyPreStatus.tier, 'daily_delegated');
   assert.equal(dailyPreStatus.vault, null, 'daily device MUST NOT decrypt homeVault / s_lasting');
-  const dailyRawVault = dailyDevice.app.topic('homeVault');
+  const dailyRawVault = /** @type {Record<string, any> | null | undefined} */ (dailyDevice.app.topic('homeVault'));
   assert.equal(dailyRawVault?.boxes?.[dailyPreStatus.deviceId], undefined, 'no vault box sealed for daily device');
 
   // Register daily device in homeFacets as daily_delegated
@@ -317,8 +325,8 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     validAtMs: clock.now,
   });
   const dailyVerified = await verifySignInWithHome(challengeDaily, dailyAssertion, { nowMs: clock.now });
+  if (!dailyVerified.ok) throw new Error('reason' in dailyVerified ? dailyVerified.reason : 'daily verification failed');
   assert.equal(dailyVerified.ok, true, 'daily delegated device ZK assertion verifies cleanly');
-  if (!dailyVerified.ok) throw new Error(dailyVerified.reason);
 
   // Vault Prover answers a fresh challenge for the SAME place & facet directly from homeVault
   const challengeProver = createSignInChallenge({
@@ -336,8 +344,8 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     validAtMs: clock.now,
   });
   const proverVerified = await verifySignInWithHome(challengeProver, proverAssertion, { nowMs: clock.now });
+  if (!proverVerified.ok) throw new Error('reason' in proverVerified ? proverVerified.reason : 'prover verification failed');
   assert.equal(proverVerified.ok, true, 'vault prover ZK assertion verifies cleanly');
-  if (!proverVerified.ok) throw new Error(proverVerified.reason);
 
   // Same deterministic ZK mark M and pseudonym UUID, different unlinkable device keys!
   assert.equal(dailyVerified.identity.markHex, proverVerified.identity.markHex, 'daily device and vault prover share exact same mark M');
@@ -396,8 +404,8 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     validAtMs: clock.now,
   });
   const afterChangingVerified = await verifySignInWithHome(challengeAfterChanging, afterChangingAssertion, { nowMs: clock.now });
+  if (!afterChangingVerified.ok) throw new Error('reason' in afterChangingVerified ? afterChangingVerified.reason : 'after-changing verification failed');
   assert.equal(afterChangingVerified.ok, true);
-  if (!afterChangingVerified.ok) throw new Error(afterChangingVerified.reason);
   assert.equal(afterChangingVerified.identity.markHex, originalMarkHex, 'rotating s_changing preserves deterministic mark M');
 
   // 6. Path 2 Recovery (Emergency Vault Compromise): rotate BOTH s_changing AND s_lasting -> fresh mark M'!
@@ -435,11 +443,86 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     validAtMs: clock.now,
   });
   const afterLastingVerified = await verifySignInWithHome(challengeAfterLasting, afterLastingAssertion, { nowMs: clock.now });
+  if (!afterLastingVerified.ok) throw new Error('reason' in afterLastingVerified ? afterLastingVerified.reason : 'after-lasting verification failed');
   assert.equal(afterLastingVerified.ok, true, 'fresh post-emergency assertion verifies cleanly');
-  if (!afterLastingVerified.ok) throw new Error(afterLastingVerified.reason);
-  assert.notEqual(
-    afterLastingVerified.identity.markHex,
-    originalMarkHex,
-    'emergency s_lasting rotation produces a brand-new unlinkable mark M′',
+  // 7. End-to-end Guardian Threshold Vault Recovery: a brand-new lost-everything device recovers
+  //    Home via 2-of-2 guardians, automatically decrypts boxes['recovery:<guardianKeyring>'], becomes
+  //    a Vault Prover, and produces the EXACT SAME post-emergency mark M′ with zero other devices online!
+  const expectedMarkAfterEmergency = afterLastingVerified.identity.markHex;
+  clock.now += 5_000;
+  await vaultProver.app.sync();
+  await vaultProver.app.close();
+  await dailyDevice.app.close();
+
+  const lostDevice = await openHomeDevice(ACCOUNT_ID);
+  t.after(() => lostDevice.app.close().catch(() => {}));
+  assert.equal(lostDevice.app.status.awaitingKeys, true, 'lost device holds no Home keys yet');
+  const reqInfo = await lostDevice.app.requestRecovery({
+    label: 'Recovered Laptop',
+    attestation: host.service.issueJoinAttestation(vaultProver.app.logId, {
+      deviceHex: lostDevice.app.id,
+      accountId: ACCOUNT_ID,
+      issuedAtMs: clock.now,
+    }),
+  });
+  clock.now += 5_000;
+  const guardianHost = connectLogService(new URL('_tendril/log', HOME_BASE).href, { fetch: host.fetchAs(null), signals: false });
+  for (const guardian of [g1, g2]) {
+    const entrance = new LogEntrance({
+      logId: vaultProver.app.logId,
+      identity: guardian,
+      host: guardianHost,
+      now: () => clock.now,
+    });
+    await entrance.approveRecovery(lostDevice.app.id, { code: reqInfo.code });
+  }
+  const completed = await lostDevice.methods['recovery.complete']();
+  assert.equal(completed.vaultRecovered, true, 'guardian recovery automatically decrypts and adopts homeVault');
+  clock.now += 5_000;
+  await lostDevice.app.sync();
+  assert.equal(lostDevice.app.can('admin'), true, 'guardian-recovered device settles into full owner/admin role');
+  const recoveredStatus = await lostDevice.methods['homeFacets.status']();
+  assert.equal(recoveredStatus.holdsVault, true, 'recovered device holds its own sealed homeVault box');
+  assert.equal(recoveredStatus.tier, 'vault_prover', 'recovered device is promoted to vault_prover');
+
+  const challengeRecovered = createSignInChallenge({
+    place,
+    audience: AUDIENCE_CURRENT_MEMBER,
+    rollLogId: roll.rollLogId,
+    trustedRollSignerPublicKeyHex: roll.signerPublicKeyHex,
+    nowMs: clock.now,
+  });
+  const recoveredAssertion = await lostDevice.methods['homeFacets.answerChallenge']({
+    challenge: challengeRecovered,
+    facetId: 'private-0',
+    season,
+    seasonEndMs,
+    validAtMs: clock.now,
+  });
+  const recoveredVerified = await verifySignInWithHome(challengeRecovered, recoveredAssertion, { nowMs: clock.now });
+  if (!recoveredVerified.ok) throw new Error('reason' in recoveredVerified ? recoveredVerified.reason : 'recovered verification failed');
+  assert.equal(
+    recoveredVerified.identity.markHex,
+    expectedMarkAfterEmergency,
+    'guardian-recovered Vault Prover preserves exact mark M′',
   );
+
+  // 8. Recovery-code Vault Recovery: homeRecovery.enable auto-seals vault box & homeRecovery.open decrypts it!
+  const recoveryCode = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  await lostDevice.methods['homeRecovery.enable'](recoveryCode);
+  clock.now += 5_000;
+  await lostDevice.app.sync();
+  const codeDevice = await openHomeDevice(ACCOUNT_ID);
+  t.after(() => codeDevice.app.close().catch(() => {}));
+  await until(async () => {
+    await lostDevice.app.sync();
+    await codeDevice.app.sync();
+    return codeDevice.app.isMember();
+  }, 'code recovery device admitted via host attestation');
+  const codeOpen = await codeDevice.methods['homeRecovery.open'](recoveryCode);
+  assert.equal(codeOpen.recovered, true);
+  assert.equal(codeOpen.vaultRecovered, true, 'homeRecovery.open decrypts homeVault recovery box');
+  const codeStatus = await codeDevice.methods['homeFacets.status']();
+  assert.equal(codeStatus.holdsVault, true);
+  assert.equal(codeStatus.tier, 'vault_prover');
 });

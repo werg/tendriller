@@ -434,11 +434,17 @@ export function openSpaces(options) {
         challenge,
         assertion,
         spaceId: firstSpaceId ?? null,
-        enroll: Boolean(firstSpaceId),
       }),
     });
     if (!verifyRes.ok || typeof verifyRes.body?.access_token !== 'string') {
       throw failure(verifyRes.status, verifyRes.body);
+    }
+    if (firstSpaceId && request.joinKey) {
+      await send(`${service}/spaces/${encodeURIComponent(firstSpaceId)}/enrollments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${verifyRes.body.access_token}` },
+        body: JSON.stringify({ joinKey: request.joinKey, ...(request.displayLabel ? { displayLabel: request.displayLabel } : {}) }),
+      });
     }
     /** @type {Record<string, NamluGranted>} */
     const grantedSources = {};

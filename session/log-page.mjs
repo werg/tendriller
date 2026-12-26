@@ -1178,7 +1178,10 @@ export async function openLogPage({
         if (signedIn) {
           try {
             await app.join({ accountId: account, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
-            if (skipPreJoinSync) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+            if (skipPreJoinSync) {
+              if (app.isMember()) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+              else await catchUp();
+            }
           } catch (error) {
             if (!skipPreJoinSync) throw error;
             // If this identity was already admitted on the log (e.g. reused store) or join was refused,

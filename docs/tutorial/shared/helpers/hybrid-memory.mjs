@@ -250,13 +250,14 @@ export default {
 
     if (input.action === 'grantMemoryWrites') {
       if (!isAdmin) return { ok: false, code: 'admin_required' };
-      if (typeof input.publicKey !== 'string' || !/^[0-9a-f]{3904}$/.test(input.publicKey)) return { ok: false, code: 'invalid_key' };
+      const grantee = typeof input.principalId === 'string' ? input.principalId : input.publicKey;
+      if (typeof grantee !== 'string' || !/^[0-9a-f]{64}$/.test(grantee)) return { ok: false, code: 'invalid_key' };
       try {
         const dbRoot = withDb(cur.dbRoot, db => {
-          db.exec('INSERT OR REPLACE INTO memory_grants(grantee, granted_by) VALUES (?, actor())', [input.publicKey], { mode: 'admin' });
+          db.exec('INSERT OR REPLACE INTO memory_grants(grantee, granted_by) VALUES (?, actor())', [grantee], { mode: 'admin' });
           return db.commit();
         });
-        return { ok: true, state: { ...cur, dbRoot }, events: [{ topic: 'memory.grant_added', payload: { publicKey: input.publicKey } }] };
+        return { ok: true, state: { ...cur, dbRoot }, events: [{ topic: 'memory.grant_added', payload: { grantee } }] };
       } catch (err) {
         return { ok: false, code: errCode(err), detail: String(err && err.message ? err.message : err) };
       }

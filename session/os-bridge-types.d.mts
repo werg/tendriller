@@ -183,6 +183,7 @@ export interface ProcSpawn {
   readonly maxFuel?: number;
   readonly quantumFuel?: number;
   readonly args?: readonly string[];
+  readonly argv?: readonly string[] | null;
   readonly env?: Readonly<Record<string, string>>;
   readonly attest?: LogSubmission['attest'];
 }

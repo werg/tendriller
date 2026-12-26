@@ -32,6 +32,8 @@ import { readDriveListText } from '../contract/vfs-write-tree.mjs';
  * @property {boolean} privateLog
  * @property {boolean} paranoid
  * @property {boolean} canPush
+ * @property {import('@chronolog/peer-session').ApprovalRule | null} approval
+ * @property {boolean} guarded
  */
 
 const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
@@ -54,6 +56,7 @@ export function sourceState(app, topic = PAGE_SOURCE_TOPIC) {
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
   const topicDomain = app.genesis.domains.find(d => d.topics.includes(topic)) ?? app.genesis.domains.find(d => d.isDefaultDomain) ?? null;
   const label = topicDomain ? domainLabel(topicDomain) : null;
+  const approval = app.approval?.() ?? null;
   return {
     log: true, topic,
     ...(topicDomain ? { domain: topicDomain.domain } : {}),
@@ -66,6 +69,8 @@ export function sourceState(app, topic = PAGE_SOURCE_TOPIC) {
     privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
     paranoid: app.admissionMode === 'approval',
     canPush: app.can('writer') && (bound || app.can('bind')),
+    approval,
+    guarded: Boolean(approval && approval.on.includes(`topic:${topic}`)),
   };
 }
 
@@ -136,14 +141,13 @@ export function sourceExtensions(app) {
       'source.tree': (/** @type {string | undefined} */ _topic, /** @type {string} */ ref) => readSourceTreeText(app, ref),
       'list.put': (/** @type {Uint8Array} */ text, /** @type {readonly string[]} */ names) => putDriveList(app, text, names),
       'list.read': (/** @type {string} */ tree) => readDriveList(app, tree),
-      async 'source.seal'(/** @type {string} */ topic, /** @type {string} */ server) {
+      async 'source.seal'(/** @type {string} */ topic) {
         const state = sourceState(app, topic);
         if (!state.bound) throw refused('source_uninitialized', 'Bind the repository first.');
-        const policy = /** @type {{ readonly server?: string, readonly owner?: string } | null} */ (await app.query(topic, { kind: 'mainApproval' }));
         const standard = await contentImports(app.cas, {});
         const binding = app.session.authority?.latest().registers.bindings.get(topic);
-        if (!policy || policy.server !== server || policy.owner !== app.publicKeyHex || binding?.module !== standard[SOURCE_BINDING.module]) {
-          throw refused('source_seal_refused', 'Check the protected repository, server key and enrolling device.');
+        if (!state.guarded || binding?.module !== standard[SOURCE_BINDING.module]) {
+          throw refused('source_seal_refused', 'Guard the repository with setApproval before sealing its program.');
         }
         if (!state.sealed) {
           const result = await app.session.submitAuthority([{ relation: 'seal', action: 'bind', resource: topic }]);

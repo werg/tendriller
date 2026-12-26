@@ -109,7 +109,8 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
           report({ state: 'proc_timer_rejected' });
           continue;
         }
-        const own = Boolean(live.publicKeyHex) && state?.procs?.[args.pid]?.ownerKey === live.publicKeyHex;
+        const selfId = live.id ?? live.publicKeyHex;
+        const own = Boolean(selfId) && state?.procs?.[args.pid]?.ownerKey === selfId;
         const wroteDrive = preview.outcomes.some(item => (item.applies ?? []).some(a => (a.commands?.length ?? 0) > 0));
         if (wroteDrive && (!own ||
             typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {

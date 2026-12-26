@@ -1,4 +1,5 @@
-import type { GitIdentity } from '@chronolog/peer-session';
+import type { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session';
+import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { LogContent } from '@chronolog/peer-session/log-service';
 import type { PrivateReleasesState } from './private-publication.mjs';
 /**
@@ -12,11 +13,19 @@ export interface SourceSession {
   readonly publicKeyHex?: string;
   readonly content: { get(ref: SourceContentRef): Promise<Uint8Array | null> };
   query(topic: string, input?: unknown): Promise<unknown>;
-  submit(params: { readonly operationId?: string; readonly updates: readonly { readonly topic: string; readonly input: unknown }[]; readonly content?: readonly string[] }): Promise<{
+  submit(params: {
+    readonly operationId?: string;
+    readonly updates: readonly { readonly topic: string; readonly input: unknown }[];
+    readonly content?: readonly string[];
+    readonly approved?: Approver;
+  }): Promise<{
     readonly id: string;
     readonly operationId?: string;
     materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
   }>;
+  approval?(): ApprovalRule | null | Promise<ApprovalRule | null>;
+  setApproval?(rule: ApprovalRule | null, options?: { readonly approved?: Approver }): Promise<void>;
+  approvalObject?(what: ApprovalObject): Promise<Uint8Array | null>;
   readonly operations?: { get?(operationId: string): Promise<{ materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }> } | null | undefined> };
   readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
 }
@@ -49,6 +58,8 @@ export interface SourceState {
   readonly privateLog: boolean;
   readonly paranoid: boolean;
   readonly canPush: boolean;
+  readonly approval: ApprovalRule | null;
+  readonly guarded: boolean;
 }
 /** The page log's public releases: its branches, their read policies, and who lands on which. */
 export interface SourceReleases {
@@ -78,19 +89,13 @@ export interface SourceQueryAnswers {
   tags: { readonly tags: readonly { readonly sha: string; readonly raw: string; readonly targetSha: string; readonly targetType: string }[] };
   log: { readonly head: string | null; readonly commits: readonly SourceCommitRow[]; readonly cursor: string | null };
   has: { readonly present: readonly string[] };
+  ancestry: { readonly ancestor: string | null; readonly descendant: string | null; readonly isAncestor: boolean };
   request: SourceRequestRecord | null;
-  mainApproval: MainApproval | null;
-  recoveryReview: SourceRecoveryReview | null;
-  mergeReview: MergeReview | null;
 }
 /** A page of refs, by name. */
 export interface SourceRefs { readonly defaultBranch: string; readonly refs: readonly { readonly name: string; readonly sha: string; readonly opId?: string }[]; readonly cursor: string | null }
 /** What the topic recorded for one push or ref deletion. */
 export interface SourceRequestRecord { readonly opId: string; readonly ref: string | null; readonly sha: string | null; readonly outcome: string; readonly conflictRef: string | null }
-/** What the offline recovery key signs to replace the owner, server and recovery keys. */
-export interface SourceRecoveryReview { readonly body: Readonly<Record<string, string>>; readonly message: string }
-/** Who approves changes to `main`. */
-export interface MainApproval { readonly mode: 'dual' | 'server'; readonly owner: string; readonly server: string; readonly recovery: string; readonly topic: string; readonly revision: string }
 /** What a page works with besides its own log, by the page's own names. `space`: an app the Space has, its id, or `*`. */
 export type PageSources = Readonly<Record<string, Readonly<{ space: string; rights: 'read' | 'write'; why: string }>>>;
 export interface PageManifest {
@@ -189,20 +194,29 @@ export interface SourcePushResult {
   readonly replayed?: true;
 }
 export interface MergeReview {
-  readonly from: string; readonly base: string | null; readonly head: string; readonly treeHash: string;
-  readonly mode: 'dual' | 'server'; readonly server: string; readonly message: string;
-  readonly body: { readonly log: string; readonly topic: string; readonly [key: string]: unknown };
+  readonly topic: string;
+  readonly defaultBranch: string;
+  readonly ref: string;
+  readonly from: string;
+  readonly base: string | null;
+  readonly baseRevision: string | null;
+  readonly head: string;
+  readonly treeHash: string;
+}
+export interface SourceApprovalStatus {
+  readonly rule: ApprovalRule | null;
+  readonly guarded: boolean;
 }
 export interface SourceRepo {
   repositories(): Promise<readonly string[]>;
   repositoryInfo(): Promise<SourceState>;
-  sealProgram(server: string): Promise<boolean>;
-  mainApproval(): Promise<MainApproval | null>;
-  recoveryReview(options: { server: string; recovery: string }): Promise<SourceRecoveryReview>;
-  recoverMain(options: { server: string; recovery: string; signature: string }): Promise<unknown>;
-  protectMain(options: { mode: 'dual' | 'server'; server: string; recovery: string }): Promise<unknown>;
+  sealProgram(): Promise<boolean>;
+  approval(): Promise<SourceApprovalStatus>;
+  protectMain(options: { readonly origin: string; readonly need?: 1 | 2; readonly approved?: Approver }): Promise<ApprovalRule | null>;
+  unprotectMain(options?: { readonly approved?: Approver }): Promise<ApprovalRule | null>;
   mergeReview(branch: string): Promise<MergeReview>;
-  mergeMain(review: MergeReview, receipt: { issued: number; signature: string }): Promise<unknown>;
+  mergeMain(review: MergeReview, options?: { readonly approved?: Approver; readonly operationId?: string }): Promise<SourcePushResult>;
+  approvalObject(what: ApprovalObject, review?: MergeReview): Promise<Uint8Array | null>;
   readonly privateLog: boolean;
   isPrivateLog(): Promise<boolean>;
   /** The CAS a build is recorded in: always null, a release on the page log names no derivation. */

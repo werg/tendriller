@@ -159,6 +159,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-ui-patterns', '@tendriller/kit/ui/patterns', 'kit', 'ui/patterns'],
   ['kit-ui-schema-explorer', '@tendriller/kit/ui/schema-explorer', 'kit', 'ui/schema-explorer'],
   ['chronolog-browser', '@chronolog/peer-session/browser', 'peer-session', 'browser.mjs', ['@chronolog/peer-session']],
+  ['chronolog-approval', '@chronolog/peer-session/approval', 'peer-session', 'approval.mjs'],
   // The shared-page view and its room topic. Bundle names stay distinct from the peer-session entry above.
   ['shared-browser-view', '@chronolog/browser/viewer', 'browser', 'viewer'],
   ['shared-browser-topic', '@chronolog/browser/domain', 'browser', 'domain'],

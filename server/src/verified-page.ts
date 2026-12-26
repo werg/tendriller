@@ -25,7 +25,7 @@ const digestOf = async (code: string): Promise<string> =>
 
 /** The policy of a document into which the router writes one more script of the platform's. A policy that names no scripts stays as it is. */
 export const alsoAllowing = async (policy: string, code: string): Promise<string> =>
-  policy.includes("script-src https:") ? policy.replace("script-src ", `script-src ${await digestOf(code)} `) : policy;
+  /script-src https?:/u.test(policy) ? policy.replace("script-src ", `script-src ${await digestOf(code)} `) : policy;
 
 /**
  * For the document as it is served: scripts and Workers are the platform's files at this origin and the ones

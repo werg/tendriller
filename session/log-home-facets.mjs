@@ -502,6 +502,103 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     };
   }
 
+  /** Re-seal the vault if this device holds it (silent no-op on daily devices or uninitialized vaults). */
+  async function syncVaultRecoveryIfHeld() {
+    if (!(await holdsVault())) return null;
+    return syncVaultRecovery();
+  }
+
+  /**
+   * Decrypt `boxes['recovery:<keyring.id>']` using a recovered guardian or recovery-code keyring
+   * strictly inside Worker RAM, grant this recovered device `keys:<vaultGroup>`, register it as a
+   * `vault_prover`, grant prover access to existing facets, and re-seal `homeVault` for it.
+   * @param {LogPrincipalIdentity} keyring
+   */
+  async function recoverVaultWithKeyring(keyring) {
+    const vaultGroup = vaultGroupOf();
+    if (vaultGroup === null || !app.holdsGroup(vaultGroup)) return { recovered: false };
+    const raw = readRawVault();
+    if (!raw) return { recovered: false };
+    const recipientId = `recovery:${keyring.id}`;
+    const box = raw.boxes[recipientId];
+    if (!box) return { recovered: false };
+    const opened = /** @type {{ changingSecretHex?: string, lastingSecretHex?: string }} */ (
+      await openForDevice(
+        { wrapKey: { secretKey: keyring.wrapSecretKey, publicKey: keyring.wrapPublicKey } },
+        vaultBoxAad(recipientId, raw.lastingGeneration),
+        box,
+      )
+    );
+    if (!HEX64.test(opened.changingSecretHex ?? '') || !HEX64.test(opened.lastingSecretHex ?? '')) {
+      return { recovered: false };
+    }
+    /** @type {StoredHomeVault} */
+    const vault = {
+      version: 1,
+      rollLogId: raw.rollLogId,
+      seat: raw.seat,
+      accountId: raw.accountId,
+      handle: raw.handle ?? null,
+      changingSecretHex: /** @type {string} */ (opened.changingSecretHex),
+      lastingSecretHex: /** @type {string} */ (opened.lastingSecretHex),
+      rotatedAtMs: raw.rotatedAtMs,
+      lastingGeneration: raw.lastingGeneration,
+    };
+    const self = await getSelfDevice();
+    await grantVaultAccess(app.id);
+    await writeTopic(app, 'homeFacets', 'register_device', {
+      deviceId: self.deviceId,
+      label: self.label.trim().slice(0, 128) || 'Recovered Vault Prover',
+      homeKeyIdHex: self.homeSigning.keyIdHex,
+      homePublicKeyHex: bytesToHex(self.homeSigning.publicKey),
+      wrapPublicKeyHex: self.wrapPublicKeyHex,
+      tier: 'vault_prover',
+      principalHex: app.id,
+    });
+    const cur = readFacets();
+    for (const facet of Object.values(cur.facets)) {
+      await writeTopic(app, 'homeFacets', 'set_grant', {
+        deviceId: self.deviceId,
+        facetId: facet.facetId,
+        role: 'prover',
+        caps: facet.defaultCaps ?? FULL_FACET_CAPS,
+      });
+    }
+    await writeSealedVault(vault, self, readFacets());
+    return {
+      recovered: true,
+      deviceId: self.deviceId,
+      lastingGeneration: vault.lastingGeneration,
+    };
+  }
+
+  /**
+   * Public Membership Roll enrollment commitments for this Home vault (ZERO raw secrets):
+   * used by Namlu `/account` "Link Chronolog Home" to admit this Home into the Roll via `/roll/admit`.
+   */
+  async function enrollmentBundle() {
+    const self = await getSelfDevice();
+    const vault = await requireVaultState();
+    const changingBytes = hexToBytes(vault.changingSecretHex);
+    const lastingBytes = hexToBytes(vault.lastingSecretHex);
+    try {
+      return {
+        homeLogId: app.logId,
+        rollLogId: vault.rollLogId,
+        seat: vault.seat,
+        accountId: vault.accountId,
+        handle: vault.handle ?? null,
+        deviceId: self.deviceId,
+        deviceKeyIdHex: self.homeSigning.keyIdHex,
+        changingDigestHex: bytesToHex(memberChanging(changingBytes)),
+        lastingDigestHex: bytesToHex(memberLasting(lastingBytes)),
+      };
+    } finally {
+      changingBytes.fill(0);
+      lastingBytes.fill(0);
+    }
+  }
+
   async function status() {
     const self = await getSelfDevice();
     const state = readFacets();
@@ -917,13 +1014,20 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       throw refused('ROLL_BUNDLE_INVALID', 'Invalid PublicSeatsBundle format.');
     }
 
-    const expectedRollLogId = rollInfo?.rollLogId ?? vault?.rollLogId ?? cur.roll?.rollLogId ?? bundle.point.rollLogId;
+    const expectedRollLogId = cur.roll?.rollLogId ?? vault?.rollLogId ?? rollInfo?.rollLogId ?? bundle.point.rollLogId;
     if (bundle.point.rollLogId !== expectedRollLogId) {
       throw refused('ROLL_ID_MISMATCH', `Roll log ID mismatch: expected ${expectedRollLogId}, got ${bundle.point.rollLogId}.`);
     }
-    const trustedSigner = rollInfo?.signerPublicKeyHex || cur.roll?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
+    const pinnedSigner = cur.roll?.signerPublicKeyHex || '';
+    const trustedSigner = pinnedSigner || rollInfo?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
     if (!HEX_PUB.test(trustedSigner)) {
       throw refused('ROLL_SIGNER_INVALID', 'Invalid Membership Roll ML-DSA-65 signer public key.');
+    }
+    if (pinnedSigner && rollInfo?.signerPublicKeyHex && rollInfo.signerPublicKeyHex !== pinnedSigner) {
+      throw refused('ROLL_SIGNER_MISMATCH', 'Membership Roll signer public key differs from the pinned signer.');
+    }
+    if (cur.roll?.publicSeatsBundle?.point?.epoch !== undefined && bundle.point.epoch < cur.roll.publicSeatsBundle.point.epoch) {
+      throw refused('ROLL_EPOCH_ROLLBACK', `Membership Roll epoch regressed (${bundle.point.epoch} < ${cur.roll.publicSeatsBundle.point.epoch}).`);
     }
     if (!verifyRollPoint(bundle.point, trustedSigner)) {
       throw refused('ROLL_SIGNATURE_INVALID', 'Membership Roll RollPoint ML-DSA-65 signature verification failed.');
@@ -1435,10 +1539,13 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
   }
 
   return {
+    recoverVaultWithKeyring,
+    syncVaultRecoveryIfHeld,
     methods: {
       'homeFacets.status': status,
       'homeFacets.initVault': initVault,
       'homeFacets.syncVaultRecovery': syncVaultRecovery,
+      'homeFacets.enrollmentBundle': enrollmentBundle,
       'homeFacets.registerDevice': registerDevice,
       'homeFacets.createFacet': createFacet,
       'homeFacets.setDeviceFacet': setDeviceFacet,
@@ -1454,6 +1561,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       'homeFacets.status': 'read',
       'homeFacets.initVault': 'write',
       'homeFacets.syncVaultRecovery': 'write',
+      'homeFacets.enrollmentBundle': 'read',
       'homeFacets.registerDevice': 'write',
       'homeFacets.createFacet': 'write',
       'homeFacets.setDeviceFacet': 'write',

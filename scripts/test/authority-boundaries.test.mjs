@@ -16,6 +16,7 @@ test('the host neither imports nor bundles the code that holds participant keys'
   copySourceClosure(resolve(import.meta.dirname, '../..'), ['scripts/check-boundaries.mjs'], root);
   execFileSync('git', ['init', '-q'], { cwd: root });
   write('session/home-link.mjs', "export { link } from '@chronolog/peer-session/browser';\n");
+  write('session/home-signin.mjs', "export const signIn = () => {};\n");
   const signing = 'node_modules/@chronolog/peer-session/signing.mjs';
   write('dist/engine/inputs.json', [signing]);
   write('dist/engine/worker.mjs', 'export default {};\n');

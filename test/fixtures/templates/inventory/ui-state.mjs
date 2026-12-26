@@ -3,7 +3,7 @@
 /** @typedef {{ operationId: string, command: string, input: unknown, authorTimestampMs?: string | number, reference?: { applicationId: string, author: string } }} Pending */
 
 /**
- * @param {{ revision?: unknown, value: import('./domain.mjs').Inventory } | null | undefined} snapshot
+ * @param {{ revision?: unknown, value: { stock: readonly { id: string, units: number }[] } } | null | undefined} snapshot
  * @param {{ from: unknown, to: unknown, units: unknown, expectedSource?: number, expectedDestination?: number, transferId?: string }} input
  * @param {string} operationId
  */

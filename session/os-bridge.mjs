@@ -639,7 +639,7 @@ export function createOsBridge(page, {
     branch = null,
     json = false,
     attest = true,
-    authorTimeMs = Date.now(),
+    authorTimeMs = undefined,
     operationId = 'os.run.' + crypto.randomUUID(),
     consume = null,
     journal = null,
@@ -675,7 +675,7 @@ export function createOsBridge(page, {
       if (journal) updates.push({topic:journal.topic,command:'record',
         input:{command:'record', arguments:{stream:journal.stream}}});
       const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
-      const submission = { domain, operationId: attemptOpId, authorTimeMs, updates };
+      const submission = { domain, operationId: attemptOpId, ...(authorTimeMs !== undefined ? { authorTimeMs } : {}), updates };
       // Output that is large, or not text, is recorded as a blob
       const readable = async (/** @type {OsCommandResult | null | undefined} */ out) => out && readRunOutput(/** @type {Parameters<typeof readRunOutput>[0]} */ (session), out);
       /** @param {boolean} ok @param {OsCommandResult | null | undefined} out @param {string | null | undefined} reason @param {boolean} ephemeral @returns {OsRunResult} */
@@ -771,11 +771,10 @@ export function createOsBridge(page, {
       let /** @type {OsWriteOutcome | undefined} */ done, /** @type {{ readonly operationId?: string, readonly result?: OsCommandResult | null } | null | undefined} */ matched, /** @type {OsOperation | undefined} */ op;
       const trialMeta = /** @type {{ readonly operationId?: string, readonly authorTimeMs?: number } | null} */ (trial);
       try {
+        const useFrom = trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined;
+        const submitBase = useFrom ? { domain, operationId: trialMeta.operationId, updates, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } } : submission;
         op = await raceAbort(session.submit({
-          ...submission,
-          ...(trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined
-            ? { operationId: trialMeta.operationId, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } }
-            : {}),
+          ...submitBase,
           attest,
           ...(signal ? { signal } : {}),
         }));
@@ -864,7 +863,8 @@ export function createOsBridge(page, {
       const res = /** @type {{ readonly procs?: Readonly<Record<string, unknown>> } | null} */ (await queryWithView(procTopicFor(rootPid), { query: 'list', arguments: {} }));
       return res?.procs ?? {};
     },
-    async spawn(/** @type {ProcSpawn} */ { pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
+    async spawn(/** @type {ProcSpawn} */ { pid, descriptorRef, tty = null, maxFuel = 1_000_000_000, quantumFuel = 500_000_000, args = [], argv = null, env = {}, attest = true }) {
+      const resolvedArgv = Array.isArray(argv) && argv.length > 0 ? argv : (args.length > 0 ? [pid, ...args] : []);
       await procSubmit([{
         topic: procTopicFor(pid),
         command: 'spawn',
@@ -875,7 +875,7 @@ export function createOsBridge(page, {
             descriptorRef,
             lifecycle: 'resident',
             ...(tty ? { tty } : {}),
-            ...(args.length ? { args } : {}),
+            ...(resolvedArgv.length ? { argv: resolvedArgv } : {}),
             ...(Object.keys(env).length ? { env } : {}),
             halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel, quantumFuel },
             permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },

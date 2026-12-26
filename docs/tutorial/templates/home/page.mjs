@@ -17,6 +17,19 @@ if (flow === 'home' || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(flo
   const {signinArrival} = await import('./signin-arrival.mjs');
   if (request) await signinArrival(request);
   else document.getElementById('boot')?.replaceWith(Object.assign(document.createElement('p'), {textContent:'Invalid sign-in request. Start again from the site.'}));
+} else if (params.has('link-namlu-roll') && window.opener) {
+  const rollLogId = params.get('link-namlu-roll')?.trim() ?? '';
+  const reqId = params.get('request')?.trim() ?? '';
+  const from = params.get('from')?.trim() ?? '';
+  history.replaceState(history.state, '', location.pathname + location.search);
+  let origin = null;
+  try {
+    const u = new URL(from);
+    if (u.origin === from && (u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')))) origin = u.origin;
+  } catch {}
+  const {linkRollArrival} = await import('./signin-arrival.mjs');
+  if (rollLogId && reqId && origin) await linkRollArrival({ rollLogId, request: reqId, origin, opener: window.opener });
+  else document.getElementById('boot')?.replaceWith(Object.assign(document.createElement('p'), {textContent:'Invalid link request. Start again from your account page.'}));
 } else {
   await import('./dashboard.mjs');
 }

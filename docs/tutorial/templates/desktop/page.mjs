@@ -601,7 +601,7 @@ const boot = async () => {
     /** @type {Record<string, ListedProc>} */
     const mine = Object.create(null);
     for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
+      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: myDeviceId() ?? null, principal: names?.account ?? null });
       for (const proc of Object.values(active)) if (silence.mayStep(silenceKey({ procTopic }, String(proc.pid)), proc)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
     }
     sharedClock.update(visible && canWrite()?mine:{});
@@ -2244,7 +2244,7 @@ const boot = async () => {
       : 'Private VM · saved in this browser. Choose Share to launch or join a Shared VM.';
     const avatars = $('sb-session-avatars');
     if (avatars) {
-      const humans = shared ? [{ label: shortWho(), device: session?.publicKeyHex ?? 'me' }, ...people.filter(p => p.kind !== 'agent')] : [];
+      const humans = shared ? [{ label: shortWho(), device: myDeviceId() ?? 'me' }, ...people.filter(p => p.kind !== 'agent')] : [];
       const key = humans.map(p => `${p.device}:${p.label ?? ''}`).join('|');
       if (avatars.dataset.key !== key) {
         avatars.dataset.key = key;
@@ -3251,7 +3251,7 @@ const boot = async () => {
           const plain = friendlyError(error);
           toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${/** @type {Error | undefined} */ (error)?.message ?? error}`, { tone: 'warn', duration: 6000 });
         } });
-      const initialOwner = names?.account || session.publicKeyHex;
+      const initialOwner = myPrincipal();
       if (initialOwner) egress.setOwner(initialOwner);
       if (snapshot?.trees) egress.setTrees(snapshot.trees);
       window.addEventListener('pagehide', () => egress?.stop?.());
@@ -3435,7 +3435,7 @@ const boot = async () => {
     const watchRootRequests = async () => {
       const { desktopRootRuns } = await loadRootRuns();
       rootRuns ??= desktopRootRuns({ session, os, domain: resolveDesktopDomain(session), osTopic: OS_TOPIC,
-        me: () => ({ principals: [names?.account, session.publicKeyHex], administrator }) });
+        me: () => ({ principals: [names?.account, myDeviceId()], administrator }) });
       await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
     };
     live = createLiveView({
@@ -3665,7 +3665,7 @@ const boot = async () => {
         const admission = /** @type {Exclude<typeof ensured, void> | undefined} a failed read was only warned about */ (ensured);
         names = pageName ?? null;
         nameHome?.update(names);
-        egress?.setOwner(names?.account || session.publicKeyHex);
+        egress?.setOwner(myPrincipal());
         administrator = Boolean(admission?.administrator);
         welcomeCopy?.syncRole();
         if (!administrator) osUpdate = false;

@@ -239,9 +239,10 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     }
   }
 
+  const selfAuthorId = () => deps?.session?.identity?.principalId ?? deps?.session?.publicKeyHex;
   const who = (/** @type {Partial<Moment> & { account?: string | null } | null | undefined} */ moment) => {
     if (!moment?.author) return null;
-    if (moment.author === deps?.session?.publicKeyHex) return 'You';
+    if (moment.author === selfAuthorId()) return 'You';
     return names.get(moment.author) ?? moment.account ?? null;
   };
 
@@ -388,7 +389,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
             ? 'fork'
             : /agent/iu.test(text)
               ? 'agent'
-              : m?.author === deps?.session?.publicKeyHex
+              : m?.author === selfAuthorId()
                 ? 'self'
                 : 'peer';
           const pct = count > 1 ? (i / (count - 1)) * 100 : 100;
@@ -842,7 +843,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
           button('Copy link', { size: 'sm', onClick: () => void copyLink({ fork: record.id }, record.name) }),
           button('Discard', { size: 'sm', variant: 'danger', onClick: () => void discardFork(record.id) }),
         ];
-        const by = record.author === deps.session.publicKeyHex ? 'you' : names.get(record.author) ?? 'a visitor';
+        const by = record.author === selfAuthorId() ? 'you' : names.get(record.author) ?? 'a visitor';
         return el(doc, 'div', { className: 'tt-fork', dataset: { fork: record.id } },
           el(doc, 'strong', {}, record.name),
           el(doc, 'span', { className: 'tt-note' }, `${record.moment ? 'From an earlier moment' : 'From the computer as it was'} · made by ${by} at ${stamp(record.at)}`),

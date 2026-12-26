@@ -138,6 +138,8 @@ export interface NamluHomeSignInRequest {
   readonly preferredFacetKind?: 'named' | 'zk_pseudonym';
   /** Optional display label for a ZK pseudonym inside the Space. */
   readonly displayLabel?: string;
+  /** Optional Space join key to enroll explicitly via `POST /spaces/:id/enrollments` after sign-in. */
+  readonly joinKey?: string;
   /** Optional headless / worker callback that answers a `chronolog/home-signin/v1` challenge directly. */
   readonly signChallenge?: (challenge: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }

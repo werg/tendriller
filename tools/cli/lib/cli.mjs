@@ -1647,7 +1647,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (topic !== undefined && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) throw invalid('Use --repo repo.<name>');
       if (topic && !['init', 'status', 'refs', 'tree', 'log', 'diff', 'read'].includes(action)) throw invalid('Use a named Git remote for writes to this repository.');
       const repo = createSourceRepo(session, { topic });
-      if (topic && action === 'status') return { slug, topic, ...await repo.summary(), approval: await repo.mainApproval() };
+      if (topic && action === 'status') return { slug, topic, ...await repo.summary(), approval: await repo.approval() };
       if (action === 'status') {
         const branch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };

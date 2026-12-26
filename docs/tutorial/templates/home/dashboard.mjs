@@ -1721,6 +1721,7 @@ async function refreshFacetsPanel() {
 
   const current = st;
   const isVaultProver = current.tier === 'vault_prover' && current.holdsVault;
+  const canInitVault = !current.vaultInitialized && Boolean(admissionState?.administrator);
   const activeDevices = current.devices.filter(d => !d.revokedAtMs);
 
   // 1. Membership Roll standing & guardian vault-backup badge card
@@ -1790,10 +1791,10 @@ async function refreshFacetsPanel() {
     el('p.ds-muted', { style: 'margin:0' },
       current.vault
         ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}${current.roll?.epoch !== null && current.roll?.epoch !== undefined ? ` · Roll epoch ${current.roll.epoch} (${current.roll.seatsCount ?? 0} seats)` : ''}`
-        : isVaultProver
+        : canInitVault
           ? 'Initialize your encrypted Membership Roll vault to mint zero-knowledge pseudonym passes for your daily devices.'
           : 'This daily device cannot read s_lasting. Initialize and sync the vault from a Vault Prover device.'),
-    ...(!current.vaultInitialized && isVaultProver
+    ...(canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
           rollOriginInput, rollLogIdInput, seatInput, handleInput),
         el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
@@ -1974,8 +1975,9 @@ async function refreshFacetsPanel() {
         cancelLabel: 'Cancel',
       }))) return;
       try {
-        await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) });
-        toast('Rotated s_changing — pseudonyms preserved.');
+        const rotated = /** @type {{ newChangingDigestHex?: string }} */ (await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) }));
+        const digestNote = rotated?.newChangingDigestHex ? ` Publish new changing digest ${rotated.newChangingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-secret).` : '';
+        toast(`Rotated s_changing — pseudonyms preserved.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
         toast(messageOf(error) || 'Could not rotate s_changing.', { tone: 'danger' });
@@ -1994,8 +1996,9 @@ async function refreshFacetsPanel() {
         cancelLabel: 'Cancel',
       }))) return;
       try {
-        await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) });
-        toast('Emergency rotation complete — lasting generation incremented and stale passes cleared.');
+        const rotated = /** @type {{ newChangingDigestHex?: string, newLastingDigestHex?: string }} */ (await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) }));
+        const digestNote = rotated?.newLastingDigestHex ? ` Publish new lasting digest ${rotated.newLastingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-lasting).` : '';
+        toast(`Emergency rotation complete — lasting generation incremented and stale passes cleared.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
         toast(messageOf(error) || 'Could not rotate lasting secret.', { tone: 'danger' });

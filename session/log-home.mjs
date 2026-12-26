@@ -24,6 +24,7 @@ import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
 import { homeFacetsExtensions } from './log-home-facets.mjs';
+import { completeRecoveryWithKeyring, recoveryStatus, setGuardians } from './log-recovery.mjs';
 import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
@@ -332,7 +333,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
    * first; where several approve it is its person's confirmation, and Home opens by itself once the
    * others confirm (`openOnceIn`).
    * @param {unknown} seed
-   * @returns {Promise<{ recovered: true, keys: number } | { recovered: false, approval: import('./log-admission.mjs').ApprovalNeeded | null }>}
+   * @returns {Promise<{ recovered: true, keys: number, vaultRecovered?: boolean } | { recovered: false, approval: import('./log-admission.mjs').ApprovalNeeded | null }>}
    */
   async function open(seed) {
     return withCode(seed, async (bytes, keyring) => {
@@ -351,11 +352,13 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
       // signed in via attestation alone graduates from read/write to admin immediately.
       if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
+      // Decrypt homeVault's recovery:<keyring.id> box if present so this device becomes a Vault Prover.
+      const vaultRes = await facets.recoverVaultWithKeyring(keyring).catch(() => ({ recovered: false }));
       // Sync Home's authority state once unlocked
       if (app.session.host) await delegation.flush().catch(() => {});
       await cameBack.set('1').catch(() => {});
       for (const tell of cameBackHeard) tell();
-      return { recovered: true, keys };
+      return { recovered: true, keys, ...(vaultRes.recovered ? { vaultRecovered: true } : {}) };
     });
   }
   /** Ends the wait of a code used on this device, if one is waiting. */
@@ -811,6 +814,27 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       ...contacts.methods,
       ...facets.methods,
       ...removal.methods,
+      'homeGuardians.setup': async (/** @type {Parameters<typeof contacts.methods['homeGuardians.setup']>[0]} */ options = {}) => {
+        const res = await contacts.methods['homeGuardians.setup'](options);
+        if (!('proposed' in res)) await facets.syncVaultRecoveryIfHeld().catch(() => {});
+        return res;
+      },
+      'homeGuardians.clear': async () => {
+        const res = await contacts.methods['homeGuardians.clear']();
+        await facets.syncVaultRecoveryIfHeld().catch(() => {});
+        return res;
+      },
+      'recovery.setup': async (/** @type {import('./log-recovery.mjs').GuardiansInput} */ input) => {
+        const res = await setGuardians(app, input);
+        if (!('proposed' in res)) await facets.syncVaultRecoveryIfHeld().catch(() => {});
+        return res;
+      },
+      'recovery.clear': async () => {
+        const proposal = await app.setGuardians(null);
+        if (!proposal) await facets.syncVaultRecoveryIfHeld().catch(() => {});
+        return proposal ? { proposed: proposal } : recoveryStatus(app);
+      },
+      'recovery.complete': () => completeRecoveryWithKeyring(app, keyring => facets.recoverVaultWithKeyring(keyring)),
       /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
       /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
@@ -887,6 +911,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
             }
             const enrollment = await recoveryEnrollmentId(keyring.id);
             await saveCopies(bytes, enrollment, { hosted, passkey });
+            // Re-seal homeVault so the new recovery keyring receives boxes['recovery:<keyring.id>'].
+            await facets.syncVaultRecoveryIfHeld().catch(() => {});
             // A copy of the code before this one goes with it (an approval-required Home has none)
             if (before && before.enrollment !== enrollment && !hosted && !passkey && app.admissionMode !== 'approval') await backup({ action: 'forget', enrollment: before.enrollment });
             void delegation.flush(); // The code signs Home's list too, before this device may be gone
@@ -991,6 +1017,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const prior = await active();
         await removeRecoveryKeyrings();
         await app.sync();
+        await facets.syncVaultRecoveryIfHeld().catch(() => {});
         if (prior) await backup({ action: 'forget', enrollment: prior.enrollment });
         return { pendingRotations: [] };
       },
@@ -1007,6 +1034,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       ...contacts.access,
       ...facets.access,
       ...removal.access,
+      'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.complete': 'write',
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'hostKeys.status': 'read', 'hostKeys.leave': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',

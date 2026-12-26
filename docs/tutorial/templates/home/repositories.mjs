@@ -1,3 +1,4 @@
+import { openApproval } from '@chronolog/peer-session/approval';
 import { createSourceRepo } from '@tendriller/core/source';
 
 /**
@@ -9,27 +10,21 @@ import { createSourceRepo } from '@tendriller/core/source';
  */
 const node = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
 /** @typedef {Awaited<ReturnType<ReturnType<typeof createSourceRepo>['mergeReview']>>} MergeReview */
-/** @param {string} origin @param {MergeReview} review @returns {Promise<Parameters<ReturnType<typeof createSourceRepo>['mergeMain']>[1]>} */
-function confirmation(origin, review) {
-  const url = new URL(origin);
-  if (origin !== url.origin || origin === location.origin ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost'))) {
-    throw Error('Enter the separate HTTPS approval origin pinned by your operator.');
+
+/**
+ * Validate the approval window URL (default: `/passkey/approve` on this service origin, or a
+ * separate HTTPS approval origin configured by the operator).
+ * @param {string} raw
+ */
+function resolveApprovalUrl(raw) {
+  const value = raw.trim() || new URL('/passkey/approve', location.origin).href;
+  let url;
+  try { url = new URL(value); } catch { throw Error('Enter a valid approval window URL (e.g. https://service.example/passkey/approve).'); }
+  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    throw Error('The approval window URL must use HTTPS.');
   }
-  url.hash = encodeURIComponent(JSON.stringify(review.body));
-  const child = window.open(url.href, '_blank', 'popup,width=700,height=740');
-  if (!child) throw Error('Allow the approval window and try again.');
-  return new Promise((resolve, reject) => {
-    const stop = () => { clearTimeout(timer); window.removeEventListener('message', receive); };
-    const timer = setTimeout(() => { stop(); reject(Error('Approval expired. Review the current heads again.')); }, 120000);
-    /** @param {MessageEvent} event */
-    function receive(event) {
-      if (event.origin !== origin || event.source !== child || event.data?.type !== 'tendril.merge' || event.data.message !== review.message) return;
-      stop();
-      resolve(event.data);
-    }
-    window.addEventListener('message', receive);
-  });
+  return url.href;
 }
 
 /** @param {HTMLElement} root @param {Parameters<typeof createSourceRepo>[0]} session */
@@ -38,8 +33,8 @@ export async function renderRepositories(root, session) {
   const result = node('p', '', { role: 'status' });
   const select = node('select', '');
   const actions = node('div', '');
-  const input = (/** @type {string} */ label, /** @type {string} */ placeholder, /** @type {HTMLElement} */ container = actions) => {
-    const field = node('input', '', { placeholder, autocomplete: 'off' });
+  const input = (/** @type {string} */ label, /** @type {string} */ placeholder, /** @type {string} */ initialValue = '', /** @type {HTMLElement} */ container = actions) => {
+    const field = node('input', '', { placeholder, autocomplete: 'off', value: initialValue });
     const row = node('label', label + ' ');
     row.append(field);
     container.append(row, node('br', ''));
@@ -59,88 +54,120 @@ export async function renderRepositories(root, session) {
   };
   const heading = node('label', 'Repository ');
   heading.append(select);
-  card.append(node('h2', 'Review a proposed merge'), heading, actions, result);
+  card.append(node('h2', 'Protected merges & passkey approvals'), heading, actions, result);
   root.replaceChildren(card);
+
+  const defaultWindowUrl = new URL('/passkey/approve', location.origin).href;
+
   async function load() {
     actions.replaceChildren();
     result.textContent = '';
     const topic = select.value;
     const repo = createSourceRepo(session, { topic });
-    const info = await repo.repositoryInfo();
-    const policy = await repo.mainApproval();
+    const [info, approvalState, summary] = await Promise.all([
+      repo.repositoryInfo(),
+      repo.approval(),
+      repo.summary(),
+    ]);
     if (topic !== select.value) return;
-    const log = node('p', 'Log ' + info.logId);
+
+    const defaultBranch = summary.defaultBranch || 'main';
+    const log = node('p', `Log ${info.logId} · default branch ${defaultBranch}`);
     log.style.overflowWrap = 'anywhere';
     actions.append(log);
-    if (!policy) {
-      actions.append(node('p', 'Protection pins this device and the approval server for main. Other branches remain writable. Keep a second administrator enrolled. Generate a separate offline key with scripts/recovery-key.mjs. Never enter private keys here.'));
-      const key = input('Server public key', 'ML-DSA-65 public key in hex');
-      const backup = input('Offline recovery public key', 'ML-DSA-65 public key in hex');
-      button('Protect main with this device and passkey', async () => {
-        if (!/^[a-f0-9]{3904}$/u.test(key.value.trim())) throw Error('Enter the full server public key.');
-        if (!/^[a-f0-9]{3904}$/u.test(backup.value.trim())) throw Error('Enter the offline recovery public key.');
-        if (!window.confirm('Require this device and server to merge into main for ' + topic + '? This cannot be undone here.')) { result.textContent = ''; return; }
-        await repo.protectMain({ mode: 'dual', server: key.value.trim(), recovery: backup.value.trim() });
+
+    const windowUrlInput = input('Approval window URL', defaultWindowUrl, defaultWindowUrl);
+
+    if (!approvalState.guarded) {
+      actions.append(node(
+        'p',
+        `Require a passkey approval in ${new URL(defaultWindowUrl).pathname} for every merge into ${defaultBranch}, `
+        + `default-branch change, or program rebind on ${topic}. Other branches remain writable by normal writers.`,
+      ));
+      const twoKeyRow = node('label', ' ');
+      const twoKeyCheck = node('input', '', { type: 'checkbox' });
+      twoKeyRow.prepend(twoKeyCheck);
+      twoKeyRow.append('Require two keys (passkey + signing device)');
+      actions.append(twoKeyRow, node('br', ''));
+
+      button(`Protect ${defaultBranch} with passkey`, async () => {
+        const need = twoKeyCheck.checked ? 2 : 1;
+        // Changing an already-existing approval rule on other topics requires approving the rule update in the window.
+        const approved = approvalState.rule
+          ? openApproval({ url: resolveApprovalUrl(windowUrlInput.value), object: what => repo.approvalObject(what) })
+          : undefined;
+        await repo.protectMain({ origin: location.origin, need, ...(approved ? { approved } : {}) });
         await load();
+        result.textContent = `Protected ${topic} (${defaultBranch}) with passkey approval${need === 2 ? ' (2 keys)' : ''}.`;
       });
       return;
     }
+
+    const rule = approvalState.rule;
+    const ruleSummary = node(
+      'p',
+      `Protected: merges into ${defaultBranch} require passkey approval from ${rule?.origin ?? location.origin}`
+      + (rule?.need === 2 ? ' + a signing device (need: 2).' : '.'),
+    );
+    actions.append(ruleSummary);
+
     if (!info.sealed) {
-      actions.append(node('p', 'Main is protected. Administrators can still replace the repository program. Sealing permanently prevents that, including routine upgrades.'));
-      button('Seal repository program', async () => {
-        if (!window.confirm('Permanently freeze the reducer on ' + topic + '?')) { result.textContent = ''; return; }
-        await repo.sealProgram(policy.server);
+      const sealPanel = node('details', '');
+      sealPanel.append(
+        node('summary', 'Seal repository program (optional)'),
+        node('p', 'Program rebinds already require passkey approval while protected. Sealing permanently freezes the reducer on this topic, including routine upgrades.'),
+      );
+      button('Seal repository program permanently', async () => {
+        if (!window.confirm(`Permanently freeze the reducer on ${topic}? This cannot be undone.`)) { result.textContent = ''; return; }
+        await repo.sealProgram();
         await load();
-      });
+        result.textContent = `Sealed ${topic}.`;
+      }, sealPanel);
+      actions.append(sealPanel);
     }
-    const recoveryPanel = node('details', '');
-    recoveryPanel.append(node('summary', 'Recover or rotate keys'), node('p',
-      'This device must already be an administrator. Recovery replaces the merging device, server and offline key. It leaves branches and seals unchanged.'));
-    actions.append(recoveryPanel);
-    const service = input('Server public key to keep or replace', 'Full public key', recoveryPanel);
-    service.value = policy.server;
-    const backup = input('New offline recovery public key', 'Full public key', recoveryPanel);
-    const proposed = () => ({ server: service.value.trim(), recovery: backup.value.trim() });
-    const requestDetails = node('pre', '');
-    requestDetails.style.whiteSpace = 'pre-wrap';
-    requestDetails.style.overflowWrap = 'anywhere';
-    recoveryPanel.append(requestDetails);
-    let digest = /** @type {string | undefined} */ (undefined);
-    button('Download recovery request', async () => {
-      const request = await repo.recoveryReview(proposed());
-      digest = request.message;
-      requestDetails.textContent = JSON.stringify(request, null, 2);
-      const url = URL.createObjectURL(new Blob([requestDetails.textContent], { type: 'application/json' }));
-      node('a', '', { download: 'recovery.json', href: url }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      result.textContent = 'Check all fingerprints independently on the offline device before signing.';
-    }, recoveryPanel);
-    const proof = input('Offline signature', 'Signature only', recoveryPanel);
-    button('Apply recovery', async () => {
-      const keys = proposed();
-      const request = await repo.recoveryReview(keys);
-      if (request.message !== digest) throw Error('Download and sign the current request first.');
-      if (!window.confirm('Rotate keys on ' + topic + ' and invalidate pending merge approvals?')) { result.textContent = ''; return; }
-      await repo.recoverMain({ ...keys, signature: proof.value.trim() });
+
+    const managePanel = node('details', '');
+    managePanel.append(
+      node('summary', 'Change or remove protection'),
+      node('p', 'Changing or removing protection opens the passkey approval window to sign the rule update.'),
+    );
+    button(rule?.need === 2 ? 'Switch to 1-key passkey approval' : 'Upgrade to 2-key approval (passkey + device)', async () => {
+      const nextNeed = rule?.need === 2 ? 1 : 2;
+      const approved = openApproval({ url: resolveApprovalUrl(windowUrlInput.value), object: what => repo.approvalObject(what) });
+      await repo.protectMain({ origin: rule?.origin ?? location.origin, need: nextNeed, approved });
       await load();
-      result.textContent = 'Recovery accepted locally. Verify finality before retiring the old keys.';
-    }, recoveryPanel);
+      result.textContent = `Updated ${topic} protection to ${nextNeed}-key approval.`;
+    }, managePanel);
+    button(`Remove passkey protection on ${topic}`, async () => {
+      const approved = openApproval({ url: resolveApprovalUrl(windowUrlInput.value), object: what => repo.approvalObject(what) });
+      await repo.unprotectMain({ approved });
+      await load();
+      result.textContent = `Removed passkey protection on ${topic}.`;
+    }, managePanel);
+    actions.append(managePanel);
+
     const from = node('select', '');
-    const row = node('label', ' Proposal ');
+    const row = node('label', ' Proposal branch ');
     row.append(from);
     actions.append(row);
     let cursor = /** @type {string | undefined} */ (undefined);
     do {
       const page = await repo.refs({ prefix: 'refs/heads/', cursor });
-      for (const { name } of page.refs) if (name !== 'refs/heads/main') from.append(node('option', name.slice(11), { value: name }));
+      for (const { name } of page.refs) {
+        if (name !== `refs/heads/${defaultBranch}`) from.append(node('option', name.slice(11), { value: name }));
+      }
       cursor = page.cursor ?? undefined;
     } while (cursor);
-    if (!from.value) { result.textContent = 'Push a proposal branch with Git, then refresh.'; return; }
-    const origin = input('Approval origin', 'https://approve.example.org');
+    if (!from.value) {
+      result.textContent = `Push a proposal branch with Git (not ${defaultBranch}), then refresh.`;
+      return;
+    }
+
     const details = node('pre', '');
     details.style.whiteSpace = 'pre-wrap';
     details.style.overflowWrap = 'anywhere';
     let review = /** @type {MergeReview | undefined} */ (undefined);
+
     button('Review changes', async () => {
       approve.disabled = true;
       const proposal = await repo.mergeReview(from.value);
@@ -149,24 +176,39 @@ export async function renderRepositories(root, session) {
       const files = proposal.base ? await repo.diff(proposal.base, proposal.head, { limit: 100 })
         : await repo.tree(proposal.head, { limit: 100 });
       const paths = ('changes' in files ? files.changes : files.files).map(f => (('status' in f && f.status) || 'added') + '  ' + f.path);
-      if (files.cursor) paths.push('More files omitted. Review the full diff with Git.');
+      if (files.cursor) paths.push('More files omitted. Review the full diff in the approval window or Git.');
       if (from.value !== proposal.from) throw Error('Branch changed. Review again.');
       review = proposal;
-      details.textContent = [proposal.from + ' → main', 'Current  ' + (proposal.base ?? 'empty'), 'Proposed  ' + proposal.head,
-        'Tree  ' + proposal.treeHash, 'Review  ' + proposal.message, 'Files  ' + commit.files, 'Bytes  ' + commit.bytes, '', ...paths].join('\n');
-      result.textContent = 'Compare these values with the independent approval window.';
+      details.textContent = [
+        `${proposal.from} → ${proposal.defaultBranch}`,
+        `Current   ${proposal.base ?? 'empty'}`,
+        `Revision  ${proposal.baseRevision ?? 'empty'}`,
+        `Proposed  ${proposal.head}`,
+        `Tree      ${proposal.treeHash}`,
+        `Files     ${commit.files} (${commit.bytes} bytes)`,
+        '',
+        ...paths,
+      ].join('\n');
+      result.textContent = 'Click "Approve & merge with passkey" to verify the diff and sign in the independent approval window.';
       approve.disabled = false;
     });
     actions.append(details);
-    const approve = button('Confirm merge', async () => {
-      const receipt = await confirmation(origin.value.trim(), /** @type {MergeReview} */ (review));
-      await repo.mergeMain(/** @type {MergeReview} */ (review), receipt);
+
+    const approve = button('Approve & merge with passkey', async () => {
+      const currentReview = /** @type {MergeReview} */ (review);
+      // Open synchronously inside the click handler so browsers allow the approval popup.
+      const approved = openApproval({
+        url: resolveApprovalUrl(windowUrlInput.value),
+        object: what => repo.approvalObject(what, currentReview),
+      });
+      await repo.mergeMain(currentReview, { approved });
       await load();
-      result.textContent = 'Merge accepted for ' + review?.head + '. Publication is separate.';
+      result.textContent = `Merge accepted for ${currentReview.head} into ${currentReview.defaultBranch}. Publication is separate.`;
     });
     from.onchange = () => { approve.disabled = true; details.textContent = ''; };
     approve.disabled = true;
   }
+
   try {
     for (const topic of await createSourceRepo(session).repositories()) select.append(node('option', topic));
     select.onchange = () => load().catch((/** @type {Error} */ e) => { result.textContent = e.message; });
