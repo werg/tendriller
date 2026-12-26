@@ -194,7 +194,7 @@ interface AssetPack {
   digest: string;
 }
 
-/** A bundled asset's JSON: a manifest (`parts`, `digest`, and `data` when it has no parts), or one part. */
+/** A bundled asset's JSON: a manifest (`parts`, `digest`, and `data` when it has no parts), or one part (bare base64 string). */
 async function asset(name: string, progress: (received: number, total: number) => unknown = () => {}): Promise<AssetPack> {
   const file = name + '.json';
   const expected = externalDigest(file);
@@ -282,7 +282,9 @@ export async function unpackAsset(name: string, parts?: number, report: AssetRep
     }
   } else {
     const data = parts
-      ? (await Promise.all(Array.from({ length: parts }, (_, i) => fetchPart(name + '-' + i)))).map(part => part.data as string).join('')
+      ? (await Promise.all(Array.from({ length: parts }, (_, i) => fetchPart(name + '-' + i))))
+          .map(part => (typeof part === 'string' ? part : (part.data as string)))
+          .join('')
       : (pack.data as string);
     report('Unpacking…');
     bytes = await decompressGzip(decodeBase64(data));

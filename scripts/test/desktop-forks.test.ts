@@ -202,8 +202,8 @@ test('a recorded fork opens for a guest on its shared branch; the rules hold on 
   assert.equal(recorded.outcome, 'accepted', recorded.rejectionCode ?? undefined);
   // A guest finds it and opens the same branch; the present is untouched
   const guest = await open();
-  const entry = ((await guest.query('wm', { query: 'wm', arguments: {} })) as { forks: Record<string, WmForkEntry> }).forks.f1;
-  const joined = await guest.joinBranch(JSON.parse(entry.genesis) as DomainLogGenesis, { domain: 'app' });
+  const entry = ((await guest.query('wm', { query: 'wm', arguments: {} })) as { forks: Record<string, Omit<WmForkEntry, 'genesis'> & { genesis: DomainLogGenesis }> }).forks.f1;
+  const joined = await guest.joinBranch(entry.genesis, { domain: 'app' });
   t.after(() => joined.close());
   assert.equal(await readText(joined, '/shared/fork-only.txt'), 'on the fork', 'a guest reads the fork its record names');
   assert.equal((await readText(guest, '/shared/fork-only.txt').catch(() => null)) ?? null, null, 'the fork changes nothing in the present');

@@ -484,20 +484,34 @@ export async function buildPublicArtifacts() {
     loader: { '.css': 'text' },
     logLevel: 'warning',
   });
+  // Built-in templates shipped inside `node_modules/@tendriller/kit/templates/` must be runnable
+  // ESM (`.mjs`), because Node 24 refuses built-in type stripping for `.ts` files under `node_modules/`.
+  const copyKitTemplateFile = (source: string, destination: string): void => {
+    if (source.endsWith('.ts') && !source.endsWith('.d.ts')) {
+      const mjsDest = destination.slice(0, -'.ts'.length) + '.mjs';
+      mkdirSync(dirname(mjsDest), { recursive: true });
+      writeFileSync(mjsDest, transpileTsToMjs(source));
+    } else if (destination.endsWith('/tendril.json') || destination.endsWith('\\tendril.json')) {
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, readFileSync(source, 'utf8').replace(/"([^"]+)\.ts"/gu, '"$1.mjs"'));
+    } else if (source.endsWith('.d.mts') || source.endsWith('.d.ts')) {
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, rewriteRelativeToMjs(readFileSync(source, 'utf8')));
+    } else {
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(source, destination);
+    }
+  };
   for (const file of TUTORIAL_FILES) {
     if (!file.startsWith('templates/')) continue;
-    const destination = join(kit, file);
-    mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(tutorialSource(root, file), destination);
+    copyKitTemplateFile(tutorialSource(root, file), join(kit, file));
   }
   // Ship the compiler & Wasm OS runtime once with the kit from `@chronolog/wasm-os`
   // (with explicit `TENDRIL_SANDBOX_ROOT` or sibling checkout override for local dev).
   const wasmOsSource = resolveWasmOsDir({ workspaceRoot: root });
 
   for (const file of ['domain.ts', 'index.html', 'page.ts', 'processes.ts', 'template.json', 'tendril.json']) {
-    const destination = join(kit, 'templates/commons', file);
-    mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
+    copyKitTemplateFile(join(root, 'docs/tutorial/templates/commons', file), join(kit, 'templates/commons', file));
   }
   // The verified templates have their proved apps with them, which the first-app download needn't carry
   for (const name of ['verified-board', 'verified-money']) cpSync(join(root, 'docs/tutorial/templates', name), join(kit, 'templates', name), { recursive: true });
@@ -521,10 +535,8 @@ export async function buildPublicArtifacts() {
   const desktopSourceDir = join(root, 'docs/tutorial/templates/desktop');
   const desktopAssetsDir = join(root, 'docs/tutorial/templates/desktop-assets');
   const desktopEntries = readdirSync(desktopSourceDir).sort();
-  for (const file of desktopEntries.filter(f => /\.(?:ts|d\.mts|mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f))) {
-    const destination = join(kit, 'templates/desktop', file);
-    mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(join(desktopSourceDir, file), destination);
+  for (const file of desktopEntries.filter(f => (/\.(?:ts|d\.mts|mjs|html)$/u.test(f) && f !== 'desktop-assets.ts') || DESKTOP_KIT_ASSETS.has(f))) {
+    copyKitTemplateFile(join(desktopSourceDir, file), join(kit, 'templates/desktop', file));
   }
   // Emit a content-addressed manifest for all externalized desktop JSON payloads (Freedoom,
   // NetHack, Chess, 40 Puzzles, licenses, source) so kit-built and self-hosted pages load them
@@ -559,8 +571,7 @@ export async function buildPublicArtifacts() {
   // Its standalone modules too (build `modules: ['sim']`: the simulation worker), which a
   // user's deploy bundles beside the page
   for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop/sim')).filter(f => /\.(?:ts|mjs)$/u.test(f)).sort()) {
-    mkdirSync(join(kit, 'templates/desktop/sim'), { recursive: true });
-    copyFileSync(join(root, 'docs/tutorial/templates/desktop/sim', file), join(kit, 'templates/desktop/sim', file));
+    copyKitTemplateFile(join(root, 'docs/tutorial/templates/desktop/sim', file), join(kit, 'templates/desktop/sim', file));
   }
   for (const artifact of [
     'chronolog-shell.wasm',

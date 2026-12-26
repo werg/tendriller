@@ -121,15 +121,16 @@ test('tendril verify checks live service and verified page against the signed re
   };
 
   const flags = { 'channel-log-id': channel.source.logId, 'channel-url': channel.source.logUrl };
+  const workspace = { paths: { agent: tempDir(t, 'verify-platform-state-') } };
 
   // Refuse to verify without a pinned release log or --manifest
   await assert.rejects(
-    verifyPlatformCommand([SERVICE_ORIGIN], {}, { fetcher, env: {} }),
+    verifyPlatformCommand([SERVICE_ORIGIN], {}, { fetcher, env: {}, workspace }),
     (err: Error & { code?: string; exit?: number }) => err.code === 'release_channel_unconfigured' && err.exit === 64,
   );
 
   // Authentic service origin passes (manifest fetched directly from release log CAS!)
-  const svcReport = await verifyPlatformCommand([SERVICE_ORIGIN], flags, { fetcher, env: {} });
+  const svcReport = await verifyPlatformCommand([SERVICE_ORIGIN], flags, { fetcher, env: {}, workspace });
   assert.equal(svcReport.ok, true);
   assert.ok(svcReport.remote);
   assert.equal(svcReport.remote.originKind, 'service');
@@ -138,7 +139,7 @@ test('tendril verify checks live service and verified page against the signed re
   assert.equal(svcReport.remote.missingFiles.length, 0);
 
   // Authentic verified page origin passes including HTML document & CSP check
-  const pageReport = await verifyPlatformCommand([`${PAGE_ORIGIN}/`], { ...flags, 'require-verified-page': true }, { fetcher, env: {} });
+  const pageReport = await verifyPlatformCommand([`${PAGE_ORIGIN}/`], { ...flags, 'require-verified-page': true }, { fetcher, env: {}, workspace });
   assert.equal(pageReport.ok, true);
   assert.ok(pageReport.remote?.document);
   assert.equal(pageReport.remote.originKind, 'page');
@@ -148,7 +149,7 @@ test('tendril verify checks live service and verified page against the signed re
   // Tamper 1 byte of kit-verified-page.mjs: caught immediately!
   overrides.set('/_tendril/sdk/kit-verified-page.mjs', 'export const page = "evil!";\n');
   await assert.rejects(
-    verifyPlatformCommand([`${PAGE_ORIGIN}/`], flags, { fetcher, env: {} }),
+    verifyPlatformCommand([`${PAGE_ORIGIN}/`], flags, { fetcher, env: {}, workspace }),
     (err: Error & { code?: string }) => err.code === 'PLATFORM_VERIFICATION_FAILED' && /kit-verified-page\.mjs/.test(err.message),
   );
   overrides.clear();
@@ -159,7 +160,7 @@ test('tendril verify checks live service and verified page against the signed re
     { status: 200, headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "default-src 'none'" } },
   );
   await assert.rejects(
-    verifyPlatformCommand([`${PAGE_ORIGIN}/`], { ...flags, 'require-verified-page': true }, { fetcher, env: {} }),
+    verifyPlatformCommand([`${PAGE_ORIGIN}/`], { ...flags, 'require-verified-page': true }, { fetcher, env: {}, workspace }),
     (err: Error & { code?: string }) => err.code === 'PLATFORM_VERIFICATION_FAILED',
   );
   pageDocOverride = null;
@@ -180,7 +181,7 @@ test('tendril verify checks live service and verified page against the signed re
   await writeFile(join(buildDir, 'server/public/verify/verifier.mjs'), body('/verify/verifier.mjs'));
   await writeFile(join(buildDir, 'server/public/verify/receipt-verifier.wasm'), body('/_tendril/receipt-verifier.wasm'));
 
-  const buildReport = await verifyPlatformCommand([], { ...flags, 'compare-build': buildDir }, { fetcher, env: {} });
+  const buildReport = await verifyPlatformCommand([], { ...flags, 'compare-build': buildDir }, { fetcher, env: {}, workspace });
   assert.equal(buildReport.ok, true);
   assert.ok(buildReport.localBuild);
   assert.equal(buildReport.localBuild.ok, true);
@@ -188,7 +189,7 @@ test('tendril verify checks live service and verified page against the signed re
   // Modify one local built file on disk: --compare-build catches it!
   await writeFile(join(buildDir, 'server/public/_tendril/runtime', RUNTIME_ID, 'sdk/kit-verified-page.mjs'), 'altered');
   await assert.rejects(
-    verifyPlatformCommand([], { ...flags, 'compare-build': buildDir }, { fetcher, env: {} }),
+    verifyPlatformCommand([], { ...flags, 'compare-build': buildDir }, { fetcher, env: {}, workspace }),
     (err: Error & { code?: string }) => err.code === 'PLATFORM_VERIFICATION_FAILED' && /kit-verified-page\.mjs/.test(err.message),
   );
 });
