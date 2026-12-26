@@ -180,7 +180,8 @@ function workspaceWithoutImage(directory: string): string {
   // wasm-os's own files are copied, so it resolves packages from this workspace, not the checkout's
   const source = resolveWasmOsDir(), wasmOs = join(target, '@chronolog/wasm-os');
   mkdirSync(wasmOs);
-  cpSync(join(source, 'src'), join(wasmOs, 'src'), { recursive: true });
+  const codeDir = existsSync(join(source, 'dist')) ? 'dist' : 'src';
+  cpSync(join(source, codeDir), join(wasmOs, codeDir), { recursive: true });
   cpSync(join(source, 'package.json'), join(wasmOs, 'package.json'));
   symlinkSync(join(source, 'artifacts'), join(wasmOs, 'artifacts'));
   return wasmOs;
