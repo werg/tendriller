@@ -57,21 +57,22 @@ if (mode === 'build') {
     await mkdir(output);
     await writeFile(new URL('configuration.json', output), JSON.stringify(publicReviewConfiguration(context.page), null, 2) + '\n');
     await copyFile(new URL('./review-index.html', import.meta.url), new URL('index.html', output));
-    await build({
+    const common = {
       absWorkingDir: root,
-      entryPoints: { page: 'review-page.mjs', worker: 'review-worker.mjs' },
-      outdir: fileURLToPath(output),
       bundle: true,
-      splitting: true,
+      splitting: false,
+      minify: true,
       format: 'esm',
       platform: 'browser',
       plugins: [noContinuationCompiler],
       target: 'es2022',
-      outExtension: { '.js': '.mjs' },
-      chunkNames: 'chunks/[name]-[hash]',
       assetNames: 'assets/[name]-[hash]',
       loader: { '.wasm': 'file' },
-    });
+    };
+    await Promise.all([
+      build({ ...common, entryPoints: ['review-page.mjs'], outfile: fileURLToPath(new URL('page.mjs', output)) }),
+      build({ ...common, entryPoints: ['review-worker.mjs'], outfile: fileURLToPath(new URL('worker.mjs', output)) }),
+    ]);
   } catch (error) { await rm(output, { recursive: true, force: true }); throw error; }
   console.log('Built the complete page/ graph. Publish it before the owner browser key exists.');
   process.exit(0);

@@ -41,7 +41,7 @@ try {
   fixtureSources = Object.fromEntries(installReviewFixtureSources(consumerRoot, project).map(file => [file, createHash('sha256').update(readFileSync(join(project, file))).digest('hex')]));
   execFileSync('npm', reviewInstallArguments(composition), { cwd: project, stdio: ['ignore', 'pipe', 'pipe'] });
   installedPackages = verifyInstalledReviewPackages(project, composition);
-  const { core: { createAgentClient } } = await importReviewPackages(project);
+  const { core: { createAgentClient }, session: { deviceSubjectOf, principalOfSubject } } = await importReviewPackages(project);
   // Admission may change during package installation. Observe it again without
   // overriding a pause; the setup request still enforces any subsequent race.
   await preflightReviewDeployment(access.origin, composition);
@@ -105,7 +105,8 @@ try {
     // The signed member list keys each row by its member's public key (devices-view `data-key`), whatever name or
     // label the row shows (docs/MEMBERSHIP.md, Names): the agent is the row of the key it reported running.
     assert(/^[0-9a-f]{3904}$/.test(agentKey), 'The participant reports its ML-DSA-65 public key as lowercase hex');
-    await page.locator(`#devices .admission-members li[data-key="${agentKey}"]`).waitFor({ timeout: 30000 });
+    const agentPrincipal = principalOfSubject(deviceSubjectOf(agentKey));
+    await page.locator(`#devices .admission-members li[data-key="${agentPrincipal}"], #devices .admission-members li[data-key="${agentKey}"]`).waitFor({ timeout: 30000 });
     phase = 'connect hosted MCP';
     // The owner opts this page into hosted MCP for exactly this run's OAuth grant. The hosted participant uses its own
     // enrolled key and wrapped epoch keys; the optional native participant above is not its provider.
