@@ -823,7 +823,10 @@ export function createShellWindowMounter(ctx) {
       }
       const pid = `${/** @type {string} */ (argv[0].split('/').pop()).replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
-      const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
+      // Reserve ~2 rows for the foreground job's quickbar so xterm's initial fit matches tty.rows
+      // and avoids an immediate resize commit racing the user's first keystrokes.
+      const quickbarRows = size.rows && size.rows >= 10 ? 2 : 0;
+      const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, (size.rows || 24) - quickbarRows)) };
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
       const jobSpec = { topic: OS_TOPIC, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
       focusJobPid = pid;

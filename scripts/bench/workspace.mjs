@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { FIXTURE_OWNER, startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
+import { FIXTURE_OWNER, seedDesktopAssets, startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
 import { benchConfigRoot, benchProxyWorker } from './host.mjs';
 import { listOfficialTemplates, officialTemplateCreateArgs, readOfficialPageMetadata, syncWorkspaceTemplate } from '../publish-official-templates.mjs';
 import { chronologArchives } from '../lib/chronolog-archives.mjs';
@@ -65,6 +65,8 @@ export async function prepareWorld(/** @type {{ root?: string, directory?: strin
       const images = await host.provideImages({ copy: cacheDesktopImages, log: (/** @type {string} */ line) => { output.push(line); if (output.length > 4) output.shift(); } });
       fill = { ms: images.ms, source: images.source, output };
       log(`bench: images ${images.source === 'copy' ? 'copied' : images.source === 'fill' ? 'filled' : 'held'} in ${fill.ms} ms: ${output.at(-1) ?? ''}`);
+      await seedDesktopAssets(host, { root, directory });
+      log('bench: seeded desktop app bundles');
     }
 
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();

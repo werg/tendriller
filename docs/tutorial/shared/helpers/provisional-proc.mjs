@@ -50,6 +50,9 @@ export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTe
  * @property {number} baseStep
  * @property {string | null} [baseCheckpointRoot]
  * @property {ProcBasis} [baseBasis]
+ * @property {string | null} [baseStatus]
+ * @property {number} [baseStdoutLen]
+ * @property {number} [baseStderrLen]
  * @property {boolean} [waitForPeer]
  * @property {DriveReads} [expectedReads] a staged draft's file heads
  * @property {string[]} [paths] the files a staged draft depends on
@@ -1035,6 +1038,11 @@ export function createProvisionalProcController({
       draft.baseBasis = procBasis(/** @type {ProcRecord} */ (next));
       draft.baseStep = next.step ?? draft.baseStep;
       draft.baseCheckpointRoot = next.checkpointRoot ?? null;
+      if ('status' in next) {
+        draft.baseStatus = next.status ?? null;
+        draft.baseStdoutLen = outputLength(/** @type {ProcRecord} */ (next));
+        draft.baseStderrLen = (/** @type {ProcRecord} */ (next).stderrBytes ?? (typeof /** @type {ProcRecord} */ (next).stderr === 'string' ? /** @type {ProcRecord} */ (next).stderr.length : 0));
+      }
     }
   };
 
@@ -1379,9 +1387,16 @@ export function createProvisionalProcController({
     // Plain typing may move to the next cursor. Return, escape sequences,
     // prompts, saves and signals must stay at the original boundary—except for
     // cooked line-mode REPLs (`rebaseLineMode`, e.g. Python) that stay cleanly
-    // waiting on stdin after a peer's resize or completed line.
+    // waiting on stdin after a peer's resize or completed line, or when the
+    // process moved solely due to a benign resize (identical status/output).
     const needsReview=orderedInput && ops.some(op=>op.opKind==='stdin' || op.opKind==='interaction' || op.opKind==='signal');
     const lineModeRebase=needsReview && canRebaseLineProc(committed, batch.baseBasis) &&
+      ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
+    const resizeOnlyRebase=needsReview && !staged && !holdForBarrier &&
+      committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
+      batch.baseStatus!=null && committed.status===batch.baseStatus &&
+      batch.baseStdoutLen!=null && outputLength(committed)===batch.baseStdoutLen &&
+      batch.baseStderrLen!=null && (committed.stderrBytes ?? (typeof committed.stderr === 'string' ? committed.stderr.length : 0))===batch.baseStderrLen &&
       ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
     const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
@@ -1389,7 +1404,7 @@ export function createProvisionalProcController({
         p.checkpointRoot===batch.baseCheckpointRoot) &&
       ops.every(op=>op.opKind==='resize' || (op.opKind==='stdin' && !op.flushVfs && !op.barrier &&
         typeof op.data==='string' && !/[\x00-\x1f\x7f-\x9f]/u.test(op.data)));
-    if (needsReview && !mayRetype && !lineModeRebase) {
+    if (needsReview && !mayRetype && !lineModeRebase && !resizeOnlyRebase) {
       if (!localDraft) localDraft = { ...batch, status: 'provisional' };
       staleDraft = true;
       setNotice('conflict', 'Input refused · review the terminal before continuing');
@@ -1670,7 +1685,10 @@ export function createProvisionalProcController({
           const next = /** @type {ProvisionalBatch} */ (pieceBatch), committed = getCommittedProc?.();
           pieceBatch = null;
           committingBatch = { ...next, status: 'committing', baseStep: committed?.step ?? 0, baseCheckpointRoot: committed?.checkpointRoot ?? null,
-            baseBasis: procBasis(committed), authorTimeMs: (lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1)) };
+            baseBasis: procBasis(committed),
+          baseStatus: committed?.status ?? null,
+          baseStdoutLen: outputLength(committed),
+          baseStderrLen: committed?.stderrBytes ?? (typeof committed?.stderr === 'string' ? committed.stderr.length : 0), authorTimeMs: (lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1)) };
         } else {
           // A staged draft can be minutes old. Order its fact at submission,
           // so an intervening edit is checked against the original heads.
@@ -1864,6 +1882,9 @@ export function createProvisionalProcController({
             && lastDisplayedKey.startsWith('P:') && collectActiveOverlayBatches().some(
               b => b.authorId !== authorId && b.baseStep === committed?.step),
           baseBasis: procBasis(committed),
+          baseStatus: committed?.status ?? null,
+          baseStdoutLen: outputLength(committed),
+          baseStderrLen: committed?.stderrBytes ?? (typeof committed?.stderr === 'string' ? committed.stderr.length : 0),
           ...(staged ? { expectedReads: /** @type {DriveReads | undefined} */ (/** @type {NonNullable<typeof getDraftReads>} */ (getDraftReads)() ?? undefined), paths: draftPaths(committed) } : {}),
           parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
           dependsOn: operationJournal?.dependencies() ?? [],

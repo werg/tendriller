@@ -24,6 +24,27 @@ import {
 
 export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortRequest, listVirtualPorts, postHmrPatch, registerVirtualPort };
 
+/**
+ * Combined signature of `/src` Git HEAD and current VFS file tree so both Git commits and direct
+ * file edits (Files / Nano) trigger automatic rebuilds in Live Preview.
+ * @param {import('@tendriller/kit/helpers/source-preview').PreviewOs} os
+ * @param {import('./page.mjs').DesktopSession | null} [session]
+ * @param {string} [srcDir]
+ */
+export async function srcTreeSignature(os, session = null, srcDir = '/src') {
+  const clean = srcDir.replace(/\/+$/u, '') || '/src';
+  const [headSha, entries] = await Promise.all([
+    currentSourceHeadSha(os, session, clean).catch(() => ''),
+    os.tree(clean).list().catch(() => []),
+  ]);
+  const list = /** @type {{ path?: string, size?: number, version?: unknown }[]} */ (/** @type {unknown} */ (Array.isArray(entries) ? entries : []));
+  const filesDigest = list
+    .map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`)
+    .sort()
+    .join('|');
+  return `src:${headSha ?? ''}|${filesDigest}`;
+}
+
 /** @typedef {{ level: string, message: string, at: number }} ConsoleError */
 /** What the preview reports of itself. @typedef {{ appDir: string, status: string, handlerPath?: string | null, buildError?: string | null, consoleErrors: ConsoleError[], commitSha?: string, buildMs?: number }} Telemetry */
 /** @typedef {Awaited<ReturnType<typeof readBuiltVfsFiles>>} BuiltFiles */
@@ -177,6 +198,10 @@ export function createLivePreview(container, {
   const stageBtn = mkBtn('Stage Preview Branch', 'Compile /src with Oxc Wasm and stage a live ~preview/ branch release');
   const publishBtn = mkBtn('Publish Live', 'Publish the reviewed staged treeRoot to the live main branch');
   publishBtn.hidden = true;
+  const reloadDesktopBtn = mkBtn('Reload into new Desktop ↻', 'Reload this tab into the newly published Desktop (open windows and files stay saved)');
+  reloadDesktopBtn.hidden = true;
+  reloadDesktopBtn.style.cssText = 'background:var(--os-accent,#146344);color:var(--os-on-accent,#fff);border-color:transparent';
+  reloadDesktopBtn.onclick = () => location.reload();
   const releaseInfo = document.createElement('span');
   releaseInfo.style.cssText = 'color:var(--deck-muted,#9bb2a6);font-family:var(--mono,monospace);font-size:11.5px';
   const previewLink = document.createElement('a');
@@ -184,7 +209,7 @@ export function createLivePreview(container, {
   previewLink.rel = 'noopener noreferrer';
   previewLink.hidden = true;
   previewLink.style.cssText = 'color:var(--accent,#6ed39f);font-weight:600;text-decoration:underline';
-  releaseBar.append(stageBtn, publishBtn, previewLink, releaseInfo);
+  releaseBar.append(stageBtn, publishBtn, reloadDesktopBtn, previewLink, releaseInfo);
 
   function syncReleaseBar() {
     const isSrc = dirIn.value.trim().replace(/\/+$/u, '') === '/src';
@@ -358,7 +383,7 @@ export function createLivePreview(container, {
 
   const readBuiltOutputFiles = (/** @type {string} */ outDir) => readBuiltVfsFiles(os, outDir);
 
-  async function runBuildAndReload() {
+  async function runBuildAndReload({ force = false } = {}) {
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     appDir = effectiveServeDir(rawDir);
     syncReleaseBar();
@@ -367,6 +392,7 @@ export function createLivePreview(container, {
     const started = performance.now();
     try {
       if (rawDir === '/src') {
+        const watchedBefore = await srcTreeSignature(os, session, '/src');
         const built = await buildSelfHostedSource(os, {
           session,
           srcDir: '/src',
@@ -374,7 +400,7 @@ export function createLivePreview(container, {
           canWrite: canWrite(),
         });
         const { commitSha, buildMs } = built;
-        lastWatchedSourceSig = `src:${commitSha}`;
+        lastWatchedSourceSig = watchedBefore;
         if (!built.ok) {
           const detail = /** @type {string} a failed build says why */ (built.error);
           statusEl.textContent = `/src build failed (${buildMs}ms): ${detail.slice(0, 64)}`;
@@ -382,8 +408,9 @@ export function createLivePreview(container, {
           emitTelemetry({ appDir: '/src', status: 'build_error', commitSha, buildMs, handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
           return { ok: false, commitSha, buildMs };
         }
-        await loadApp({ force: true });
-        statusEl.textContent = `Live · /src built in ${buildMs}ms`;
+        await loadApp({ force });
+        const hmrTag = statusEl.textContent?.includes('(HMR)') ? ' (HMR)' : '';
+        statusEl.textContent = `Live · /src built in ${buildMs}ms${hmrTag}`;
         emitTelemetry({ appDir: '/src', status: 'ok', commitSha, buildMs, handlerPath: null, buildError: null, consoleErrors: [] });
         return { ok: true, commitSha, buildMs };
       }
@@ -403,7 +430,7 @@ export function createLivePreview(container, {
           return { ok: false, buildMs };
         }
       }
-      await loadApp({ force: true });
+      await loadApp({ force });
       return { ok: true, buildMs: Math.round(performance.now() - started) };
     } finally {
       buildBtn.disabled = false;
@@ -414,9 +441,10 @@ export function createLivePreview(container, {
     if (!onStagePreview) return;
     stageBtn.disabled = true;
     publishBtn.hidden = true;
+    reloadDesktopBtn.hidden = true;
     releaseInfo.textContent = 'Building & staging ~preview/…';
     try {
-      const built = await runBuildAndReload();
+      const built = await runBuildAndReload({ force: true });
       if (!built?.ok) {
         releaseInfo.textContent = 'Build failed — fix errors above before staging.';
         return;
@@ -455,7 +483,8 @@ export function createLivePreview(container, {
         commitSha: stagedRelease.commitSha,
       });
       const shortRoot = String(res?.treeRoot ?? stagedRelease.treeRoot ?? '').replace(/^cas:sha256-/u, '').slice(0, 12);
-      releaseInfo.textContent = `Published live · tree ${shortRoot}… (reload tab to run new Desktop)`;
+      releaseInfo.textContent = `Published live · tree ${shortRoot}…`;
+      reloadDesktopBtn.hidden = false;
     } catch (err) {
       releaseInfo.textContent = `Publish failed: ${/** @type {Error | undefined} */ (err)?.message ?? err}`;
     } finally {
@@ -467,10 +496,10 @@ export function createLivePreview(container, {
     if (!autoRebuild || loading || buildBtn.disabled) return;
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     if (rawDir === '/src') {
-      const sig = `src:${await currentSourceHeadSha(os, session, '/src')}`;
+      const sig = await srcTreeSignature(os, session, '/src');
       if (lastWatchedSourceSig && sig !== lastWatchedSourceSig) {
         lastWatchedSourceSig = sig;
-        void runBuildAndReload();
+        void runBuildAndReload({ force: false });
       } else if (!lastWatchedSourceSig) {
         lastWatchedSourceSig = sig;
       }
@@ -553,7 +582,7 @@ export function createLivePreview(container, {
   window.addEventListener('message', onMessage);
 
   reloadBtn.onclick = () => void loadApp({ force: true });
-  buildBtn.onclick = () => void runBuildAndReload();
+  buildBtn.onclick = () => void runBuildAndReload({ force: true });
   if (editBtn) {
     editBtn.onclick = async () => {
       const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
@@ -586,7 +615,14 @@ export function createLivePreview(container, {
     }
   };
 
-  void loadApp({ force: true });
+  if (initialDir === '/src') {
+    void os.file(`${SRC_PREVIEW_OUT}/index.html`).stat().catch(() => null).then(built => {
+      if (built) void loadApp({ force: true });
+      else void runBuildAndReload({ force: true });
+    });
+  } else {
+    void loadApp({ force: true });
+  }
 
   return {
     update() {
@@ -595,6 +631,18 @@ export function createLivePreview(container, {
       hmrTimer = setTimeout(() => { hmrTimer = null; void checkAutoRebuild(); }, 300);
     },
     reload: () => loadApp({ force: true }),
+    setDir(/** @type {string} */ nextDir) {
+      const clean = String(nextDir || '/shared/app').trim().replace(/\/+$/u, '') || '/shared/app';
+      const cur = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+      if (cur === clean && lastDigest) return;
+      dirIn.value = clean;
+      srcToggleBtn.textContent = clean === '/src' ? '/shared/app' : '/src';
+      srcToggleBtn.setAttribute('aria-pressed', String(clean === '/src'));
+      lastDigest = '';
+      lastWatchedSourceSig = '';
+      syncReleaseBar();
+      void runBuildAndReload({ force: true });
+    },
     openPath(/** @type {string} */ path) {
       if (onOpenFile) void onOpenFile(path);
     },

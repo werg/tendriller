@@ -300,3 +300,106 @@ test('pageSession exposes the 64-hex principal id on session.id, session.identit
   assert.equal(ps.identity.publicKey, fullPub);
   assert.equal(ps.presence.self, shortId);
 });
+
+test('createProvisionalProcController auto-rebases stdin after a benign resize-only move, but refuses when output changed', async () => {
+  const { createProvisionalProcController, processRefusal } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
+  const makeProc = (/** @type {number} */ step, /** @type {string} */ stateRoot, /** @type {string} */ stdout, rows = 24) => /** @type {import('@chronolog/wasm-os/shapes').ProcRecord} */ (fake({
+    pid: 'bc-1',
+    status: 'waiting',
+    waitReason: 'stdin',
+    incarnation: 1,
+    step,
+    stateRoot,
+    checkpointRoot: stateRoot,
+    stdout,
+    stderr: '',
+    tty: { cols: 80, rows, raw: true, echo: true },
+  }));
+
+  // Case 1: process advanced ONLY due to a resize (identical stdout/stderr/status/incarnation) -> auto-rebase!
+  let current = makeProc(1, 'root-1', 'bc 1.08.2\n', 24);
+  let submitCalls = 0;
+  let rebasedRoots = [];
+  const ctrl1 = createProvisionalProcController({
+    pid: 'bc-1',
+    mode: 'shared',
+    authorId: 'alice',
+    orderedInput: true,
+    debounceMs: 5,
+    maxWaitMs: 20,
+    getCommittedProc: () => current,
+    refreshCommitted: async () => current,
+    previewProvisional: async () => ({ proc: current, batchResults: [{ batchId: 'b', accepted: true }] }),
+    resolveConflict: async () => ({ acceptedIndices: [], rejected: [] }),
+    commitUpdates: async ({ updates }) => {
+      submitCalls++;
+      // First attempt fails with proc:state_moved because a resize landed between draft open and commit.
+      if (submitCalls === 1) {
+        current = makeProc(2, 'root-2', 'bc 1.08.2\n', 22);
+        throw processRefusal('proc:state_moved');
+      }
+      rebasedRoots.push(updates.length);
+      current = makeProc(3, 'root-3', 'bc 1.08.2\n1+1\n2\n', 22);
+      return { accepted: true };
+    },
+    onDisplayProc: () => {},
+  });
+  ctrl1.enqueue({ opKind: 'stdin', data: '1+1\r', barrier: true });
+  await ctrl1.flush();
+  assert.equal(ctrl1.getState().staleDraft, false, 'benign resize-only move must auto-rebase without staleDraft');
+  assert.equal(submitCalls, 2, 'should retry once after resize-only conflict');
+  assert.deepEqual(rebasedRoots, [1]);
+  ctrl1.destroy();
+
+  // Case 2: process printed NEW output (stdout changed) -> must still refuse and set staleDraft=true!
+  let current2 = makeProc(1, 'root-1', 'prompt> ', 24);
+  let submitCalls2 = 0;
+  const ctrl2 = createProvisionalProcController({
+    pid: 'bc-2',
+    mode: 'shared',
+    authorId: 'alice',
+    orderedInput: true,
+    debounceMs: 5,
+    maxWaitMs: 20,
+    getCommittedProc: () => current2,
+    refreshCommitted: async () => current2,
+    previewProvisional: async () => ({ proc: current2, batchResults: [{ batchId: 'b', accepted: true }] }),
+    resolveConflict: async () => ({ acceptedIndices: [], rejected: [] }),
+    commitUpdates: async () => {
+      submitCalls2++;
+      current2 = makeProc(2, 'root-2', 'prompt> Delete all files? [y/N] ', 24);
+      throw processRefusal('proc:state_moved');
+    },
+    onDisplayProc: () => {},
+  });
+  ctrl2.enqueue({ opKind: 'stdin', data: 'y\r', barrier: true });
+  await ctrl2.flush();
+  assert.equal(ctrl2.getState().staleDraft, true, 'changed stdout/prompt must still refuse and require review');
+  assert.equal(submitCalls2, 1, 'must NOT blindly replay y\\r onto a new prompt');
+  ctrl2.destroy();
+});
+
+test('srcTreeSignature detects uncommitted VFS edits in /src even when Git HEAD SHA is unchanged', async () => {
+  const { srcTreeSignature } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
+  let entries = [
+    { path: '/src/index.html', kind: 'file', size: 120, version: 1 },
+    { path: '/src/page.mjs', kind: 'file', size: 400, version: 1 },
+  ];
+  /** @type {import('@tendriller/kit/helpers/source-preview').PreviewOs} */
+  const os = fake({
+    file: () => ({ readText: async () => '' }),
+    tree: () => ({ list: async () => entries }),
+    run: async () => ({ ok: true, stdout: 'abc1234\n', exitCode: 0 }),
+  });
+  const sig1 = await srcTreeSignature(os, null, '/src');
+  const sig2 = await srcTreeSignature(os, null, '/src');
+  assert.equal(sig1, sig2, 'unchanged /src tree keeps an identical signature');
+
+  // Editing /src/index.html in Files/Nano bumps size/version without a Git commit
+  entries = [
+    { path: '/src/index.html', kind: 'file', size: 145, version: 2 },
+    { path: '/src/page.mjs', kind: 'file', size: 400, version: 1 },
+  ];
+  const sig3 = await srcTreeSignature(os, null, '/src');
+  assert.notEqual(sig3, sig1, 'uncommitted VFS edit in /src must change srcTreeSignature');
+});

@@ -155,6 +155,7 @@ const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
  * @property {(cell: number | string) => unknown} [reveal]
  * @property {() => unknown} [dismissRefusal]
  * @property {(path: string) => unknown} [openPath]
+ * @property {(dir: string) => unknown} [setDir]
  * @property {(tab: string) => unknown} [selectTab]
  * @property {(command: string) => unknown} [runCommand] terminals
  * @property {(text: string) => unknown} [note] terminals
@@ -241,14 +242,21 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
   let pendingTab = null;
   /** @type {string | null} */
   let pendingPath = null;
+  /** @type {string | null} */
+  let pendingDir = null;
   /** @type {UpdateArgs | null} */
   let pendingUpdateArgs = null;
   const placeholder = document.createElement('div');
   placeholder.className = 'pane-pad';
   placeholder.textContent = label;
-  body.replaceChildren(placeholder);
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let placeholderTimer = setTimeout(() => {
+    placeholderTimer = null;
+    if (!destroyed && !inner) body.replaceChildren(placeholder);
+  }, 120);
   const loadHandle = activity?.start(label.replace(/^Loading\s+/u, '').replace(/…$/u, '') || 'Loading', { detail: label }) ?? null;
   void loader().then(ctrl => {
+    if (placeholderTimer) { clearTimeout(placeholderTimer); placeholderTimer = null; }
     loadHandle?.done();
     if (destroyed) {
       ctrl?.destroy?.();
@@ -257,10 +265,15 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
     inner = ctrl;
     if (pendingTab !== null) inner?.selectTab?.(pendingTab);
     if (pendingPath !== null) void inner?.openPath?.(pendingPath);
+    if (pendingDir !== null) inner?.setDir?.(pendingDir);
     if (pendingUpdateArgs !== null) inner?.update?.(...pendingUpdateArgs);
   }).catch(err => {
+    if (placeholderTimer) { clearTimeout(placeholderTimer); placeholderTimer = null; }
     loadHandle?.done();
-    if (!destroyed) placeholder.textContent = `Load error: ${err?.message ?? err}`;
+    if (!destroyed) {
+      placeholder.textContent = `Load error: ${err?.message ?? err}`;
+      body.replaceChildren(placeholder);
+    }
   });
   return {
     update(/** @type {UpdateArgs} */ ...args) {
@@ -275,10 +288,15 @@ function mountLazyController(body, loader, label = 'Loading…', activity = null
       if (inner) await inner.openPath?.(path);
       else pendingPath = path;
     },
+    setDir(dir) {
+      if (inner) inner.setDir?.(dir);
+      else pendingDir = dir;
+    },
     fit() { inner?.fit?.(); },
     flush(options) { return inner?.flush?.(options) ?? Promise.resolve(); },
     destroy() {
       destroyed = true;
+      if (placeholderTimer) { clearTimeout(placeholderTimer); placeholderTimer = null; }
       loadHandle?.done();
       inner?.destroy?.();
     },
@@ -701,10 +719,11 @@ const boot = async () => {
       await mounted.get(/** @type {string} a shown window */ (win.id))?.controller?.flush?.({ requireSaved: true });
       const childPid = `${/** @type {string} */ (win.pid).slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
       const args = { pid: /** @type {string} checked above */ (win.pid), childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
+      const forkKind = win.kind === 'terminal' ? 'tui' : win.kind;
       const window = {
         id: `${win.isLocal ? 'local' : 'win'}-${childPid}`,
         title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
-        kind: win.kind, appName: win.appName, pid: childPid,
+        kind: forkKind, appName: win.appName, pid: childPid,
       };
       const forkedInfo = { fromStep: step?.step ?? null, fromTitle: win.title };
       forkedWindows.set(window.id, forkedInfo);
@@ -712,7 +731,7 @@ const boot = async () => {
       localLayout = 'grid';
       if (win.isLocal) {
         await submitLocalProc('fork', args, win.procTopic);
-        openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
+        openLocalWorkspaceApp(window.id, window.title, forkKind, { ...window, procTopic: win.procTopic });
       } else {
         localFocusedId = window.id;
         await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(args.pid), 'fork', args), window);
@@ -827,11 +846,12 @@ const boot = async () => {
       const step = historicalSteps.get(win.id) ?? null;
       const proc = procOf(win);
       const root = step ? step.checkpointRoot : proc?.checkpointRoot;
+      const live = proc?.status === 'waiting' || proc?.status === 'running' || proc?.status === 'yielded';
       source = {
-        label: step ? `Fork step ${step.step}` : 'Fork',
-        title: step ? `Open an independent copy from step ${step.step}` : 'Open an independent copy of this app as it is now',
+        label: step ? `⑂ Fork step ${step.step}` : live ? '⑂ Fork live' : '⑂ Fork',
+        title: step ? `Open an independent side-by-side copy from step ${step.step}` : 'Fork this live process side-by-side (O(1) copy-on-write memory) — diverge independently',
         enabled: (win.isLocal || canWrite()) && Boolean(root),
-        highlight: Boolean(step || proc?.status === 'waiting'),
+        highlight: Boolean(step || live),
         run: () => forkProcWindow(win, step),
       };
     }
@@ -926,6 +946,7 @@ const boot = async () => {
   let followPeers = false;
 
   let remotePeerCount = 0;
+  let directPeerCount = 0;
   let remoteAgentCount = 0;
 
   // Who is here: the page's one presence (`session.presence`, read with the kit's
@@ -1911,9 +1932,16 @@ const boot = async () => {
         }, 'Loading…', activity);
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer, privateExplorerOs } = await loadWorkspaceApps();
-          const onPreview = (/** @type {string} */ target) => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', {
-            initialDir: target === '/src' ? '/src' : '/shared/app',
-          });
+          const onPreview = (/** @type {string} */ target) => {
+            const nextDir = target === '/src' ? '/src' : '/shared/app';
+            if (localWindows.has('local-preview')) {
+              localFocusedId = 'local-preview';
+              syncWindows();
+              mounted.get('local-preview')?.controller?.setDir?.(nextDir);
+            } else {
+              openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', { initialDir: nextDir });
+            }
+          };
           if (isPrivateMode()) {
             const branch = ensureLocalSandboxBranch();
             const localOs = privateExplorerOs(localVfsAdapter(branch, 'vfs'));
@@ -2217,6 +2245,24 @@ const boot = async () => {
     if (popSub) popSub.textContent = shared
       ? `Shared VM · ${here} · you are ${shortWho()}`
       : 'Saved in this browser. Only you see it.';
+    const p2pEl = $('sb-p2p');
+    const p2pText = $('sb-p2p-text');
+    if (p2pEl && p2pText) {
+      const liveDirect = shared ? Math.max(directPeerCount, Number(session?.status?.connectedPeers ?? 0)) : 0;
+      if (shared && liveDirect > 0) {
+        p2pEl.hidden = false;
+        p2pEl.dataset.state = 'direct';
+        p2pText.textContent = liveDirect > 1 ? `P2P · ${liveDirect}` : 'P2P';
+        p2pEl.title = `Direct WebRTC P2P connected to ${liveDirect} ${liveDirect === 1 ? 'peer' : 'peers'} · zero-server sync`;
+      } else if (shared && remotePeerCount > 0) {
+        p2pEl.hidden = false;
+        p2pEl.dataset.state = 'relay';
+        p2pText.textContent = 'Relay';
+        p2pEl.title = 'Connected via relay · establishing direct WebRTC peer links';
+      } else {
+        p2pEl.hidden = true;
+      }
+    }
   }
 
   function updateRoomPills() {
@@ -2522,7 +2568,10 @@ const boot = async () => {
       prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
     }
     // Only an administrator boots a shared template; anyone else's notebook starts cold.
-    if (mode === 'shared' && administrator && canWrite() && kernelDesc) {
+    // In Private mode, warming the local CoW template makes Cell 1 start near-instant.
+    if (mode === 'private' && kernelDesc) {
+      void notebookKernel?.warmTemplate?.('private')?.catch(warnOn('Notebook warm-up'));
+    } else if (mode === 'shared' && administrator && canWrite() && kernelDesc) {
       void notebookKernel?.warmTemplate?.('shared')?.catch(warnOn('Notebook warm-up'));
     }
   }
@@ -2839,12 +2888,28 @@ const boot = async () => {
     syncWindows();
   };
 
+  const openEditDesktop = () => {
+    forceTour = false;
+    closeDesktopDock();
+    minimizeWelcome();
+    localLayout = 'grid';
+    if (localWindows.has('local-preview')) {
+      localFocusedId = 'local-preview';
+      syncWindows();
+      mounted.get('local-preview')?.controller?.setDir?.('/src');
+    } else {
+      openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', { initialDir: '/src' });
+    }
+    void openFileInWorkspace('/src/index.html');
+  };
+
   const dock = mountDesktopDock({ getOs: () => os, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError,
     openConnectAgent,
     // The palette lists "· private" rows for launchers that can also open privately here
     openPrivately: button => (sharedScope() && privateLaunch(button) ? () => launchPrivately(button) : null),
     openCustomize: openCustomizePanel,
+    openEditDesktop,
     openSharedRooms: () => openSharedVms(),
     commands: paletteCommands,
     toggleTheme: () => {
@@ -2920,6 +2985,7 @@ const boot = async () => {
       if (act === 'terminal') $('open-local-shell')?.click();
       else if (act === 'files') $('open-files')?.click();
       else if (act === 'preview') $('open-preview')?.click();
+      else if (act === 'edit-desktop') openEditDesktop();
       else if (act === 'customize') openCustomizePanel();
       else if (act === 'rooms') openSharedVms();
       else if (act === 'palette') dock.togglePalette();
@@ -3307,6 +3373,23 @@ const boot = async () => {
       launcher?.addEventListener('pointerenter', warmPi);
       launcher?.addEventListener('focus', warmPi);
     }
+    // Notebook's CPython kernel descriptor and CoW template warm on hover/focus so Cell 1 starts fast.
+    /** @type {string | null} */
+    let warmedNotebookDescriptor = null;
+    const warmNotebook = () => {
+      const descriptorRef = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.['python-kernel'])?.descriptorRef;
+      if (warmedNotebookDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
+      warmedNotebookDescriptor = descriptorRef;
+      prefetchAppWarmTemplate('notebook', { mode: sharedScope() ? 'shared' : 'private' });
+      void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session), casRefs: [descriptorRef] }]).catch(error => {
+        if (warmedNotebookDescriptor === descriptorRef) warmedNotebookDescriptor = null;
+        backgroundError(error, 'Notebook warm-up');
+      });
+    };
+    for (const launcher of [$('open-notebook'), $('scene-notebook'), ...document.querySelectorAll('[data-launch="open-notebook"]')]) {
+      launcher?.addEventListener('pointerenter', warmNotebook);
+      launcher?.addEventListener('focus', warmNotebook);
+    }
     /** @type {ReturnType<Awaited<ReturnType<typeof loadRootRuns>>['desktopRootRuns']> | null} */
     let rootRuns = null;
     // `sudo` and `pkg add` in a terminal ask this page's members (root-runs.mjs)
@@ -3318,7 +3401,14 @@ const boot = async () => {
     };
     live = createLiveView({
       onChange: listener => session.onChange(listener),
-      onStatus: listener => session.onStatus(listener),
+      onStatus: listener => session.onStatus(st => {
+        const peers = Number(/** @type {{ connectedPeers?: number } | null | undefined} */ (st)?.connectedPeers ?? 0);
+        if (peers !== directPeerCount) {
+          directPeerCount = peers;
+          renderSessionChip();
+        }
+        listener(st);
+      }),
       readView: () => session.readView(),
     }, derive, {
       pauseWhenHidden: true,

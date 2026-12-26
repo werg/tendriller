@@ -78,6 +78,8 @@ export function mountLocalApp(body, win, focus) {
   let ready = false, manual = false, warning = '', advice = '', version = 0, interacted = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timeout;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let noticeTimer;
   // A cell link that arrived before the app was ready: revealed in the first frame that is
   /** @type {{ cell: number | string, resolve: (found: unknown) => unknown } | null} */
   let wantCell = null;
@@ -90,7 +92,7 @@ export function mountLocalApp(body, win, focus) {
       <button type="button" aria-label="Dismiss fork banner">×</button>
     </div>
     <div class="local-main"><div class="local-viewport">
-      <div class="local-notice" role="status">Opening…</div>
+      <div class="local-notice" role="status" hidden></div>
     </div></div>
     <div class="local-history" hidden>
       <button data-step="back" aria-label="Previous checkpoint">↶</button>
@@ -363,6 +365,7 @@ export function mountLocalApp(body, win, focus) {
   function failed(/** @type {AppFrame} */ view, /** @type {unknown} */ error) {
     if (disposed || candidate !== view) return;
     clearTimeout(timeout);
+    clearTimeout(noticeTimer);
     view.destroy();
     candidate = null;
     if (current) current.frame.inert = false;
@@ -374,8 +377,15 @@ export function mountLocalApp(body, win, focus) {
   function start(/** @type {SaveBranch | null} */ record, /** @type {SaveEntry | null | undefined} */ entry, /** @type {Uint8Array | null} */ bytes) {
     const restoring = !!entry;
     if (current) current.frame.inert = true;
-    notice.hidden = false;
-    notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
+    clearTimeout(noticeTimer);
+    notice.hidden = true;
+    const noticeText = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
+    noticeTimer = setTimeout(() => {
+      if (!disposed && !ready) {
+        notice.hidden = false;
+        notice.textContent = noticeText;
+      }
+    }, 120);
     /** @type {AppFrame} */
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
@@ -433,6 +443,7 @@ export function mountLocalApp(body, win, focus) {
             version++;
           }
           clearTimeout(timeout);
+          clearTimeout(noticeTimer);
           notice.hidden = true;
           warning = '';
           ready = true;
@@ -878,6 +889,7 @@ export function mountLocalApp(body, win, focus) {
       checking?.();
       journal.destroy();
       clearTimeout(timeout);
+      clearTimeout(noticeTimer);
       candidate?.destroy();
       current?.destroy();
     },
