@@ -1017,31 +1017,48 @@ export async function holdsPageKeys(tendril: Tendril, logId: string, of: HostKey
 export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'boot' | 'pullAfter' | 'getLatestCheckpoint' | 'certificatesAfter'>;
 
 /** Placeholder for carried source changes (0.4.0 authority sources sync via `hearFrom` / `tell`). */
-export interface DelegationChanges { readonly since: number }
+export interface DelegationChanges { readonly since?: number; readonly cutTimeMs?: number | null }
 
 /**
  * As a keyring whose secret the host keeps (central access): relay the latest signed authority news
  * from source `alias` (Home's log or the team's roster) into the page's log via `LogSession.hearFrom`.
  * Returns the source's latest heard timestamp, or null when the page has no such source.
  */
-export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyring, alias: string, source: DelegationSource, _pushed?: DelegationChanges): Promise<number | null> {
+export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyring, alias: string, source: DelegationSource, pushed?: DelegationChanges): Promise<number | null> {
   const logId = pageLogId(tendril);
   if (logId === null) return null;
   const host = logServiceHost(tendril);
-  const declared = (await host.service.authorityRegisters(logId)).sources.get(alias);
+  const regs = await host.service.authorityRegisters(logId);
+  const declared = regs.sources.get(alias);
   if (!declared) return null;
   const record = declared.record as { readonly rule?: { readonly of?: readonly string[] }; readonly roots?: readonly { readonly throughMs: number }[] } | undefined;
   const sourceLogId = record?.rule?.of?.[0];
   if (typeof sourceLogId !== 'string') return null;
+  // In seat-based delegation (Chronolog 0.4+), a central keyring holds no seat in the source log
+  // and `hearFrom` only writes entries to revoke existing `from:<alias>/*` seats on this page.
+  // When no member is seated on this page via `alias`, nothing on the page can be invalidated, so
+  // skip the callback to Home and report the pushed cut as reached.
+  const prefix = `from:${alias}/`;
+  let hasSeated = false;
+  for (const gm of regs.groupMembers.values()) {
+    if (gm.group.startsWith(prefix)) { hasSeated = true; break; }
+  }
+  if (!hasSeated) {
+    return pushed?.cutTimeMs ?? record?.roots?.[0]?.throughMs ?? null;
+  }
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   try {
     const pageSession = new LogSession({ logId, identity: keyring, host: host.service, domains: [], now: () => tendril.now() });
     const sourceSession = new LogSession({ logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, domains: [], now: () => tendril.now() });
     await Promise.all([pageSession.bootFromHost(), sourceSession.bootFromHost()]);
-    await pageSession.hearFrom(sourceSession);
+    const entries = await pageSession.hearFrom(sourceSession);
     const updated = pageSession.authority?.latest().registers.sources.get(alias);
     const updatedRec = updated?.record as { readonly roots?: readonly { readonly throughMs: number }[] } | undefined;
-    return updatedRec?.roots?.[0]?.throughMs ?? record?.roots?.[0]?.throughMs ?? 0;
+    const heardMs = updatedRec?.roots?.[0]?.throughMs ?? record?.roots?.[0]?.throughMs ?? 0;
+    if (entries === 0 && pushed?.cutTimeMs !== undefined && pushed.cutTimeMs !== null) {
+      return Math.max(heardMs, pushed.cutTimeMs);
+    }
+    return heardMs;
   } finally { wipeIdentity(keyring); }
 }
 

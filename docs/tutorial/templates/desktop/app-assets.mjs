@@ -78,6 +78,119 @@ export async function retryDropped(download, { waits = [300, 1500] } = {}) {
   }
   return download();
 }
+export const DESKTOP_ASSETS_CACHE = 'tendriller-desktop-assets-v1';
+
+/**
+ * Canonical content-addressed CacheStorage key (`<origin>/_tendril/assets/<sha256>/<file>`).
+ * Sharing the key across scoped paths on the same origin avoids duplicate downloads across rooms.
+ * @param {string} url
+ * @param {string} sha256
+ * @param {string} file
+ */
+export function assetCacheKey(url, sha256, file) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}/_tendril/assets/${sha256}/${file}`;
+    }
+  } catch { /* fall back to canonical synthetic origin */ }
+  return `https://tendriller.invalid/_tendril/assets/${sha256}/${file}`;
+}
+
+async function openAssetCache() {
+  try {
+    if (typeof globalThis.caches?.open !== 'function') return null;
+    return await globalThis.caches.open(DESKTOP_ASSETS_CACHE);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decode a base64 string using native `Uint8Array.fromBase64` when available (Chrome 140+,
+ * Firefox 133+, Safari 18.2+, Node 24), falling back to a tight `atob` loop otherwise.
+ * @param {string} data
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
+export function decodeBase64(data) {
+  const fromBase64 = /** @type {{ fromBase64?: (value: string) => Uint8Array<ArrayBuffer> }} */ (/** @type {unknown} */ (Uint8Array)).fromBase64;
+  if (typeof fromBase64 === 'function') return fromBase64(data);
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Stream-decompress a gzipped payload (`ReadableStream`, `Response`, `Blob`, `Uint8Array`, or
+ * `ArrayBuffer`) through `DecompressionStream('gzip')`.
+ * @param {ReadableStream<Uint8Array<ArrayBuffer>> | Response | Blob | Uint8Array<ArrayBuffer> | ArrayBuffer} source
+ * @returns {Promise<Uint8Array<ArrayBuffer>>}
+ */
+export async function decompressGzip(source) {
+  /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */
+  let input;
+  if (source instanceof ReadableStream) {
+    input = source;
+  } else if (source instanceof Response) {
+    input = source.body
+      ? /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */ (source.body)
+      : /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */ (new Blob([await source.arrayBuffer()]).stream());
+  } else if (source instanceof Blob) {
+    input = /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */ (source.stream());
+  } else {
+    input = /** @type {ReadableStream<Uint8Array<ArrayBuffer>>} */ (new Blob([source]).stream());
+  }
+  const stream = input.pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Fetch raw bytes for an external content-addressed or release-bundled asset, using `CacheStorage`
+ * (`tendriller-desktop-assets-v1`) for verified content-addressed bundles so reloads make zero
+ * network roundtrips while never caching bytes that fail their SHA-256 integrity check.
+ * @param {object} options
+ * @param {string} options.file
+ * @param {string | null} options.expected
+ * @param {string} options.url
+ * @param {string} options.contentType
+ * @param {(received: number, total: number) => unknown} [options.progress]
+ * @returns {Promise<Uint8Array<ArrayBuffer>>}
+ */
+async function fetchVerifiedBytes({ file, expected, url, contentType, progress = () => {} }) {
+  const cache = expected ? await openAssetCache() : null;
+  const cacheKey = expected ? assetCacheKey(url, expected, file) : null;
+  if (cache && cacheKey) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        const cachedBytes = new Uint8Array(await cached.arrayBuffer());
+        if ((await fingerprint(cachedBytes)) === expected) {
+          progress(cachedBytes.byteLength, cachedBytes.byteLength);
+          return cachedBytes;
+        }
+        // Corrupted local cache entry: evict and refetch from host.
+        void cache.delete(cacheKey).catch(() => {});
+      }
+    } catch { /* CacheStorage read unavailable; fall through to network */ }
+  }
+  const bytes = await retryDropped(async () => {
+    const response = await (expected ? fetch(url) : fetchRelease(file, import.meta.url));
+    if (!response.ok) {
+      throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${file} (${response.status})`);
+    }
+    return await readResponseBytes(response, progress);
+  });
+  // The host's copy is checked against the digest this release names before caching or returning.
+  if (expected && (await fingerprint(bytes)) !== expected) throw Error('The bundled asset failed its integrity check.');
+  if (cache && cacheKey) {
+    void cache.put(cacheKey, new Response(bytes, {
+      headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' },
+    })).catch(() => {});
+  }
+  return bytes;
+}
+
 /**
  * A bundled asset's JSON: a manifest (`parts`, `digest`, and `data` when it has no parts), or one part.
  * @param {string} name
@@ -86,17 +199,53 @@ export async function retryDropped(download, { waits = [300, 1500] } = {}) {
 async function asset(name, progress = () => {}) {
   const file = name + '.json';
   const expected = externalDigest(file);
-  const bytes = await retryDropped(async () => {
-    const response = await (expected ? fetch(assetUrl(name)) : fetchRelease(file, import.meta.url));
-    if (!response.ok) {
-      throw Error(expected ? `This page's host does not hold the app bundle ${file} (${response.status})` : `Missing published asset ${name} (${response.status})`);
-    }
-    return await readResponseBytes(response, progress);
+  const bytes = await fetchVerifiedBytes({
+    file,
+    expected,
+    url: expected ? assetUrl(name) : '',
+    contentType: 'application/json',
+    progress,
   });
-  // The host's copy is checked against the digest this release names
-  if (expected && (await fingerprint(bytes)) !== expected) throw Error('The bundled asset failed its integrity check.');
   return JSON.parse(new TextDecoder().decode(bytes));
 }
+
+/**
+ * Stream a gzipped binary payload from a release or content-addressed external URL directly
+ * through progress accounting and `DecompressionStream('gzip')`.
+ * @param {string} file
+ * @param {string | null} expected
+ * @param {(received: number, total: number) => unknown} progress
+ * @returns {Promise<Uint8Array<ArrayBuffer>>}
+ */
+async function streamGzippedBinary(file, expected, progress) {
+  const url = expected ? new URL(`_tendril/assets/${expected}/${file}`, pageScopeBase()).href : releaseUrl(file, import.meta.url).href;
+  if (expected) {
+    const compressed = await fetchVerifiedBytes({
+      file,
+      expected,
+      url,
+      contentType: 'application/gzip',
+      progress,
+    });
+    return decompressGzip(compressed);
+  }
+  return retryDropped(async () => {
+    const response = await fetchRelease(file, import.meta.url);
+    if (!response.ok) throw Error(`Missing published asset ${file} (${response.status})`);
+    if (!response.body) return decompressGzip(new Uint8Array(await response.arrayBuffer()));
+    const total = Number(response.headers.get('content-length'));
+    let received = 0;
+    const metered = response.body.pipeThrough(new TransformStream({
+      transform(/** @type {Uint8Array<ArrayBuffer>} */ chunk, controller) {
+        received += chunk.length;
+        progress(received, total);
+        controller.enqueue(chunk);
+      },
+    }));
+    return decompressGzip(metered);
+  });
+}
+
 // `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
 // many once every part's size is known)
 /**
@@ -115,15 +264,39 @@ export async function unpackAsset(name, parts, report = () => {}) {
   });
   const pack = await fetchPart(name);
   if (pack.parts !== parts) throw Error('Application manifest mismatch.');
-  const data = parts
-    ? (await Promise.all(Array.from({ length: parts }, (_, i) => fetchPart(name + '-' + i)))).join('')
-    : pack.data;
-  report('Unpacking…');
-  const gzip = Uint8Array.fromBase64
-    ? Uint8Array.fromBase64(data)
-    : Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-  const stream = new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip'));
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  /** @type {Uint8Array<ArrayBuffer>} */
+  let bytes;
+  if (pack.encoding === 'gzip') {
+    if (typeof pack.file === 'string' && pack.file) {
+      const expected = typeof pack.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(pack.sha256)
+        ? pack.sha256
+        : externalDigest(pack.file);
+      bytes = await streamGzippedBinary(pack.file, expected, (received, total) => {
+        const progress = tally.update(pack.file, received, total);
+        report(progress.text, progress);
+      });
+    } else if (
+      pack.data instanceof ReadableStream ||
+      pack.data instanceof Response ||
+      pack.data instanceof Blob ||
+      pack.data instanceof Uint8Array ||
+      pack.data instanceof ArrayBuffer
+    ) {
+      report('Unpacking…');
+      bytes = await decompressGzip(pack.data);
+    } else if (typeof pack.data === 'string') {
+      report('Unpacking…');
+      bytes = await decompressGzip(decodeBase64(pack.data));
+    } else {
+      throw Error('Invalid gzipped application manifest.');
+    }
+  } else {
+    const data = parts
+      ? (await Promise.all(Array.from({ length: parts }, (_, i) => fetchPart(name + '-' + i)))).join('')
+      : pack.data;
+    report('Unpacking…');
+    bytes = await decompressGzip(decodeBase64(data));
+  }
   report('Checking the build…');
   if ((await fingerprint(bytes)) !== pack.digest) throw Error('The bundled app failed its integrity check.');
   return { bytes, digest: pack.digest };

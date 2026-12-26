@@ -711,6 +711,62 @@ function resolveAbsoluteBase(/** @type {string | undefined} */ rawBase) {
  * @property {(options?: { applicationId?: string }) => BrowserOwnerAttachment | null} takeOwner
  */
 /**
+ * Preload static external SDK/import-map module imports across all decrypted private-app scripts
+ * in parallel right after decryption, eliminating serial discovery across `app.mjs` -> `page.mjs` -> SDK.
+ * @param {Map<string, ReleaseFile>} files
+ * @param {string} absBaseUrl
+ */
+function preloadExternalImports(files, absBaseUrl) {
+  if (typeof document === 'undefined' || !document.head) return;
+  /** @type {Record<string, string>} */
+  const imports = {};
+  for (const el of document.querySelectorAll('script[type="importmap"]')) {
+    try {
+      const parsed = JSON.parse(el.textContent || '{}');
+      if (parsed && typeof parsed.imports === 'object' && parsed.imports) Object.assign(imports, parsed.imports);
+    } catch { /* ignore malformed import map */ }
+  }
+  const prefixes = Object.keys(imports).filter(k => k.endsWith('/')).sort((a, b) => b.length - a.length);
+  /** @type {Set<string>} */
+  const existing = new Set();
+  for (const link of document.head.querySelectorAll('link[rel="modulepreload"][href]')) {
+    try { existing.add(new URL(link.getAttribute('href') || '', document.baseURI).href); } catch { /* ignore */ }
+  }
+  const decoder = new TextDecoder();
+  const externalImport = /\b(?:from|import)\s*['"]([^'"]+)['"]/gu;
+  /** @type {Set<string>} */
+  const urls = new Set();
+  for (const [path, file] of files) {
+    if (!/\.m?js$/u.test(path)) continue;
+    const text = decoder.decode(file.bytes);
+    externalImport.lastIndex = 0;
+    let m;
+    while ((m = externalImport.exec(text)) !== null) {
+      const spec = m[1];
+      if (!spec || spec.startsWith('./') || spec.startsWith('../')) continue;
+      let target = null;
+      if (spec.startsWith('/_tendril/')) target = spec;
+      else if (Object.hasOwn(imports, spec)) target = imports[spec];
+      else {
+        const prefix = prefixes.find(p => spec.startsWith(p));
+        if (prefix) target = imports[prefix] + spec.slice(prefix.length);
+      }
+      if (!target) continue;
+      try {
+        const href = new URL(target, absBaseUrl).href;
+        if (!existing.has(href)) urls.add(href);
+      } catch { /* ignore */ }
+    }
+  }
+  for (const href of urls) {
+    const link = document.createElement('link');
+    link.rel = 'modulepreload';
+    link.href = href;
+    document.head.appendChild(link);
+  }
+}
+
+/**
  * @param {BootPrivateAppOptions} options
  * @returns {Promise<(PrivateAppApi & { unmount: () => void }) | null>} Null when no release is readable here.
  */
@@ -919,6 +975,7 @@ export async function bootPrivateApp({
   }
 
   if (typeof document !== 'undefined') {
+    preloadExternalImports(opened.files, absBaseUrl);
     const appHtml = opened.files.get('app.html');
     if (appHtml) {
       await hydrateEncryptedHtml(new TextDecoder().decode(appHtml.bytes), {
