@@ -159,7 +159,8 @@ const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl:
  */
 export async function openNativePage(context, { deferInitialBindings = false, deferHandover = false, definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, prefetch, checkpoints = { publishEvery: 64 } } = {}) {
   context.signal?.throwIfAborted();
-  const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
+  // An OS image alone may be more than the store's own 256 MB
+  const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'), { quotaBytes: 8 * 1024 ** 3 });
   /** @type {Awaited<ReturnType<typeof openLogPage>>} */ let opened;
   const pageUrl = context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`;
   // Some agents' networks refuse the page's own host: the log then goes through the service's addresses
