@@ -143,7 +143,7 @@ async function runCommandJob(
         proc: anchor as Process,
         guardInput,
         operationId: 'term.' + crypto.randomUUID(),
-        simulate: ((spec: Record<string, unknown>) => session.simulate({ ...spec, domain: 'os' })) as NonNullable<Parameters<typeof prepareProcessSubmission>[0]['simulate']>,
+        simulate: ((spec: object) => session.simulate({ ...spec, domain: 'os' })) as NonNullable<Parameters<typeof prepareProcessSubmission>[0]['simulate']>,
       });
     } catch (error: unknown) {
       const { outcome, message } = error as Error & { outcome?: string };

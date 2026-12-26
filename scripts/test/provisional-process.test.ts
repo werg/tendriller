@@ -497,7 +497,7 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
   const outcome = await ref.materialized();
   await app.sync();
   assert.equal(outcome.outcome, 'accepted', outcome.rejectionCode ?? undefined);
-  const preview = (simulations.at(-1)!.states as { procs: Procs }).procs.procs[pid] as Record<string, unknown>;
+  const preview = (simulations.at(-1)!.states as { procs: Procs }).procs.procs[pid] as unknown as Record<string, unknown>;
   const final = (await read(app)).proc as unknown as Record<string, unknown>;
   for (const field of ['step', 'checkpointRoot', 'ramRoot', 'stateRoot', 'fuelUsed']) assert.equal(preview[field], final[field], field);
   const file = (instance: LogApplicationSession) =>

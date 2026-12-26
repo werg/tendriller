@@ -359,7 +359,7 @@ test('cooked REPL echoes and edits locally until Enter, with no simulation or su
     const calls: Record<string, unknown>[] = [];
     const session = {
       query: async () => sent ? { ...p, stdout: '>>> 4+2\r\n6\r\n', status: 'exited', exitCode: 0 } : p,
-      simulate: async (spec: Record<string, unknown>) => { calls.push((spec as unknown as SubmittedSpec).updates[0].input.arguments); return { outcomes: [{ outcome: 'accepted' as const }] }; },
+      simulate: async (spec: object) => { calls.push((spec as unknown as SubmittedSpec).updates[0].input.arguments); return { outcomes: [{ outcome: 'accepted' as const }] }; },
       submit: async () => ({ materialized: async () => { sent = true; return { outcome: 'accepted' as const }; } }),
     };
     const ready = Promise.withResolvers();
@@ -394,7 +394,7 @@ test('a cooked line follows its original prompt through simulation and publicati
         if (q.query === 'describe') { probes++; throw Error('unexpected probe'); }
         return done ? { ...proc, status: 'exited', exitCode: 0 } : proc;
       },
-      simulate: async (spec: Record<string, unknown>) => { preview = spec as unknown as SubmittedSpec; return { outcomes: [{ outcome: 'accepted' as const }] }; },
+      simulate: async (spec: object) => { preview = spec as unknown as SubmittedSpec; return { outcomes: [{ outcome: 'accepted' as const }] }; },
       submit: async (spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) => {
         publication = spec as SubmittedSpec;
         return { materialized: async () => { done = true; return mode === 'moved'
@@ -675,7 +675,7 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   const h = pendingShell({ job: options => commandJob({ ...options, onReady() { options.onReady?.(); started.resolve(); } }) });
   const { session } = h;
   const query = session.query, submit = session.submit;
-  session.simulate = async spec => ({ outcomes: (spec.updates as readonly unknown[]).map(() => ({ outcome: 'accepted' })), states: {} });
+  session.simulate = async spec => ({ outcomes: ((spec as { updates: readonly unknown[] }).updates).map(() => ({ outcome: 'accepted' })), states: {} });
   const base = { argv: ['nano', 'hello.txt'], incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
     stateRoot: 'a'.repeat(64), fileGuard: { path: '/shared/hello.txt' }, tty: { raw: true, echo: false, cols: 80, rows: 24 },
     stdout: '\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H' };
