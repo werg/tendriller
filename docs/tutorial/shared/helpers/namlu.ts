@@ -387,6 +387,7 @@ export function openSpaces<Name extends string>(
     granted,
     discovery,
     api,
+    send,
     tokenRequest,
     accessToken,
     failure,
@@ -394,6 +395,12 @@ export function openSpaces<Name extends string>(
     wantsRedirect,
     early,
     connected: (body: unknown) => locked(async () => write(tokenRecord(body))),
+    async homeSignedIn(record) {
+      await locked(async () => write(record));
+      refused = null;
+      networkDown = false;
+      changed();
+    },
     async disconnected() { await locked(async () => forget()); changed(); },
     answered(error) {
       refused = error;
@@ -432,91 +439,9 @@ export function openSpaces<Name extends string>(
 
   /**
    * Authenticate directly with Chronolog "Sign in with Home" (Named seat OR Keyless ZK Pseudonym).
-   * Fetches a `chronolog/home-signin/v1` challenge from Namlu, asks the user's Tendriller Home
-   * (or headless `signChallenge` callback) to answer with a chosen Facet, and exchanges the verified
-   * Chronolog proof for a Space/API access token — no centralized OAuth login or cookies.
    */
-  const signInWithHome: NamluConnection['signInWithHome'] = async (request = {}) => {
-    if (!p.online()) throw new NamluError('offline', 'This device is offline.');
-    const sourceEntries = Object.entries(options.sources) as [string, NamluOptions<Name>['sources'][Name]][];
-    const firstSpaceId = request.spaceId ?? sourceEntries.find(([, s]) => UUID_RE.test(s.space))?.[1].space;
-    const place = firstSpaceId ? `space:${firstSpaceId}` : 'namlu:api';
-    const postJson = (path: string, body: unknown, token?: string) => send(`${service}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify(body),
-    });
-    const challengeRes = await postJson('/auth/home/challenge', {
-      place,
-      spaceId: firstSpaceId ?? null,
-      allowNamed: request.preferredFacetKind !== 'zk_pseudonym',
-      allowZkPseudonym: true,
-    });
-    const challengeBody = asObject(challengeRes.body);
-    if (!challengeRes.ok || !challengeBody?.challenge) {
-      throw failure(challengeRes.status, challengeRes.body);
-    }
-    const challenge = challengeBody.challenge as JsonObject;
-    let assertion: JsonObject;
-    if (typeof request.signChallenge === 'function') {
-      assertion = await request.signChallenge(challenge);
-    } else if (request.homeUrl) {
-      const { requestHomeSignIn } = await import('./home-signin.ts');
-      const win = p.window;
-      if (!win) throw new NamluError('no_window', 'Sign in with Home popup requires a browser window.');
-      assertion = await requestHomeSignIn(win as Window, {
-        homeUrl: request.homeUrl,
-        challenge,
-        preferredFacetKind: request.preferredFacetKind,
-        displayLabel: request.displayLabel,
-      }).ready;
-    } else {
-      throw new NamluError('home_required', 'Provide homeUrl or signChallenge for Sign in with Home.');
-    }
-
-    const verifyRes = await postJson('/auth/home/verify', {
-      challenge,
-      assertion,
-      spaceId: firstSpaceId ?? null,
-    });
-    const verifyBody = asObject(verifyRes.body);
-    if (!verifyRes.ok || typeof verifyBody?.access_token !== 'string') {
-      throw failure(verifyRes.status, verifyRes.body);
-    }
-    if (firstSpaceId && request.joinKey) {
-      await postJson(`/spaces/${encodeURIComponent(firstSpaceId)}/enrollments`, {
-        joinKey: request.joinKey,
-        ...(request.displayLabel ? { displayLabel: request.displayLabel } : {}),
-      }, verifyBody.access_token);
-    }
-    const identity = asObject(verifyBody.identity);
-    const caps = asObject(identity?.caps);
-    const grantedSources: Record<string, NamluGranted> = {};
-    for (const [name, src] of sourceEntries) {
-      const id = UUID_RE.test(src.space) ? src.space : firstSpaceId;
-      if (id) {
-        grantedSources[name] = {
-          id,
-          name,
-          rights: src.rights === 'write' && caps?.write !== false ? 'write' : 'read',
-        };
-      }
-    }
-    await locked(async () => write({
-      access_token: verifyBody.access_token as string,
-      refresh_token: typeof verifyBody.refresh_token === 'string' ? verifyBody.refresh_token : '',
-      expires_at: Date.now() + Number(verifyBody.expires_in || 300) * 1000,
-      sources: grantedSources,
-    }));
-    refused = null;
-    networkDown = false;
-    changed();
-    return {
-      authMode: String(identity?.authMode ?? 'chronolog_zk_pseudonym'),
-      subjectId: String(identity?.subjectId ?? ''),
-      markHex: typeof identity?.markHex === 'string' ? identity.markHex : null,
-    };
-  };
+  const signInWithHome: NamluConnection['signInWithHome'] = (request = {}) =>
+    windows.load().then(shown => shown.signInWithHome(request));
 
   /**
    * The person's money in one of the Spaces, and what this page may spend of it.

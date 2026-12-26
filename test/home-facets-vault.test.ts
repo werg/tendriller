@@ -516,7 +516,10 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   const completed = await lostDevice.methods['recovery.complete']();
   assert.equal(completed.vaultRecovered, true, 'guardian recovery automatically decrypts and adopts homeVault');
   clock.now += 5_000;
-  await lostDevice.app.sync();
+  await until(async () => {
+    await lostDevice.app.sync();
+    return lostDevice.app.can('admin');
+  }, 'guardian-recovered device settles into full owner/admin role');
   assert.equal(lostDevice.app.can('admin'), true, 'guardian-recovered device settles into full owner/admin role');
   const recoveredStatus = await lostDevice.methods['homeFacets.status']();
   assert.equal(recoveredStatus.holdsVault, true, 'recovered device holds its own sealed homeVault box');

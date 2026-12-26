@@ -8,6 +8,7 @@
 import type {
   NamluAllow,
   NamluAllowance,
+  NamluConnection,
   NamluGranted,
   NamluOptions,
   NamluPlatform,
@@ -38,6 +39,7 @@ export interface Connection {
   granted(): Record<string, NamluGranted>;
   discovery(sure?: boolean): Promise<Discovery>;
   api(url: string, request?: { method?: string; json?: unknown }): Promise<{ status: number; body: unknown }>;
+  send(url: string, init: RequestInit): Promise<{ status: number; ok: boolean; body: unknown }>;
   tokenRequest(fields: Record<string, string>): Promise<{ status: number; ok: boolean; body: unknown }>;
   accessToken(rejected?: string): Promise<string>;
   failure(status: number, body: unknown): NamluError;
@@ -45,6 +47,7 @@ export interface Connection {
   wantsRedirect(): boolean;
   early(): NamluWindow | null;
   connected(body: unknown): Promise<void>;
+  homeSignedIn(record: { access_token: string; refresh_token: string; expires_at: number; sources: Record<string, NamluGranted> }): Promise<void>;
   disconnected(): Promise<void>;
   answered(error: NamluError | null): void;
   withMoney<T>(use: (money: Purses) => Promise<T>): Promise<T>;
@@ -78,11 +81,13 @@ export function createWindows({
   granted,
   discovery,
   api,
+  send,
   tokenRequest,
   failure,
   openBlank,
   wantsRedirect,
   connected,
+  homeSignedIn,
   disconnected,
   answered,
   withMoney,
@@ -290,7 +295,7 @@ export function createWindows({
         // Off to Namlu once more, as soon as the page has its session
         if (pending.allow && options.session) {
           const { source = Object.keys(granted())[0], unit, ...terms } = pending.allow;
-          withMoney(money => money.of(source, unit).offer(terms, null)).catch(() => {});
+          if (source) withMoney(money => money.of(source, unit).offer(terms, null)).catch(() => {});
         }
         return { type: 'connect', status: 'connected' };
       }
@@ -301,8 +306,95 @@ export function createWindows({
     }
   }
 
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+  const asObject = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+  /**
+   * Authenticate directly with Chronolog "Sign in with Home" (Named seat OR Keyless ZK Pseudonym).
+   */
+  const signInWithHome: NamluConnection['signInWithHome'] = async (request = {}) => {
+    if (!p.online()) throw new NamluError('offline', 'This device is offline.');
+    const sourceEntries = Object.entries(options.sources);
+    const firstSpaceId = request.spaceId ?? sourceEntries.find(([, s]) => UUID_RE.test(s.space))?.[1].space;
+    const place = firstSpaceId ? `space:${firstSpaceId}` : 'namlu:api';
+    const postJson = (path: string, body: unknown, token?: string) => send(`${service}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    const challengeRes = await postJson('/auth/home/challenge', {
+      place,
+      spaceId: firstSpaceId ?? null,
+      allowNamed: request.preferredFacetKind !== 'zk_pseudonym',
+      allowZkPseudonym: true,
+    });
+    const challengeBody = asObject(challengeRes.body);
+    if (!challengeRes.ok || !challengeBody?.challenge) {
+      throw failure(challengeRes.status, challengeRes.body);
+    }
+    const challenge = challengeBody.challenge as Record<string, unknown>;
+    let assertion: Record<string, unknown>;
+    if (typeof request.signChallenge === 'function') {
+      assertion = await request.signChallenge(challenge);
+    } else if (request.homeUrl) {
+      const { requestHomeSignIn } = await import('./home-signin.ts');
+      const win = p.window;
+      if (!win) throw new NamluError('no_window', 'Sign in with Home popup requires a browser window.');
+      assertion = await requestHomeSignIn(win as Window, {
+        homeUrl: request.homeUrl,
+        challenge,
+        preferredFacetKind: request.preferredFacetKind,
+        displayLabel: request.displayLabel,
+      }).ready;
+    } else {
+      throw new NamluError('home_required', 'Provide homeUrl or signChallenge for Sign in with Home.');
+    }
+
+    const verifyRes = await postJson('/auth/home/verify', {
+      challenge,
+      assertion,
+      spaceId: firstSpaceId ?? null,
+    });
+    const verifyBody = asObject(verifyRes.body);
+    if (!verifyRes.ok || typeof verifyBody?.access_token !== 'string') {
+      throw failure(verifyRes.status, verifyRes.body);
+    }
+    if (firstSpaceId && request.joinKey) {
+      await postJson(`/spaces/${encodeURIComponent(firstSpaceId)}/enrollments`, {
+        joinKey: request.joinKey,
+        ...(request.displayLabel ? { displayLabel: request.displayLabel } : {}),
+      }, verifyBody.access_token);
+    }
+    const identity = asObject(verifyBody.identity);
+    const caps = asObject(identity?.caps);
+    const grantedSources: Record<string, NamluGranted> = {};
+    for (const [name, src] of sourceEntries) {
+      const id = UUID_RE.test(src.space) ? src.space : firstSpaceId;
+      if (id) {
+        grantedSources[name] = {
+          id,
+          name,
+          rights: src.rights === 'write' && caps?.write !== false ? 'write' : 'read',
+        };
+      }
+    }
+    await homeSignedIn({
+      access_token: verifyBody.access_token,
+      refresh_token: typeof verifyBody.refresh_token === 'string' ? verifyBody.refresh_token : '',
+      expires_at: Date.now() + Number(verifyBody.expires_in || 300) * 1000,
+      sources: grantedSources,
+    });
+    return {
+      authMode: String(identity?.authMode ?? 'chronolog_zk_pseudonym'),
+      subjectId: String(identity?.subjectId ?? ''),
+      markHex: typeof identity?.markHex === 'string' ? identity.markHex : null,
+    };
+  };
+
   return {
     connect,
+    signInWithHome,
     disconnect,
     rules,
     returned,

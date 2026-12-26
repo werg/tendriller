@@ -142,21 +142,16 @@ export async function completeRecoveryWithKeyring(
   onKeyring: ((keyring: LogPrincipalIdentity) => Promise<unknown> | unknown) | null = null,
 ): Promise<{ readonly role: string | null; readonly keys: number; readonly vaultRecovered?: boolean }> {
   if (!onKeyring) return app.completeRecovery();
-  const entrance = await app.session.entrance();
-  const keyring = await entrance.completeRecovery();
-  try {
-    const keys = await app.unlockWith(keyring);
-    if (keys > 0) await app.caughtUp();
-    else await app.sync();
-    if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
-    const extra = await onKeyring(keyring);
-    const self = app.members().find(m => m.principalHex === app.id);
-    const vaultRecovered = Boolean(extra && typeof extra === 'object' && 'recovered' in extra && extra.recovered === true);
-    return { role: self?.role ?? null, keys, ...(extra && typeof extra === 'object' ? { vaultRecovered } : {}) };
-  } finally {
-    keyring.signingSeed.fill(0);
-    keyring.wrapSecretKey.fill(0);
-  }
+  let extra: unknown = null;
+  const result = await app.completeRecovery({
+    onKeyring: async keyring => {
+      if (app.holdsGroup) await app.caughtUp().catch(() => {});
+      if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
+      extra = await onKeyring(keyring);
+    },
+  });
+  const vaultRecovered = Boolean(extra && typeof extra === 'object' && 'recovered' in extra && (extra as { recovered?: unknown }).recovered === true);
+  return { ...result, ...(extra && typeof extra === 'object' ? { vaultRecovered } : {}) };
 }
 
 /**

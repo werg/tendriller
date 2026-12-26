@@ -172,7 +172,7 @@ export async function buildPublicArtifacts() {
       gzip: gzipSync(readFileSync(join(assets, 'broadcast-verify.mjs'))).length,
     };
   }
-  writeJson(join(runtime, 'inputs.json'), graphs['kernel.mjs'].inputs);
+  writeJson(join(runtime, 'inputs.json'), graphs['kernel.mjs']?.inputs ?? []);
   writeJson(join(runtime, 'build-metrics.json'), graphs);
   cpSync(join(root, 'node_modules/phonon-tts'), join(assets, 'tts'), { recursive: true });
   // Serve immutable Chronolog WASM binaries under public /_tendril/runtime/<id>/wasm/
@@ -190,7 +190,7 @@ export async function buildPublicArtifacts() {
     ['tendriller-icon-192.png', 'icon-192.png'],
     ['tendriller-icon-512.png', 'icon-512.png'],
     ['tendriller-favicon.ico', 'favicon.ico'],
-  ]) {
+  ] as const) {
     copyFileSync(join(root, 'docs/assets', source), join(assets, 'brand', target));
   }
   const resources = RUNTIME_RESOURCES.map(({ url, sha256: hash, type }) => ({ url, sha256: hash, type }));
@@ -935,11 +935,14 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
     const ordered = [...start];
     for (let i = 0; i < ordered.length; i++) {
       const file = ordered[i];
+      if (!file) continue;
       const full = join(homeOut, file);
       if (!existsSync(full)) continue;
       const src = readFileSync(full, 'utf8');
       for (const m of src.matchAll(/\b(?:from|import)\s*["'](\.[^"']+\.mjs)["']/gu)) {
-        const next = posix.normalize(posix.join(posix.dirname(file), m[1]));
+        const spec = m[1];
+        if (!spec) continue;
+        const next = posix.normalize(posix.join(posix.dirname(file), spec));
         if (!next.startsWith('..') && !seen.has(next) && existsSync(join(homeOut, next))) {
           seen.add(next);
           ordered.push(next);
@@ -1086,7 +1089,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     }),
   );
   // Loaded on demand and by few pages, and complete by themselves: no page's shared files are split for them
-  const standaloneEntries = ['core-home-signin', 'chronolog-zk-seat'].filter(name => Object.hasOwn(entryMap, name));
+  const standaloneEntries = ['core-home-signin', 'chronolog-zk-seat', 'chronolog-approval'].filter(name => Object.hasOwn(entryMap, name));
   const isolatedEntries = new Set(['kit-private-shell', 'kit-verified-worker', ...standaloneEntries]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
   const sdkCommon = {
@@ -1112,8 +1115,11 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       chunkNames: 'chunks/[name]-[hash]',
       metafile: true,
     }),
-    ...standaloneEntries.map(name => build({ ...sdkCommon, entryPoints: { [name]: entryMap[name] }, splitting: false })),
-    ...(Object.hasOwn(entryMap, 'kit-private-shell')
+    ...standaloneEntries.flatMap(name => {
+      const entry = entryMap[name];
+      return entry ? [build({ ...sdkCommon, entryPoints: { [name]: entry }, splitting: false })] : [];
+    }),
+    ...(entryMap['kit-private-shell']
       ? [
           build({
             ...sdkCommon,
@@ -1136,7 +1142,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
           }),
         ]
       : []),
-    ...(Object.hasOwn(entryMap, 'kit-verified-worker')
+    ...(entryMap['kit-verified-worker']
       ? [
           build({
             ...sdkCommon,
