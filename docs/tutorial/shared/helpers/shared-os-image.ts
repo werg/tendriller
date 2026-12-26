@@ -2,8 +2,7 @@
 // asks the host (`context.host`) which images its release admits and holds, sends the nodes of the
 // image this device ships only when the host lacks them (once for every page of the host), and
 // names the root; a device without the image package names the host's copy.
-import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
-import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore, encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import type * as WasmOs from '@chronolog/wasm-os';
 
@@ -94,8 +93,11 @@ export async function sharedOsImage(
   let local: Awaited<ReturnType<typeof os.osImageRoot>> | null = null;
   // A managed local fixture already filled its own release's image. Ancestor
   // node_modules must not cause another image to be installed in the page.
+  // Put the local image into a scratch store first so a host that already holds it (or receives it via
+  // uploadSharedImage) never causes app.cas to retain or re-upload 24,000+ shared image nodes.
+  const scratch = new ContentAddressedStore({ store: new MemoryBytesStore() });
   if (!preferHost) {
-    try { local = await os.osImageRoot(app.cas); }
+    try { local = await os.osImageRoot(scratch); }
     catch (error) { if (!String((error as Error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
   }
   if (local !== null) {
@@ -103,7 +105,7 @@ export async function sharedOsImage(
     if (entry === undefined) return null;
     if (entry.state !== 'complete') {
       if (!upload) return null;
-      await uploadSharedImage(app.cas, host, entry.root);
+      await uploadSharedImage(scratch, host, entry.root);
     }
     return local.ref;
   }

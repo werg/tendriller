@@ -11,8 +11,8 @@ import {
   type ApplicationInput,
   type ApplicationInputSchema,
   type ApplicationQuery,
-  type LogOperationInspection,
-} from '@chronolog/peer-session';
+} from '@chronolog/peer-session/browser';
+import type { LogOperationInspection } from '@chronolog/peer-session';
 import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { withStops, type PageStops } from '../contract/page-stops.ts';
 import { principalIdOf } from '../contract/principal.ts';
