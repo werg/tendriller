@@ -15,7 +15,7 @@ import { pageRoots } from "./lib/page-roots.mjs";
 import { precompress } from "./lib/precompress.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -543,11 +543,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   // General splitting creates dozens of files, each needing a host reservation.
   const chunks = join(dirname(fileURLToPath(import.meta.resolve("@chronolog/peer-session/browser"))), "chunks");
   const verifierFiles = readdirSync(chunks).filter(name =>
-    /^(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated)-[A-Z0-9]+\.mjs$/u.test(name)).sort();
+    /^(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated|finality-sequence-wasm\.generated|receipt-verifier-wasm)-[A-Z0-9]+\.mjs$/u.test(name)).sort();
   const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
   const homeWorkerOpts = tendrilManifest.worker && typeof tendrilManifest.worker === "object" && !Array.isArray(tendrilManifest.worker)
     ? tendrilManifest.worker
     : {};
+  const homeDisabledWorkerImports = new Set(["./local-sandbox.mjs", "./os-tools-worker.mjs", "./browser-os-setup.mjs"]);
   const tendrillerPackages = {
     name: "tendriller-packages",
     setup(builder) {
@@ -556,7 +557,15 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
         if (args.kind === "dynamic-import" && args.resolveDir === chunks && verifierFiles.includes(args.path.slice(2))) {
           return {path:args.path, external:true};
         }
+        // Home declares `sandbox: false` and `worker: { home: true }` (no localSandbox / osTools / browser-os-setup).
+        if (args.kind === "dynamic-import" && homeDisabledWorkerImports.has(args.path) && args.importer.includes("page-worker")) {
+          return { path: args.path, namespace: "home-disabled-worker" };
+        }
       });
+      builder.onLoad({ filter: /.*/, namespace: "home-disabled-worker" }, args => ({
+        contents: `throw new Error(${JSON.stringify(`${args.path} is not enabled on Personal Home`)});`,
+        loader: "js",
+      }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
       builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
@@ -581,7 +590,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
       });
     },
   };
-  await build({
+  const homeBuilt = await build({
     entryPoints: {
       page: join(homeSrc, "page.mjs"),
       worker: "virtual:home-worker",
@@ -599,20 +608,60 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     outExtension: { ".js": ".mjs" },
     assetNames: "[name]-[hash]",
     loader: { ".wasm": "file" },
+    metafile: true,
     plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
   });
+  // Coalesce esbuild's micro-chunks so Personal Home provisioning stores & browsers fetch far fewer files.
+  const homeEntries = [
+    "page.mjs",
+    "worker.mjs",
+    ...homeModules.map(name => `${name}.mjs`),
+    ...verifierFiles,
+  ];
+  const homeChunkFiles = Object.keys(/** @type {import("esbuild").Metafile} */ (homeBuilt.metafile).outputs)
+    .map(path => relative(homeOut, resolve(path)).replaceAll("\\", "/"))
+    .filter(path => path.endsWith(".mjs") && !homeEntries.includes(path));
+  if (homeChunkFiles.length > 0) {
+    mkdirSync(join(homeOut, "chunks"), { recursive: true });
+    await groupChunks({
+      directory: homeOut,
+      entries: homeEntries,
+      chunks: homeChunkFiles,
+      roots: [
+        ["page.mjs", "home-session.mjs"],
+        ["worker.mjs"],
+        ["first-run.mjs"],
+        ["dashboard.mjs"],
+        ["connect-arrival.mjs"],
+      ],
+      minify: true,
+    });
+  }
+  const staticClosure = (/** @type {string[]} */ start) => {
+    const seen = new Set(start);
+    const ordered = [...start];
+    for (let i = 0; i < ordered.length; i++) {
+      const file = ordered[i];
+      const full = join(homeOut, file);
+      if (!existsSync(full)) continue;
+      const src = readFileSync(full, "utf8");
+      for (const m of src.matchAll(/\b(?:from|import)\s*["'](\.[^"']+\.mjs)["']/gu)) {
+        const next = posix.normalize(posix.join(posix.dirname(file), m[1]));
+        if (!next.startsWith("..") && !seen.has(next) && existsSync(join(homeOut, next))) {
+          seen.add(next);
+          ordered.push(next);
+        }
+      }
+    }
+    return ordered;
+  };
   // Preload the entry and session modules (and their shared chunks) alongside index.html.
   // Keep dashboard.mjs out of boot hints: first-run access setup must not fetch it when
   // redirecting to another page, and automatic signup preloads it at low priority after worker start.
-  const homeStaticChunks = [];
-  for (const entryName of ['page.mjs', 'home-session.mjs']) {
-    const src = readFileSync(join(homeOut, entryName), 'utf8');
-    for (const m of src.matchAll(/\b(?:from|import)\s*["']\.\/(chunk-[^"']+\.mjs)["']/gu)) {
-      if (!homeStaticChunks.includes(m[1])) homeStaticChunks.push(m[1]);
-    }
-  }
-  const boot = pageBootHints(['page.mjs', 'home-session.mjs', ...homeStaticChunks]);
+  const homeBootModules = staticClosure(["page.mjs", "home-session.mjs"]);
+  const homeWorkerModules = staticClosure(["worker.mjs"]);
+  const boot = pageBootHints(homeBootModules, { modules: homeWorkerModules });
   writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
   <link rel="preload" href="./configuration.json" as="fetch">
@@ -754,7 +803,19 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
       ...sdkCommon,
       entryPoints: { "kit-private-shell": entryMap["kit-private-shell"] },
-      chunkNames: "chunks/shell-[name]-[hash]",
+      splitting: false,
+      plugins: [
+        {
+          name: "external-private-shell-lazy",
+          setup(b) {
+            b.onResolve({ filter: /^\.\/devices-view\.mjs$/ }, args =>
+              args.kind === "dynamic-import" ? { path: "./kit-devices-view.mjs", external: true } : undefined);
+            b.onResolve({ filter: /^\.\/page-api\.mjs$/ }, args =>
+              args.kind === "dynamic-import" ? { path: "./kit-page-api.mjs", external: true } : undefined);
+          },
+        },
+        ...sdkCommon.plugins,
+      ],
     })] : []),
     ...(Object.hasOwn(entryMap, "kit-verified-worker") ? [build({
       ...sdkCommon,

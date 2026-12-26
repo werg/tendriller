@@ -330,7 +330,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
     if (!lock.meta.changes) return choices(env, account, next, true, 'Your Home is being prepared in another tab. Continue setup in a moment.');
     try {
-      home = (await provisionHomeWithSteward(env, {accountId:account})).open_url;
+      home = (await provisionHomeWithSteward(env, {accountId:account, skipExistingCheck:true})).open_url;
     } catch (error) {
       return choices(env, account, next, true, error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.');
     } finally {

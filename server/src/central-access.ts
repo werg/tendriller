@@ -321,7 +321,7 @@ const latest = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
 /** Deliver once the service call that changed the authority has returned. */
 export function scheduleCentralDelivery(t: Tendril): void {
   if (scheduled.has(t)) return;
-  const delivery: Promise<readonly GroupLockbox[]> = new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
+  const delivery: Promise<readonly GroupLockbox[]> = Promise.resolve().then(() => {
     scheduled.delete(t);
     return sealCentralKeys(t);
   }).catch(() => []).finally(() => { if (latest.get(t) === delivery) latest.delete(t); });
@@ -362,7 +362,7 @@ async function sealCentralKeys(t: Tendril): Promise<readonly GroupLockbox[]> {
   if (!keyring || logId === null) return [];
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
   if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current!.keyring!, CENTRAL_KEYRING_ROLE)) return [];
-  return sealKeyringKeys(t, keyring);
+  return sealKeyringKeys(t, keyring, regs);
 }
 
 /**

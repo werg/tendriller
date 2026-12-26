@@ -839,6 +839,20 @@ export async function openLogPage({
   let /** @type {DomainLogGenesis | undefined} */ genesis, created = false, joined = false, /** @type {import('./log-forks.mjs').ForkSeed | null} */ seed = null, restoring = false,
     /** Home's seal, when the log this device made carries it. @type {import('./log-home-keyring.mjs').HomeSealRef | null} */ firstSeal = null;
   let /** @type {OpenedLogPage['restored'] | null} */ restored = null, /** @type {OpenedLogPage['restoreError'] | null} */ restoreError = null;
+  // The host's fresh sign-in attestation of this device for the signed-in account (a join, or a
+  // guardian recovery request, session/log-recovery.mjs). Declared before `openSessionInstance` so
+  // a cold signed-in device starts its attestation in parallel with loading the session runtime.
+  const signIn = async () => (attest ? attest(identity.publicKeyHex) : /** @type {Awaited<ReturnType<SignIn>>} */ (await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
+  }))));
+  /** @type {ReturnType<SignIn> | null} */
+  let early = null;
+  const startEarlyAttest = () => {
+    if (early === null) {
+      early = signIn();
+      early.catch(() => {});
+    }
+  };
   try {
   try {
     page = await pageLookup;
@@ -847,6 +861,11 @@ export async function openLogPage({
     ({ page, genesis: offlineGenesis } = kept);
   }
   accountId = page.accountId || null;
+  // On a cold signed-in open of an existing log, start fetching the host's sign-in attestation now
+  // so it completes while `openSessionInstance` loads Chronolog's runtime modules.
+  if (!offlineGenesis && page.logId && accountId && !page.invite && kept?.genesis?.logId !== page.logId) {
+    startEarlyAttest();
+  }
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
@@ -1082,11 +1101,6 @@ export async function openLogPage({
       await app.sync();
       await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     };
-    // The host's fresh sign-in attestation of this device for the signed-in account (a join, or a
-    // guardian recovery request, session/log-recovery.mjs)
-    const signIn = async () => (attest ? attest(identity.publicKeyHex) : /** @type {Awaited<ReturnType<SignIn>>} */ (await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
-    }))));
     // What an invitation's join carries beside its token: the account, as the host attests it, so that
     // the log knows whose device this is and lets in the person's other ones. Nobody is signed in: null.
     // So too where the host says that the sign-in would give more than the invitation.
@@ -1098,12 +1112,15 @@ export async function openLogPage({
       }
     };
     // A signed-in device that is no member yet asks for its attestation while it syncs: its join
-    // (or its first guest write) takes it
-    let early = !warm && !created && page.accountId && !page.invite && !app.isMember() ? signIn() : null;
-    early?.catch(() => {});
+    // (or its first guest write) takes it. On a private log (no public domains) where the device is
+    // not a member yet, `app.sync()` before joining would always fail `boot` (400 unauthorized) +
+    // `standing`: skip the doomed pre-join sync and join directly once attested.
+    const skipPreJoinSync = !warm && !created && Boolean(page.accountId) && !page.invite && !app.isMember()
+      && !genesis.domains.some(domain => domainLabel(domain) === 'public');
+    if (!warm && !created && page.accountId && !page.invite && !app.isMember()) startEarlyAttest();
     const attestation = () => { const given = early ?? signIn(); early = null; return given; };
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
-    else await catchUp();
+    else if (!skipPreJoinSync) await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
     // On a page that takes guest writes (`write`, `write-anonymous` access), a signed-in visitor the
@@ -1131,7 +1148,7 @@ export async function openLogPage({
     };
     const account = page.accountId;
     if (!app.isMember() && account && !page.invite) {
-      if (writesAsGuest()) {
+      if (!skipPreJoinSync && writesAsGuest()) {
         await renewGuest();
         // A guest whose account an administrator gives a role (say, the page's agent, for something
         // only members reach) joins at once, as its next open would: live signals and tunnels
@@ -1154,7 +1171,20 @@ export async function openLogPage({
         const displayName = await names.joinName();
         // Somebody an administrator removed joins no more; on an open page they read like anyone
         const signedIn = await attestation().catch((/** @type {{ code?: string }} */ error) => { if (error?.code === 'account_removed') return null; throw error; });
-        if (signedIn) await app.join({ accountId: account, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
+        if (signedIn) {
+          try {
+            await app.join({ accountId: account, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
+            if (skipPreJoinSync) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+          } catch (error) {
+            if (!skipPreJoinSync) throw error;
+            // If this identity was already admitted on the log (e.g. reused store) or join was refused,
+            // fall back to the standard sync path so status/standing reflect the log accurately.
+            await catchUp();
+            if (!app.isMember()) throw error;
+          }
+        } else if (skipPreJoinSync) {
+          await catchUp();
+        }
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }

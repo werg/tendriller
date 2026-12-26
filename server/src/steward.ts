@@ -11,7 +11,7 @@ import { selectedApplication } from './application';
 import { getAccountEntitlements } from './billing/entitlements';
 import { pageLogId } from './log-service';
 import type { Env } from './env';
-import { createVersion, storeContent, takeHeldContent, type VersionFile } from './files';
+import { createVersion, storeContents, takeHeldContent, type VersionFile } from './files';
 import { GROUP_ID_RE } from './groups/org-groups';
 import { getAccountHomes, setHomeTendril, type AccountHomes } from './home-tendrils';
 import { hostAttestationKey, requireHostAttestationIdentity } from './host-attestation';
@@ -69,6 +69,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     org?: string | null;
     teamId?: string;
     teamSlug?: string;
+    defaultParanoid?: boolean;
   };
   const accountId = typeof body.accountId === 'string' ? body.accountId : t.db.get<string | null>('owner_account', null);
   if (!accountId || accountId !== t.db.get<string | null>('owner_account', null)) throw new HttpError(400, 'missing_owner');
@@ -112,33 +113,56 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   // quotas (only personalized HTML/config count against the account).
   const principal = 'service:home';
   const assets = manifest.files.filter(file => file.path !== 'index.html');
+  const indexItem = manifest.files.find(file => file.path === 'index.html');
+  if (!indexItem) throw new HttpError(503, 'home_bundle_mismatch');
   const missing = new Set(await takeHeldContent(t, assets.map(file => file.sha256), { pageLimit, principal }));
-  const pending: HomeBundleManifest['files'][number][] = [];
-  for (const item of manifest.files) {
-    if (item.path === 'index.html' || missing.has(item.sha256)) {
-      pending.push(item);
+  const missingAssets: HomeBundleManifest['files'][number][] = [];
+  for (const item of assets) {
+    if (missing.has(item.sha256)) {
+      missingAssets.push(item);
     } else {
-      versionMap.set(item.path, { path:item.path, hash:item.sha256, type:item.type, size:item.size });
+      versionMap.set(item.path, { path: item.path, hash: item.sha256, type: item.type, size: item.size });
       entries[item.path] = item.blobRef;
     }
   }
 
-  // Keep the connection limit even when filling a cold host. Start the largest
-  // copies first and fill free slots without waiting for the slowest in a batch.
-  pending.sort((a, b) => b.size - a.size);
-  async function copyAssets() {
-    for (let item; (item = pending.shift());) {
-      let bytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${item.path}`);
-      const personalized = item.path === 'index.html';
-      if (personalized) bytes = encoder.encode(decoder.decode(bytes)
-        .replaceAll('{{title}}', escapeHtml(name)).replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin)));
-      const stored = await storeContent(t, blob(bytes), item.type, { pageLimit, principal: personalized ? null : principal });
-      if (!personalized && (stored.hash !== item.sha256 || stored.size !== item.size)) throw new HttpError(503, 'home_bundle_mismatch');
-      versionMap.set(item.path, { path:item.path, hash:stored.hash, type:item.type, size:stored.size });
-      entries[item.path] = personalized ? releaseBlobRef(bytes) : item.blobRef;
+  let bootHintsJson: string | undefined;
+  // Batch missing immutable Home assets into `storeContents` calls (up to 90 files / 8 MiB per
+  // batch, matching D1's `IN_CHUNK`) instead of per-file `storeContent` calls.
+  if (missingAssets.length > 0) {
+    missingAssets.sort((a, b) => b.size - a.size);
+    const ASSET_BATCH_MAX_FILES = 90;
+    const ASSET_BATCH_MAX_BYTES = 8 * 1024 * 1024;
+    for (let i = 0; i < missingAssets.length;) {
+      const batch: HomeBundleManifest['files'][number][] = [];
+      let batchBytes = 0;
+      while (i < missingAssets.length && batch.length < ASSET_BATCH_MAX_FILES && (batch.length === 0 || batchBytes + missingAssets[i]!.size <= ASSET_BATCH_MAX_BYTES)) {
+        const item = missingAssets[i++]!;
+        batch.push(item);
+        batchBytes += item.size;
+      }
+      const loaded = new Array<Uint8Array>(batch.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(6, batch.length) }, async () => {
+        for (let idx; (idx = next++) < batch.length;) {
+          loaded[idx] = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${batch[idx]!.path}`);
+        }
+      }));
+      const storedBatch = await storeContents(
+        t,
+        batch.map((item, idx) => ({ body: blob(loaded[idx]!), type: item.type })),
+        { pageLimit, principal, rewrite: false },
+      );
+      for (let idx = 0; idx < batch.length; idx++) {
+        const item = batch[idx]!;
+        const stored = storedBatch[idx]!;
+        if (stored.hash !== item.sha256 || stored.size !== item.size) throw new HttpError(503, 'home_bundle_mismatch');
+        if (item.path === 'tendriller-boot.json') bootHintsJson = decoder.decode(loaded[idx]!);
+        versionMap.set(item.path, { path: item.path, hash: stored.hash, type: item.type, size: stored.size });
+        entries[item.path] = item.blobRef;
+      }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, copyAssets));
 
   const upstreamSpec = {
     name: 'official-home',
@@ -168,9 +192,30 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
       access: { ...(definition.groups.access as Record<string, unknown>), members: ['role:admin'], agents: false },
     } : definition.groups } : {}),
   };
+  const [rawIndexBytes, rawHintsBytes] = await Promise.all([
+    readAssetBytes(t.env, baseOrigin, '/_tendril/home-bundle/index.html'),
+    bootHintsJson === undefined && versionMap.has('tendriller-boot.json')
+      ? readAssetBytes(t.env, baseOrigin, '/_tendril/home-bundle/tendriller-boot.json').catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  if (rawHintsBytes) bootHintsJson = decoder.decode(rawHintsBytes);
+  const entryHtml = decoder.decode(rawIndexBytes)
+    .replaceAll('{{title}}', escapeHtml(name))
+    .replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin));
+  const indexBytes = encoder.encode(entryHtml);
   const configBytes = encoder.encode(JSON.stringify(configObj, null, 2) + '\n');
-  const storedConfig = await storeContent(t, blob(configBytes), 'application/json', { pageLimit });
-  versionMap.set('configuration.json', { path: 'configuration.json', hash: storedConfig.hash, type: 'application/json', size: storedConfig.size });
+  // Store personalized index.html + configuration.json in one batched D1/R2 call.
+  const [storedIndex, storedConfig] = await storeContents(
+    t,
+    [
+      { body: blob(indexBytes), type: indexItem.type },
+      { body: blob(configBytes), type: 'application/json' },
+    ],
+    { pageLimit, rewrite: false },
+  );
+  versionMap.set('index.html', { path: 'index.html', hash: storedIndex!.hash, type: indexItem.type, size: storedIndex!.size });
+  entries['index.html'] = releaseBlobRef(indexBytes);
+  versionMap.set('configuration.json', { path: 'configuration.json', hash: storedConfig!.hash, type: 'application/json', size: storedConfig!.size });
   entries['configuration.json'] = releaseBlobRef(configBytes);
 
   const computedTreeRoot = releaseTreeRoot(entries);
@@ -180,7 +225,11 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   if (reserved && JSON.stringify(reserved) !== JSON.stringify(homeSetup)) throw new HttpError(409, 'home_setup_conflict');
   if (reserved && t.db.get<number>('current', 0) > 0) version = t.db.get<number>('current', 0);
   else await createVersion(t, versionMap, null, `owner:${accountId}`, {
-    entry: 'index.html', beforeCommit: async () => {},
+    entry: 'index.html',
+    entryHtml,
+    ...(bootHintsJson !== undefined ? { bootHintsJson } : {}),
+    ...(ent ? { versionRetention: ent.quotas.versionRetention } : {}),
+    beforeCommit: async () => {},
     commit: v => {
       version = v;
       setVersionTreeRoot(t, v, computedTreeRoot);
@@ -190,10 +239,12 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   });
 
   // Upstream watches are hints; never register them when the account defaults to Paranoid Mode.
-  const acctParanoid = t.env.ACCOUNTS
-    ? await t.env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
-        .bind(accountId).first<{ default_paranoid: number }>().then(r => r?.default_paranoid === 1, () => false)
-    : false;
+  const acctParanoid = typeof body.defaultParanoid === 'boolean'
+    ? body.defaultParanoid
+    : (t.env.ACCOUNTS
+      ? await t.env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
+          .bind(accountId).first<{ default_paranoid: number }>().then(r => r?.default_paranoid === 1, () => false)
+      : false);
   if (!acctParanoid) {
     await registerDefaultUpstreamWatch(t, {
       id: 'upstream',
@@ -205,7 +256,15 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     }).catch(() => {});
   }
 
-  return json({id:t.tid,version,logId:null,treeRoot:computedTreeRoot,homeSetup},201);
+  return json({
+    id: t.tid,
+    version,
+    logId: null,
+    treeRoot: computedTreeRoot,
+    homeSetup,
+    open_url: t.mainOpenUrl(),
+    bare_url: t.barePageUrl(),
+  }, 201);
 }
 
 async function readAssetBytes(env: Env, origin: string, path: string): Promise<Uint8Array> {
@@ -233,7 +292,7 @@ const provisionInFlight = new Map<string, Promise<{
  */
 export async function provisionHomeWithSteward(
   env: Env,
-  options: { accountId: string; name?: string; org?: string | null; replaceExisting?: boolean },
+  options: { accountId: string; name?: string; org?: string | null; replaceExisting?: boolean; skipExistingCheck?: boolean },
 ): Promise<{
   id: string;
   name: string;
@@ -256,7 +315,7 @@ export async function provisionHomeWithSteward(
 
 async function provisionHomeWithStewardInner(
   env: Env,
-  options: { accountId: string; name?: string; org: string | null; replaceExisting?: boolean },
+  options: { accountId: string; name?: string; org: string | null; replaceExisting?: boolean; skipExistingCheck?: boolean },
 ): Promise<{
   id: string;
   name: string;
@@ -277,7 +336,7 @@ async function provisionHomeWithStewardInner(
     resolvedOrgScope = resolved.scope;
   }
 
-  if (!options.replaceExisting) {
+  if (!options.replaceExisting && !options.skipExistingCheck) {
     const existingHomes = await getAccountHomes(env, options.accountId).catch(() => ({ account: null, orgs: [] }));
     const existing = resolvedOrgScope
       ? existingHomes.orgs.find(o => o.scope === resolvedOrgScope) ?? null
@@ -320,21 +379,17 @@ async function provisionHomeWithStewardInner(
     const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     throw new HttpError(bootRes.status, err?.error?.code ?? 'steward_bootstrap_failed', err?.error?.message ?? 'Could not bootstrap Home Tendril.');
   }
-  await bootRes.body?.cancel();
+  const boot = await bootRes.json() as { open_url?: string; bare_url?: string };
   const home = await setHomeTendril(env, { accountId: options.accountId, agentId: null, pageId: created.id, org });
   const targetEntry = org ? home.orgs.find(o => o.id === created.id) : home.account;
-  const bareUrl = targetEntry?.bare_url ?? created.page_url;
-  const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/account/summary', {
-    headers: { 'x-account-id': options.accountId },
-  })).catch(() => null);
-  const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
-  const openUrl = summary?.open_url ?? created.open_url ?? bareUrl;
+  const bareUrl = boot.bare_url ?? targetEntry?.bare_url ?? created.page_url;
+  const openUrl = boot.open_url ?? created.open_url ?? bareUrl;
   return {
     id: created.id,
     name: title,
-    page_url: summary?.bare_url ?? bareUrl,
+    page_url: bareUrl,
     open_url: openUrl,
-    bare_url: summary?.bare_url ?? bareUrl,
+    bare_url: bareUrl,
     home,
   };
 }
@@ -402,13 +457,9 @@ export async function provisionTeamHomeWithSteward(
     const err = await bootRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     throw new HttpError(bootRes.status, err?.error?.code ?? 'steward_bootstrap_failed', err?.error?.message ?? 'Could not bootstrap Team Home Tendril.');
   }
-  const boot = await bootRes.json() as { logId: string | null };
-  const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(created.id)).fetch(new Request('https://tendril.internal/account/summary', {
-    headers: { 'x-account-id': options.accountId },
-  })).catch(() => null);
-  const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
-  const bareUrl = summary?.bare_url ?? created.page_url;
-  const openUrl = summary?.open_url ?? created.open_url ?? bareUrl;
+  const boot = await bootRes.json() as { logId: string | null; open_url?: string; bare_url?: string };
+  const bareUrl = boot.bare_url ?? created.page_url;
+  const openUrl = boot.open_url ?? created.open_url ?? bareUrl;
   return {
     id: created.id,
     logId: boot.logId,

@@ -41,6 +41,16 @@ function parseFragmentBranch() {
 async function ensureServiceWorkerController(timeoutMs = 350) {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
+  // On a cold visit, the Service Worker's `install` handler precaches the publication before it
+  // activates and claims. If no active or waiting worker exists yet, waiting 350 ms just stalls
+  // first paint before falling back to Blob URLs anyway.
+  if (typeof navigator.serviceWorker.getRegistration === 'function') {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
+      if (!reg || (!reg.active && !reg.waiting)) return null;
+    } catch { /* fall through to bounded wait */ }
+  }
   return /** @type {Promise<ServiceWorker | null>} */ (new Promise(resolve => {
     let done = false;
     const finish = (/** @type {ServiceWorker | null} */ sw) => {
@@ -54,7 +64,7 @@ async function ensureServiceWorkerController(timeoutMs = 350) {
     const timer = setTimeout(() => finish(navigator.serviceWorker.controller ?? null), timeoutMs);
     navigator.serviceWorker.addEventListener('controllerchange', onChange);
     // The page runtime registers `_tendril/sw.js` with skipWaiting + clients.claim();
-    // wait briefly for it to claim this tab on a cold first visit, then fall back to Blob URLs.
+    // wait briefly for an active/waiting worker to claim this tab, then fall back to Blob URLs.
     navigator.serviceWorker.ready.then(() => {
       if (navigator.serviceWorker.controller) finish(navigator.serviceWorker.controller);
     }).catch(() => {});
@@ -66,7 +76,7 @@ async function ensureServiceWorkerController(timeoutMs = 350) {
  * @param {string} releaseId
  * @param {Map<string, ReleaseFile>} filesMap
  * @param {Promise<ServiceWorker | null>} controller
- * @param {(path: string, text: string) => string} patch
+ * @param {(path: string, text: string) => string} [patch]
  * @returns {Promise<boolean>}
  */
 async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
@@ -76,7 +86,7 @@ async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
   if (!sw) return false;
   const files = [...filesMap.entries()].map(([path, entry]) => ({
     path,
-    bytes: /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
+    bytes: patch && /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
     type: entry.type,
   }));
   return /** @type {Promise<boolean>} */ (new Promise(resolve => {
@@ -143,6 +153,7 @@ export function releaseModules(opened) {
     has: (/** @type {string} */ path) => files.has(path) || lazy.has(path),
     /** Whether anything had to be fetched. `dynamic`: also what it may import later. */
     async read(/** @type {string} */ path, { dynamic = false } = {}) {
+      if (lazy.size === 0) return false;
       let fetched = false;
       /** @type {Set<string>} */
       const seen = new Set();
@@ -159,7 +170,7 @@ export function releaseModules(opened) {
       return fetched;
     },
     /** `text` of module `path`, where dynamic imports wait for what is not here yet. */
-    patch: (/** @type {string} */ path, /** @type {string} */ text) => text.replace(DYNAMIC_IMPORT, (whole, _, spec) => {
+    patch: (/** @type {string} */ path, /** @type {string} */ text) => lazy.size === 0 ? text : text.replace(DYNAMIC_IMPORT, (whole, _, spec) => {
       const target = resolveRelativePath(path, spec);
       return spec.startsWith('/') || complete(target) ? whole : `window.__TENDRIL_PRIVATE__.importModule(${JSON.stringify(target)})`;
     }),
@@ -414,7 +425,10 @@ export async function openReadableRelease({ session, release, group = 'default',
     try {
       const opened = await open({ session, release: candidate });
       record.tried.push({ treeRoot: candidate.treeRoot, opened: true });
-      void rememberRelease(session, storage, group, branch, candidate);
+      // Seal the remembered release in the background without contending with immediate app boot.
+      const saveRemembered = () => { void rememberRelease(session, storage, group, branch, candidate); };
+      if (typeof setTimeout === 'function') setTimeout(saveRemembered, 250);
+      else saveRemembered();
       return opened;
     }
     catch (error) { record.tried.push({ treeRoot: candidate.treeRoot, error: String(thrown(error)?.code ?? thrown(error)?.message ?? error).slice(0, 200) }); throw error; }
@@ -753,7 +767,7 @@ export async function bootPrivateApp({
 
   const modules = releaseModules(opened);
   await modules.read(opened.entry);
-  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, modules.patch);
+  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, (opened.lazy?.length ?? 0) > 0 ? modules.patch : undefined);
   /** @type {Map<string, string>} */
   const blobUrls = new Map();
   /** @type {Element[]} */

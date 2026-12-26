@@ -354,8 +354,8 @@ async function updatePageSubdomain(
   }
 
   const semantic = isSemanticPageSubdomain(slug, tendrilId);
-  const ent = await getAccountEntitlements(env, accountId);
-  if (!semantic && !subdomainPlanAllowed(ent)) {
+  const ent = semantic ? null : await getAccountEntitlements(env, accountId);
+  if (ent && !subdomainPlanAllowed(ent)) {
     throw planRequiredSubdomainError(env, ent.plan);
   }
 
@@ -399,7 +399,7 @@ async function updatePageSubdomain(
   // Reassigning an existing name or assigning a free semantic `<slug>-<id4>` name never consumes a paid vanity slot.
   // Neither does replacing one's own; a name another administrator of the page's team chose is theirs.
   const existingIsVanity = existingForPage?.account_id === accountId && !isSemanticPageSubdomain(existingForPage.subdomain, tendrilId);
-  if (!semantic && !existingIsVanity && !displaced && !ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
+  if (ent && !semantic && !existingIsVanity && !displaced && !ent.unlimitedHost && ent.quotas.customSubdomains !== null) {
     const rows = await env.ACCOUNTS.prepare(
       "SELECT subdomain, tendril_id FROM page_subdomains WHERE account_id = ?",
     ).bind(accountId).all<{ subdomain: string; tendril_id: string }>();

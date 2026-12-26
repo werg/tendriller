@@ -75,7 +75,20 @@ export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis 
   worker.addEventListener("message", onMessage);
   worker.addEventListener("error", onError);
   // Queued until the Worker's module has evaluated; the plan arrives before anything else.
-  worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm-plan", urls: wasm });
+  let pageLogUrl: string | null = null;
+  if (typeof cfg.base === "string" && cfg.base) {
+    try { pageLogUrl = new URL("_tendril/log/page", new URL(cfg.base, location.href)).href; } catch { /* ignore */ }
+  }
+  worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm-plan", urls: wasm, ...(pageLogUrl ? { pageLogUrl } : {}) });
+  if (pageLogUrl) {
+    const url = pageLogUrl;
+    fetch(url, { credentials: "same-origin", cache: "no-store" })
+      .then(res => (res.ok ? res.json() : null))
+      .then(
+        data => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data }); } catch { /* Terminated. */ } },
+        () => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data: null }); } catch { /* Terminated. */ } },
+      );
+  }
   for (const url of wasm) {
     compileFromDocument(url).then(
       module => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm", url, module }); } catch { /* Terminated. */ } },

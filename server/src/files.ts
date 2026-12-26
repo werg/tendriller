@@ -233,10 +233,11 @@ export async function pruneOldestNonCurrentVersion(t: Tendril): Promise<{ pruned
 export async function storeContents(
   t: Tendril,
   files: readonly { readonly body: ArrayBuffer; readonly type: string }[],
-  options?: { pageLimit?: number | null; principal?: FilePrincipal },
+  options?: { pageLimit?: number | null; principal?: FilePrincipal; rewrite?: boolean },
 ): Promise<Array<{ hash: string; size: number }>> {
+  const rewrite = options?.rewrite ?? true;
   const objects = await Promise.all(files.map(async ({ body, type }) => ({
-    hash: await sha256Hex(body), size: body.byteLength, riskScore: () => scanContent(body), rewrite: true,
+    hash: await sha256Hex(body), size: body.byteLength, riskScore: () => scanContent(body), rewrite,
     put: (key: string) => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined),
   })));
   await storeObjects(t, objects, options);
@@ -444,8 +445,12 @@ async function storeObjects(t: Tendril, input: readonly StoredObject[], options?
           await Promise.all(Array.from({ length: Math.min(STORE_CONCURRENCY, writing.length) }, async () => {
             for (let file; (file = writing[next++]);) {
               const key = sharedFileKey(file.hash);
-              const head = await retryPublicationStorage(() => t.env.FILES.head(key));
-              if (!head || states.get(file.hash) === 'ready') await retryPublicationStorage(() => file.put(key));
+              if (states.get(file.hash) === 'ready') {
+                await retryPublicationStorage(() => file.put(key));
+              } else {
+                const head = await retryPublicationStorage(() => t.env.FILES.head(key));
+                if (!head) await retryPublicationStorage(() => file.put(key));
+              }
             }
           }));
           await sharedFilesStored(t.env, writing.map(file => file.hash));
@@ -535,7 +540,17 @@ function publicationIndex(t: Tendril, version: number): PublicationIndex | null 
  * before the page has a log: afterwards the log's `default` route names it).
  */
 export async function createVersion(t: Tendril, files: Map<string, VersionFile>, message: string | null, by: string | null,
-  options: { entry: string; branch?: string; isDefault?: boolean; beforeCommit: () => Promise<void>; commit: (version: number) => void }): Promise<number> {
+  options: {
+    entry: string;
+    branch?: string;
+    isDefault?: boolean;
+    beforeCommit: () => Promise<void>;
+    commit: (version: number) => void;
+    /** Optional in-memory entry HTML / boot hints text already verified by an internal caller (avoids R2 re-reads). */
+    entryHtml?: string;
+    bootHintsJson?: string;
+    versionRetention?: number | null;
+  }): Promise<number> {
   const entry = options.entry;
   const branch = options.branch ?? DEFAULT_BRANCH;
   if (!files.has(entry) || !isHtmlType(files.get(entry)!.type)) throw new HttpError(400, "bad_publication", "The publication requires its declared HTML entry");
@@ -555,10 +570,10 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   if (riskScore >= 5) riskFlags.push("static_screening");
   const owner = t.db.get<string | null>("owner_account", null);
   const [account, ent] = await Promise.all([
-    owner ? t.env.ACCOUNTS.prepare("SELECT created_at FROM accounts WHERE id = ?").bind(owner).first<{ created_at: number }>() : Promise.resolve(null),
-    owner ? cachedAccountEntitlements(t.env, owner).catch(() => null) : Promise.resolve(null),
+    riskScore >= 5 && owner ? t.env.ACCOUNTS.prepare("SELECT created_at FROM accounts WHERE id = ?").bind(owner).first<{ created_at: number }>() : Promise.resolve(null),
+    options.versionRetention !== undefined ? Promise.resolve(null) : (owner ? cachedAccountEntitlements(t.env, owner).catch(() => null) : Promise.resolve(null)),
   ]);
-  const retentionCap = ent?.quotas.versionRetention ?? DEFAULT_VERSION_RETENTION;
+  const retentionCap = options.versionRetention !== undefined ? options.versionRetention : (ent?.quotas.versionRetention ?? DEFAULT_VERSION_RETENTION);
   const shouldHold = riskScore >= 5 && !!account && account.created_at > t.now() - 7 * 24 * 60 * 60_000;
   if (shouldHold) {
     await t.hold("High static screening score on young account");
@@ -569,22 +584,29 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   let authoredBranding: ReturnType<typeof extractAuthoredBranding> | null = null;
   try {
     const entryFile = files.get(entry);
-    if (entryFile && t.env.FILES) {
-      const obj = await storedFileObject(t.env, t.tid, entryFile.hash, { range: { offset: 0, length: 65536 } });
-      if (obj) {
-        const htmlHead = await obj.text();
-        authoredBranding = extractAuthoredBranding(htmlHead, files, allPageBases(t));
+    if (entryFile) {
+      let htmlHead: string | null = options.entryHtml !== undefined ? options.entryHtml.slice(0, 65536) : null;
+      if (htmlHead === null && t.env.FILES) {
+        const obj = await storedFileObject(t.env, t.tid, entryFile.hash, { range: { offset: 0, length: 65536 } });
+        if (obj) htmlHead = await obj.text();
       }
+      if (htmlHead !== null) authoredBranding = extractAuthoredBranding(htmlHead, files, allPageBases(t));
     }
   } catch { /* non-fatal; falls back to meta/generated icon */ }
   // The build's boot hints, validated against this version's files once (boot-hints.ts).
   let bootHints: BootHints | null = null;
   try {
     const hintsFile = files.get(BOOT_HINTS_PATH);
-    if (hintsFile && hintsFile.size <= 16 * 1024 && t.env.FILES) {
-      const obj = await storedFileObject(t.env, t.tid, hintsFile.hash);
-      const served = new Map([...files.values()].map(file => [file.path, { ...file, type: servedFileType(file.path, file.type) }]));
-      if (obj) bootHints = parseBootHints(await obj.text(), served, entry);
+    if (hintsFile && hintsFile.size <= 16 * 1024) {
+      let hintsText: string | null = options.bootHintsJson !== undefined ? options.bootHintsJson : null;
+      if (hintsText === null && t.env.FILES) {
+        const obj = await storedFileObject(t.env, t.tid, hintsFile.hash);
+        if (obj) hintsText = await obj.text();
+      }
+      if (hintsText !== null) {
+        const served = new Map([...files.values()].map(file => [file.path, { ...file, type: servedFileType(file.path, file.type) }]));
+        bootHints = parseBootHints(hintsText, served, entry);
+      }
     }
   } catch { /* Non-fatal: the document loads without boot hints. */ }
   const publishedAt = t.now();

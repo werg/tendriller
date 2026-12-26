@@ -886,18 +886,19 @@ const DELIVERY_CHECKS_MAX = 65_536;
  * The keyring's session on the page log, kept while the object runs: booted once, each later use
  * only catches up with what the log gained since (a fresh boot replays the log's whole authority).
  */
-const keyringSessions = new WeakMap<Tendril, { readonly key: string; readonly host: LogServiceHost; readonly session: LogSession; readonly identity: LogPrincipalIdentity }>();
+const keyringSessions = new WeakMap<Tendril, { readonly key: string; readonly secretHex: string; readonly host: LogServiceHost; readonly session: LogSession; readonly identity: LogPrincipalIdentity }>();
 
 async function keyringSession(tendril: Tendril, logId: string, of: HostKeyring): Promise<LogSession> {
-  // A keyring acts for no account (it is admitted under its scope)
-  const keyring = await keyringOf(of.secretHex, of.saltHex);
-  const key = `${logId}:${keyring.publicKeyHex}`;
+  // Check the cached session before deriving ML-DSA-65 / ML-KEM-768 keys from `(secretHex, saltHex)`.
+  const key = `${logId}:${of.saltHex}`;
   const host = logServiceHost(tendril);
   const kept = keyringSessions.get(tendril);
-  if (kept?.key === key && kept.host === host) { wipeIdentity(keyring); return kept.session; }
+  if (kept?.key === key && kept.secretHex === of.secretHex && kept.host === host) return kept.session;
+  // A keyring acts for no account (it is admitted under its scope)
+  const keyring = await keyringOf(of.secretHex, of.saltHex);
   if (kept) wipeIdentity(kept.identity);
   const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
-  keyringSessions.set(tendril, { key, host, session, identity: keyring });
+  keyringSessions.set(tendril, { key, secretHex: of.secretHex, host, session, identity: keyring });
   return session;
 }
 /** The secret is forgotten: so is what this object still holds of it in memory. */
@@ -934,12 +935,15 @@ export type GroupLockbox = Awaited<ReturnType<typeof sealGroupLockbox>>;
  * epoch needs a pseudonym an administrator's device lists with its lockbox: it waits for one.
  * Returns the lockboxes it sealed and stored (a join's answer carries the joiner's, central-access.ts).
  */
-export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promise<GroupLockbox[]> {
+export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring, prefetchedRegs?: AuthorityRegisters): Promise<GroupLockbox[]> {
   const logId = pageLogId(tendril);
   if (logId === null) return [];
   const host = logServiceHost(tendril);
-  const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), cachedGenesis(host.service, logId)]);
-  const session = await keyringSession(tendril, logId, of);
+  const [regs, genesis, session] = await Promise.all([
+    prefetchedRegs ? Promise.resolve(prefetchedRegs) : host.service.authorityRegisters(logId),
+    cachedGenesis(host.service, logId),
+    keyringSession(tendril, logId, of),
+  ]);
   await session.bootFromHost();
   const view=session.authority;
   if (!view) return [];
@@ -969,8 +973,13 @@ export async function sealKeyringKeys(tendril: Tendril, of: HostKeyring): Promis
   const held = await session.lockboxPresence(wanted);
   const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
   if (!missing.length) return [];
-  // Earlier epochs' keys too: a member reads in order, so one it lacks stops it before later facts
-  await session.adoptGroupKeys(session.identity);
+  // Earlier epochs' keys too: a member reads in order, so one it lacks stops it before later facts.
+  // Skip fetching & decapsulating our own lockboxes when the cached session already holds every needed epoch key.
+  const needsAdopt = missing.some(({ group, epoch }) => {
+    const key = session.getGroupKey(group, epoch);
+    return key === null || key.epoch !== epoch;
+  });
+  if (needsAdopt) await session.adoptGroupKeys(session.identity);
   const lockboxes: GroupLockbox[] = [];
   for (const { group, epoch, recipientHex } of missing) {
     const key = session.getGroupKey(group, epoch);

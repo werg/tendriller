@@ -74,7 +74,7 @@ const FOLLOW_INTERVAL_MS = 60_000, FOLLOW_IDLE_MS = 10 * 60_000;
  * @typedef {{ derive?: OpenLogPageOptions['derive'], settlement?: OpenLogPageOptions['settlement'] | 'os', localSandbox?: true | null, osTools?: boolean | OsToolsConfig | null, home?: boolean,
  *   extensions?: unknown, prefetch?: OpenLogPageOptions['prefetch'], idlePrefetch?: OpenLogPageOptions['idlePrefetch'], residentTopics?: OpenLogPageOptions['residentTopics'],
  *   topicAffinity?: OpenLogPageOptions['topicAffinity'], processProofs?: OpenLogPageOptions['processProofs'] | true }} PageWorkerConfiguration */
-const documentWasm = (() => {
+const documentPrestart = (() => {
   if (self.name !== PRESTART_NAME) return null;
   /** @type {Map<string, { promise: Promise<WebAssembly.Module | null>, resolve: (module: WebAssembly.Module | null) => void }>} */
   const modules = new Map();
@@ -88,17 +88,49 @@ const documentWasm = (() => {
     }
     return entry;
   };
-  /** @type {(urls: Set<unknown>) => void} */
+  /** @type {(plan: { urls: Set<unknown>, pageLogUrl: string | null }) => void} */
   let planned = () => {};
-  const plan = new Promise(/** @param {(urls: Set<unknown>) => void} resolve */ resolve => { planned = resolve; });
+  const plan = new Promise(/** @param {(value: { urls: Set<unknown>, pageLogUrl: string | null }) => void} resolve */ resolve => { planned = resolve; });
+  /** @type {Map<string, { promise: Promise<unknown>, resolve: (data: unknown) => void }>} */
+  const pageLogs = new Map();
+  const pageLogSlot = (/** @type {string} */ href) => {
+    let entry = pageLogs.get(href);
+    if (!entry) {
+      /** @type {(data: unknown) => void} */
+      let resolve = () => {};
+      const promise = new Promise(/** @param {(data: unknown) => void} done */ done => { resolve = done; });
+      pageLogs.set(href, entry = { promise, resolve });
+    }
+    return entry;
+  };
+  let pageLogConsumed = false;
   self.addEventListener('message', ({ data }) => {
     // The plan is the first message; any other first message means there is none.
-    if (data?.protocol !== PRESTART_PROTOCOL) { planned(new Set()); return; }
-    if (data.type === 'wasm-plan') planned(new Set(Array.isArray(data.urls) ? data.urls : []));
-    else if (data.type === 'wasm' && typeof data.url === 'string') slot(data.url).resolve(data.module instanceof WebAssembly.Module ? data.module : null);
+    if (data?.protocol !== PRESTART_PROTOCOL) { planned({ urls: new Set(), pageLogUrl: null }); return; }
+    if (data.type === 'wasm-plan') {
+      planned({
+        urls: new Set(Array.isArray(data.urls) ? data.urls : []),
+        pageLogUrl: typeof data.pageLogUrl === 'string' ? data.pageLogUrl : null,
+      });
+    } else if (data.type === 'wasm' && typeof data.url === 'string') {
+      slot(data.url).resolve(data.module instanceof WebAssembly.Module ? data.module : null);
+    } else if (data.type === 'page-log' && typeof data.url === 'string') {
+      pageLogSlot(data.url).resolve(data.data && typeof data.data === 'object' ? data.data : null);
+    }
   });
-  return async (/** @type {string} */ href) => (await plan).has(href) ? slot(href).promise : null;
+  return {
+    wasm: async (/** @type {string} */ href) => (await plan).urls.has(href) ? slot(href).promise : null,
+    pageLog: async (/** @type {string} */ href) => {
+      if (pageLogConsumed) return null;
+      const { pageLogUrl } = await plan;
+      if (pageLogUrl !== href) return null;
+      pageLogConsumed = true;
+      return pageLogSlot(href).promise;
+    },
+  };
 })();
+const documentWasm = documentPrestart?.wasm ?? null;
+const documentPageLog = documentPrestart?.pageLog ?? null;
 
 const downloadWasm = async (/** @type {string} */ href) => {
   // A 5xx or a dropped connection is a transient owner failure: the tab opens a new Worker on backoff.
@@ -140,12 +172,34 @@ let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worke
  * compiled for this Worker if supplied by an earlier host, else fetched
  * here with byte progress (the tab shows it while a fold waits on it).
  */
+const SQLITE_HINT_KEY = 'tendriller/uses-sqlite';
+/** @type {Promise<WebAssembly.Module> | null} */
+let prewarmedSqliteWasm = null;
+/** @type {{ put?: (key: string, value: Uint8Array) => Promise<void> } | null} */
+let sqliteHintStore = null;
+
 /** @param {Parameters<typeof fetchWasmModule>[1]} context */
 async function loadSqliteWasm(context) {
+  if (prewarmedSqliteWasm) {
+    try { return await prewarmedSqliteWasm; } catch { prewarmedSqliteWasm = null; }
+  }
   const href = new URL(/** @type {string} */ (/** @type {unknown} */ (sqliteWasmUrl)), self.location.href).href;
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
-  return span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
+  const mod = await span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
+  void sqliteHintStore?.put?.(SQLITE_HINT_KEY, new Uint8Array([1])).catch(() => {});
+  return mod;
+}
+
+function prewarmSqliteIfHinted() {
+  if (REDUCER_WORKER || !IN_WORKER_SCOPE || prewarmedSqliteWasm) return;
+  const href = new URL(/** @type {string} */ (/** @type {unknown} */ (sqliteWasmUrl)), self.location.href).href;
+  prewarmedSqliteWasm = (async () => {
+    const compiled = await documentWasm?.(href);
+    if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
+    return span('worker:sqlite-fetch', () => downloadWasm(href));
+  })();
+  prewarmedSqliteWasm.catch(() => { prewarmedSqliteWasm = null; });
 }
 
 /**
@@ -409,7 +463,10 @@ export function servePageWorker({
         async openSession({ signal: openSignal, rtcEndpoint }) {
           const base = pageApiBase(configuration);
           const pageInfo = startPageLookup(async () => {
-            const info = await fetchPageLog(base, { signal: openSignal });
+            const pageLogHref = new URL('_tendril/log/page', base).href;
+            const prestarted = documentPageLog ? await documentPageLog(pageLogHref) : null;
+            const info = /** @type {import('@tendriller/core/log-page').PageLogInfo} */ (prestarted ?? await fetchPageLog(base, { signal: openSignal }));
+            if (prestarted) mark('worker:page-log-from-document');
             if (info && !info.logId && (info.role === 'owner' || info.mayCreate === true)) {
               try { self.postMessage?.({ protocol: TAB_OWNER_PROTOCOL, type: 'status', stage: 'creating-log' }); } catch {}
             }
@@ -418,6 +475,10 @@ export function servePageWorker({
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
           const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/kernel')]);
+          sqliteHintStore = store;
+          // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
+          // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.
+          void store.get(SQLITE_HINT_KEY).then(hint => { if (hint) prewarmSqliteIfHinted(); }).catch(() => {});
           try {
             const builtins = workerBuiltins();
             // Each log has one of its own: a session disposes its sandbox when it closes
@@ -453,7 +514,14 @@ export function servePageWorker({
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
             // Speculatively batch-prefetch & decrypt the encrypted UI while the Worker completes
             // its ready handshake to the tab so `privatePub.open` resolves immediately from RAM.
-            if (configuration.privateApp === true) prewarmPrivateRelease(opened.app);
+            // On a cold visit where checkpoints install asynchronously, trigger prewarm the moment
+            // `tendriller.releases` first becomes readable.
+            let stopPrewarm = () => {};
+            if (configuration.privateApp === true && !prewarmPrivateRelease(opened.app)) {
+              stopPrewarm = opened.app.onChange(() => {
+                if (prewarmPrivateRelease(opened.app)) stopPrewarm();
+              });
+            }
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
             // referencing the host's shared OS image in the background (0 OS bytes uploaded).
@@ -609,7 +677,7 @@ export function servePageWorker({
                 : { extensions: owned }),
               onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
-                stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
+                stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
                 await page.close?.().catch(() => {}); await /** @type {Promise<unknown> | undefined} */ (local?.close?.())?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },

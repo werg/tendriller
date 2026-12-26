@@ -625,18 +625,28 @@ export async function handleStatelessLogRoute(
       const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
       authorityMark = crypto.randomUUID();
       // The Worker that committed the change is authoritative for these columns (a lagging page
-      // object never writes them): open reads and writes, paranoid mode, and who takes part
-      await authorityStatement(env, tid, after, authorityMark).run();
-      invalidateNotaryPage(tid);
+      // object never writes them): open reads and writes, paranoid mode, and who takes part.
+      // Batch authority + participant mirrors into one D1 round trip when possible.
+      const authStmt = authorityStatement(env, tid, after, authorityMark);
+      let extraStatements: D1PreparedStatement[] = [];
       if (effectiveLogId) {
-        // The change is committed: a failure here is logged, never turned into a failed write the client retries
         try {
-          const statements = memberStatements(env, tid, await cachedGenesis(host.service, effectiveLogId), before, after);
-          if (statements.length) await env.ACCOUNTS.batch(statements);
+          extraStatements = memberStatements(env, tid, await cachedGenesis(host.service, effectiveLogId), before, after);
         } catch (err) {
           console.error('page participants mirror failed', tid, err);
         }
       }
+      if (extraStatements.length) {
+        try {
+          await env.ACCOUNTS.batch([authStmt, ...extraStatements]);
+        } catch (err) {
+          console.error('page participants mirror failed', tid, err);
+          await authStmt.run();
+        }
+      } else {
+        await authStmt.run();
+      }
+      invalidateNotaryPage(tid);
       const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
       const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
       if (
