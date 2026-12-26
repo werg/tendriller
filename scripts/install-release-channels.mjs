@@ -36,8 +36,12 @@ async function status(base) {
   return res.json();
 }
 
+const isSetupReceipt = (receipt, slug) =>
+  (receipt?.action === 'setup-releases' && receipt.slug === slug) ||
+  (receipt?.action === 'team.releases' && receipt.params?.op === 'setup' && receipt.params?.slug === slug);
+
 export async function installChannels(receipt, slug, { read, create } = github, load = status) {
-  if (receipt?.action !== 'setup-releases' || receipt.slug !== slug || receipt.state !== 'completed')
+  if (!isSetupReceipt(receipt, slug) || receipt.state !== 'completed')
     throw Error('A completed owner review for this team is required.');
   const { base, pins } = releasePins(JSON.stringify(receipt.result));
   const targets = targetsFor(base);
@@ -80,7 +84,7 @@ async function main() {
     throw Error('Use a workspace of tendriller.dev or staging.tendriller.dev.');
   const args = values.request ? ['request', values.request] : ['setup-releases', values.team];
   const result = await teamCommand(ws, args, { check: values.check });
-  if (result.slug !== values.team || result.action !== 'setup-releases') throw Error('Wrong request for this team.');
+  if (!isSetupReceipt(result, values.team)) throw Error('Wrong request for this team.');
   if (values.check || result.state !== 'completed') return result;
   return installChannels(result, values.team);
 }

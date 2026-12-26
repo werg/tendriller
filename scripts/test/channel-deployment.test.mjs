@@ -180,4 +180,9 @@ test('owner-approved installation validates every target before creation and res
   const own = { ...result, base: 'https://staging.tendriller.dev/team/releases/bbbbbbbbbbbb' };
   assert.equal((await installChannels({ ...receipt, result: own }, 'example', store, active)).created, 1);
   assert.deepEqual([...data.keys()], ['repos/werg/tendriller/environments/staging/variables']);
+  // Unified agent-actions receipt shape (`team.releases` with params.{slug, op})
+  data.clear();
+  const unified = { action: 'team.releases', params: { slug: 'example', op: 'setup' }, state: 'completed', result };
+  assert.equal((await installChannels(unified, 'example', store, active)).created, 3);
+  await assert.rejects(installChannels({ ...unified, params: { slug: 'example', op: 'pause' } }, 'example', store, active), /completed/);
 });
