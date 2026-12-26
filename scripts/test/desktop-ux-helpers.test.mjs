@@ -454,3 +454,163 @@ test('diffLines, parseFileLocation, extractBuildErrorLocation, and longestCommon
   assert.equal(longestCommonPrefix(['alpha', 'beta']), '');
   assert.equal(longestCommonPrefix([]), '');
 });
+
+test('shouldUpdateMountedWindow filters snapshot updates by relevant topics per window kind', async () => {
+  const { shouldUpdateMountedWindow } = await import('../../docs/tutorial/templates/desktop/desktop-store.mjs');
+
+  const terminal = { kind: 'terminal', procTopic: 'proc-tree/sh-1', appName: null, isLocal: false };
+  const tui = { kind: 'tui', procTopic: 'proc-tree/nano-1', appName: 'nano', isLocal: false };
+  const explorer = { kind: 'file-explorer', procTopic: undefined, appName: null, isLocal: true };
+  const preview = { kind: 'live-preview', procTopic: undefined, appName: null, isLocal: true };
+  const procs = { kind: 'procs', procTopic: undefined, appName: null, isLocal: true };
+  const browser = { kind: 'shared-browser', procTopic: undefined, appName: null, isLocal: true };
+  const notebook = { kind: 'gui', procTopic: undefined, appName: 'notebook', isLocal: false };
+  const chess = { kind: 'gui', procTopic: undefined, appName: 'chess', isLocal: false };
+
+  // Null, undefined, or empty changedTopics always triggers an update (local UI sync / full refresh).
+  for (const win of [terminal, tui, explorer, preview, procs, browser, notebook, chess]) {
+    assert.equal(shouldUpdateMountedWindow(win, null), true);
+    assert.equal(shouldUpdateMountedWindow(win, undefined), true);
+    assert.equal(shouldUpdateMountedWindow(win, new Set()), true);
+    assert.equal(shouldUpdateMountedWindow(win, new Set(['wm'])), true, 'wm updates every window');
+  }
+
+  // Unrelated process tree change: skips terminal/tui/explorer/preview/browser/chess/notebook, updates matching procTopic & procs.
+  const otherTree = new Set(['proc-tree/other-9']);
+  assert.equal(shouldUpdateMountedWindow(terminal, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(tui, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(explorer, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(preview, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(browser, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(notebook, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(chess, otherTree), false);
+  assert.equal(shouldUpdateMountedWindow(procs, otherTree), true);
+
+  // Matching procTopic updates only the attached window (and Process Manager).
+  assert.equal(shouldUpdateMountedWindow(tui, new Set(['proc-tree/nano-1'])), true);
+  assert.equal(shouldUpdateMountedWindow(terminal, new Set(['proc-tree/sh-1'])), true);
+  assert.equal(shouldUpdateMountedWindow(tui, new Set(['proc-tree/sh-1'])), false);
+
+  // VFS change updates explorer, preview, and terminal, but skips unrelated tui/procs/browser/gui.
+  const vfsChange = new Set(['vfs']);
+  assert.equal(shouldUpdateMountedWindow(explorer, vfsChange), true);
+  assert.equal(shouldUpdateMountedWindow(preview, vfsChange), true);
+  assert.equal(shouldUpdateMountedWindow(terminal, vfsChange), true);
+  assert.equal(shouldUpdateMountedWindow(tui, vfsChange), false);
+  assert.equal(shouldUpdateMountedWindow(procs, vfsChange), false);
+  assert.equal(shouldUpdateMountedWindow(browser, vfsChange), false);
+  assert.equal(shouldUpdateMountedWindow(chess, vfsChange), false);
+
+  // Journals & OS topic update terminal; notebook kernel tree updates notebook GUI.
+  assert.equal(shouldUpdateMountedWindow(terminal, new Set(['os/journals'])), true);
+  assert.equal(shouldUpdateMountedWindow(explorer, new Set(['os/journals'])), false);
+  assert.equal(shouldUpdateMountedWindow(notebook, new Set(['proc-tree/nb-42'])), true);
+  assert.equal(shouldUpdateMountedWindow(chess, new Set(['proc-tree/nb-42'])), false);
+  assert.equal(shouldUpdateMountedWindow(browser, new Set(['browser'])), true);
+  assert.equal(shouldUpdateMountedWindow(terminal, new Set(['browser'])), false);
+});
+
+test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fingerprint before deep sameValue and still detects nested changes', async () => {
+  const { localSandboxExtensions } = await import('../../docs/tutorial/shared/helpers/local-sandbox.mjs');
+  /** @type {Record<string, any>} */
+  let currentProcs = {};
+  const ext = localSandboxExtensions({
+    app: fake({
+      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] },
+      async branch() {
+        return {
+          async submit() {
+            return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: currentProcs } } };
+          },
+          async close() {},
+        };
+      },
+    }),
+  });
+  try {
+    const makeProc = (/** @type {Record<string, unknown>} */ overrides = {}, onDeepRead = () => {}) => {
+      const obj = {
+        pid: 'p1',
+        step: 1,
+        stateRoot: 'root-1',
+        checkpointRoot: 'ckpt-1',
+        status: 'waiting',
+        stdout: 'hi',
+        stdoutBytes: 2,
+        stderr: '',
+        stderrBytes: 0,
+        ...overrides,
+      };
+      Object.defineProperty(obj, 'permissions', {
+        enumerable: true,
+        get() {
+          onDeepRead();
+          return overrides.permissions ?? { compute: 'owner' };
+        },
+      });
+      return obj;
+    };
+
+    // Baseline submit (processBase: null) establishes the baseline token.
+    currentProcs = { p1: makeProc() };
+    const r0 = /** @type {{ processRows: any[], processToken: string }} */ (await ext.methods['sandbox.submit']({
+      domain: 'os',
+      updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
+      processBase: null,
+    }));
+    assert.equal(r0.processRows.length, 1);
+    assert.equal(r0.processRows[0].length, 2);
+
+    // Unchanged ProcRecord emits compact `[pid]` delta row.
+    currentProcs = { p1: makeProc() };
+    const r1 = /** @type {{ processRows: any[], processToken: string }} */ (await ext.methods['sandbox.submit']({
+      domain: 'os',
+      updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
+      processBase: r0.processToken,
+    }));
+    assert.deepEqual(r1.processRows, [['p1']]);
+
+    // Scalar fingerprint differences (`status`, `stateRoot`, `stdoutBytes`, `stderrBytes`, `step`)
+    // must short-circuit BEFORE recursing into `permissions`.
+    let token = r1.processToken;
+    for (const [label, patch] of [
+      ['status', { status: 'exited' }],
+      ['stateRoot', { status: 'exited', stateRoot: 'root-2' }],
+      ['stdoutBytes', { status: 'exited', stateRoot: 'root-2', stdoutBytes: 9 }],
+      ['stderrBytes', { status: 'exited', stateRoot: 'root-2', stdoutBytes: 9, stderrBytes: 4 }],
+      ['step', { status: 'exited', stateRoot: 'root-2', stdoutBytes: 9, stderrBytes: 4, step: 2 }],
+    ]) {
+      let deepReads = 0;
+      currentProcs = { p1: makeProc(/** @type {Record<string, unknown>} */ (patch), () => { deepReads++; }) };
+      const res = /** @type {{ processRows: any[], processToken: string }} */ (await ext.methods['sandbox.submit']({
+        domain: 'os',
+        updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
+        processBase: token,
+      }));
+      assert.equal(deepReads, 0, `${label} diff must short-circuit before deep sameValue`);
+      assert.equal(res.processRows[0].length, 2, `${label} diff must emit updated row`);
+      token = res.processToken;
+    }
+
+    // Regression check: nested `permissions` change with identical scalar fingerprint MUST still be detected!
+    currentProcs = {
+      p1: makeProc({
+        status: 'exited',
+        stateRoot: 'root-2',
+        stdoutBytes: 9,
+        stderrBytes: 4,
+        step: 2,
+        permissions: { compute: 'writers' },
+      }),
+    };
+    const rNested = /** @type {{ processRows: any[], processToken: string }} */ (await ext.methods['sandbox.submit']({
+      domain: 'os',
+      updates: [{ topic: 'procs', command: 'setPermissions', input: { command: 'setPermissions', arguments: {} } }],
+      processBase: token,
+    }));
+    assert.equal(rNested.processRows[0].length, 2, 'nested mutation without scalar diff must still be emitted');
+    assert.deepEqual(rNested.processRows[0][1].permissions, { compute: 'writers' });
+  } finally {
+    await ext.close();
+  }
+});

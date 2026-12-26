@@ -132,19 +132,86 @@ const documentPrestart = (() => {
 const documentWasm = documentPrestart?.wasm ?? null;
 const documentPageLog = documentPrestart?.pageLog ?? null;
 
+const WASM_CODE_CACHE = 'tendriller-wasm-code-v1';
+const IMMUTABLE_WASM_URL_RE = /(?:\/_tendril\/(?:runtime|assets)\/[^/]+\/|\/_publications\/[^/]+\/|-[A-Za-z0-9_-]{8,}\.wasm(?:$|\?))/u;
+
+/** @param {string} href */
+const isImmutableWasmUrl = href => /^https?:/u.test(href) && IMMUTABLE_WASM_URL_RE.test(href);
+
+/** @param {string} href */
+async function openWasmCodeCache(href) {
+  if (!isImmutableWasmUrl(href)) return null;
+  try {
+    if (typeof globalThis.caches?.open !== 'function') return null;
+    return await globalThis.caches.open(WASM_CODE_CACHE);
+  } catch {
+    return null;
+  }
+}
+
+/** @param {Response} response */
+async function compileWasmResponse(response) {
+  // Streaming needs the exact media type (the host serves every published .wasm with it).
+  if (typeof WebAssembly.compileStreaming === 'function' && /^application\/wasm\b/iu.test(response.headers.get('Content-Type') ?? '')) {
+    return await WebAssembly.compileStreaming(response);
+  }
+  return await WebAssembly.compile(await response.arrayBuffer());
+}
+
+/**
+ * Compile an immutable `.wasm` entry directly from `CacheStorage` via `WebAssembly.compileStreaming`
+ * so V8/SpiderMonkey can hit their persistent on-disk machine-code cache across Worker reloads.
+ * @param {string} href
+ * @param {Cache | null} [providedCache]
+ * @returns {Promise<WebAssembly.Module | null>}
+ */
+async function readCachedWasm(href, providedCache = undefined) {
+  const cache = providedCache !== undefined ? providedCache : await openWasmCodeCache(href);
+  if (!cache) return null;
+  try {
+    const cached = await cache.match(href);
+    if (!cached) return null;
+    const mod = await compileWasmResponse(cached);
+    mark('worker:wasm-from-cache', { url: href });
+    return mod;
+  } catch {
+    // Corrupted or unreadable cache entry: evict and fall back to network fetch.
+    void cache.delete(href).catch(() => {});
+    return null;
+  }
+}
+
 const downloadWasm = async (/** @type {string} */ href) => {
+  const cache = await openWasmCodeCache(href);
+  const cached = await readCachedWasm(href, cache);
+  if (cached) return cached;
   // A 5xx or a dropped connection is a transient owner failure: the tab opens a new Worker on backoff.
   const response = await fetchBootResponse(href);
+  const hasWasmMime = /^application\/wasm\b/iu.test(response.headers.get('Content-Type') ?? '');
+  const forCache = cache && typeof response.clone === 'function' ? response.clone() : null;
+  /** @type {WebAssembly.Module} */
+  let mod;
   try {
-    // Streaming needs the exact media type (the host serves every published .wasm with it).
-    if (typeof WebAssembly.compileStreaming === 'function' && /^application\/wasm\b/iu.test(response.headers.get('Content-Type') ?? '')) {
-      return await WebAssembly.compileStreaming(response);
-    }
-    return await WebAssembly.compile(await response.arrayBuffer());
+    mod = await compileWasmResponse(response);
   } catch (cause) {
+    void forCache?.body?.cancel?.().catch(() => {});
     // A truncated download does not compile; that is a transient host failure too.
     throw Object.assign(Error(`WASM ${href} arrived incomplete`), { code: 'host_unavailable', transient: true, cause });
   }
+  if (cache && forCache) {
+    const store = async () => {
+      const cacheRes = hasWasmMime
+        ? forCache
+        : new Response(forCache.body ?? await forCache.arrayBuffer(), {
+            status: forCache.status,
+            statusText: forCache.statusText,
+            headers: { 'Content-Type': 'application/wasm' },
+          });
+      await cache.put(href, cacheRes);
+    };
+    void store().catch(() => { void forCache.body?.cancel?.().catch(() => {}); });
+  }
+  return mod;
 };
 
 const compileWasm = async (/** @type {string | URL} */ url) => {
@@ -186,6 +253,11 @@ async function loadSqliteWasm(context) {
   const href = new URL(/** @type {string} */ (/** @type {unknown} */ (sqliteWasmUrl)), self.location.href).href;
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
+  const cached = await readCachedWasm(href);
+  if (cached) {
+    void sqliteHintStore?.put?.(SQLITE_HINT_KEY, new Uint8Array([1])).catch(() => {});
+    return cached;
+  }
   const mod = await span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
   void sqliteHintStore?.put?.(SQLITE_HINT_KEY, new Uint8Array([1])).catch(() => {});
   return mod;

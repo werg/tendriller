@@ -3,7 +3,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { assetUrl, pageScopeBase, retryDropped, unpackAsset } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
+import { gzipSync } from 'node:zlib';
+import {
+  DESKTOP_ASSETS_CACHE,
+  assetCacheKey,
+  assetUrl,
+  decodeBase64,
+  decompressGzip,
+  pageScopeBase,
+  retryDropped,
+  unpackAsset,
+} from '../../docs/tutorial/templates/desktop/app-assets.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from '../../docs/tutorial/templates/desktop/desktop-assets.mjs';
 import { publishDesktopAssets } from '../publish-runtime.mjs';
 
@@ -114,4 +124,157 @@ test('a dropped connection retries the download; an answer from the host is fina
   calls = 0;
   await assert.rejects(retryDropped(async () => { calls++; throw Error('does not hold (404)'); }, { waits }), /404/);
   assert.equal(calls, 1);
+});
+
+function makeMemoryCacheStorage() {
+  /** @type {Map<string, Map<string, Uint8Array>>} */
+  const buckets = new Map();
+  let deletes = 0;
+  let puts = 0;
+  const storage = {
+    async open(/** @type {string} */ name) {
+      let store = buckets.get(name);
+      if (!store) buckets.set(name, store = new Map());
+      return {
+        async match(/** @type {string | Request} */ key) {
+          const k = typeof key === 'string' ? key : key.url;
+          const bytes = store.get(k);
+          return bytes ? new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'application/json' } }) : undefined;
+        },
+        async put(/** @type {string | Request} */ key, /** @type {Response} */ response) {
+          puts++;
+          const k = typeof key === 'string' ? key : key.url;
+          store.set(k, new Uint8Array(await response.arrayBuffer()));
+        },
+        async delete(/** @type {string | Request} */ key) {
+          deletes++;
+          const k = typeof key === 'string' ? key : key.url;
+          return store.delete(k);
+        },
+      };
+    },
+  };
+  return { storage, buckets, stats: () => ({ puts, deletes }) };
+}
+
+test('decodeBase64 matches between native Uint8Array.fromBase64 fast path and atob fallback', () => {
+  const sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255, 72, 101, 108, 108, 111]);
+  const b64 = Buffer.from(sample).toString('base64');
+  assert.deepEqual(decodeBase64(b64), sample);
+
+  const orig = /** @type {{ fromBase64?: unknown }} */ (/** @type {unknown} */ (Uint8Array)).fromBase64;
+  try {
+    /** @type {{ fromBase64?: unknown }} */ (/** @type {unknown} */ (Uint8Array)).fromBase64 = undefined;
+    assert.deepEqual(decodeBase64(b64), sample);
+  } finally {
+    /** @type {{ fromBase64?: unknown }} */ (/** @type {unknown} */ (Uint8Array)).fromBase64 = orig;
+  }
+});
+
+test('external app bundle CacheStorage caches only integrity-verified bytes, serves reloads with 0 fetches, and evicts corrupt cache entries', async t => {
+  // Use a real external asset entry from EXTERNAL_DESKTOP_ASSETS so externalDigest() resolves it.
+  const entryName = 'chess';
+  const file = `${entryName}.json`;
+  const expectedSha = EXTERNAL_DESKTOP_ASSETS[file].sha256;
+  const origFetch = globalThis.fetch;
+  const origCaches = globalThis.caches;
+  const { storage, buckets, stats } = makeMemoryCacheStorage();
+  globalThis.caches = /** @type {CacheStorage} */ (/** @type {unknown} */ (storage));
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    globalThis.caches = origCaches;
+  });
+
+  // Negative case: tampered network payload must fail integrity check and NEVER enter CacheStorage.
+  let fetchCalls = 0;
+  const tamperedBytes = Buffer.from(JSON.stringify({ parts: 0, digest: '0'.repeat(64), data: '' }));
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response(tamperedBytes, { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  await assert.rejects(unpackAsset(entryName, 0), /integrity check/u);
+  assert.equal(fetchCalls, 1);
+  assert.equal(stats().puts, 0, 'tampered asset must never be written to CacheStorage');
+  assert.equal(buckets.get(DESKTOP_ASSETS_CACHE)?.size ?? 0, 0);
+
+  // Positive case with real verified content-addressed gzipped binary payload via manifest `encoding: "gzip"`.
+  const htmlBytes = Buffer.from('<!doctype html><title>Streamed App</title>');
+  const gzippedBytes = gzipSync(htmlBytes);
+  const gzSha = sha256(gzippedBytes);
+  const htmlDigest = sha256(htmlBytes);
+  const manifestBytes = Buffer.from(JSON.stringify({
+    parts: 0,
+    digest: htmlDigest,
+    encoding: 'gzip',
+    file: 'streamed-test.html.gz',
+    sha256: gzSha,
+  }));
+
+  fetchCalls = 0;
+  const fetchedUrls = [];
+  globalThis.fetch = async url => {
+    fetchCalls++;
+    const href = String(url);
+    fetchedUrls.push(href);
+    if (href.endsWith('/streamed-test.json')) {
+      return new Response(manifestBytes, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (href.endsWith(`/_tendril/assets/${gzSha}/streamed-test.html.gz`)) {
+      return new Response(gzippedBytes, { status: 200, headers: { 'Content-Type': 'application/gzip' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // First unpack: downloads manifest + binary gzip payload, verifies both, caches the verified gzipped binary.
+  const first = await unpackAsset('streamed-test', 0);
+  assert.equal(first.digest, htmlDigest);
+  assert.deepEqual(Buffer.from(first.bytes), htmlBytes);
+  assert.equal(fetchCalls, 2);
+  const gzCacheKey = assetCacheKey(fetchedUrls[1], gzSha, 'streamed-test.html.gz');
+  assert.ok(gzCacheKey.endsWith(`/_tendril/assets/${gzSha}/streamed-test.html.gz`));
+  // Let microtask cache.put settle
+  await Promise.resolve();
+  assert.ok(buckets.get(DESKTOP_ASSETS_CACHE)?.has(gzCacheKey), 'verified content-addressed binary must be cached');
+
+  // Second unpack: manifest is local (fetched), binary gzip payload hits CacheStorage -> 0 network fetch for the binary!
+  fetchCalls = 0;
+  const second = await unpackAsset('streamed-test', 0);
+  assert.equal(second.digest, htmlDigest);
+  assert.deepEqual(Buffer.from(second.bytes), htmlBytes);
+  assert.equal(fetchCalls, 1, 'second unpack must serve verified gzipped binary from CacheStorage with 0 network fetch');
+
+  // Corrupt the cached binary entry: must detect bad digest, evict it, and refetch cleanly from host.
+  buckets.get(DESKTOP_ASSETS_CACHE)?.set(gzCacheKey, Buffer.from('corrupt-bytes'));
+  fetchCalls = 0;
+  const third = await unpackAsset('streamed-test', 0);
+  assert.deepEqual(Buffer.from(third.bytes), htmlBytes);
+  assert.equal(fetchCalls, 2, 'corrupted CacheStorage entry must be evicted and refetched');
+  assert.ok(stats().deletes >= 1);
+
+  // CacheStorage errors (private/opaque contexts) are ignored gracefully.
+  globalThis.caches = /** @type {CacheStorage} */ (/** @type {unknown} */ ({
+    open: async () => { throw new Error('SecurityError'); },
+  }));
+  const fourth = await unpackAsset('streamed-test', 0);
+  assert.deepEqual(Buffer.from(fourth.bytes), htmlBytes);
+  assert.equal(expectedSha.length, 64);
+});
+
+test('decompressGzip streams ReadableStream and Response payloads and rejects corrupted gzip streams', async () => {
+  const payload = Buffer.from('hello streaming gzip world '.repeat(200));
+  const compressed = new Uint8Array(gzipSync(payload));
+  const chunked = new ReadableStream({
+    start(controller) {
+      controller.enqueue(compressed.subarray(0, 17));
+      controller.enqueue(compressed.subarray(17));
+      controller.close();
+    },
+  });
+  const outFromStream = await decompressGzip(chunked);
+  assert.deepEqual(Buffer.from(outFromStream), payload);
+
+  const outFromResponse = await decompressGzip(new Response(compressed, { headers: { 'Content-Type': 'application/gzip' } }));
+  assert.deepEqual(Buffer.from(outFromResponse), payload);
+
+  await assert.rejects(decompressGzip(new Uint8Array([1, 2, 3, 4])));
 });
