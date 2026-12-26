@@ -20,11 +20,13 @@ const TERMINALS = '.wm-window.shared[data-win-kind="terminal"]';
 const APPS = ['#open-files', '#open-local-shell', '#open-life'];
 const VIEWPORTS = [{ width: 1280, height: 860 }, { width: 1024, height: 640 }, { width: 390, height: 780 }];
 
+const confirmedPaths = person => [...person.files.entries()].filter(([, tokens]) => tokens.length > 0).map(([path]) => path);
+
 /** What a step may be, how often, and what has to hold for it. `who` is the person it happens to. */
 const ACTIONS = {
   write: { weight: 10 },
-  move: { weight: 2, when: person => person.files.size > 0 },
-  remove: { weight: 1, when: person => person.files.size > 1 },
+  move: { weight: 2, when: person => confirmedPaths(person).length > 0 },
+  remove: { weight: 1, when: person => confirmedPaths(person).length > 1 },
   burst: { weight: 2 },
   interrupt: { weight: 2 },
   bcJob: { weight: 2 },
@@ -108,11 +110,17 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
   const act = {
     async write(who, n) { const path = pathOf(who, n), token = `${who.name}.${n}`; await run(who, append(path, token), n); who.files.set(path, [...(who.files.get(path) ?? []), token]); },
     async move(who, n) {
-      const from = [...who.files.keys()][n % who.files.size], to = `${DIR}/${who.name}-moved-${n}.txt`;
+      const own = confirmedPaths(who);
+      const from = own[n % own.length], to = `${DIR}/${who.name}-moved-${n}.txt`;
       await run(who, `mv /mnt${from} /mnt${to}`, n);
       who.files.set(to, who.files.get(from)); who.files.delete(from); who.gone.add(from);
     },
-    async remove(who, n) { const path = [...who.files.keys()][n % who.files.size]; await run(who, `rm /mnt${path}`, n); who.files.delete(path); who.gone.add(path); },
+    async remove(who, n) {
+      const own = confirmedPaths(who);
+      const path = own[n % own.length];
+      await run(who, `rm /mnt${path}`, n);
+      who.files.delete(path); who.gone.add(path);
+    },
     // Typed faster than they run
     async burst(who, n) {
       const path = `${DIR}/${who.name}-burst-${n}.txt`, tokens = [0, 1, 2, 3].map(i => `${who.name}.${n}.${i}`);
@@ -199,6 +207,7 @@ export async function checkChaos({ ada, bob }, { host, launch }) {
       const token = `${who.name}.${n}`, path = pathOf(who, 0);
       await type(who, append(path, token));
       who.maybe.add(token);
+      who.gone.delete(path);
       if (!who.files.has(path)) who.files.set(path, []);
       await who.page.waitForTimeout(rng.int(0, 600));
       const context = who.page.context();
