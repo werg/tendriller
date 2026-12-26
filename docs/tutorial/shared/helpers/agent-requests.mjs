@@ -1,5 +1,5 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { principalOf } from '@chronolog/peer-session/canonical';
 import { pinApplicationInterface } from './pinned-interface.mjs';
 import { retainedFeedInput, forkResourcesInput } from './retained-feed.mjs';
 import agentPipeProgram from './programs/agent-pipe-source.mjs';
@@ -67,8 +67,8 @@ export function sameAuthor(a, b) {
   const na = normalizeAuthorHex(a), nb = normalizeAuthorHex(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  const pidA = na.length === 3904 ? principalOfSubject(deviceSubjectOf(na)) : na;
-  const pidB = nb.length === 3904 ? principalOfSubject(deviceSubjectOf(nb)) : nb;
+  const pidA = na.length === 3904 ? principalOf(na) : na;
+  const pidB = nb.length === 3904 ? principalOf(nb) : nb;
   return pidA === pidB;
 }
 

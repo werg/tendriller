@@ -3,14 +3,10 @@ import { engineSupport } from './engine-support.mjs';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.mjs';
-import { shouldUpdateMountedWindow } from './desktop-store.mjs';
-import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
-import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
+import { shouldUpdateMountedWindow } from './window-update.mjs';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.mjs';
-import { createVmHubController } from './vm-hub-controller.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
-import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
 import { stepUpdate, submitPrivate } from './process-submit.mjs';
@@ -27,10 +23,8 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
-import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
-import { mountProcessScrubber } from './scrubber.mjs';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
 import { renderTasks } from './task-stacks.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
@@ -56,8 +50,6 @@ import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, window
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
-import { mountStoppedNotice } from './stopped-notice.mjs';
-import { mountNameHome } from './name-prompt.mjs';
 import { hostDock } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
@@ -200,9 +192,9 @@ const loadNixPackages = lazyModule(() => import('./nix-packages.mjs'));
  * @property {() => { refresh(): Promise<unknown> }} getLive
  * @property {() => boolean} getMember
  * @property {() => DesktopOs} getOs
- * @property {() => ReturnType<typeof createProcessPrefetcher> | null} getPrefetchProcess
+ * @property {() => ReturnType<typeof import('./terminal-launcher.mjs').createProcessPrefetcher> | null} getPrefetchProcess
  * @property {() => DesktopSession} getSession
- * @property {() => ReturnType<typeof createShellWarmer> | null} getShellWarmer
+ * @property {() => ReturnType<typeof import('./terminal-launcher.mjs').createShellWarmer> | null} getShellWarmer
  * @property {() => PageSnapshot} getSnapshot
  * @property {() => Promise<typeof import('@tendriller/kit/helpers/pkg-registry')>} loadPkgRegistry
  * @property {LocalJob} localJob
@@ -447,8 +439,28 @@ const boot = async () => {
   let welcomeCopy = null;
   /** @type {import('./vm-hub-controller.mjs').RoomMeta | null} */
   let roomMeta = null;
-  /** @type {ReturnType<typeof createVmHubController> | null} */
+  /** @type {ReturnType<typeof import('./vm-hub-controller.mjs').createVmHubController> | null} */
   let vmHub = null;
+  /** @type {typeof import('./desktop-session.mjs').slimProcessRecord} */
+  let slimProcessRecord;
+  /** @type {typeof import('./desktop-session.mjs').findWarmProcessTemplate} */
+  let findWarmProcessTemplate;
+  /** @type {typeof import('./desktop-session.mjs').localProcessBranch} */
+  let localProcessBranch;
+  /** @type {typeof import('./desktop-session.mjs').localVfsAdapter} */
+  let localVfsAdapter;
+  /** @type {typeof import('./desktop-session.mjs').createProcessPrefetcher} */
+  let createProcessPrefetcher;
+  /** @type {typeof import('./desktop-session.mjs').createShellWarmer} */
+  let createShellWarmer;
+  /** @type {typeof import('./desktop-session.mjs').createVmHubController} */
+  let createVmHubController;
+  /** @type {typeof import('./desktop-session.mjs').mountStoppedNotice} */
+  let mountStoppedNotice;
+  /** @type {typeof import('./desktop-session.mjs').mountNameHome} */
+  let mountNameHome;
+  /** @type {typeof import('./desktop-session.mjs').mountProcessScrubber} */
+  let mountProcessScrubber;
   let roomFullNotified = false;
   // An administrator sees when the log's OS is older than the image this page ships.
   let osUpdate = false;
@@ -671,9 +683,9 @@ const boot = async () => {
   let joinWindowGroup;
   /** @type {Runtime['joinProcessGroup']} */
   let joinProcessGroup;
-  /** @type {ReturnType<typeof createShellWarmer> | null} */
+  /** @type {ReturnType<typeof import('./terminal-launcher.mjs').createShellWarmer> | null} */
   let shellWarmer = null;
-  /** @type {ReturnType<typeof createProcessPrefetcher> | null} */
+  /** @type {ReturnType<typeof import('./terminal-launcher.mjs').createProcessPrefetcher> | null} */
   let prefetchProcess = null;
   /** @type {string | null} */
   let lastWelcomeVfsKey = null;
@@ -872,7 +884,7 @@ const boot = async () => {
 
   // A process window's history bar (scrubber.mjs) stays hidden until its ⋯ menu's History opens
   // it, as in app windows (app-timeline.mjs); it shows by itself while an earlier step is on screen.
-  /** @type {Map<string, ReturnType<typeof mountProcessScrubber>>} */
+  /** @type {Map<string, ReturnType<typeof import('./scrubber.mjs').mountProcessScrubber>>} */
   const processHistories = new Map();
   addWindowMenuItem(win => {
     const history = processHistories.get(win?.id);
@@ -3095,7 +3107,12 @@ const boot = async () => {
 
   try {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.mjs')]);
-    ({ createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup } = runtime);
+    ({
+      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
+      slimProcessRecord, findWarmProcessTemplate, localProcessBranch, localVfsAdapter,
+      createProcessPrefetcher, createShellWarmer, createVmHubController,
+      mountStoppedNotice, mountNameHome, mountProcessScrubber,
+    } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
     if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;

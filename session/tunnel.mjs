@@ -1013,6 +1013,23 @@ export function serveLocalTunnel(session, {
 
   // Direct WebRTC DataChannel fast path (`app:tunnel:<id>`): zero signal-relay hops, 48 KiB binary chunks.
   const streamLabel = `${TUNNEL_STREAM_PREFIX}${id}`;
+  const meshTopic = `${TUNNEL_ANNOUNCE_TOPIC}/${id}`;
+  /** @type {(() => void) | null} */
+  let leaveMesh = null;
+  const releaseMesh = () => {
+    const fn = leaveMesh;
+    leaveMesh = null;
+    if (fn) { try { fn(); } catch {} }
+  };
+  if (typeof session.signals.join === 'function') {
+    try {
+      void Promise.resolve(session.signals.join(meshTopic)).then(leave => {
+        if (typeof leave !== 'function') return;
+        if (lifetime.aborted) { try { leave(); } catch {} return; }
+        leaveMesh = leave;
+      }).catch(() => {});
+    } catch {}
+  }
   const peerMesh = resolveTunnelPeers(session, peers);
   /** @type {Set<() => void>} */
   const directCleanups = new Set();
@@ -1130,6 +1147,7 @@ export function serveLocalTunnel(session, {
 
   const close = async () => {
     clearInterval(heartbeat);
+    releaseMesh();
     for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
     directCleanups.clear();
     for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
@@ -1146,6 +1164,7 @@ export function serveLocalTunnel(session, {
 
   lifetime.addEventListener('abort', () => {
     clearInterval(heartbeat);
+    releaseMesh();
     for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
     directCleanups.clear();
     for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
@@ -1200,6 +1219,7 @@ export function createTunnelClient(session, {
           const candidate = tunnels.find(t => t.relayKey && (!relayKey || t.relayKey === relayKey));
           if (!candidate) return;
           selected = candidate;
+          ensureDirectStream(candidate.peer);
           resolve(candidate);
           search.abort();
         },
@@ -1348,17 +1368,41 @@ export function createTunnelClient(session, {
 
   // Optional direct WebRTC DataChannel fast path (`app:tunnel:<id>`) over Chronolog's peer mesh.
   const streamLabel = `${TUNNEL_STREAM_PREFIX}${id}`;
+  const meshTopic = `${TUNNEL_ANNOUNCE_TOPIC}/${id}`;
+  /** @type {(() => void) | null} */
+  let leaveMesh = null;
+  const releaseMesh = () => {
+    const fn = leaveMesh;
+    leaveMesh = null;
+    if (fn) { try { fn(); } catch {} }
+  };
+  if (typeof session.signals.join === 'function') {
+    try {
+      void Promise.resolve(session.signals.join(meshTopic)).then(leave => {
+        if (typeof leave !== 'function') return;
+        if (lifetime.aborted) { try { leave(); } catch {} return; }
+        leaveMesh = leave;
+      }).catch(() => {});
+    } catch {}
+  }
+  lifetime.addEventListener('abort', releaseMesh, { once: true });
   const peerMesh = resolveTunnelPeers(session, peers);
   let /** @type {TunnelDataStream | null} */ directStream = null;
   let /** @type {string | null} */ directPeerId = null;
 
-  /** @param {string} targetPeer @returns {TunnelDataStream | null} */
+  /**
+   * Open or reuse a direct DataChannel stream for `targetPeer`.
+   * Reuses an in-flight `'connecting'` stream instead of leaking duplicate channels on concurrent requests.
+   * @param {string} targetPeer @returns {TunnelDataStream | null}
+   */
   const ensureDirectStream = targetPeer => {
     if (!peerMesh || lifetime.aborted) return null;
-    if (directStream && directPeerId === targetPeer && directStream.readyState === 'open' && !directStream.signal?.aborted) {
+    if (directStream && directPeerId === targetPeer && !directStream.signal?.aborted
+      && (directStream.readyState === 'open' || directStream.readyState === 'connecting')) {
       return directStream;
     }
-    if (directStream && (directStream.readyState === 'closed' || directStream.signal?.aborted || directPeerId !== targetPeer)) {
+    if (directStream && (directStream.readyState === 'closed' || directStream.readyState === 'closing'
+      || directStream.signal?.aborted || directPeerId !== targetPeer)) {
       try { directStream.close(); } catch {}
       directStream = null;
       directPeerId = null;
@@ -1383,13 +1427,39 @@ export function createTunnelClient(session, {
           if (directStream === opened) { directStream = null; directPeerId = null; }
         }
       })();
-      return opened.readyState === 'open' ? opened : null;
+      return opened.readyState === 'open' || opened.readyState === 'connecting' ? opened : null;
     } catch {
       return null;
     }
   };
+
+  /**
+   * Briefly wait for a `'connecting'` WebRTC DataChannel to reach `'open'` before falling back to v2 signals.
+   * @param {TunnelDataStream | null} stream @param {AbortSignal} sig @param {number} [maxWaitMs]
+   * @returns {Promise<TunnelDataStream | null>}
+   */
+  const waitForDirectOpen = async (stream, sig, maxWaitMs = 400) => {
+    if (!stream) return null;
+    const state = () => String(stream.readyState);
+    if (state() === 'open' && !stream.signal?.aborted) return stream;
+    if (state() !== 'connecting' || stream.signal?.aborted || sig.aborted) return null;
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (sig.aborted || stream.signal?.aborted) return null;
+      const cur = state();
+      if (cur === 'open') return stream;
+      if (cur !== 'connecting') return null;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    return state() === 'open' && !stream.signal?.aborted ? stream : null;
+  };
+
+  if (peer) ensureDirectStream(peer);
   const stopDirectWatch = peerMesh?.onPeer?.(event => {
-    if (event.type === 'disconnected' && event.peer.peerId === directPeerId) {
+    if (event.type === 'connected') {
+      const targetPeer = selected?.peer ?? peer;
+      if (targetPeer && event.peer.peerId === targetPeer) ensureDirectStream(targetPeer);
+    } else if (event.type === 'disconnected' && event.peer.peerId === directPeerId) {
       try { directStream?.close(); } catch {}
       directStream = null;
       directPeerId = null;
@@ -1433,7 +1503,7 @@ export function createTunnelClient(session, {
 
       const sendReq = async () => {
         const directPeer = selected?.peer ?? peer;
-        const direct = directPeer ? ensureDirectStream(directPeer) : null;
+        const direct = directPeer ? await waitForDirectOpen(ensureDirectStream(directPeer), merged) : null;
         if (direct && direct.readyState === 'open') {
           try {
             const slices = directChunkBounds(bodyBytes.byteLength);
@@ -1446,9 +1516,14 @@ export function createTunnelClient(session, {
                 : { kind: 'req', id: reqId, i, n: total }, bodyBytes.subarray(start, end), merged);
             }
             return;
-          } catch {
-            // Direct DataChannel closed or congested before request completed: fall back to v2 signal relay.
-            if (directStream === direct) { directStream = null; directPeerId = null; }
+          } catch (err) {
+            if (merged.aborted) throw err;
+            // Direct DataChannel closed or congested before request completed: close & fall back to v2 signal relay.
+            if (directStream === direct) {
+              try { direct.close(); } catch {}
+              directStream = null;
+              directPeerId = null;
+            }
           }
         }
         const recipient = await findRelay();
@@ -1488,7 +1563,7 @@ export function createTunnelClient(session, {
       if (!wsStarted) {
         wsStarted = true;
         const directPeer = selected?.peer ?? peer;
-        const candidate = directPeer ? ensureDirectStream(directPeer) : null;
+        const candidate = directPeer ? await waitForDirectOpen(ensureDirectStream(directPeer), lifetime) : null;
         if (candidate && candidate.readyState === 'open') wsDirect = candidate;
       }
       if (wsDirect) {
@@ -1540,6 +1615,7 @@ export function createTunnelClient(session, {
   };
 
   const close = () => {
+    releaseMesh();
     stopDirectWatch?.();
     try { directStream?.close(); } catch {}
     directStream = null;

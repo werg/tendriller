@@ -3,6 +3,7 @@ import type { LogOwnerPort, connectLogApplication } from '@chronolog/peer-sessio
 import type { LocalIpcDescriptor } from './ipc.mjs';
 import type { BlobCapableSession } from './publication-blobs.mjs';
 import type { PublicationAsset } from './publication.mjs';
+import type { TunnelPeers } from './tunnel-types.mjs';
 
 export type NativeCapability = 'commands' | 'queries' | 'events' | 'content' | 'signals' | 'operations' | 'diagnostics' | 'admission' | 'extensions' | 'publish' | 'replication';
 /** What a binding's clients may do on the owner they attach to. */
@@ -39,6 +40,7 @@ export interface NativeSessionOwner {
     readonly operations?: { get?(id: string): Promise<{ readonly operationId?: string } | null | undefined> };
   };
   readonly control?: NativeControlProxy;
+  readonly rtc?: TunnelPeers;
   attach(endpoint: NativeEndpoint, policy?: NativeAttachmentPolicy): () => void;
   close(): Promise<void>;
 }
@@ -121,6 +123,7 @@ export interface NativeAttachOptions<Session> {
 export interface NativeAttachment<Session> {
   readonly session: Session & NativeOperationScope;
   readonly control: NativeControlProxy;
+  readonly rtc?: TunnelPeers;
   readonly mode: 'attach';
   readonly transport: LocalIpcDescriptor['transport'];
   detach(): Promise<void>;
@@ -164,6 +167,11 @@ export interface SupervisorFrame {
   readonly method?: unknown;
   readonly args?: unknown;
   readonly value?: unknown;
+  readonly peerId?: unknown;
+  readonly streamId?: unknown;
+  readonly label?: unknown;
+  readonly ordered?: unknown;
+  readonly data?: unknown;
 }
 /** A `control` frame, once checked. */
 export interface ControlFrame { readonly id: number; readonly method: string; readonly args: readonly unknown[] }
@@ -186,7 +194,13 @@ export interface SupervisorReply {
   readonly type?: string;
   readonly code?: string;
   readonly bindingId?: string;
+  readonly rtcAvailable?: boolean;
   readonly id?: number;
   readonly error?: ControlError;
   readonly value?: unknown;
+  readonly event?: 'connected' | 'disconnected';
+  readonly peerId?: string;
+  readonly streamId?: string;
+  readonly label?: string;
+  readonly data?: Uint8Array | string;
 }

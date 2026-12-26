@@ -6,22 +6,40 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
-import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';
-import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
-import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
 import { renderMarkdown } from '@tendriller/kit/helpers/markdown';
 import { askItems, messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
-import { formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
-import { ago } from '@tendriller/kit/ui/session-components';
 import { deriveHubView, hubAgentAliases } from './domain.mjs';
 import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId, machineLiveMs } from '@tendriller/kit/helpers/project-hub';
-import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
-import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
-import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
-import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
+
+/** Compact relative-time formatter (inlined to avoid pulling session-components on cold open). @param {number | null | undefined} ms */
+function ago(ms) {
+  if (!ms || !Number.isFinite(ms)) return 'never';
+  const diff = Math.max(0, Date.now() - ms);
+  if (diff < 5_000) return 'just now';
+  if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`;
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  return `${Math.floor(diff / 86_400_000)}d ago`;
+}
+
+// Lazy loaders for heavy secondary tabs/panels (kept off cold-open JS parse & fetch critical path).
+/** @template T @param {() => Promise<T>} load */
+function makeLazy(load) {
+  /** @type {Promise<T> | null} */
+  let pending = null;
+  return () => (pending ??= load().catch(err => { pending = null; throw err; }));
+}
+const loadDevicesView = makeLazy(() => import('@tendriller/kit/helpers/devices-view'));
+const loadForksView = makeLazy(() => import('@tendriller/kit/helpers/forks-view'));
+const loadBranchView = makeLazy(() => import('@tendriller/kit/helpers/branch-view'));
+const loadHubTools = makeLazy(() => import('@tendriller/kit/helpers/hub-tools'));
+const loadTunnelHelper = makeLazy(() => import('@tendriller/kit/helpers/tunnel'));
+const loadUpstreamUpgrade = makeLazy(() => import('@tendriller/kit/helpers/upstream-upgrade'));
+const loadCharts = makeLazy(() => import('@tendriller/kit/ui/charts'));
+const loadLazyMedia = makeLazy(() => import('@tendriller/kit/helpers/lazy-media'));
 /** @typedef {NonNullable<ReturnType<typeof import('@tendriller/kit/helpers/project-hub').shapeHubView>>['activeSessions'][number]} HubSession */
 /** @typedef {{ id: string, title: string, done: boolean, ownerHandle: string | null }} Milestone */
 /** @typedef {{ id: string, title: string, description: string | null, status: string, targetDate: string | null, milestones: Milestone[], progress: number }} Goal */
@@ -60,19 +78,19 @@ import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/laz
  */
 /** A plan's summary row; `hubPlan` answers one whole, with `contentMd`. @typedef {{ id: string, slug: string, title: string, repoId: string | null, filePath: string | null, previewMd?: string, contentLength: number, contentMd: string | null, status: string, authorHandle: string | null, sessionId: string | null, updatedAt: number }} Plan */
 /** @typedef {{ id: string, title: string, kind: string, repoId: string | null, sessionId: string | null, description: string | null, archived: boolean }} Channel */
-/** @typedef {{ url?: string, ref?: Parameters<ReturnType<typeof createMediaUrlCache>['resolve']>[0], caption?: string }} WidgetImage */
+/** @typedef {{ url?: string, ref?: Parameters<ReturnType<typeof import('@tendriller/kit/helpers/lazy-media').createMediaUrlCache>['resolve']>[0], caption?: string }} WidgetImage */
 /**
  * A widget's saved spec; which fields it has depends on the widget's `kind`.
  * @typedef {object} WidgetSpec
  * @property {string} [kind]
  * @property {string} [unit]
- * @property {Parameters<typeof renderChart>[0]['series']} [series]
- * @property {{ label?: string, title?: string, done?: boolean, checked?: boolean, name?: string, value?: number, unit?: string, points?: Parameters<typeof renderSparkline>[0] }[]} [items]
+ * @property {Parameters<typeof import('@tendriller/kit/ui/charts').renderChart>[0]['series']} [series]
+ * @property {{ label?: string, title?: string, done?: boolean, checked?: boolean, name?: string, value?: number, unit?: string, points?: Parameters<typeof import('@tendriller/kit/ui/charts').renderSparkline>[0] }[]} [items]
  * @property {unknown[]} [columns]
  * @property {unknown[][]} [rows]
  * @property {WidgetImage[]} [images]
  * @property {string} [url]
- * @property {Parameters<ReturnType<typeof createMediaUrlCache>['resolve']>[0]} [ref]
+ * @property {Parameters<ReturnType<typeof import('@tendriller/kit/helpers/lazy-media').createMediaUrlCache>['resolve']>[0]} [ref]
  * @property {string} [caption]
  * @property {string} [summary]
  * @property {string} [markdown]
@@ -148,7 +166,7 @@ import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/laz
  * @property {string} msgSig
  * @property {string} targetSig
  */
-/** @typedef {Awaited<ReturnType<typeof loadToolModule>>} LoadedTool */
+/** @typedef {Awaited<ReturnType<typeof import('@tendriller/kit/helpers/hub-tools').loadToolModule>>} LoadedTool */
 /** What a repo tool's `mount` may answer. @typedef {{ unmount?(): void, update?(context: unknown): void }} ToolInstance */
 /**
  * @typedef {object} MountedTool
@@ -163,7 +181,8 @@ import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/laz
  * @property {HTMLElement} chatDrawer
  * @property {HTMLElement} chatBtn
  * @property {HTMLElement} tabsEl
- * @property {ReturnType<typeof createToolSessionBridge>} bridge
+ * @property {ReturnType<typeof import('@tendriller/kit/helpers/hub-tools').createToolSessionBridge> | null} bridge
+ * @property {typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree | null} mountAssetTree
  * @property {LoadedTool | null} loaded
  * @property {ToolInstance | null} instance
  */
@@ -194,27 +213,28 @@ const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
 const viewKey = liveViewKey('project-hub');
 
+let shutDown = false;
 /** @type {Awaited<ReturnType<typeof openBrowserOwner>>['session'] | undefined} */
 let session;
 /** @type {Awaited<ReturnType<typeof openBrowserOwner>> | undefined} */
 let attachment;
 /** @type {ReturnType<typeof createLiveView> | undefined} */
 let live;
-/** @type {ReturnType<typeof mountDevices> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/devices-view').mountDevices> | undefined} */
 let devices;
-/** @type {ReturnType<typeof mountPageForks> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/forks-view').mountPageForks> | undefined} */
 let pageForks;
-/** @type {ReturnType<typeof mountBranchSwitcher> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/branch-view').mountBranchSwitcher> | undefined} */
 let branchSwitcher;
-/** @type {ReturnType<typeof mountBranchSwitcher> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/branch-view').mountBranchSwitcher> | undefined} */
 let mobileBranchSwitcher;
-/** @type {ReturnType<typeof watchTunnels> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/tunnel').watchTunnels> | undefined} */
 let tunnelWatcher;
-/** @type {ReturnType<typeof mountUpstreamUpdateBanner> | undefined} */
+/** @type {ReturnType<typeof import('@tendriller/kit/helpers/upstream-upgrade').mountUpstreamUpdateBanner> | undefined} */
 let upstreamBanner;
 let hub = /** @type {HubView | null} */ (null);
 let feed = /** @type {AgentFeed} */ ({ messages: [], activity: [], rooms: {}, receipts: {}, asks: [], controls: {} });
-/** @type {Parameters<NonNullable<NonNullable<Parameters<typeof watchTunnels>[1]>['onChange']>>[0]} */
+/** @type {Parameters<NonNullable<NonNullable<Parameters<typeof import('@tendriller/kit/helpers/tunnel').watchTunnels>[1]>['onChange']>>[0]} */
 let liveTunnels = [];
 /** @typedef {{ subject: 'agent' | 'device', accountId: string | null, label: string }} AdmittedMember */
 /** @type {Map<string, AdmittedMember>} */
@@ -237,7 +257,7 @@ let mountedTool = /** @type {MountedTool | null} */ (null);
 let toolMountSeq = 0;
 let toolSplitChatOpen = false;
 // Widget images: fetched when their card nears the screen, at most 64 kept as object URLs
-let mediaUrls = /** @type {ReturnType<typeof createMediaUrlCache> | null} */ (null);
+let mediaUrls = /** @type {ReturnType<typeof import('@tendriller/kit/helpers/lazy-media').createMediaUrlCache> | null} */ (null);
 /** @type {Map<string, ChatDraft>} */
 const chatDrafts = new Map();
 /** @type {Map<string, string>} */
@@ -628,17 +648,26 @@ function renderWidgetBody(widget, bodyEl) {
   const spec = widget.spec ?? {};
   if (widget.kind === 'chart') {
     const series = Array.isArray(spec.series) ? spec.series : [];
-    bodyEl.append(renderChart({ title: widget.title, kind: spec.kind ?? 'line', unit: spec.unit ?? '', width: 520, series }));
+    const slot = el('div');
+    bodyEl.append(slot);
+    void loadCharts().then(({ renderChart }) => {
+      if (shutDown || !slot.isConnected) return;
+      slot.replaceChildren(renderChart({ title: widget.title, kind: spec.kind ?? 'line', unit: spec.unit ?? '', width: 520, series }));
+    }).catch(() => {});
   } else if (widget.kind === 'metrics') {
     const grid = el('div', 'grid-3');
-    for (const [idx, m] of (spec.items ?? []).entries()) {
-      const tile = el('div');
-      tile.style.cssText = 'border:1px solid var(--ds-line);border-radius:12px;padding:12px;background:var(--ds-surface-2)';
-      tile.append(el('div', 'kpi-label', m.name ?? 'Metric'), el('div', 'kpi-value', formatValue(m.value ?? 0, m.unit ?? '')));
-      if (Array.isArray(m.points) && m.points.length) tile.append(renderSparkline(m.points, { color: `var(--ds-series-${(idx % 8) + 1})` }));
-      grid.append(tile);
-    }
     bodyEl.append(grid);
+    void loadCharts().then(({ formatValue, renderSparkline }) => {
+      if (shutDown || !grid.isConnected) return;
+      grid.replaceChildren();
+      for (const [idx, m] of (spec.items ?? []).entries()) {
+        const tile = el('div');
+        tile.style.cssText = 'border:1px solid var(--ds-line);border-radius:12px;padding:12px;background:var(--ds-surface-2)';
+        tile.append(el('div', 'kpi-label', m.name ?? 'Metric'), el('div', 'kpi-value', formatValue(m.value ?? 0, m.unit ?? '')));
+        if (Array.isArray(m.points) && m.points.length) tile.append(renderSparkline(m.points, { color: `var(--ds-series-${(idx % 8) + 1})` }));
+        grid.append(tile);
+      }
+    }).catch(() => {});
   } else if (widget.kind === 'table') {
     const wrap = el('div', 'table-wrap');
     const table = el('table', 'ph-table');
@@ -665,10 +694,14 @@ function renderWidgetBody(widget, bodyEl) {
       if (item.url && /^(https?:\/\/|data:image\/)/.test(item.url)) {
         img.src = item.url;
       } else if (item.ref && session?.content?.get) {
-        whenNearScreen(img, async () => {
-          const url = await (mediaUrls ??= createMediaUrlCache(session)).resolve(/** @type {NonNullable<typeof item.ref>} */ (item.ref));
-          if (url) img.src = url;
-        });
+        const targetRef = /** @type {NonNullable<typeof item.ref>} */ (item.ref);
+        void loadLazyMedia().then(({ createMediaUrlCache, whenNearScreen }) => {
+          if (shutDown || !img.isConnected) return;
+          whenNearScreen(img, async () => {
+            const url = await (mediaUrls ??= createMediaUrlCache(session)).resolve(targetRef);
+            if (!shutDown && img.isConnected && url) img.src = url;
+          });
+        }).catch(() => {});
       }
       fig.append(img);
       if (item.caption) fig.append(el('figcaption', 'empty', item.caption));
@@ -1530,6 +1563,7 @@ function renderMachines(root) {
 }
 
 function unmountActiveTool() {
+  ++toolMountSeq;
   if (!mountedTool) return;
   try { mountedTool.instance?.unmount?.(); } catch {}
   try { mountedTool.loaded?.dispose?.(); } catch {}
@@ -1598,7 +1632,8 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     && root.contains(mountedTool.wrap)
     && (mountedTool.verified ? mountedTool.codeKey === codeKey : mountedTool.key === moduleKey);
 
-  const buildCtx = () => ({
+  /** @param {typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree} mountAssetTreeFn */
+  const buildCtx = mountAssetTreeFn => ({
     tool: mountedTool?.verifiedTool ?? active,
     hub,
     session,
@@ -1609,8 +1644,8 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     router,
     navigate: (/** @type {string} */ path, /** @type {Parameters<typeof router.navigate>[1]} */ opts) => router.navigate(path, opts),
     href: (/** @type {string} */ path, /** @type {Parameters<typeof router.href>[1]} */ opts) => router.href(path, opts),
-    mountAssetTree: (/** @type {Parameters<typeof mountAssetTree>[1]} */ manifestOrRef, /** @type {Parameters<typeof mountAssetTree>[2]} */ opts) =>
-      mountAssetTree(/** @type {NonNullable<typeof session>} A tool mounts only over an open session */ (session), manifestOrRef, opts),
+    mountAssetTree: (/** @type {Parameters<typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree>[1]} */ manifestOrRef, /** @type {Parameters<typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree>[2]} */ opts) =>
+      mountAssetTreeFn(/** @type {NonNullable<typeof session>} A tool mounts only over an open session */ (session), manifestOrRef, opts),
   });
 
   if (reuse && mountedTool) {
@@ -1629,7 +1664,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     if (toolSplitChatOpen) renderChat(mountedTool.chatDrawer, toolRoom, { embedded: true });
     try {
       if (isBuiltinTunnel) mountedTool.instance?.update?.({ tunnels: liveTunnels, targetHandle: pinnedSession?.handle ?? null });
-      else mountedTool.instance?.update?.(buildCtx());
+      else if (mountedTool.mountAssetTree) mountedTool.instance?.update?.(buildCtx(mountedTool.mountAssetTree));
     } catch {}
     return;
   }
@@ -1684,46 +1719,47 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   const opened = session;
   if (!opened) return;
 
-  const bridge = createToolSessionBridge(opened, {
-    toolId: active.id,
-    topic: active.topic || `tool/${active.id}`,
-    defaultRoom: toolRoom,
-    defaultTargetHandle: pinnedSession?.handle ?? null,
-  });
   const gen = ++toolMountSeq;
-  mountedTool = { key: moduleKey, codeKey, verified: isBuiltinTunnel, toolId: active.id, wrap, workspace, host, chatDrawer, chatBtn, tabsEl, bridge, loaded: null, instance: null };
+  mountedTool = { key: moduleKey, codeKey, verified: isBuiltinTunnel, toolId: active.id, wrap, workspace, host, chatDrawer, chatBtn, tabsEl, bridge: null, mountAssetTree: null, loaded: null, instance: null };
   if (toolSplitChatOpen) renderChat(chatDrawer, toolRoom, { embedded: true });
 
   if (isBuiltinTunnel) {
-    host.replaceChildren();
-    mountedTool.instance = mountTunnelPreview(host, opened, {
-      tunnels: liveTunnels,
-      targetHandle: pinnedSession?.handle ?? null,
-      initialPath: queryObj?.path || '/',
-      mode: window.__tendrilTunnelMode || 'bridge',
-      previewOrigin: window.__tendrilTunnelPreviewOrigin || null,
-      emptyCommand: 'tendril hub tunnel --port 5173 --cmd "npm run dev"',
-      onSendToAgent: ({ markdown, path, tunnel }) => {
-        const handle = tunnel?.handle || pinnedSession?.handle || null;
-        const msgInput = {
-          channel: toolRoom === 'agents' ? 'agents' : 'chat',
-          ...(toolRoom && toolRoom !== 'main' ? { room: toolRoom } : {}),
-          to: [],
-          ...(handle ? { toHandles: [handle] } : {}),
-          text: `${handle ? `@${handle} ` : ''}${markdown}\n\n[Open Live Preview](#/tools/${active.id}?path=${encodeURIComponent(path)})`,
-          data: JSON.stringify({
-            kind: 'tool.submit',
-            toolId: active.id,
-            summary: `Runtime error report on ${path}`,
-            deepLink: `#/tools/${active.id}?path=${encodeURIComponent(path)}`,
-          }),
-        };
-        void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` });
-        if (!toolSplitChatOpen) {
-          toolSplitChatOpen = true;
-          renderCurrentRoute();
-        }
-      },
+    void loadTunnelHelper().then(({ mountTunnelPreview }) => {
+      if (shutDown || gen !== toolMountSeq || !mountedTool) return;
+      host.replaceChildren();
+      mountedTool.instance = mountTunnelPreview(host, opened, {
+        tunnels: liveTunnels,
+        peers: attachment?.rtc ?? null,
+        targetHandle: pinnedSession?.handle ?? null,
+        initialPath: queryObj?.path || '/',
+        mode: window.__tendrilTunnelMode || 'bridge',
+        previewOrigin: window.__tendrilTunnelPreviewOrigin || null,
+        emptyCommand: 'tendril hub tunnel --port 5173 --cmd "npm run dev"',
+        onSendToAgent: ({ markdown, path, tunnel }) => {
+          const handle = tunnel?.handle || pinnedSession?.handle || null;
+          const msgInput = {
+            channel: toolRoom === 'agents' ? 'agents' : 'chat',
+            ...(toolRoom && toolRoom !== 'main' ? { room: toolRoom } : {}),
+            to: [],
+            ...(handle ? { toHandles: [handle] } : {}),
+            text: `${handle ? `@${handle} ` : ''}${markdown}\n\n[Open Live Preview](#/tools/${active.id}?path=${encodeURIComponent(path)})`,
+            data: JSON.stringify({
+              kind: 'tool.submit',
+              toolId: active.id,
+              summary: `Runtime error report on ${path}`,
+              deepLink: `#/tools/${active.id}?path=${encodeURIComponent(path)}`,
+            }),
+          };
+          void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` });
+          if (!toolSplitChatOpen) {
+            toolSplitChatOpen = true;
+            renderCurrentRoute();
+          }
+        },
+      });
+    }).catch(err => {
+      if (gen !== toolMountSeq) return;
+      host.replaceChildren(el('p', 'empty', `Could not load Live Preview: ${errorText(err)}`));
     });
     return;
   }
@@ -1737,8 +1773,11 @@ function renderTools(root, toolIdParam, queryObj = {}) {
 
   void (async () => {
     try {
+      const { createToolSessionBridge, loadToolModule, mountAssetTree } = await loadHubTools();
+      if (shutDown || gen !== toolMountSeq || !mountedTool) return;
+      mountedTool.mountAssetTree = mountAssetTree;
       const loaded = await loadToolModule(opened, active);
-      if (gen !== toolMountSeq || !mountedTool) { loaded.dispose?.(); return; }
+      if (shutDown || gen !== toolMountSeq || !mountedTool) { loaded.dispose?.(); return; }
       mountedTool.verified = true;
       mountedTool.verifiedTool = loaded.tool;
       mountedTool.bridge = createToolSessionBridge(opened, {
@@ -1749,8 +1788,8 @@ function renderTools(root, toolIdParam, queryObj = {}) {
       });
       mountedTool.loaded = loaded;
       host.replaceChildren();
-      const instance = await loaded.mod.mount(host, buildCtx());
-      if (gen !== toolMountSeq || !mountedTool) {
+      const instance = await loaded.mod.mount(host, buildCtx(mountAssetTree));
+      if (shutDown || gen !== toolMountSeq || !mountedTool) {
         try { /** @type {ToolInstance | undefined} */ (instance)?.unmount?.(); } catch {}
         loaded.dispose?.();
         return;
@@ -2252,6 +2291,20 @@ async function connect() {
     window.tendril.application.install(/** @type {Parameters<typeof window.tendril.application.install>[0]} */ (/** @type {unknown} */ (createApplicationBackend(/** @type {Parameters<typeof createApplicationBackend>[0]} */ (/** @type {unknown} */ (session))))));
     window.tendril.signals.install(/** @type {Parameters<typeof window.tendril.signals.install>[0]} */ (/** @type {unknown} */ (session.signals)));
     window.tendril.transport.install(session);
+    const ensureDevices = () => {
+      if (devices || !session || shutDown) return;
+      void loadDevicesView().then(({ mountDevices }) => {
+        if (devices || !session || shutDown) return;
+        devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
+      }).catch(() => {});
+    };
+    const ensureForks = () => {
+      if (pageForks || !session || shutDown) return;
+      void loadForksView().then(({ mountPageForks }) => {
+        if (pageForks || !session || shutDown) return;
+        pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
+      }).catch(() => {});
+    };
     let hadUnsentWrites = (session.status?.pendingOperations ?? 0) > 0;
     session.onStatus(status => {
       // A tool that waits for this device's writes to be taken (see `unsentWrites`) opens when the last of them is
@@ -2272,6 +2325,7 @@ async function connect() {
       } else if (hub) {
         setOpenStatus('', { hidden: true });
       }
+      if (!status.canAuthor) ensureDevices();
       // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
       const reached = status.online === true || status.connectedPeers > 0;
       const state = status.canAuthor ? (reached ? 'online' : 'offline') : 'unknown';
@@ -2282,25 +2336,23 @@ async function connect() {
         node.textContent = label;
       }
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
-    pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
-    branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
-    mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });
+    const devicesDetails = document.querySelector('#devices')?.closest('details');
+    if (devicesDetails) {
+      devicesDetails.addEventListener('toggle', () => { if (devicesDetails.open) ensureDevices(); });
+      if (devicesDetails.open) ensureDevices();
+    }
+    if (!session.status?.canAuthor) ensureDevices();
+    const forksDetails = document.querySelector('#forks')?.closest('details');
+    if (forksDetails) {
+      forksDetails.addEventListener('toggle', () => { if (forksDetails.open) ensureForks(); });
+      if (forksDetails.open) ensureForks();
+    }
     live = createLiveView(session, /** @type {Parameters<typeof createLiveView>[1]} a read view answers `query` */ (/** @type {unknown} */ (deriveHubView)), {
       onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
     });
     live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderSnapshot(snapshot); });
     if (session.signals?.subscribe) {
       signalAbort = new AbortController();
-      tunnelWatcher = watchTunnels(session, {
-        signal: signalAbort.signal,
-        onChange: next => {
-          liveTunnels = next;
-          updateNavBadges();
-          const sec = router.current.segments[0] || 'overview';
-          if (sec === 'tools' || sec === 'preview' || sec === 'overview') renderCurrentRoute();
-        },
-      });
       void (async () => {
         try {
           for await (const sig of session.signals.subscribe({ topics: [HUB_MACHINE_SIGNAL_TOPIC], signal: signalAbort.signal })) {
@@ -2323,32 +2375,60 @@ async function connect() {
     void refreshFeed();
     void (async () => { try { for await (const _ of session.changes()) await refreshFeed(); } catch {} })();
     try { await live.ready({ timeoutMs: 30_000 }); } catch {}
-    if (params.upstream && $('#view')) {
-      const hostEl = document.createElement('div');
-      hostEl.style.marginBottom = '12px';
-      $('#view').parentElement?.insertBefore(hostEl, $('#view'));
-      upstreamBanner = mountUpstreamUpdateBanner(hostEl, {
-        session,
-        configuration,
-        slug: params.slug || 'project-hub',
-        paranoid: Boolean(configuration?.paranoid),
-        // The hub's chat is its own #main room: post the request there, addressed to the hub's agents,
-        // with the update attached as the message's context.
-        ask: async ({ label, data, cliCmd, versionLabel }) => {
-          const handles = [...new Set((hub?.activeSessions ?? []).map(s => s.handle).filter(Boolean))];
-          const op = await command('agentMessage', {
-            channel: 'chat',
-            to: handles.length ? [] : ['*'],
-            ...(handles.length ? { toHandles: handles } : {}),
-            text: `${handles.map(h => `@${h}`).join(' ')} Upstream template update **${versionLabel}** is available and this hub has local changes. Please run \`${cliCmd}\` and share the [Preview](#~upgrade-upstream/overview) link for review.`.trim(),
-            data: JSON.stringify({ context: { label, data } }),
-          });
-          const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
-          if (result.outcome !== 'accepted') throw Error('The request was not saved. Try again.');
-        },
-      });
-    }
     window.tendril.ready();
+    // Mount secondary sidebar chrome, tunnel discovery, and optional upstream banner after first interactive render.
+    ensureDevices();
+    void loadBranchView().then(({ mountBranchSwitcher }) => {
+      if (shutDown) return;
+      branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
+      mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });
+    }).catch(() => {});
+    if (typeof session.signals?.subscribe === 'function' && signalAbort) {
+      const watchSession = session;
+      const watchSignal = signalAbort.signal;
+      void loadTunnelHelper().then(({ watchTunnels }) => {
+        if (shutDown || watchSignal.aborted) return;
+        tunnelWatcher = watchTunnels(watchSession, {
+          signal: watchSignal,
+          onChange: next => {
+            liveTunnels = next;
+            updateNavBadges();
+            const sec = router.current.segments[0] || 'overview';
+            if (sec === 'tools' || sec === 'preview' || sec === 'overview') renderCurrentRoute();
+          },
+        });
+      }).catch(() => {});
+    }
+    const stageTarget = $('#view-root');
+    if (params.upstream && stageTarget) {
+      const bannerSession = session;
+      void loadUpstreamUpgrade().then(({ mountUpstreamUpdateBanner }) => {
+        if (shutDown || !stageTarget.isConnected) return;
+        const hostEl = document.createElement('div');
+        hostEl.style.marginBottom = '12px';
+        stageTarget.parentElement?.insertBefore(hostEl, stageTarget);
+        upstreamBanner = mountUpstreamUpdateBanner(hostEl, {
+          session: bannerSession,
+          configuration,
+          slug: params.slug || 'project-hub',
+          paranoid: Boolean(configuration?.paranoid),
+          // The hub's chat is its own #main room: post the request there, addressed to the hub's agents,
+          // with the update attached as the message's context.
+          ask: async ({ label, data, cliCmd, versionLabel }) => {
+            const handles = [...new Set((hub?.activeSessions ?? []).map(s => s.handle).filter(Boolean))];
+            const op = await command('agentMessage', {
+              channel: 'chat',
+              to: handles.length ? [] : ['*'],
+              ...(handles.length ? { toHandles: handles } : {}),
+              text: `${handles.map(h => `@${h}`).join(' ')} Upstream template update **${versionLabel}** is available and this hub has local changes. Please run \`${cliCmd}\` and share the [Preview](#~upgrade-upstream/overview) link for review.`.trim(),
+              data: JSON.stringify({ context: { label, data } }),
+            });
+            const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
+            if (result.outcome !== 'accepted') throw Error('The request was not saved. Try again.');
+          },
+        });
+      }).catch(() => {});
+    }
   } catch (err) {
     const skeleton = $('#boot-skeleton');
     if (skeleton) skeleton.hidden = true;
@@ -2358,7 +2438,6 @@ async function connect() {
 
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderSnapshot(saved); });
 const launchHintTimer = setInterval(updateLaunchHints, 10_000);
-let shutDown = false;
 function shutdown() {
   if (shutDown) return;
   shutDown = true;

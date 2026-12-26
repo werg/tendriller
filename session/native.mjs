@@ -33,6 +33,9 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
 /** @typedef {import('./native-types.mjs').ControlError} ControlError */
 /** @typedef {import('./native-types.mjs').SupervisorReply} SupervisorReply */
 /** @typedef {import('./publication.mjs').PublicationAsset} PublicationAsset */
+/** @typedef {import('./tunnel-types.mjs').TunnelDataStream} TunnelDataStream */
+/** @typedef {import('./tunnel-types.mjs').TunnelPeerHandle} TunnelPeerHandle */
+/** @typedef {import('./tunnel-types.mjs').TunnelPeers} TunnelPeers */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
 /** @template Session @typedef {import('./native-types.mjs').NativeAttachOptions<Session>} NativeAttachOptions */
 /** @template Session @typedef {import('./native-types.mjs').NativeAttachment<Session>} NativeAttachment */
@@ -50,6 +53,7 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
  *   revision: number | null,
  *   entry?: OwnerEntry,
  *   detach?: () => void,
+ *   rtcCleanup?: () => void,
  *   endpoint?: EventTarget,
  *   pendingFrames: number,
  *   failed: boolean,
@@ -61,6 +65,12 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
 
 const PROTOCOL = 'tendriller.native-owner.v1';
 const KEY = /^td_n_[a-f0-9]{64}$/u;
+const RTC_LABEL = /^[A-Za-z0-9_.:/-]{1,128}$/u;
+const CLIENT_RTC_STREAM_ID = /^c-[1-9]\d{0,15}$/u;
+const MAX_PROXIED_RTC_STREAMS = 32;
+const MAX_RTC_DATA_BYTES = 1024 * 1024;
+const MAX_CLIENT_RTC_QUEUE_ITEMS = 256;
+const MAX_CLIENT_RTC_QUEUE_BYTES = 16 * 1024 * 1024;
 const PUBLICATION_SLICE = 512 * 1024;
 // A whole release staged in the owner process (the contract's publish then pages it to the host).
 const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
@@ -236,7 +246,11 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
   const entries = /** @type {Map<string | null, OwnerEntry>} */ (new Map()), admissions = /** @type {Set<string>} */ (new Set());
   let /** @type {Awaited<ReturnType<typeof listenLocalIpc>> | undefined} */ listener, records = /** @type {Map<string, NativeBindingRecord>} */ (new Map()), stopped = false,
     /** @type {Promise<void> | undefined} */ closing, /** @type {Promise<unknown>} */ changes = Promise.resolve();
-  const terminateClient = (/** @type {SupervisedClient} */ client) => { client.detach?.(); client.detach = undefined; client.socket.destroy(); };
+  const terminateClient = (/** @type {SupervisedClient} */ client) => {
+    client.rtcCleanup?.(); client.rtcCleanup = undefined;
+    client.detach?.(); client.detach = undefined;
+    client.socket.destroy();
+  };
   const close = () => closing ??= (async () => {
     stopped = true; signal?.removeEventListener('abort', abort);
     for (const entry of entries.values()) entry.owner.session?.signal?.removeEventListener('abort', entry.aborted);
@@ -325,6 +339,195 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
       clients.add(client);
       const timer = setTimeout(() => terminateClient(client), handshakeTimeoutMs);
       const controlAllowed = (/** @type {NativeBindingRecord} */ binding) => binding.policy.capabilities?.includes('publish');
+      const signalsAllowed = (/** @type {NativeBindingRecord} */ binding) => !binding.policy.capabilities || binding.policy.capabilities.includes('signals');
+      /** @type {Map<string, { readonly stream: TunnelDataStream, readonly ownedByClient: boolean, readonly abort: AbortController }>} */
+      const rtcStreams = new Map();
+      /** @type {Map<string, TunnelDataStream>} */
+      const pendingIncomingRtc = new Map();
+      /** @type {Map<TunnelPeerHandle, () => void>} */
+      const watchedRtcPeers = new Map();
+      /** @type {Map<string, number>} */
+      const peerRefCounts = new Map();
+      /** @type {Set<() => void>} */
+      const rtcListeners = new Set();
+      let rtcWatching = false;
+      let rtcSeq = 0;
+      const sendRtc = (/** @type {Record<string, unknown>} */ payload) => {
+        if (!client.failed && !socket.destroyed) {
+          try { transport.send(payload); } catch { terminateClient(client); }
+        }
+      };
+      const cleanupRtc = () => {
+        rtcWatching = false;
+        for (const off of [...watchedRtcPeers.values()]) { try { off(); } catch {} }
+        watchedRtcPeers.clear();
+        peerRefCounts.clear();
+        for (const off of [...rtcListeners]) { try { off(); } catch {} }
+        rtcListeners.clear();
+        pendingIncomingRtc.clear();
+        for (const entry of [...rtcStreams.values()]) {
+          try { entry.abort.abort(); } catch {}
+          if (entry.ownedByClient) { try { entry.stream.close(); } catch {} }
+        }
+        rtcStreams.clear();
+      };
+      client.rtcCleanup = cleanupRtc;
+      const pumpRtcStream = (/** @type {string} */ streamId, /** @type {TunnelDataStream} */ stream, /** @type {boolean} */ ownedByClient) => {
+        const pumpAbort = new AbortController();
+        rtcStreams.set(streamId, { stream, ownedByClient, abort: pumpAbort });
+        void (async () => {
+          try {
+            for await (const data of stream.messages(pumpAbort.signal)) {
+              if (!rtcStreams.has(streamId) || client.failed || socket.destroyed) break;
+              sendRtc({ type: 'rtc-stream-data', streamId, data });
+            }
+          } catch { /* closed */ } finally {
+            if (rtcStreams.delete(streamId)) sendRtc({ type: 'rtc-stream-close', streamId });
+          }
+        })();
+      };
+      const unwatchRtcPeer = (/** @type {TunnelPeerHandle} */ peerHandle) => {
+        const off = watchedRtcPeers.get(peerHandle);
+        if (!off) return;
+        watchedRtcPeers.delete(peerHandle);
+        try { off(); } catch {}
+        const prev = peerRefCounts.get(peerHandle.peerId) ?? 0;
+        if (prev <= 1) {
+          peerRefCounts.delete(peerHandle.peerId);
+          sendRtc({ type: 'rtc-peer', event: 'disconnected', peerId: peerHandle.peerId });
+        } else {
+          peerRefCounts.set(peerHandle.peerId, prev - 1);
+        }
+      };
+      const watchRtcPeer = (/** @type {TunnelPeerHandle} */ peerHandle) => {
+        if (watchedRtcPeers.has(peerHandle) || peerHandle.signal?.aborted) return;
+        const prev = peerRefCounts.get(peerHandle.peerId) ?? 0;
+        peerRefCounts.set(peerHandle.peerId, prev + 1);
+        if (prev === 0) sendRtc({ type: 'rtc-peer', event: 'connected', peerId: peerHandle.peerId });
+        const cleanups = /** @type {(() => void)[]} */ ([]);
+        if (peerHandle.streams && typeof peerHandle.streams.onStream === 'function') {
+          cleanups.push(peerHandle.streams.onStream(stream => {
+            if (!rtcWatching || client.failed || socket.destroyed) return;
+            if (rtcStreams.size + pendingIncomingRtc.size >= MAX_PROXIED_RTC_STREAMS) return;
+            const streamId = `s-${++rtcSeq}`;
+            pendingIncomingRtc.set(streamId, stream);
+            stream.signal?.addEventListener('abort', () => {
+              if (pendingIncomingRtc.delete(streamId)) sendRtc({ type: 'rtc-stream-close', streamId });
+            }, { once: true });
+            sendRtc({ type: 'rtc-stream-incoming', peerId: peerHandle.peerId, label: stream.label, streamId });
+          }));
+        }
+        const onAbort = () => unwatchRtcPeer(peerHandle);
+        peerHandle.signal?.addEventListener('abort', onAbort, { once: true });
+        cleanups.push(() => peerHandle.signal?.removeEventListener('abort', onAbort));
+        watchedRtcPeers.set(peerHandle, () => {
+          for (const fn of cleanups) { try { fn(); } catch {} }
+        });
+      };
+      const handleRtcFrame = (/** @type {SupervisorFrame} */ frame, /** @type {NativeBindingRecord} */ binding, /** @type {OwnerEntry} */ entry) => {
+        const rtc = entry.owner.rtc;
+        if (!rtc || !signalsAllowed(binding)) throw failure('APPLICATION_ATTACHMENT_CAPABILITY_REQUIRED');
+        if (frame.type === 'rtc-watch') {
+          if (rtcWatching) return;
+          rtcWatching = true;
+          for (const peerHandle of rtc.peers()) watchRtcPeer(peerHandle);
+          if (typeof rtc.onPeer === 'function') {
+            const off = rtc.onPeer(event => {
+              if (!rtcWatching) return;
+              if (event.type === 'connected') watchRtcPeer(event.peer);
+              else if (event.type === 'disconnected') unwatchRtcPeer(event.peer);
+            });
+            rtcListeners.add(off);
+          }
+          return;
+        }
+        if (frame.type === 'rtc-stream-accept') {
+          const { streamId } = frame;
+          if (typeof streamId !== 'string') throw failure('SUPERVISOR_PROTOCOL_INVALID');
+          const pending = pendingIncomingRtc.get(streamId);
+          if (!pending) return;
+          pendingIncomingRtc.delete(streamId);
+          if (pending.readyState === 'closed' || pending.signal?.aborted) {
+            sendRtc({ type: 'rtc-stream-close', streamId });
+            return;
+          }
+          pumpRtcStream(streamId, pending, false);
+          return;
+        }
+        if (frame.type === 'rtc-stream-open') {
+          const { peerId, label, streamId, ordered } = frame;
+          if (typeof peerId !== 'string' || typeof label !== 'string' || !RTC_LABEL.test(label)
+            || typeof streamId !== 'string' || !CLIENT_RTC_STREAM_ID.test(streamId) || rtcStreams.has(streamId)) {
+            throw failure('SUPERVISOR_PROTOCOL_INVALID');
+          }
+          if (rtcStreams.size >= MAX_PROXIED_RTC_STREAMS) {
+            sendRtc({ type: 'rtc-stream-close', streamId });
+            return;
+          }
+          const handle = rtc.peers().find(p => p.peerId === peerId && p.streams && p.streams.available !== false && !p.signal?.aborted);
+          if (!handle?.streams) {
+            sendRtc({ type: 'rtc-stream-close', streamId });
+            return;
+          }
+          try {
+            const opened = handle.streams.open(label, { ordered: ordered !== false });
+            void (async () => {
+              const deadline = Date.now() + 5_000;
+              while (String(opened.readyState) === 'connecting' && !opened.signal?.aborted && !client.failed && !socket.destroyed && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+              }
+              if (String(opened.readyState) !== 'open' || opened.signal?.aborted || client.failed || socket.destroyed) {
+                try { opened.close(); } catch {}
+                sendRtc({ type: 'rtc-stream-close', streamId });
+                return;
+              }
+              sendRtc({ type: 'rtc-stream-open-ack', streamId });
+              pumpRtcStream(streamId, opened, true);
+            })();
+          } catch {
+            sendRtc({ type: 'rtc-stream-close', streamId });
+          }
+          return;
+        }
+        if (frame.type === 'rtc-stream-data') {
+          const { streamId, data } = frame;
+          if (typeof streamId !== 'string' || !(data instanceof Uint8Array || typeof data === 'string')) {
+            throw failure('SUPERVISOR_PROTOCOL_INVALID');
+          }
+          const dataBytes = typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : data.byteLength;
+          if (dataBytes > MAX_RTC_DATA_BYTES) throw failure('SUPERVISOR_PROTOCOL_INVALID');
+          let rec = rtcStreams.get(streamId);
+          if (!rec) {
+            const pending = pendingIncomingRtc.get(streamId);
+            if (!pending) return;
+            pendingIncomingRtc.delete(streamId);
+            pumpRtcStream(streamId, pending, false);
+            rec = rtcStreams.get(streamId);
+            if (!rec) return;
+          }
+          try { rec.stream.send(data); }
+          catch {
+            rtcStreams.delete(streamId);
+            try { rec.abort.abort(); } catch {}
+            if (rec.ownedByClient) { try { rec.stream.close(); } catch {} }
+            sendRtc({ type: 'rtc-stream-close', streamId });
+          }
+          return;
+        }
+        if (frame.type === 'rtc-stream-close') {
+          const { streamId } = frame;
+          if (typeof streamId !== 'string') throw failure('SUPERVISOR_PROTOCOL_INVALID');
+          pendingIncomingRtc.delete(streamId);
+          const rec = rtcStreams.get(streamId);
+          if (rec) {
+            rtcStreams.delete(streamId);
+            try { rec.abort.abort(); } catch {}
+            if (rec.ownedByClient) { try { rec.stream.close(); } catch {} }
+          }
+          return;
+        }
+        throw failure('SUPERVISOR_PROTOCOL_INVALID');
+      };
       const discardStage = (/** @type {unknown} */ id) => {
         const stageId = /** @type {string} */ (id), stage = client.stagedAssets.get(stageId);
         if (stage) { client.stagedBytes -= stage.bytes; client.stagedAssets.delete(stageId); }
@@ -435,7 +638,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
           client.detach = entry.owner.attach(/** @type {NativeEndpoint} */ (/** @type {unknown} */ (endpoint)), { ...applicationPolicy, identity: {
             ...binding.policy.identity, deviceProfileId: entry.profile.profileId, agentBindingId: binding.id,
           } });
-          transport.send({ type: 'attached', bindingId: binding.id, profileId: entry.profile.profileId });
+          transport.send({ type: 'attached', bindingId: binding.id, profileId: entry.profile.profileId, rtcAvailable: Boolean(entry.owner.rtc && signalsAllowed(binding)) });
         } else {
           const current = records.get(client.bindingId), { entry, endpoint } = client;
           if (!entry || !endpoint || !current?.active || current.revision !== client.revision) throw failure('SUPERVISOR_BINDING_REVOKED');
@@ -443,6 +646,9 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
             const { id, method, args } = frame;
             if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof method !== 'string' || !Array.isArray(args)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
             void handleControl({ id, method, args }, current, entry); return;
+          }
+          if (typeof frame.type === 'string' && frame.type.startsWith('rtc-')) {
+            handleRtcFrame(frame, current, entry); return;
           }
           if (frame.type !== 'frame') throw failure('SUPERVISOR_PROTOCOL_INVALID');
           if (client.pendingFrames >= 64) throw failure('SUPERVISOR_REQUEST_LIMIT');
@@ -457,10 +663,10 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
           }).catch(() => terminateClient(client)).finally(() => { client.pendingFrames--; });
         }
       }, error => {
-        client.failed = true; clearTimeout(timer); client.detach?.(); client.detach = undefined;
+        client.failed = true; clearTimeout(timer); cleanupRtc(); client.detach?.(); client.detach = undefined;
         return { type: 'error', code: /** @type {Caught} */ (error)?.code ?? 'SUPERVISOR_PROTOCOL_INVALID' };
       });
-      socket.on('close', () => { clearTimeout(timer); transport.close(); client.stagedAssets.clear(); client.stagedBytes = 0; client.detach?.(); clients.delete(client); if (closeWhenIdle && clients.size === 0) void close(); });
+      socket.on('close', () => { clearTimeout(timer); cleanupRtc(); transport.close(); client.stagedAssets.clear(); client.stagedBytes = 0; client.detach?.(); clients.delete(client); if (closeWhenIdle && clients.size === 0) void close(); });
     };
     listener = await listenLocalIpc(root, onConnection, { preferredTransport, fence });
     listener.server.on('error', () => { abort(); });
@@ -528,17 +734,185 @@ export async function attachNativeSession({ directory: path, token, connect = /*
   signal?.throwIfAborted();
   const { socket, descriptor } = await connectLocalIpc(path), lifetime = new AbortController();
   let /** @type {(EventTarget & { postMessage(frame: unknown): void }) | undefined} */ endpoint, /** @type {Session | undefined} */ session,
-    /** @type {ReturnType<typeof setTimeout> | undefined} */ helloTimer, closed = false, controlSeq = 0, /** @type {string | undefined} */ bindingId;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */ helloTimer, closed = false, controlSeq = 0, /** @type {string | undefined} */ bindingId, rtcAvailable = false;
   let attachedResolve = (/** @type {SupervisorReply | null} */ _reply) => {};
   const attachedReply = /** @type {Promise<SupervisorReply | null>} */ (new Promise(done => { attachedResolve = done; }));
   /** @type {Map<number, { resolve(value: unknown): void, reject(error: unknown): void, readonly timer: ReturnType<typeof setTimeout> }>} */
   const controlWaiters = new Map();
+
+  // Optional multiplexed `rtc` peer-stream proxy (lazy-started on first `rtc.peers()` / `rtc.onPeer()` call).
+  let rtcWatched = false;
+  let clientStreamSeq = 0;
+  /** @typedef {{ readonly push: (data: Uint8Array | string) => void, readonly markOpen: () => void, readonly closeLocal: () => void, readonly stream: TunnelDataStream }} ClientRtcStream */
+  /** @typedef {{ readonly handle: TunnelPeerHandle, readonly abort: AbortController, readonly onStream: Set<(stream: TunnelDataStream) => void> }} ClientRtcPeer */
+  /** @type {Map<string, ClientRtcPeer>} */
+  const rtcPeers = new Map();
+  /** @type {Map<string, ClientRtcStream>} */
+  const clientRtcStreams = new Map();
+  /** @type {Set<(event: { readonly type: 'connected' | 'disconnected', readonly peer: TunnelPeerHandle }) => void>} */
+  const rtcPeerListeners = new Set();
+
+  const cleanupClientRtc = (/** @type {unknown} */ reason = undefined) => {
+    for (const s of [...clientRtcStreams.values()]) s.closeLocal();
+    clientRtcStreams.clear();
+    for (const p of [...rtcPeers.values()]) { if (!p.abort.signal.aborted) p.abort.abort(reason); }
+    rtcPeers.clear();
+    rtcPeerListeners.clear();
+  };
+
+  const ensureRtcWatch = () => {
+    if (rtcWatched || !rtcAvailable || closed) return;
+    rtcWatched = true;
+    try { transport.send({ type: 'rtc-watch' }); } catch { /* closing */ }
+  };
+
+  /** @param {string} streamId @param {string} label @param {{ readonly incoming?: boolean }} [opts] @returns {ClientRtcStream} */
+  const createClientRtcStream = (streamId, label, { incoming = false } = {}) => {
+    const abort = new AbortController();
+    /** @type {(Uint8Array | string)[]} */
+    const queue = [];
+    let queuedBytes = 0;
+    /** @type {((result: IteratorResult<Uint8Array | string>) => void)[]} */
+    const waiters = [];
+    let state = incoming ? 'open' : 'connecting';
+    let accepted = !incoming;
+    const ensureAccepted = () => {
+      if (accepted || state === 'closed' || closed) return;
+      accepted = true;
+      try { transport.send({ type: 'rtc-stream-accept', streamId }); } catch {}
+    };
+    const byteSize = (/** @type {Uint8Array | string} */ data) => typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : data.byteLength;
+    const push = (/** @type {Uint8Array | string} */ data) => {
+      if (state === 'closed') return;
+      const waiter = waiters.shift();
+      if (waiter) { waiter({ value: data, done: false }); return; }
+      const size = byteSize(data);
+      if (queue.length >= MAX_CLIENT_RTC_QUEUE_ITEMS || queuedBytes + size > MAX_CLIENT_RTC_QUEUE_BYTES) {
+        closeLocal();
+        if (!closed) { try { transport.send({ type: 'rtc-stream-close', streamId }); } catch {} }
+        return;
+      }
+      queue.push(data);
+      queuedBytes += size;
+    };
+    const markOpen = () => {
+      if (state === 'connecting') state = 'open';
+    };
+    const closeLocal = () => {
+      if (state === 'closed') return;
+      state = 'closed';
+      clientRtcStreams.delete(streamId);
+      queue.length = 0;
+      queuedBytes = 0;
+      if (!abort.signal.aborted) abort.abort();
+      while (waiters.length) waiters.shift()?.({ value: undefined, done: true });
+    };
+    /** @type {TunnelDataStream} */
+    const stream = {
+      label,
+      get readyState() { return state; },
+      bufferedAmount: 0,
+      signal: abort.signal,
+      send(data) {
+        if (state !== 'open' || closed) throw failure('OWNER_UNREACHABLE', 'Direct peer stream is not open.');
+        ensureAccepted();
+        transport.send({ type: 'rtc-stream-data', streamId, data });
+      },
+      messages(sig) {
+        ensureAccepted();
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                if (queue.length) {
+                  const value = /** @type {Uint8Array | string} */ (queue.shift());
+                  queuedBytes = Math.max(0, queuedBytes - byteSize(value));
+                  return Promise.resolve({ value, done: false });
+                }
+                if (state === 'closed' || sig?.aborted) return Promise.resolve({ value: undefined, done: true });
+                return new Promise(resolve => {
+                  const onAbort = () => {
+                    const idx = waiters.indexOf(done);
+                    if (idx >= 0) waiters.splice(idx, 1);
+                    resolve({ value: undefined, done: true });
+                  };
+                  const done = (/** @type {IteratorResult<Uint8Array | string>} */ res) => {
+                    sig?.removeEventListener('abort', onAbort);
+                    resolve(res);
+                  };
+                  waiters.push(done);
+                  sig?.addEventListener('abort', onAbort, { once: true });
+                });
+              },
+            };
+          },
+        };
+      },
+      close() {
+        if (state === 'closed') return;
+        closeLocal();
+        if (!closed) { try { transport.send({ type: 'rtc-stream-close', streamId }); } catch {} }
+      },
+    };
+    const entry = { push, markOpen, closeLocal, stream };
+    clientRtcStreams.set(streamId, entry);
+    return entry;
+  };
+
+  /** @param {string} peerId @returns {ClientRtcPeer} */
+  const upsertRtcPeer = peerId => {
+    const existing = rtcPeers.get(peerId);
+    if (existing) return existing;
+    const peerAbort = new AbortController();
+    /** @type {Set<(stream: TunnelDataStream) => void>} */
+    const onStream = new Set();
+    /** @type {TunnelPeerHandle} */
+    const handle = Object.freeze({
+      peerId,
+      signal: peerAbort.signal,
+      streams: Object.freeze({
+        available: true,
+        /** @param {string} label @param {{ readonly ordered?: boolean }} [options] */
+        open(label, options) {
+          if (closed || peerAbort.signal.aborted) throw failure('OWNER_UNREACHABLE', 'Peer is disconnected.');
+          const streamId = `c-${++clientStreamSeq}`;
+          const created = createClientRtcStream(streamId, label);
+          transport.send({ type: 'rtc-stream-open', peerId, label, streamId, ordered: options?.ordered !== false });
+          return created.stream;
+        },
+        /** @param {(stream: TunnelDataStream) => void} listener */
+        onStream(listener) {
+          onStream.add(listener);
+          return () => { onStream.delete(listener); };
+        },
+      }),
+    });
+    const entry = { handle, abort: peerAbort, onStream };
+    rtcPeers.set(peerId, entry);
+    return entry;
+  };
+
+  /** @type {TunnelPeers} */
+  const rtcProxy = Object.freeze({
+    peers() {
+      ensureRtcWatch();
+      return [...rtcPeers.values()].map(p => p.handle);
+    },
+    /** @param {(event: { readonly type: 'connected' | 'disconnected', readonly peer: TunnelPeerHandle }) => void} listener */
+    onPeer(listener) {
+      ensureRtcWatch();
+      rtcPeerListeners.add(listener);
+      return () => { rtcPeerListeners.delete(listener); };
+    },
+  });
+
   const end = (/** @type {unknown} */ cause = undefined) => {
     if (closed) return; closed = true;
     const reason = cause ?? failure('OWNER_UNREACHABLE');
     lifetime.abort(reason);
     for (const waiter of controlWaiters.values()) { clearTimeout(waiter.timer); waiter.reject(reason); }
     controlWaiters.clear();
+    cleanupClientRtc(reason);
     attachedResolve(null);
     socket.destroy();
     const open = session;
@@ -547,7 +921,42 @@ export async function attachNativeSession({ directory: path, token, connect = /*
   const transport = frames(socket, message => {
     const frame = /** @type {SupervisorReply | null | undefined} */ (message);
     if (frame?.type === 'error') { end(failure(frame.code ?? 'SUPERVISOR_PROTOCOL_INVALID')); return; }
-    if (frame?.type === 'attached') { bindingId = frame.bindingId; attachedResolve(frame); return; }
+    if (frame?.type === 'attached') { bindingId = frame.bindingId; rtcAvailable = frame.rtcAvailable === true; attachedResolve(frame); return; }
+    if (frame?.type === 'rtc-peer' && typeof frame.peerId === 'string') {
+      if (frame.event === 'connected') {
+        const existed = rtcPeers.has(frame.peerId);
+        const peer = upsertRtcPeer(frame.peerId);
+        if (!existed) {
+          for (const fn of [...rtcPeerListeners]) { try { fn({ type: 'connected', peer: peer.handle }); } catch {} }
+        }
+      } else if (frame.event === 'disconnected') {
+        const peer = rtcPeers.get(frame.peerId);
+        if (peer) {
+          rtcPeers.delete(frame.peerId);
+          if (!peer.abort.signal.aborted) peer.abort.abort();
+          for (const fn of [...rtcPeerListeners]) { try { fn({ type: 'disconnected', peer: peer.handle }); } catch {} }
+        }
+      }
+      return;
+    }
+    if (frame?.type === 'rtc-stream-incoming' && typeof frame.peerId === 'string' && typeof frame.streamId === 'string' && typeof frame.label === 'string') {
+      const peer = upsertRtcPeer(frame.peerId);
+      const created = createClientRtcStream(frame.streamId, frame.label, { incoming: true });
+      for (const fn of [...peer.onStream]) { try { fn(created.stream); } catch {} }
+      return;
+    }
+    if (frame?.type === 'rtc-stream-open-ack' && typeof frame.streamId === 'string') {
+      clientRtcStreams.get(frame.streamId)?.markOpen();
+      return;
+    }
+    if (frame?.type === 'rtc-stream-data' && typeof frame.streamId === 'string' && (frame.data instanceof Uint8Array || typeof frame.data === 'string')) {
+      clientRtcStreams.get(frame.streamId)?.push(frame.data);
+      return;
+    }
+    if (frame?.type === 'rtc-stream-close' && typeof frame.streamId === 'string') {
+      clientRtcStreams.get(frame.streamId)?.closeLocal();
+      return;
+    }
     if (frame?.type === 'control-reply') {
       const id = frame.id ?? 0, waiter = controlWaiters.get(id);
       if (!waiter) return;
@@ -641,10 +1050,11 @@ export async function attachNativeSession({ directory: path, token, connect = /*
     const scopeOperationId = Object.freeze((/** @type {string} */ value) => preserveOperationId ? value : scopedOperationId(applicationId, boundTo, value));
     Object.defineProperty(session, 'scopeOperationId', { get: () => scopeOperationId, configurable: false });
     const detach = async () => {
+      cleanupClientRtc();
       try { await opened.close(); } finally { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }
     };
-    session.signal.addEventListener('abort', () => { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }, { once: true });
-    return { session: /** @type {Session & NativeOperationScope} */ (session), control, mode: 'attach', transport: descriptor.transport, detach };
+    session.signal.addEventListener('abort', () => { cleanupClientRtc(session?.signal.reason); signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }, { once: true });
+    return { session: /** @type {Session & NativeOperationScope} */ (session), control, ...(rtcAvailable ? { rtc: rtcProxy } : {}), mode: 'attach', transport: descriptor.transport, detach };
   } catch (error) { clearTimeout(helloTimer); signal?.removeEventListener('abort', abort); end(error); throw lifetime.signal.reason ?? error; }
 }
 

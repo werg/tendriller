@@ -54,6 +54,7 @@ import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel
 
 const host = document.querySelector('#preview-host');
 const preview = mountTunnelPreview(host, session, {
+  peers: attachment.rtc, // Optional: enables direct P2P WebRTC DataChannel fast path (automatic fallback to signals)
   emptyCommand: 'tendril tunnel start my-page --port 3000',
   onSendToAgent: ({ markdown }) => {
     // Optional: forward captured console/runtime errors to chat or an agent

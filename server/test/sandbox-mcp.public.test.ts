@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { env, exports } from 'cloudflare:workers';
 import { brotliDecompressSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';

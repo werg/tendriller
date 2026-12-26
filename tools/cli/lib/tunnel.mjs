@@ -111,6 +111,7 @@ export async function startLocalTunnelForPage(/** @type {Workspace} */ workspace
       title: title || `${id} (:${target.port})`,
       basePath: cleanPath,
       allowReaders: Boolean(allowReaders),
+      ...(owned.rtc ? { peers: owned.rtc } : {}),
       handle,
       sessionId,
       machineId,

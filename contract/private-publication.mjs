@@ -797,10 +797,9 @@ export async function setPrivateDefaultBranch(app, { branch, group = 'default' }
 /** Whether the page's own domain is private (encrypted). @param {LogApplicationSession} app */
 export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'default');
 
-/** Resolve `app.content.store` across Chronolog 0.6 (property) and 0.7+ (async method). @param {LogApplicationSession} app @returns {Promise<LogApplicationSession['content']['store']>} */
+/** Resolve `app.content.store()` on Chronolog 0.7+. @param {LogApplicationSession} app */
 async function contentStoreOf(app) {
-  const raw = /** @type {unknown} */ (app.content.store);
-  return /** @type {LogApplicationSession['content']['store']} */ (typeof raw === 'function' ? await raw.call(app.content) : raw);
+  return await app.content.store();
 }
 
 /**

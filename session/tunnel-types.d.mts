@@ -35,6 +35,7 @@ export interface TunnelSession {
   readonly signals: {
     send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal }): Promise<unknown>;
     subscribe(options: { readonly topics: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<TunnelSignal>;
+    join?(topic: string): (() => void) | Promise<(() => void) | void> | void;
   };
   readonly peers?: {
     list(): readonly { readonly peer: string; readonly session: string }[];

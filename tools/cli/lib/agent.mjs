@@ -920,7 +920,7 @@ export async function runAgent(workspace, {
  * @param {Workspace} workspace
  * @param {string | undefined} ref a slug or page id; the only page when absent
  * @param {{ signal?: AbortSignal, context?: Parameters<typeof import('@tendriller/core/native-owner').attachNativeSession>[0]['context'], waitMs?: number, autoStart?: boolean }} [options]
- * @returns {Promise<{ session: AttachedSession, control: import('@tendriller/core/native-owner').NativeControlProxy, mode: 'attach', transport: string, detach(): Promise<void> }>}
+ * @returns {Promise<{ session: AttachedSession, control: import('@tendriller/core/native-owner').NativeControlProxy, rtc?: import('@tendriller/core/tunnel').TunnelPeers, mode: 'attach', transport: string, detach(): Promise<void> }>}
  */
 export async function attachPage(workspace, ref, { signal, context, waitMs = 15_000, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
   const page = await workspace.page(ref);

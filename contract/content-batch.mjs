@@ -13,11 +13,12 @@ import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
 /** @typedef {{ readonly bytes: Uint8Array, readonly mediaType: string, readonly names?: readonly unknown[] }} ContentBatchItem `names`: the content references the bytes name */
 /** @typedef {{ readonly visibility: 'public' } | { readonly visibility: 'private', readonly group?: string, readonly deduplicate: true }} ContentBatchOptions */
 /** @typedef {Awaited<ReturnType<import('@chronolog/peer-session/log-service').LogContent['put']>>} ContentRef */
+/** @typedef {{ put(bytes: Uint8Array, options: object): Promise<ContentRef> }} ContentBatchStore */
 /**
  * What a batch needs of a log application session.
  * @typedef {{
  *   readonly content: {
- *     readonly store: { put(bytes: Uint8Array, options: object): Promise<ContentRef> },
+ *     readonly store: ContentBatchStore | (() => Promise<ContentBatchStore>),
  *     put(bytes: Uint8Array, options: object): Promise<unknown>,
  *   },
  *   readonly session: { publishContent(roots: readonly string[]): Promise<unknown> },
@@ -57,7 +58,7 @@ export async function putContentBatch(app, items, options) {
   }
   const refs = [], /** @type {string[]} */ stored = [];
   const rawStore = /** @type {unknown} */ (app.content.store);
-  const store = /** @type {ContentBatchApplication['content']['store']} */ (typeof rawStore === 'function' ? await rawStore.call(app.content) : rawStore);
+  const store = /** @type {ContentBatchStore} */ (typeof rawStore === 'function' ? await rawStore.call(app.content) : rawStore);
   for (const { bytes, mediaType, names } of items) {
     const ref = await store.put(bytes, { ...options, mediaType });
     stored.push(rootOf(ref));

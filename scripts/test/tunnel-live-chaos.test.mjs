@@ -502,3 +502,136 @@ test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay lar
   assert.equal(clientA.stats().transport, 'signals');
   assert.ok(relayedCount > 0, 'fallback request must traverse the signal relay');
 });
+
+test('Tunnel direct DataChannel: async connecting->open reuses one stream across 10 concurrent requests, and IPC attachNativeSession bridges owner.rtc end-to-end', { timeout: 120_000 }, async t => {
+  const { tempDir } = await import('./helpers/temp-dir.mjs');
+  const { createNativeAttachmentKey, createNativeSessionSupervisor, attachNativeSession } = await import('../../session/native.mjs');
+
+  const httpServer = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(`ipc-direct:${req.url}`);
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  const port = /** @type {import('node:net').AddressInfo} */ (httpServer.address()).port;
+  t.after(async () => { await new Promise(r => httpServer.close(() => r())); });
+
+  const host = pageLogHost();
+  t.after(() => host.close());
+
+  let relayedCount = 0;
+  const origRelay = host.service.relaySignalFrame.bind(host.service);
+  host.service.relaySignalFrame = async (...args) => {
+    relayedCount++;
+    return origRelay(...args);
+  };
+
+  const owner = await host.open({ account: 'acct:owner', imports, topics });
+  const peerA = await host.open({ account: 'acct:peer-a', imports, topics });
+  await host.syncAll();
+
+  const ownerSession = pageClient(owner);
+  const peerASession = pageClient(peerA);
+
+  // Wrap linkA so client-side streams start in `readyState === 'connecting'` for 35ms (real WebRTC SCTP behavior)
+  // and count how many times `streams.open` is invoked.
+  const link = createDirectPeerPair(ownerSession.identity.publicKey, peerASession.identity.publicKey);
+  let openCalls = 0;
+  const asyncPeersB = {
+    peers() {
+      return link.peersB.peers().map(h => ({
+        ...h,
+        streams: {
+          available: true,
+          open(label) {
+            openCalls++;
+            const inner = h.streams.open(label);
+            let state = 'connecting';
+            setTimeout(() => { if (inner.readyState === 'open') state = 'open'; }, 35);
+            return {
+              get label() { return inner.label; },
+              get readyState() { return inner.readyState === 'closed' ? 'closed' : state; },
+              bufferedAmount: 0,
+              signal: inner.signal,
+              send: d => inner.send(d),
+              messages: s => inner.messages(s),
+              close: () => inner.close(),
+            };
+          },
+          onStream: fn => h.streams.onStream(fn),
+        },
+      }));
+    },
+    onPeer: fn => link.peersB.onPeer(fn),
+  };
+
+  // Start a real NativeSessionSupervisor exposing `owner.rtc = link.peersA` and attach over Unix socket IPC!
+  const ipcDir = await tempDir(t, 'tendril-rtc-ipc-');
+  const token = createNativeAttachmentKey();
+  const appId = ownerSession.applicationId ?? 'app:tunnel-ipc-test';
+  // Replay already-connected peers synchronously on `onPeer` (matching real `nativePeerHandles`)
+  // so this test verifies zero duplicate `onStream` registrations!
+  const replayingPeersA = {
+    peers: () => link.peersA.peers(),
+    onPeer(fn) {
+      for (const h of link.peersA.peers()) fn({ type: 'connected', peer: h });
+      return link.peersA.onPeer(fn);
+    },
+  };
+  const supervisor = await createNativeSessionSupervisor({
+    directory: ipcDir,
+    profileId: 'tunnel-ipc-profile',
+    bindings: [{ id: 'cli-tunnel', token, policy: { capabilities: ['signals', 'queries', 'commands'] } }],
+    openOwner: () => ({
+      session: { ...ownerSession, applicationId: appId },
+      rtc: replayingPeersA,
+      attach: () => () => {},
+      close: async () => {},
+    }),
+  });
+  t.after(() => supervisor.close().catch(() => {}));
+
+  const attached = await attachNativeSession({
+    directory: ipcDir,
+    token,
+    applicationId: appId,
+    connect: async () => ({ ...ownerSession, applicationId: appId, signal: new AbortController().signal, close: async () => {} }),
+  });
+  t.after(() => attached.detach().catch(() => {}));
+  assert.ok(attached.rtc, 'attachNativeSession must expose proxied rtc handle when owner.rtc is present');
+
+  const server = serveLocalTunnel(ownerSession, {
+    port,
+    tunnelId: 'ipc-direct',
+    peers: attached.rtc,
+    announceIntervalMs: 60_000,
+  });
+  // Let rtc-watch register on the supervisor and replay initial peers across IPC before client opens the stream.
+  for (let i = 0; i < 50 && attached.rtc.peers().length === 0; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(attached.rtc.peers().length, 1, 'attached.rtc must see connected peer across IPC');
+  const client = createTunnelClient(peerASession, {
+    peer: ownerSession.identity.publicKey,
+    tunnelId: 'ipc-direct',
+    peers: asyncPeersB,
+    timeoutMs: 25_000,
+  });
+  t.after(async () => {
+    client.close();
+    await server.close();
+  });
+
+  // Reset relay counter right before the 10 concurrent requests (after initial announce/join signals settle).
+  await new Promise(r => setTimeout(r, 10));
+  relayedCount = 0;
+
+  // Fire 10 concurrent requests while the direct DataChannel is still `'connecting'`!
+  const results = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => client.fetch({ method: 'GET', path: `/item/${i}` })),
+  );
+  for (let i = 0; i < 10; i++) {
+    assert.equal(results[i].status, 200);
+    assert.equal(results[i].transport, 'webrtc', `request ${i} should ride direct IPC-bridged DataChannel`);
+    assert.equal(new TextDecoder().decode(results[i].body), `ipc-direct:/item/${i}`);
+  }
+  assert.equal(openCalls, 1, '10 concurrent requests while connecting must reuse 1 DataChannel, never leak 10');
+  assert.equal(relayedCount, 0, 'all 10 IPC-bridged direct requests must bypass the signal relay completely');
+});

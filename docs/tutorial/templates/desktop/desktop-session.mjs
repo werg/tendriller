@@ -18,3 +18,11 @@ export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?
 export const templateForkUpdates = provisionalProc.templateForkUpdates;
 export { createAdmissionCache, createDesktopSnapshotReader } from './desktop-store.mjs';
 export { joinWindowGroup, joinProcessGroup } from '@tendriller/kit/helpers/window-group';
+export { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
+export { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+export { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
+export { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
+export { createVmHubController } from './vm-hub-controller.mjs';
+export { mountStoppedNotice } from './stopped-notice.mjs';
+export { mountNameHome } from './name-prompt.mjs';
+export { mountProcessScrubber } from './scrubber.mjs';

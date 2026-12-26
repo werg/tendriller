@@ -400,8 +400,8 @@ export function attachAgentContentPinner(session, {
         evicted.add(key);
         unpinnedCount++;
       }
-      const rawStore = /** @type {unknown} */ (content.store);
-      const store = /** @type {typeof content.store} */ (typeof rawStore === 'function' ? await rawStore.call(content) : rawStore);
+      const rawStore = content.store;
+      const store = typeof rawStore === 'function' ? await rawStore.call(content) : rawStore;
       await store?.pruneCache({ maxBytes }).catch(() => {});
     }
     if (remaining) queued = true;
