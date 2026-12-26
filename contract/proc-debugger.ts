@@ -82,7 +82,8 @@ export function buildProcExecutionTimeline(rawSnapshots: readonly ProcSnapshot[]
   const deduped: ProcSnapshot[] = [];
   for (const snap of sorted) {
     const step = Number(snap.step ?? 0);
-    if (deduped.length > 0 && deduped[deduped.length - 1].step === step) {
+    const prev = deduped[deduped.length - 1];
+    if (prev !== undefined && prev.step === step) {
       deduped[deduped.length - 1] = snap;
     } else {
       deduped.push(snap);
@@ -92,8 +93,7 @@ export function buildProcExecutionTimeline(rawSnapshots: readonly ProcSnapshot[]
   const frames = [];
   let out: FollowedOutput | null = null;
   let err: FollowedOutput | null = null;
-  for (let i = 0; i < deduped.length; i++) {
-    const s = deduped[i];
+  for (const [i, s] of deduped.entries()) {
     const stdout = String(s.stdout ?? '');
     const stderr = String(s.stderr ?? '');
     out = followOutput(out, s);

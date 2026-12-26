@@ -76,8 +76,9 @@ export async function adminPage(req: Request, env: Env, url: URL): Promise<Respo
   const actor = await adminAccount(req, env);
   if (!actor) return errorResponse(404, "not_found");
   const detail = /^\/admin\/t\/([a-z2-7]{12})$/.exec(url.pathname);
-  if (detail && req.method === "GET") {
-    const id = detail[1];
+  const detailId = detail?.[1];
+  if (detailId && req.method === "GET") {
+    const id = detailId;
     const index = await env.ACCOUNTS.prepare("SELECT owner_account, state, created_at FROM tendrils WHERE id = ?")
       .bind(id).first<{ owner_account: string | null; state: string; created_at: number }>();
     if (!index) return errorResponse(404, "not_found");

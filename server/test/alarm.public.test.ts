@@ -119,8 +119,9 @@ it('schedules, replaces, cancels and consumes a single opaque proc deadline per 
     expect(await t.ctx.storage.getAlarm()).toBe(due - t.skew);
     const rows = t.db.get<{ at: number }[]>('proc_deadlines', []);
     expect(rows).toHaveLength(1);
-    expect(rows[0].at).toBe(due);
-    expect(Object.keys(rows[0]).sort()).toEqual(['agentId', 'at', 'revision']);
+    const first = rows[0]!;
+    expect(first.at).toBe(due);
+    expect(Object.keys(first).sort()).toEqual(['agentId', 'at', 'revision']);
   });
   expect((await schedule(null)).status).toBe(200);
   await inDO(page.id, async t => { expect(t.db.get('proc_deadlines', [])).toEqual([]); });

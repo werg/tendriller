@@ -103,7 +103,7 @@ export function parseChronologViewFromOutput(raw: unknown): ChronologView | null
   // Also support fenced or last-line JSON emission after normal CLI logs
   const lines = trimmed.split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i].trim();
+    const line = (lines[i] ?? '').trim();
     if (!line.startsWith('{') || !line.includes(VIEW_PROTOCOL_FORMAT)) continue;
     try {
       const parsed: unknown = JSON.parse(line);

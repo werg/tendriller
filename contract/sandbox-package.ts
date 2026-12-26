@@ -177,7 +177,7 @@ export function defaultRuntimeImportmap({
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtmlText(value: unknown): string {
-  return String(value ?? '').replace(/[&<>"']/gu, ch => HTML_ESCAPES[ch]);
+  return String(value ?? '').replace(/[&<>"']/gu, ch => HTML_ESCAPES[ch] ?? ch);
 }
 
 /** Fill an HTML file's `{{name}}` places, escaped. */
@@ -201,7 +201,7 @@ async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', view as Uint8Array<ArrayBuffer>));
   let hex = '';
-  for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+  for (let i = 0; i < digest.length; i++) hex += (digest[i] ?? 0).toString(16).padStart(2, '0');
   return hex;
 }
 

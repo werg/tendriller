@@ -41,7 +41,7 @@ export function listActivity(t: Tendril, after: number | null, limit: number): {
       ? t.db.all<ActivityRow>("SELECT * FROM (SELECT * FROM activity ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC", limit)
       : t.db.all<ActivityRow>("SELECT * FROM activity WHERE seq > ? ORDER BY seq ASC LIMIT ?", after, limit);
   const entries = rows.map(renderActivity);
-  return { entries, cursor: entries.length ? entries[entries.length - 1].seq : (after ?? 0) };
+  return { entries, cursor: entries[entries.length - 1]?.seq ?? (after ?? 0) };
 }
 
 export function renderActivity(r: ActivityRow): ActivityEntry {

@@ -166,7 +166,8 @@ export async function composeSessionFiles<Files extends Readonly<Record<string, 
   const asBytes = (value: string | Uint8Array): Uint8Array => (typeof value === 'string' ? encoder.encode(value) : value);
   let own: Readonly<Record<string, Uint8Array | string>> | null = sourceFiles && Object.keys(sourceFiles).length ? sourceFiles : null;
   if (!own && !head) return sourceFiles;
-  if (own ? !listsUpstreams(asBytes(own[PAGE_MANIFEST_FILE])) : typeof log?.extensions?.call !== 'function' || typeof log.content?.get !== 'function') return sourceFiles;
+  const manifestRaw = own ? own[PAGE_MANIFEST_FILE] : undefined;
+  if (own ? manifestRaw === undefined || !listsUpstreams(asBytes(manifestRaw)) : typeof log?.extensions?.call !== 'function' || typeof log.content?.get !== 'function') return sourceFiles;
   // Checked above when the files come from the session; with files of the caller's own, the session is its page's
   const repo = createSourceRepo(log as SourceSession);
   if (!own) {
@@ -531,7 +532,7 @@ async function upstreamVersion(repo: SourceRepo, commit?: string): Promise<{ sha
   if (!found) throw commit ? failure('upstream_commit_missing', `The upstream has no commit ${short(commit)}.`) : failure('upstream_empty', 'The upstream page has no source commits.');
   if (await repo.isPrivateLog()) throw failure('upstream_private', 'The upstream\'s source is not public.');
   checkCommit(found.raw, found.sha);
-  return { sha: found.sha, tree: found.treeHash, raw: found.raw, message: found.message.split('\n')[0].slice(0, 120), at: found.committer?.timestampSec ?? null };
+  return { sha: found.sha, tree: found.treeHash, raw: found.raw, message: (found.message.split('\n')[0] ?? '').slice(0, 120), at: found.committer?.timestampSec ?? null };
 }
 
 /** A public page's current source, or its `commit`, as a stranger reads it: `{ from, log, commit, tree }`. */
@@ -559,8 +560,9 @@ function selectEntry(entries: readonly UpstreamEntry[], name: unknown): Upstream
   const wanted = String(name).trim();
   const address = /^https?:/u.test(wanted) ? normalizeUpstreamAddress(wanted) : null;
   const found = entries.filter(entry => labelOf(entry, entries) === wanted || entry.from === address || (wanted.length >= 6 && entry.log.startsWith(wanted)));
-  if (found.length !== 1) throw failure('upstream_not_found', found.length ? `${wanted} names more than one upstream.` : `This page tracks no upstream ${JSON.stringify(wanted)}. It has: ${entries.map(e => labelOf(e, entries)).join(', ') || 'none'}.`);
-  return found[0];
+  const first = found[0];
+  if (found.length !== 1 || !first) throw failure('upstream_not_found', found.length ? `${wanted} names more than one upstream.` : `This page tracks no upstream ${JSON.stringify(wanted)}. It has: ${entries.map(e => labelOf(e, entries)).join(', ') || 'none'}.`);
+  return first;
 }
 
 const view = (entry: UpstreamEntry, entries: readonly UpstreamEntry[]): UpstreamView => ({

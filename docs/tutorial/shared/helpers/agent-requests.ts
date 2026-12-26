@@ -1,9 +1,11 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import type { PagePresence } from '@tendriller/core/presence';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { pinApplicationInterface } from './pinned-interface.ts';
 import { retainedFeedInput, forkResourcesInput } from './retained-feed.ts';
+import type { RetainedEvent } from './retained-feed.ts';
 import agentPipeProgram from './programs/agent-pipe-source.ts';
 import { agentCardOf, presenceAgents, presenceOf } from './presence.ts';
 import type { AgentCard, AgentWorker, PresenceHolder } from './presence.ts';
@@ -11,10 +13,10 @@ import type { AgentCard, AgentWorker, PresenceHolder } from './presence.ts';
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). */
-const str = (minLength: number, maxLength: number): { type: 'string'; minLength: number; maxLength: number } =>
+const str = (minLength: number, maxLength: number): { readonly type: 'string'; readonly minLength: number; readonly maxLength: number } =>
   ({ type: 'string', minLength, maxLength });
-const signingKey = { anyOf: [{ type: 'string', minLength: 64, maxLength: 64 }, { type: 'string', minLength: 3904, maxLength: 3904 }] } as const;
-const targetItem = { type: 'string', minLength: 1, maxLength: 3904 } as const;
+const signingKey = { anyOf: [{ type: 'string', minLength: 64, maxLength: 64 }, { type: 'string', minLength: 3904, maxLength: 3904 }] } as const satisfies ApplicationInputSchema;
+const targetItem = { type: 'string', minLength: 1, maxLength: 3904 } as const satisfies ApplicationInputSchema;
 
 export const agentRequestTopics = Object.freeze(['agent/message'] as const);
 export const agentEventTopics = Object.freeze(['agent/message', 'agent/receipt'] as const);
@@ -39,7 +41,7 @@ export function normalizePublicKeyHex(value: unknown): string | null {
       }
       if (bytes.length !== 1952) return null;
       let hex = '';
-      for (let i = 0; i < 1952; i++) hex += bytes[i].toString(16).padStart(2, '0');
+      for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
       return hex;
     } catch { return null; }
   }
@@ -69,120 +71,130 @@ export function sameAuthor(a: unknown, b: unknown): boolean {
 
 /** The reactions a message can carry (one per signer per emoji). */
 export const AGENT_REACTIONS = Object.freeze(['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'] as const);
-const messageRef = { messageAuthor: signingKey, messageOperationId: str(1, 512) };
+const messageRef = { messageAuthor: signingKey, messageOperationId: str(1, 512) } as const;
+
+const agentMessageInput = {
+  type: 'object',
+  properties: {
+    channel: { type: 'string', enum: ['chat', 'agents'] },
+    room: str(1, 64),
+    fromHandle: str(1, 32),
+    to: { type: 'array', items: targetItem, maxItems: 32 },
+    toHandles: { type: 'array', items: str(1, 32), maxItems: 32 },
+    text: str(1, 8000),
+    data: { type: 'string', maxLength: 16384 },
+    attachments: {
+      type: 'array',
+      maxItems: 16,
+      items: {
+        type: 'object',
+        properties: {
+          contentId: str(1, 128),
+          name: str(1, 200),
+          mime: str(1, 128),
+          size: { type: 'integer', minimum: 0, maximum: 500_000_000 },
+        },
+        required: ['contentId', 'name', 'mime'],
+        additionalProperties: false,
+      },
+    },
+    inReplyTo: {
+      type: 'object',
+      properties: { author: signingKey, operationId: str(1, 512) },
+      required: ['author', 'operationId'],
+      additionalProperties: false,
+    },
+    ask: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['approval', 'question'] },
+        id: str(1, 128),
+        title: str(1, 300),
+        options: { type: 'array', maxItems: 8, items: str(1, 80) },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    },
+    relay: {
+      type: 'object',
+      properties: { handle: { type: 'string', pattern: '^[a-z][a-z0-9_-]{1,31}$' }, label: str(1, 64) },
+      required: ['handle'],
+      additionalProperties: false,
+    },
+    file: {
+      type: 'object',
+      properties: {
+        name: str(3, 64),
+        content: str(1, 10240),
+        language: str(1, 32),
+      },
+      required: ['name', 'content'],
+      additionalProperties: false,
+    },
+    hopCount: { type: 'integer', minimum: 0, maximum: 16 },
+    expectReply: { type: 'boolean' },
+    replyToUser: { type: 'boolean' },
+  },
+  required: ['channel', 'to', 'text'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const agentReceiptInput = {
+  type: 'object',
+  properties: {
+    ...messageRef,
+    runId: str(1, 128),
+    state: { type: 'string', enum: ['seen', 'thinking', 'done', 'error'] },
+  },
+  required: ['messageAuthor', 'messageOperationId', 'runId', 'state'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const agentReactionInput = {
+  type: 'object',
+  properties: { ...messageRef, emoji: { type: 'string', enum: AGENT_REACTIONS }, active: { type: 'boolean' } },
+  required: ['messageAuthor', 'messageOperationId', 'emoji', 'active'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const agentDecideInput = {
+  type: 'object',
+  properties: { ...messageRef, decision: str(1, 2000), note: str(1, 2000) },
+  required: ['messageAuthor', 'messageOperationId', 'decision'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const agentRoomInput = {
+  type: 'object',
+  properties: { room: str(1, 64), hushed: { type: 'boolean' }, note: str(1, 300) },
+  required: ['room', 'hushed'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
 
 export const agentRequestCommands = Object.freeze({
   agentMessage: defineCommand({
     description: 'Post a durable message to a room (`chat`) or the agent backchannel (`agents`). `inReplyTo` threads it; `ask` makes it a question or approval for people; `relay` marks a copy of a model answer the signer relays; `file` carries one reviewable text file.',
-    input: {
-      type: 'object',
-      properties: {
-        channel: { type: 'string', enum: ['chat', 'agents'] },
-        room: str(1, 64),
-        fromHandle: str(1, 32),
-        to: { type: 'array', items: targetItem, maxItems: 32 },
-        toHandles: { type: 'array', items: str(1, 32), maxItems: 32 },
-        text: str(1, 8000),
-        data: { type: 'string', maxLength: 16384 },
-        attachments: {
-          type: 'array',
-          maxItems: 16,
-          items: {
-            type: 'object',
-            properties: {
-              contentId: str(1, 128),
-              name: str(1, 200),
-              mime: str(1, 128),
-              size: { type: 'integer', minimum: 0, maximum: 500_000_000 },
-            },
-            required: ['contentId', 'name', 'mime'],
-            additionalProperties: false,
-          },
-        },
-        inReplyTo: {
-          type: 'object',
-          properties: { author: signingKey, operationId: str(1, 512) },
-          required: ['author', 'operationId'],
-          additionalProperties: false,
-        },
-        ask: {
-          type: 'object',
-          properties: {
-            kind: { type: 'string', enum: ['approval', 'question'] },
-            id: str(1, 128),
-            title: str(1, 300),
-            options: { type: 'array', maxItems: 8, items: str(1, 80) },
-          },
-          required: ['kind'],
-          additionalProperties: false,
-        },
-        relay: {
-          type: 'object',
-          properties: { handle: { type: 'string', pattern: '^[a-z][a-z0-9_-]{1,31}$' }, label: str(1, 64) },
-          required: ['handle'],
-          additionalProperties: false,
-        },
-        file: {
-          type: 'object',
-          properties: {
-            name: str(3, 64),
-            content: str(1, 10240),
-            language: str(1, 32),
-          },
-          required: ['name', 'content'],
-          additionalProperties: false,
-        },
-        hopCount: { type: 'integer', minimum: 0, maximum: 16 },
-        expectReply: { type: 'boolean' },
-        replyToUser: { type: 'boolean' },
-      },
-      required: ['channel', 'to', 'text'],
-      additionalProperties: false,
-    },
+    input: agentMessageInput,
     topic: 'agent/message', command: 'agentMessage',
   }),
   agentReceipt: defineCommand({
     description: 'Record a durable seen/thinking/done receipt for an agent message.',
-    input: {
-      type: 'object',
-      properties: {
-        ...messageRef,
-        runId: str(1, 128),
-        state: { type: 'string', enum: ['seen', 'thinking', 'done', 'error'] },
-      },
-      required: ['messageAuthor', 'messageOperationId', 'runId', 'state'],
-      additionalProperties: false,
-    },
+    input: agentReceiptInput,
     topic: 'agent/message', command: 'agentReceipt',
   }),
   agentReaction: defineCommand({
     description: 'Set or clear one reaction on a message (one per signer and emoji).',
-    input: {
-      type: 'object',
-      properties: { ...messageRef, emoji: { type: 'string', enum: [...AGENT_REACTIONS] }, active: { type: 'boolean' } },
-      required: ['messageAuthor', 'messageOperationId', 'emoji', 'active'],
-      additionalProperties: false,
-    },
+    input: agentReactionInput,
     topic: 'agent/message', command: 'agentReaction',
   }),
   agentDecide: defineCommand({
     description: 'Answer an ask (people only). The first decision in log order wins; an approval takes one of its options. The answer is also posted as a reply to the asker.',
-    input: {
-      type: 'object',
-      properties: { ...messageRef, decision: str(1, 2000), note: str(1, 2000) },
-      required: ['messageAuthor', 'messageOperationId', 'decision'],
-      additionalProperties: false,
-    },
+    input: agentDecideInput,
     topic: 'agent/message', command: 'agentDecide',
   }),
   agentRoom: defineCommand({
     description: 'Hush or resume agents in a room, or in every room with `*` (people only). Agents cannot post in a hushed room.',
-    input: {
-      type: 'object',
-      properties: { room: str(1, 64), hushed: { type: 'boolean' }, note: str(1, 300) },
-      required: ['room', 'hushed'],
-      additionalProperties: false,
-    },
+    input: agentRoomInput,
     topic: 'agent/message', command: 'agentRoom',
   }),
 });
@@ -375,10 +387,20 @@ export function readAgentFeed(
   return view.query(topic, { query: 'agentFeed', arguments: null }) as Promise<AgentFeed>;
 }
 
+export interface RetainedFeedPage {
+  events: RetainedEvent[];
+  cursor: string;
+  hasMore: boolean;
+}
+
+const agentFeedInput = {
+  anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }],
+} as const satisfies ApplicationInputSchema;
+
 export const agentRequestQueries = Object.freeze({
-  agentFeed: defineQuery({
+  agentFeed: defineQuery<typeof agentFeedInput, AgentFeed>({
     description: 'Read materialized chat messages, named rooms, agent backchannel activity, and receipts.',
-    input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
+    input: agentFeedInput,
     topic: 'agent/message', query: 'agentFeed',
   }),
 });
@@ -386,8 +408,8 @@ export const agentRequestQueries = Object.freeze({
 export const agentBusQueries = agentRequestQueries;
 export const agentProgramQueries = Object.freeze({
   ...agentRequestQueries,
-  feed: defineQuery({ topic: 'agent/message', query: 'feed', description: 'Read an ordered page from the retained event feed.', input: retainedFeedInput }),
-  forkResources: defineQuery({ topic: 'agent/message', query: 'forkResources', description: 'Content references retained by the selected agent message topic.', input: forkResourcesInput }),
+  feed: defineQuery<typeof retainedFeedInput, RetainedFeedPage>({ topic: 'agent/message', query: 'feed', description: 'Read an ordered page from the retained event feed.', input: retainedFeedInput }),
+  forkResources: defineQuery<typeof forkResourcesInput, string[]>({ topic: 'agent/message', query: 'forkResources', description: 'Content references retained by the selected agent message topic.', input: forkResourcesInput }),
 });
 export const AGENT_PIPE_REDUCER_SOURCE = pinApplicationInterface(agentPipeProgram, {
   topic: 'agent/message', commands: agentRequestCommands, queries: agentProgramQueries,
@@ -578,7 +600,7 @@ export function unconfirmedChatDelivery(
  */
 export function askItems(feed: Partial<AgentFeed> | null | undefined): AskItem[] {
   return (feed?.asks ?? []).map(ask => {
-    const title = ask.ask.title ?? ask.text.split('\n')[0].slice(0, 300);
+    const title = ask.ask.title ?? (ask.text.split('\n')[0] ?? '').slice(0, 300);
     // The message text repeats the title as its first line; the detail is what follows.
     const rest = ask.text.startsWith(title) ? ask.text.slice(title.length).trim() : ask.text.trim();
     return Object.freeze({
@@ -1054,9 +1076,8 @@ export function evaluateFailover<M extends { sentAtMs?: number }>({
     const st = liveMap[String(key)] ?? liveMap[String(a.id)];
     return st?.state === 'online' || st?.state === 'busy';
   });
-  if (backups.length === 0) return null;
-
   const backup = backups[0];
+  if (!backup) return null;
   if (primaryLive?.state === 'stopped') {
     return { reason: 'stopped', primary, backup, backups, lastPendingUserMessage };
   }

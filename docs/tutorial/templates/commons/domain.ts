@@ -242,44 +242,100 @@ const applicationProgram = {
 };
 `;
 
-const pid = { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' } as const;
-const processCommand = (command: string, description: string, fields: Record<string, ApplicationInputSchema>) => defineCommand({
+export interface WallPost {
+  readonly id: string;
+  readonly by: string;
+  readonly displayName: string | null;
+  readonly text: string;
+  readonly at: number;
+}
+
+export interface WallQueryResult {
+  readonly posts: WallPost[];
+}
+
+export interface CommonsProcessSummary {
+  readonly pid: string;
+  readonly parentPid?: string | null;
+  readonly status?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface ProcListResult {
+  readonly procs?: Readonly<Record<string, CommonsProcessSummary>>;
+  readonly [key: string]: unknown;
+}
+
+const pid = { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' } as const satisfies ApplicationInputSchema;
+const processCommand = <
+  const F extends Readonly<Record<string, ApplicationInputSchema>>,
+  const R extends readonly ('pid' | (keyof F & string))[],
+>(
+  command: string,
+  description: string,
+  fields: F,
+  required: R,
+) => defineCommand({
   topic: 'procs', command, description,
-  input: { type: 'object', properties: { pid, ...fields }, required: ['pid', ...Object.keys(fields)], additionalProperties: false },
+  input: { type: 'object', properties: { pid, ...fields }, required, additionalProperties: false },
 });
+
+const postInput = {
+  type: 'object',
+  properties: { text: { type: 'string', minLength: 1, maxLength: 280 } },
+  required: ['text'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const removePostInput = {
+  type: 'object',
+  properties: { id: { type: 'string', minLength: 1, maxLength: 256 } },
+  required: ['id'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const procListInput = {
+  type: 'object',
+  properties: {},
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const wallQueryInput = {
+  anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }],
+} as const satisfies ApplicationInputSchema;
 
 export const definition = defineApplication({
   id: 'commons',
   version: '1',
   commands: {
-    proc_fork: processCommand('fork', 'Fork a suspended process into a new PID.', { childPid: pid }),
+    proc_fork: processCommand('fork', 'Fork a suspended process into a new PID.', { childPid: pid }, ['pid', 'childPid']),
     proc_signal: processCommand('signal', 'Send an interrupt to a process.', {
       signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGUSR1', 'SIGUSR2'] },
-    }),
+    }, ['pid', 'signal']),
     proc_deliver: processCommand('deliver', 'Deliver a message and optionally advance one quantum.', {
       data: { type: 'string', maxLength: 4096 }, kind: { type: 'string', enum: ['message', 'stdin'] }, step: { type: 'boolean' },
-    }),
+    }, ['pid', 'data', 'kind', 'step']),
     post: defineCommand({
       description: 'Write on the wall (up to 280 characters; one post every 5 seconds).',
-      input: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 280 } }, required: ['text'], additionalProperties: false },
+      input: postInput,
       topic: 'wall',
       command: 'post',
     }),
     removePost: defineCommand({
       description: 'Take a post off the wall (its author or an administrator).',
-      input: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['id'], additionalProperties: false },
+      input: removePostInput,
       topic: 'wall',
       command: 'removePost',
     }),
   },
   queries: {
-    proc_list: defineQuery({
+    proc_list: defineQuery<typeof procListInput, ProcListResult>({
       topic: 'procs', query: 'tree', description: 'Process hierarchy, status, open descriptors and fuel.',
-      input: { type: 'object', properties: {}, additionalProperties: false },
+      input: procListInput,
     }),
-    wall: defineQuery({
+    wall: defineQuery<typeof wallQueryInput, WallQueryResult>({
       description: 'The wall, newest first.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
+      input: wallQueryInput,
       topic: 'wall',
       query: 'wall',
     }),

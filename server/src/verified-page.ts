@@ -32,7 +32,7 @@ export const alsoAllowing = async (policy: string, code: string): Promise<string
  * written into the document, each by its digest. A file that somebody could upload is at another path.
  */
 export async function verifiedPolicy(html: string, origin: string, base: string): Promise<string> {
-  const inline = await Promise.all([...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(([, code]) => digestOf(code)));
+  const inline = await Promise.all([...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(([, code]) => digestOf(code ?? "")));
   const platform = `${origin}/_tendril/sdk/ ${origin}/_tendril/runtime/`;
   return [`default-src 'none'`, `script-src ${platform} 'wasm-unsafe-eval' ${inline.join(" ")}`, `worker-src ${platform} ${origin}${base}_tendril/sw.js`,
     `connect-src 'self'`, `img-src 'self' data: blob:${brandImgSrc()}`, `style-src 'self' 'unsafe-inline'`, `font-src 'self' data:`, `manifest-src 'self'`,

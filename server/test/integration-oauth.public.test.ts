@@ -144,7 +144,7 @@ async function authorization(f: Awaited<ReturnType<typeof hostFixture>>, overrid
   });
   const response = await request('/oauth/authorize?' + params, f.settings, { headers: { Cookie: f.cookie } });
   expect(response.status).toBe(200);
-  const html = await response.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1];
+  const html = await response.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1]!;
   expect(html).toContain('Allow access');;
   const result = await formPost('/oauth/authorize', { intent: token, decision }, f.settings, f.cookie);
   expect(result.status,await result.clone().text()).toBe(303);
@@ -160,7 +160,7 @@ async function tokens(f: Awaited<ReturnType<typeof hostFixture>>, scopeOverrides
   }, f.settings);
   expect(response.status).toBe(200);
   const result = await response.json() as { access_token: string; refresh_token: string; expires_in: number; scope: string };
-  return { ...result, approved, grantId: decodePart(result.access_token.split('.')[1]).sid as string };
+  return { ...result, approved, grantId: decodePart(result.access_token.split('.')[1]!).sid as string };
 }
 async function accessActive(token: string, settings: Env) {
   const response = await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, settings, token);
@@ -239,6 +239,7 @@ it('JWKS contains only public keys and real JWT signatures validate against the 
   expect(value.keys).toEqual([{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, alg: 'RS256', kid: 'signing-1', use: 'sig', key_ops: ['verify'] }]);
   const token = await signAccessToken(config!, { iss: ISSUER, aud: RESOURCE, sub: 'owner', exp: Math.floor(Date.now() / 1000) + 300 });
   const [header, payload, signature] = token.split('.');
+  if (!header || !payload || !signature) throw new Error('Expected 3-part JWT');
   const key = await crypto.subtle.importKey('jwk', value.keys[0], { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   const bytes = Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
   expect(await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
@@ -261,6 +262,7 @@ it.each(['wildcard redirect', 'unsupported scope', 'duplicate client', 'private 
 
 it('authorization code flow issues an ML-KEM-768 wrap key in tokens only and clears transient code key at redemption', async () => {
   const f = await hostFixture(), issued = await tokens(f), [header, payload, signature] = issued.access_token.split('.');
+  if (!header || !payload || !signature) throw new Error('Expected 3-part JWT');
   const claims = decodePart(payload);
   expect(decodePart(header)).toEqual({ typ: 'at+jwt', alg: 'RS256', kid: 'signing-1' });
   expect(claims).toMatchObject({ iss: ISSUER, sub: f.subject, aud: RESOURCE, client_id: 'chatgpt', sid: issued.grantId });
@@ -328,7 +330,7 @@ it('refresh rotates one-use tokens preserving wrap key, permits narrower scopes 
   const renewed = await refreshed.json() as { access_token: string; refresh_token: string; scope: string };
   expect(renewed.refresh_token).not.toBe(issued.refresh_token); expect(renewed.access_token).not.toBe(issued.access_token);
   expect(renewed.scope).toBe('applications:read'); expect(await accessActive(renewed.access_token, f.settings)).toBe(true);
-  expect(decodePart(renewed.access_token.split('.')[1]).wk).toBeTruthy();
+  expect(decodePart(renewed.access_token.split('.')[1]!).wk).toBeTruthy();
   expect((await serviceForm('/oauth/token', input, f.settings)).status).toBe(400);
   expect(await accessActive(issued.access_token, f.settings)).toBe(false);
   expect(await accessActive(renewed.access_token, f.settings)).toBe(false);
@@ -408,13 +410,13 @@ it('a connection lasts until it is revoked, however much it is used, and an appr
 it('browser grant management revokes only the authenticated account and requires its current form', async () => {
   const f = await hostFixture(), other = await hostFixture(), issued = await tokens(f), foreign = await tokens(other);
   const page = await request('/oauth/connections', f.settings, { headers: { Cookie: f.cookie } });
-  const html = await page.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1];
+  const html = await page.text(), token = /name="intent" value="([^"]+)"/u.exec(html)![1]!;
   expect(html).toContain(issued.grantId); expect(html).not.toContain(foreign.grantId);
   expect((await formPost('/oauth/connections', { intent: token, grant_id: issued.grantId }, f.settings, f.cookie, 'https://attacker.example')).status).toBe(403);
   expect((await formPost('/oauth/connections', { intent: token, grant_id: foreign.grantId }, f.settings, f.cookie)).status).toBe(303);
   expect(await accessActive(foreign.access_token, other.settings)).toBe(true);
   const again = await request('/oauth/connections', f.settings, { headers: { Cookie: f.cookie } });
-  const next = /name="intent" value="([^"]+)"/u.exec(await again.text())![1];
+  const next = /name="intent" value="([^"]+)"/u.exec(await again.text())![1]!;
   expect((await formPost('/oauth/connections', { intent: next, grant_id: issued.grantId }, f.settings, f.cookie)).status).toBe(303);
   expect(await accessActive(issued.access_token, f.settings)).toBe(false);
   expect((await formPost('/oauth/connections', { intent: next, grant_id: issued.grantId }, f.settings, f.cookie)).status).toBe(403);
@@ -428,7 +430,9 @@ it('RS256 signing and retained public keys support configured key rotation witho
     OAUTH_PUBLIC_JWKS: JSON.stringify({ keys: [{ ...publicJwk, kid: 'signing-1', alg: 'RS256' }] }),
   });
   const config = (await oauthConfig(settings))!, token = await signAccessToken(config, { sub: 'test', aud: RESOURCE });
-  const [header, payload, signature] = token.split('.'); expect(decodePart(header).alg).toBe('RS256');
+  const [header, payload, signature] = token.split('.');
+  if (!header || !payload || !signature) throw new Error('Expected 3-part JWT');
+  expect(decodePart(header).alg).toBe('RS256');
   const bytes = Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0));
   expect(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', pair.publicKey, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
   const jwks = await (await request('/oauth/jwks', settings)).json() as { keys: { kid: string; d?: string }[] };
@@ -758,7 +762,7 @@ it('Claude’s callbacks are exact but for a loopback port, and an operator can 
     [code, 'http://localhost:3118/other'], [code, 'http://localhost:3118/callback?x=1'], [code, 'https://localhost:3118/callback'],
     [code, 'http://user@localhost:3118/callback'], [code, 'http://localhost.example:3118/callback'], [code, 'http://192.168.0.2:3118/callback'],
     [code, 'https://claude.ai/api/mcp/auth_callback'], ['chatgpt', 'http://localhost:3118/callback'],
-  ]) {
+  ] as const) {
     const refused = await ask(client, redirect);
     expect(refused.status, redirect).toBe(400); expect(refused.headers.has('Location')).toBe(false);
   }

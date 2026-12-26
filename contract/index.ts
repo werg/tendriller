@@ -261,7 +261,10 @@ export function validateSchema(schema: JsonSchema, value: unknown, path = '$', d
   }
   if (schema.anyOf) {
     const alternatives = schema.anyOf.map(s => validateSchema(s, value, path, depth + 1));
-    if (alternatives.every(a => a.length)) issues.push(...alternatives.sort((a, b) => a.length - b.length)[0]);
+    if (alternatives.every(a => a.length)) {
+      const smallest = alternatives.sort((a, b) => a.length - b.length)[0];
+      if (smallest) issues.push(...smallest);
+    }
   }
   if (Object.hasOwn(schema, 'const') && value !== schema.const) issue(`Expected ${JSON.stringify(schema.const)}`);
   if (schema.enum && !schema.enum.includes(value)) issue(`Expected one of ${schema.enum.map(v => JSON.stringify(v)).join(', ')}`);

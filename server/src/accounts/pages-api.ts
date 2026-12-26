@@ -119,7 +119,7 @@ export async function dashboardPagesForm(req: Request, env: Env, url: URL, accou
       back.set("bulk", action);
       back.set("ok", String(results.filter(r => r.ok).length));
       const failed = results.filter(r => !r.ok);
-      if (failed.length) { back.set("failed", String(failed.length)); back.set("why", failed[0].error?.message.slice(0, 200) ?? ""); }
+      if (failed.length) { back.set("failed", String(failed.length)); back.set("why", failed[0]?.error?.message.slice(0, 200) ?? ""); }
     }
     return new Response(null, { status: 303, headers: { Location: `/dashboard?${back}#pages`, "Cache-Control": "no-store" } });
   } catch (error) {

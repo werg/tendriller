@@ -192,10 +192,12 @@ function parseStructuredTestJson(stdout: string): { passed: number; failed: numb
   const marker = '__CHRONOLOG_TEST_JSON__';
   const lines = String(stdout ?? '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    const idx = lines[i].indexOf(marker);
+    const line = lines[i];
+    if (line === undefined) continue;
+    const idx = line.indexOf(marker);
     if (idx >= 0) {
       try {
-        return JSON.parse(lines[i].slice(idx + marker.length)) as { passed: number; failed: number; total: number; cases: SandboxTestCase[] };
+        return JSON.parse(line.slice(idx + marker.length)) as { passed: number; failed: number; total: number; cases: SandboxTestCase[] };
       } catch { /* ignore */ }
     }
   }

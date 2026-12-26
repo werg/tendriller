@@ -46,7 +46,7 @@ const TYPES: Record<string, string> = {
 
 export function guessType(path: string): string {
   const m = /\.([a-z0-9]+)$/i.exec(path);
-  return (m && TYPES[m[1].toLowerCase()]) || "application/octet-stream";
+  return (m?.[1] && TYPES[m[1].toLowerCase()]) || "application/octet-stream";
 }
 
 /**

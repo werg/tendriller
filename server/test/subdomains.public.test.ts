@@ -241,7 +241,7 @@ describe("Named page subdomains & bare-domain routing", () => {
     expect(authRes.status).toBe(303);
     const homeSessionRes = await route(new Request(authRes.headers.get("Location")!), env);
     const homeOrigin = new URL(authRes.headers.get("Location")!).origin;
-    const homeCookie = (homeSessionRes.headers.get("Set-Cookie") ?? "").split(";")[0];
+    const homeCookie = (homeSessionRes.headers.get("Set-Cookie") ?? "").split(";")[0] ?? "";
     const overviewRes = await route(new Request(`${homeOrigin}/_tendril/account/overview`, { headers: { Cookie: homeCookie } }), env);
     expect(overviewRes.status).toBe(200);
     const overview = await overviewRes.json() as {

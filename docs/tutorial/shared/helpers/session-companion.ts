@@ -353,51 +353,61 @@ const applicationProgram = {
 `.trimStart();
 
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). */
-const str = (minLength: number, maxLength: number): { type: 'string'; minLength: number; maxLength: number } =>
+const str = (minLength: number, maxLength: number): { readonly type: 'string'; readonly minLength: number; readonly maxLength: number } =>
   ({ type: 'string', minLength, maxLength });
-const idSchema = { type: 'string', minLength: 1, maxLength: 128 } as const;
+const idSchema = { type: 'string', minLength: 1, maxLength: 128 } as const satisfies ApplicationInputSchema;
 const metaSchema = str(0, 4096);
 const todoItem = {
-  type: 'object' as const,
-  properties: { id: idSchema, title: str(1, 300), state: { type: 'string' as const, enum: [...TODO_STATES] }, estimate: { type: 'number' as const, minimum: 0, maximum: 1000 }, note: str(0, 1000), meta: metaSchema },
+  type: 'object',
+  properties: { id: idSchema, title: str(1, 300), state: { type: 'string', enum: TODO_STATES }, estimate: { type: 'number', minimum: 0, maximum: 1000 }, note: str(0, 1000), meta: metaSchema },
   required: ['id'],
   additionalProperties: false,
-};
+} as const satisfies ApplicationInputSchema;
 
-const sessionCommand = (
+const sessionCommand = <
+  const P extends Readonly<Record<string, ApplicationInputSchema>>,
+  const R extends readonly (keyof P & string)[],
+>(
   action: string,
   description: string,
-  properties: Readonly<Record<string, ApplicationInputSchema>>,
-  required: readonly string[] = [],
+  properties: P,
+  required: R,
 ) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
   topic: SESSION_TOPIC, command: action,
 });
 
+const sessionControlInput = {
+  type: 'object',
+  properties: { action: { type: 'string', enum: CONTROL_ACTIONS }, note: str(0, 2000) },
+  required: ['action'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
 export const sessionCommands = Object.freeze({
   ...sessionPipe.commands,
-  setStatus: sessionCommand('setStatus', 'Say what the agent is doing now.', { text: str(1, 280), phase: { type: 'string', enum: [...PHASES] }, detail: str(0, 2000), progress: { type: 'number', minimum: 0, maximum: 1 } }, ['text']),
-  setSession: sessionCommand('setSession', 'Set the session title, goal, host, repo or state.', { title: str(1, 200), goal: str(0, 2000), state: { type: 'string', enum: ['active', 'paused', 'ended'] }, host: str(0, 64), repo: str(0, 300) }),
+  setStatus: sessionCommand('setStatus', 'Say what the agent is doing now.', { text: str(1, 280), phase: { type: 'string', enum: PHASES }, detail: str(0, 2000), progress: { type: 'number', minimum: 0, maximum: 1 } }, ['text']),
+  setSession: sessionCommand('setSession', 'Set the session title, goal, host, repo or state.', { title: str(1, 200), goal: str(0, 2000), state: { type: 'string', enum: ['active', 'paused', 'ended'] }, host: str(0, 64), repo: str(0, 300) }, []),
   setTodos: sessionCommand('setTodos', 'Replace the task list; tasks it no longer names leave the plan but stay in the burn-down.', { items: { type: 'array', maxItems: LIMITS.todos, items: todoItem } }, ['items']),
   upsertTodo: sessionCommand('upsertTodo', 'Add or change one task.', todoItem.properties, ['id']),
   removeTodo: sessionCommand('removeTodo', 'Take a task out of the plan.', { id: idSchema }, ['id']),
-  addPoint: sessionCommand('addPoint', 'Record a key point.', { id: idSchema, text: str(1, 600), kind: { type: 'string', enum: [...POINT_KINDS] }, meta: metaSchema }, ['id', 'text']),
+  addPoint: sessionCommand('addPoint', 'Record a key point.', { id: idSchema, text: str(1, 600), kind: { type: 'string', enum: POINT_KINDS }, meta: metaSchema }, ['id', 'text']),
   removePoint: sessionCommand('removePoint', 'Remove a key point.', { id: idSchema }, ['id']),
-  logEvent: sessionCommand('logEvent', 'Add a timeline event.', { text: str(1, 500), kind: { type: 'string', enum: [...EVENT_KINDS] }, detail: str(0, 4000), url: str(0, 2000), meta: metaSchema }, ['text']),
+  logEvent: sessionCommand('logEvent', 'Add a timeline event.', { text: str(1, 500), kind: { type: 'string', enum: EVENT_KINDS }, detail: str(0, 4000), url: str(0, 2000), meta: metaSchema }, ['text']),
   pushSeries: sessionCommand('pushSeries', 'Append points to a chart or machine metric series.', {
-    chart: idSchema, title: str(1, 120), kind: { type: 'string', enum: [...CHART_KINDS] }, unit: str(0, 24),
+    chart: idSchema, title: str(1, 120), kind: { type: 'string', enum: CHART_KINDS }, unit: str(0, 24),
     series: { type: 'array', minItems: 1, maxItems: LIMITS.seriesPerChart, items: { type: 'object', properties: { name: idSchema, points: { type: 'array', minItems: 1, maxItems: 500, items: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } } } }, required: ['name', 'points'], additionalProperties: false } },
   }, ['chart', 'series']),
   removeChart: sessionCommand('removeChart', 'Remove a chart and its points.', { chart: idSchema }, ['chart']),
-  addArtifact: sessionCommand('addArtifact', 'Link an artifact (PR, commit, file, preview).', { id: idSchema, title: str(1, 200), kind: { type: 'string', enum: [...ARTIFACT_KINDS] }, url: str(0, 2000), note: str(0, 1000), meta: metaSchema }, ['id', 'title']),
+  addArtifact: sessionCommand('addArtifact', 'Link an artifact (PR, commit, file, preview).', { id: idSchema, title: str(1, 200), kind: { type: 'string', enum: ARTIFACT_KINDS }, url: str(0, 2000), note: str(0, 1000), meta: metaSchema }, ['id', 'title']),
   removeArtifact: sessionCommand('removeArtifact', 'Remove an artifact link.', { id: idSchema }, ['id']),
   setData: sessionCommand('setData', 'Store a structured JSON value for custom template views (e.g. verdict, checks, coverage).', { key: { type: 'string', minLength: 1, maxLength: 64 }, json: str(1, 16384) }, ['key', 'json']),
   deleteData: sessionCommand('deleteData', 'Remove a structured data entry.', { key: { type: 'string', minLength: 1, maxLength: 64 } }, ['key']),
   // A remote-control quick action is a chat message with structured data the agent reads.
   sessionControl: defineCommand({
     description: 'Ask the agent to pause, resume, stop or report its status.',
-    input: { type: 'object', properties: { action: { type: 'string', enum: [...CONTROL_ACTIONS] }, note: str(0, 2000) }, required: ['action'], additionalProperties: false },
+    input: sessionControlInput,
     topic: SESSION_TOPIC, command: 'sessionControl',
   }),
 });
@@ -535,11 +545,15 @@ export function createSessionReader() {
     ? reader.derive(view as unknown as Parameters<typeof reader.derive>[0]) : deriveSessionView(view);
 }
 
+export type SessionViewSnapshot = Omit<SessionView, 'decisions'>;
+
+const sessionViewInput = { type: 'null' } as const satisfies ApplicationInputSchema;
+
 export const sessionQueries = Object.freeze({
   ...sessionPipe.queries,
-  sessionView: defineQuery({
+  sessionView: defineQuery<typeof sessionViewInput, SessionViewSnapshot>({
     description: 'Read status, tasks, burn-down, key points, timeline, charts and artifacts from one coherent snapshot.',
-    input: { type: 'null' },
+    input: sessionViewInput,
     topic: SESSION_TOPIC, query: 'sessionView',
   }),
 });

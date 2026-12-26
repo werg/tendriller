@@ -1221,7 +1221,7 @@ export async function hubCommand(
     }
     case 'search': return run(async hub => {
       const q = text(0, 'search query');
-      return { slug, query: q, ...(await hub.search(q) as Record<string, unknown>) };
+      return { slug, query: q, ...(await hub.search(q)) };
     });
     case 'status': {
       const sid = sessionIdFrom(flags);

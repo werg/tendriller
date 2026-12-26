@@ -136,7 +136,7 @@ it('leaves a page exactly as it was when a step fails, and upgrades it once the 
   await isolatedDatabase(storage => {
     baselinePage(storage);
     const before = objects(storage);
-    const failing = [STEPS[0], { ...STEPS[1], backfill: () => { throw new Error('Injected failure'); } }];
+    const failing: StorageMigration[] = [STEPS[0]!, { ...STEPS[1]!, backfill: () => { throw new Error('Injected failure'); } }];
     expect(() => new Db(storage).init(failing)).toThrow('Injected failure');
     expect(objects(storage)).toEqual(before);
     expect(storage.sql.exec('SELECT * FROM storage_schema').toArray()).toEqual([{ id: 1, revision: after }]);
@@ -163,9 +163,9 @@ it('a rolled-back release opens what an additive step left, and refuses what a b
 });
 
 it('refuses steps that skip or repeat a revision, and tracks the tables they create, rename and drop', () => {
-  expect(() => latestRevision([STEPS[1]])).toThrow('does not follow');
-  expect(() => latestRevision([STEPS[0], STEPS[0]])).toThrow('does not follow');
-  expect(() => latestRevision([{ ...STEPS[0], readableFrom: after + 5 }])).toThrow('cannot be readable from');
+  expect(() => latestRevision([STEPS[1]!])).toThrow('does not follow');
+  expect(() => latestRevision([STEPS[0]!, STEPS[0]!])).toThrow('does not follow');
+  expect(() => latestRevision([{ ...STEPS[0]!, readableFrom: after + 5 }])).toThrow('cannot be readable from');
   const drop: StorageMigration = { revision: after + 3, summary: 'drop links', readableFrom: after + 3, sql: '-- DROP TABLE meta\nDROP TABLE links' };
   const tables = tablesAfter(SCHEMA, [...STEPS, drop]);
   expect(tables).toContain('remarks');

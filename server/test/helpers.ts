@@ -47,7 +47,7 @@ const ownerCookies = new Map<string, string>();
 export function randomTestIp(): string {
   // 198.18.0.0/15 is reserved for benchmarking; a fresh address avoids per-IP creation limits.
   const b = crypto.getRandomValues(new Uint8Array(3));
-  return `198.${18 + (b[0] & 1)}.${b[1]}.${b[2]}`;
+  return `198.${18 + (b[0]! & 1)}.${b[1]!}.${b[2]!}`;
 }
 
 /** A random base64url ML-DSA-65-shaped public key; the host stores and mirrors it only. */
@@ -138,7 +138,8 @@ export async function signInAsOwner(h: Handle, account: string, email: string): 
 export function ownerHeaders(pageUrl: string): Record<string, string> {
   const url = new URL(pageUrl);
   if (!url.hostname.endsWith(".tendriller.site")) return {};
-  const cookie = ownerCookies.get(url.hostname.split(".")[0]);
+  const host = url.hostname.split(".")[0];
+  const cookie = host ? ownerCookies.get(host) : undefined;
   return cookie ? { Cookie: cookie, Origin: url.origin } : {};
 }
 

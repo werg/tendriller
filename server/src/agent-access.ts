@@ -312,7 +312,7 @@ async function approve(env: Env, accountId: string, row: AccessRow, pageIds: str
     // The decision and the code it issues commit together; `changes()` is the decision's row count.
     const [decided] = await env.ACCOUNTS.batch([decide, env.ACCOUNTS.prepare(`INSERT INTO agent_join_codes(code_hash,account_id,scopes,expires_at,page_id,sponsored)
       SELECT secret_hash,account_id,?,expires_at,NULL,0 FROM agent_access_requests WHERE id=? AND changes()=1`).bind(JSON.stringify(scopesForAgentRole(role)), row.id)]);
-    return decided.meta.changes ? { handle, pageIds } : gone;
+    return decided?.meta.changes ? { handle, pageIds } : gone;
   }
   // The agent sees `approved` only once every grant stands, so grant first; a repeat is harmless.
   for (const id of pageIds) {
@@ -324,5 +324,5 @@ async function approve(env: Env, accountId: string, row: AccessRow, pageIds: str
   }
   const [decided] = await env.ACCOUNTS.batch([decide, env.ACCOUNTS.prepare('UPDATE agents SET list_pages=1 WHERE id=? AND account_id=? AND ?=1 AND changes()=1')
     .bind(row.agent_id, accountId, listPages)]);
-  return decided.meta.changes ? { handle, pageIds } : gone;
+  return decided?.meta.changes ? { handle, pageIds } : gone;
 }

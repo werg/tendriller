@@ -373,6 +373,7 @@ route("POST", /^links$/, async (t, req) => {
 route("GET", /^links$/, (t) => json({ links: t.listLinks().filter((l) => l.role !== "display") }));
 
 route("DELETE", /^links\/([^/]+)$/, async (t, req, url, by, [id]) => {
+  if (!id) throw new HttpError(404, "not_found", "No such link");
   if (id === "l_main") throw new HttpError(400, "cannot_delete", "The main link cannot be deleted; rotate it instead");
   const link = t.db.one<{ role: string }>("SELECT role FROM links WHERE id = ?", id);
   if (!link) throw new HttpError(404, "not_found", "No such link");
@@ -389,6 +390,7 @@ route("DELETE", /^links\/([^/]+)$/, async (t, req, url, by, [id]) => {
 });
 
 route("POST", /^links\/([^/]+)\/rotate$/, async (t, req, url, by, [id]) => {
+  if (!id) throw new HttpError(404, "not_found", "No such link");
   const l = t.db.one<{ id: string; role: string }>("SELECT id, role FROM links WHERE id = ?", id);
   if (!l) throw new HttpError(404, "not_found", "No such link");
   if (l.role === "display") throw new HttpError(403, "forbidden", "Only the owner can manage display links");

@@ -114,11 +114,12 @@ function metadataTags(html: string): { tag: string; attributes: Map<string, stri
   const markup = head.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   return [...markup.matchAll(/<(link|meta)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(match => {
     const attributes = new Map<string, string>();
-    for (const attr of match[0].slice(match[1].length + 1, -1).matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
-      const name = attr[1].toLowerCase();
-      if (!attributes.has(name)) attributes.set(name, attr[2] ?? attr[3] ?? attr[4] ?? "");
+    const tag = match[1] ?? "";
+    for (const attr of match[0].slice(tag.length + 1, -1).matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      const name = (attr[1] ?? "").toLowerCase();
+      if (name && !attributes.has(name)) attributes.set(name, attr[2] ?? attr[3] ?? attr[4] ?? "");
     }
-    return { tag: match[1].toLowerCase(), attributes };
+    return { tag: tag.toLowerCase(), attributes };
   });
 }
 

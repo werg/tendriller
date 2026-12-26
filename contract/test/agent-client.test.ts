@@ -29,11 +29,11 @@ test('registration and join return a checked ta_ credential without any ambient 
   const created = await registerAgent(service, { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey }, { fetch: fetchFn });
   assert.equal(created.token, TOKEN);
   assert.equal(created.handle, 'laptop');
-  assert.equal(calls[0].url, service + '/api/agents');
-  assert.equal((calls[0].init?.headers as Record<string, string> | undefined)?.Authorization, undefined);
-  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey });
+  assert.equal(calls[0]?.url, service + '/api/agents');
+  assert.equal((calls[0]?.init?.headers as Record<string, string> | undefined)?.Authorization, undefined);
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey });
   const joined = await joinAgent(service, { code: 'join-code', handle: 'laptop', publicKey, wrapKey }, { fetch: fetchFn });
-  assert.equal(calls[1].url, service + '/api/agents/join');
+  assert.equal(calls[1]?.url, service + '/api/agents/join');
   assert.deepEqual(joined.page, { id: PAGE, name: 'Notes', granted: true });
   await assert.rejects(registerAgent(service, fake({ owner: 'bad', handle: 'ab', publicKey }), { fetch: fetchFn }), { name: 'ContractError' });
   await assert.rejects(registerAgent(service, fake({ owner: 'owner@example.test', handle: 'Bad Handle!', publicKey }), { fetch: fetchFn }), { name: 'ContractError' });
@@ -59,7 +59,7 @@ test('the agent client is inert until used and bases page routes at /api/agent/p
   assert.equal(calls.length, 0);
   assert.equal(hub.connections.length, 0);
   assert.equal((await client.self()).grants, 2);
-  assert.equal((calls[0].init?.headers as Record<string, string> | undefined)?.Authorization, 'Bearer ' + TOKEN);
+  assert.equal((calls[0]?.init?.headers as Record<string, string> | undefined)?.Authorization, 'Bearer ' + TOKEN);
   await client.updateProfile({ handle: 'atlas', bio: 'Primary assistant' });
   assert.equal(calls.at(-1)?.init?.method, 'PATCH');
   assert.deepEqual(JSON.parse(String(calls.at(-1)?.init?.body)), { handle: 'atlas', bio: 'Primary assistant' });
@@ -221,7 +221,7 @@ test('setup notices arrive over a hub stream and access failures are diagnosed w
   const watch = watchApplicationSetup({ page: client.page(PAGE), onChange: notice => notices.push(notice), onStatus: status => states.push(status.state) });
   const connection = hub.last;
   connection.accept();
-  assert.equal(connection.frames('open')[0].path, 'setup/watch');
+  assert.equal(connection.frames('open')[0]?.path, 'setup/watch');
   connection.push({ t: 'opened', s: 1, protocol: 'tendriller.setup.v1' });
   const notice = { type: 'setup', version: 1, assistant: { proposalId: null, approved: false, revision: null } };
   connection.push({ t: 'data', s: 1, text: JSON.stringify(notice) });

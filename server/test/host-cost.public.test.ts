@@ -69,14 +69,14 @@ describe('host request cost', () => {
     const h = await create();
     await inDO(h.id, async t => {
       const files = new Map();
-      for (const [path, type, text] of [['index.html', 'text/html', '<html><head></head><body>cost page</body></html>'], ['app.js', 'text/javascript', 'self.app = 1;']]) {
+      for (const [path, type, text] of [['index.html', 'text/html', '<html><head></head><body>cost page</body></html>'], ['app.js', 'text/javascript', 'self.app = 1;']] as const) {
         const stored = await storeContent(t, new TextEncoder().encode(text).buffer as ArrayBuffer, type);
         files.set(path, { path, type, ...stored });
       }
       await createVersion(t, files, null, null, { entry: 'index.html', beforeCommit: async () => {}, commit: () => {} });
       const page = new URL(h.page_url);
       const request = (rest: string, headers: Record<string, string> = {}) => t.fetch(new Request('https://tendril.internal/page', { headers: {
-        ...ownerHeaders(h.page_url), ...headers, 'x-tendril-key': page.pathname.split('/')[2],
+        ...ownerHeaders(h.page_url), ...headers, 'x-tendril-key': page.pathname.split('/')[2] ?? '',
         'x-tendril-origin': page.origin, 'x-tendril-base': page.pathname, 'x-tendril-rest': encodeURIComponent(rest),
       } }));
       const first = await request('');

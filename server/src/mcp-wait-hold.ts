@@ -44,6 +44,7 @@ export async function acceptWaitSocket(t: Tendril, req: Request, url: URL): Prom
   if (session !== null) endWaits(t, session);
   if (openWaits(t) >= MAX_WAITS) throw new HttpError(429, 'too_many_waits');
   const [client, server] = Object.values(new WebSocketPair());
+  if (!client || !server) throw new HttpError(500, 'websocket_pair_failed', 'Could not create WebSocket pair');
   t.ctx.acceptWebSocket(server, [TAG]);
   server.serializeAttachment({ kind: TAG, session, from: url.searchParams.get('from') } satisfies WaitSocket);
   // Writers tell the page about a write only while it has listeners. From here on they do, so a write

@@ -396,8 +396,8 @@ async function routeInner(
     if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
     return response;
   }
-  if (publicRead && rootRuntime) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
-  if (publicRead && rootSdk && !rootSdk[1].split("/").includes("..")) {
+  if (publicRead && rootRuntime && rootRuntime[1] && rootRuntime[2]) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
+  if (publicRead && rootSdk && rootSdk[1] && !rootSdk[1].split("/").includes("..")) {
     const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
     if (res.ok) {
       const out = new Response(res.body, res);
@@ -408,7 +408,7 @@ async function routeInner(
     }
     return res;
   }
-  if (!onPagesDomain && publicRead && rootHomeBundle && !rootHomeBundle[1].split("/").includes("..")) {
+  if (!onPagesDomain && publicRead && rootHomeBundle && rootHomeBundle[1] && !rootHomeBundle[1].split("/").includes("..")) {
     const response = await asset(env, url, path, {
       "Access-Control-Allow-Origin": "*",
       "X-Content-Type-Options": "nosniff",
@@ -563,8 +563,8 @@ async function routeInner(
         if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
         return response;
       }
-      if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
-      if (sdkAsset && !sdkAsset[1].split("/").includes("..")) {
+      if (runtime && runtime[1] && runtime[2] && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
+      if (sdkAsset && sdkAsset[1] && !sdkAsset[1].split("/").includes("..")) {
         const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${sdkAsset[1]}`, context);
         if (res.ok) {
           const out = new Response(res.body, res);
@@ -590,7 +590,7 @@ async function routeInner(
       if (req.method === 'HEAD') { await sw.body?.cancel(); return new Response(null, sw); }
       return sw;
     }
-    if (resource) {
+    if (resource && resource[1] && resource[2]) {
       await enforcePreDoQuota(env,page.id);
       const check = await timing.time("do", () => stub(env, page.id).fetch(new Request("https://tendril.internal/claim/check", {
         headers: { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
@@ -606,7 +606,8 @@ async function routeInner(
     // They charge no page or owner budget, so a cold first visit cannot starve admission.
     const pinned = /^_publications\/([1-9][0-9]{0,14})\/(.*)$/.exec(rest);
     if (pinned && (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket"
-      && pinned[2] !== "" && !pinned[2].endsWith("/") && !/\.html?$/i.test(pinned[2])) {
+      && pinned[2] !== undefined && pinned[2] !== "" && !pinned[2].endsWith("/") && !/\.html?$/i.test(pinned[2])) {
+      const pinnedPath = pinned[2];
       const version = Number(pinned[1]);
       const claimHeaders = { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
         "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" };
@@ -625,7 +626,7 @@ async function routeInner(
         return pageAdmissionFailure(req, env, page, check.status === 403, customHost);
       }
       if (granted?.grant) {
-        const resolved = resolvePinnedFile(granted.grant, pinned[2]);
+        const resolved = resolvePinnedFile(granted.grant, pinnedPath);
         if ("file" in resolved) {
           const isPublic = resolved.branchPublic && await isPublicReadablePage(env, page.id);
           return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic, finalized: resolved.finalized });
@@ -637,7 +638,7 @@ async function routeInner(
       // No grant (too many files, or a shared check was refused): this file is checked on its own.
       if (!granted?.grant) {
         await enforcePreDoQuota(env,page.id);
-        const query = new URLSearchParams({ version: String(version), path: pinned[2] });
+        const query = new URLSearchParams({ version: String(version), path: pinnedPath });
         const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
         if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
@@ -855,10 +856,10 @@ async function routeInner(
     });
   }
   const agentPlatformRoute = /^\/agents\/([a-z0-9-]+)(\.md)?$/.exec(path);
-  if (agentPlatformRoute) {
+  if (agentPlatformRoute && agentPlatformRoute[1]) {
     if (!publicRead) return errorResponse(405, "method_not_allowed", "Platform guides are read-only");
     const [, slug, isMd] = agentPlatformRoute;
-    const body = isMd ? agentPlatformMd(slug, publicBase(env)) : agentPlatformHtml(slug, publicBase(env));
+    const body = isMd ? agentPlatformMd(slug!, publicBase(env)) : agentPlatformHtml(slug!, publicBase(env));
     if (!body) return errorResponse(404, "not_found", "Not found");
     return new Response(req.method === "HEAD" ? null : body, {
       headers: {
@@ -973,7 +974,7 @@ async function routeInner(
     return req.method === "HEAD" ? new Response(null, { status: wrapped.status, headers: wrapped.headers }) : wrapped;
   }
   const runtime = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(path);
-  if (runtime) return runtimeAsset(env, req, runtime[1], runtime[2], context);
+  if (runtime && runtime[1] && runtime[2]) return runtimeAsset(env, req, runtime[1], runtime[2], context);
   return errorResponse(404, "not_found", "Not found");
 }
 

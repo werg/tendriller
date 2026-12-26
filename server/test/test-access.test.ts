@@ -35,7 +35,7 @@ it('test links create ordinary isolated sessions and revoke on disable or expiry
   const login = await post();
   expect(login.status).toBe(303);
   expect(login.headers.get('Cache-Control')).toBe('no-store');
-  const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
+  const cookie = login.headers.get('Set-Cookie')!.split(';')[0]!;
   expect(login.headers.get('Set-Cookie')).toContain('Secure; HttpOnly; SameSite=Lax');
   const me = await request('/auth/me', { headers: { Cookie: cookie } });
   expect((await me.json() as { accountId: string }).accountId).toBe(account);

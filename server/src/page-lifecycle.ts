@@ -140,7 +140,7 @@ function decodeCursor(cursor: string): { value: number; id: string } {
   let text = '';
   try { text = atob(cursor); } catch { /* reported below */ }
   const match = /^(-?\d{1,16}):([a-z2-7]{12})$/.exec(text);
-  if (!match) throw new HttpError(400, 'invalid_cursor', 'Use next_cursor from the previous response');
+  if (!match || !match[1] || !match[2]) throw new HttpError(400, 'invalid_cursor', 'Use next_cursor from the previous response');
   return { value: Number(match[1]), id: match[2] };
 }
 
@@ -482,9 +482,9 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
       if (response?.ok) { deleted.push(page.id); used = Math.max(0, used - page.reserved); }
     }
   }
-  if (archived.length) await notice(env, accountId, 'pages_archived', archived.length === 1 ? archived[0] : null,
+  if (archived.length) await notice(env, accountId, 'pages_archived', archived.length === 1 ? (archived[0] ?? null) : null,
     `Archived ${archived.length} page${archived.length === 1 ? '' : 's'} with no connected participant for ${ARCHIVE_IDLE / DAY} days. Opening a page on a device that has it restores it.`);
-  if (deleted.length) await notice(env, accountId, 'host_data_deleted', deleted.length === 1 ? deleted[0] : null,
+  if (deleted.length) await notice(env, accountId, 'host_data_deleted', deleted.length === 1 ? (deleted[0] ?? null) : null,
     `Storage was over quota, so the host copy of ${deleted.length} archived page${deleted.length === 1 ? '' : 's'} was deleted (oldest first). Devices keep their data; restore re-seeds the host from a device or your agent.`);
   await env.ACCOUNTS.prepare('UPDATE accounts SET lifecycle_checked_at = ? WHERE id = ?').bind(now, accountId).run();
   return { archived, deleted, storage: { used, limit: limits.storage } };

@@ -70,7 +70,7 @@ export async function listConnected(env: Env, account: string, grantId: string, 
     WHERE c.account_id=? AND c.grant_id=? AND t.owner_account=c.account_id AND t.state='active' AND c.page_id>?
     ORDER BY c.page_id LIMIT ?`).bind(account, grantId, cursor ?? '', CONNECTED_PAGE_LIMIT + 1).all<IndexRow>();
   const visible = rows.results.slice(0, CONNECTED_PAGE_LIMIT);
-  return { applications: visible.map(fromRow), nextCursor: rows.results.length > CONNECTED_PAGE_LIMIT ? visible[visible.length - 1].page_id : null };
+  return { applications: visible.map(fromRow), nextCursor: rows.results.length > CONNECTED_PAGE_LIMIT ? (visible[visible.length - 1]?.page_id ?? null) : null };
 }
 
 export async function resolveConnection(env: Env, account: string, grantId: string, applicationId: string): Promise<ConnectedApp> {

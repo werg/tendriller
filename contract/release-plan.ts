@@ -85,9 +85,12 @@ function requireThat(ok: unknown, message: string): asserts ok {
 /** A release manifest's entries, source commit, digest and version, checked for `product`. */
 export function candidate(text: string, product: string): Omit<Candidate, 'run' | 'revision'> {
   const manifest = JSON.parse(text) as { format?: unknown; source_commit: string };
-  requireThat(Object.hasOwn(repositories, product) && manifest.format === repositories[product][2], 'Wrong product');
+  const repo = Object.hasOwn(repositories, product) ? repositories[product] : undefined;
+  requireThat(repo !== undefined && manifest.format === repo[2], 'Wrong product');
   const entries = releaseEntries(text);
-  return { entries, source: manifest.source_commit, digest: digest(text), version: entries[0].version };
+  const first = entries[0];
+  requireThat(first !== undefined, 'Release manifest has no entries');
+  return { entries, source: manifest.source_commit, digest: digest(text), version: first.version };
 }
 
 /**
@@ -107,8 +110,11 @@ export function advance(
     before.enabled && before.policy === policy && event.revision === before.revision,
     'Inactive release policy',
   );
-  requireThat(Object.hasOwn(actions, action), 'Unknown release action');
-  const product = actions[action][0];
+  const spec = Object.hasOwn(actions, action) ? actions[action] : undefined;
+  requireThat(spec !== undefined, 'Unknown release action');
+  const product = spec[0];
+  const repo = repositories[product];
+  requireThat(repo !== undefined, 'Unknown release product');
   const item = candidate(text, product);
   requireThat(sha === item.source && /^[0-9]+$/.test(run) && Number.isSafeInteger(at), 'Wrong source or run');
   requireThat(!before.revoked[item.digest], 'Revoked candidate');
@@ -123,8 +129,10 @@ export function advance(
   if (current?.digest === item.digest && current.revision === state.revision) {
     return { state: before, writes: [], id: item.digest };
   }
+  const firstEntry = item.entries[0];
+  requireThat(firstEntry !== undefined, 'Release manifest has no entries');
   if (product === 'chronolog-os') {
-    const prior = state.os[item.entries[0].key];
+    const prior = state.os[firstEntry.key];
     requireThat(!prior || prior.digest === item.digest, 'OS set already published');
   }
   if (product === 'chronolog') {
@@ -136,7 +144,7 @@ export function advance(
 
   const record: Candidate = { ...item, run, revision: state.revision };
   state[bucket][product] = record;
-  if (product === 'chronolog-os') state.os[item.entries[0].key] = record;
+  if (product === 'chronolog-os') state.os[firstEntry.key] = record;
   if (action === 'record-host-production') state.live = item.digest;
   if (action === 'record-chronolog') state.registry = item.digest;
 
@@ -148,9 +156,9 @@ export function advance(
     id: item.digest,
     proof: {
       action,
-      repository: repositories[product][0],
-      workflow: repositories[product][1],
-      checks: actions[action].slice(2),
+      repository: repo[0],
+      workflow: repo[1],
+      checks: spec.slice(2),
       run,
       attempt: event.attempt,
       sha,

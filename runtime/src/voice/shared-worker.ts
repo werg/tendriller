@@ -3,14 +3,10 @@
 // onto a single verified ~18 MB WASM worker per tab.
 import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import type { SpeechReply } from "./resources";
+import type { SpeechStreamPartial } from "./types";
+export type { SpeechStreamPartial } from "./types";
 
 type SpeechResources = NonNullable<RuntimeArtifactFeatures["speech"]>;
-
-export interface SpeechStreamPartial {
-  readonly confirmed: string;
-  readonly pending: string;
-  readonly text: string;
-}
 
 export interface SpeechStreamHandle {
   readonly native: boolean;

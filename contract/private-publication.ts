@@ -447,7 +447,9 @@ export function resolveEncryptedBranch({
   }
   const subgroup = candidates.filter(c => !c.isDefaultGroup).sort((a, b) => (b.record.timestampMs ?? 0) - (a.record.timestampMs ?? 0))[0];
   const def = candidates.find(c => c.isDefaultGroup && c.isDefaultBranch) ?? candidates[0];
-  return { ...(subgroup ?? def), available };
+  const chosen = subgroup ?? def;
+  if (!chosen) return null;
+  return { ...chosen, available };
 }
 
 /** The state of a releases topic here. */
@@ -458,6 +460,7 @@ async function ensureReleasesBound(app: LogApplicationSession, { domain }: { rea
   const topic = releasesTopic(domain);
   const map = await contentImports(app.cas, { [RELEASES_MODULE]: RELEASES_SOURCE });
   const module = map[RELEASES_MODULE];
+  if (module === undefined) throw fail('private_release_module_missing', 'Private releases module import is missing.');
   const bound = app.session.authority?.latest().registers.bindings.get(topic);
   if (bound?.module === module && bound.domain === domain) return topic;
   const result = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
@@ -906,7 +909,10 @@ export function privateReleaseExtensions(app: LogApplicationSession) {
       'privatePub.meta': () => ({
         privateLog: isPrivatePage(app),
         paranoid: app.admissionMode === 'approval',
-        hasPublicShell: Boolean(app.releases()?.main?.files && Object.hasOwn(app.releases().main.files, 'shell.mjs')),
+        hasPublicShell: (() => {
+          const files = app.releases()?.main?.files;
+          return Boolean(files && Object.hasOwn(files, 'shell.mjs'));
+        })(),
       }),
       'privatePub.publish': (options: PublishPrivateReleaseOptions) => publishPrivateRelease(app, options ?? undefined),
       'privatePub.list': () => ({ publicationsByGroup: readPrivateReleases(app), ...selfAdmissionContext(app) }),

@@ -235,7 +235,7 @@ export function isChronologVirtualPath(path: unknown): boolean {
   const raw = String(path ?? '').trim();
   if (!raw.startsWith('/')) return false;
   const seg = raw.slice(1).split('/')[0];
-  return CHRONOLOG_VIRTUAL_ROOTS.has(seg);
+  return seg !== undefined && CHRONOLOG_VIRTUAL_ROOTS.has(seg);
 }
 
 const SQL_MUTATING_RE = /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VACUUM|ATTACH|DETACH)\b|\bPRAGMA\s+[A-Za-z_][A-Za-z0-9_]*\s*=/iu;
@@ -326,14 +326,20 @@ export function likelyMutatingShellCommand(
     const tokens = seg.trim().split(/\s+/u).filter(Boolean);
     if (tokens.length === 0) continue;
     let idx = 0;
-    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[idx])) idx++;
-    if (idx >= tokens.length) continue;
-    const bin = tokens[idx].split('/').at(-1) ?? '';
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (tok === undefined || !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tok)) break;
+      idx++;
+    }
+    const cmdToken = tokens[idx];
+    if (cmdToken === undefined) continue;
+    const bin = cmdToken.split('/').at(-1) ?? '';
     if (MUTATING_BINS.has(bin)) return true;
     if (bin === 'sqlite3' && SQL_MUTATING_RE.test(seg)) return true;
     if (bin === 'sed' && tokens.slice(idx + 1).some(a => a === '-i' || a.startsWith('-i'))) return true;
     const sub = MUTATING_SUBCMDS[bin];
-    if (sub && tokens[idx + 1] && sub.has(tokens[idx + 1])) return true;
+    const nextTok = tokens[idx + 1];
+    if (sub && nextTok !== undefined && sub.has(nextTok)) return true;
   }
   return false;
 }
@@ -824,7 +830,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
     } else if (importmapPath.startsWith('/pkg/')) {
       const pkgName = importmapPath.slice(5).split('/')[0];
       const osEnv = (await target.query(osTopic, { query: 'environment' }).catch(() => null) as OsEnvironment | null);
-      if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
+      if (pkgName !== undefined && osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
         hasImportmap = true;
         useDirectArgv = true;
       }
@@ -940,6 +946,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
     const missing: { i: number; relPath: string; written: DriveCommand['arguments'] }[] = [];
     for (let i = 0; i < relPaths.length; i++) {
       const relPath = relPaths[i];
+      if (relPath === undefined) continue;
       let bytes = unpacked?.files?.get(relPath) ?? null;
       const written = emittedWrites.get(relPath);
       if (!bytes && written) {
@@ -977,7 +984,8 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
                 if (Array.isArray(res) && res.length === slice.length) {
                   for (let k = 0; k < slice.length; k++) {
                     const read = res[k];
-                    if (read?.ok && read.value) statsByIdx.set(slice[k].i, (read.value as DriveStat));
+                    const item = slice[k];
+                    if (read?.ok && read.value && item !== undefined) statsByIdx.set(item.i, (read.value as DriveStat));
                   }
                 }
               }
@@ -993,7 +1001,9 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
       let nextIdx = 0;
       await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, missing.length) }, async () => {
         while (nextIdx < missing.length) {
-          const { i, relPath, written } = missing[nextIdx++];
+          const item = missing[nextIdx++];
+          if (!item) continue;
+          const { i, relPath, written } = item;
           let bytes: Uint8Array | null = null;
           const directRef = written?.casRef ?? written?.ref;
           const st = statsByIdx.get(i) ?? null;
@@ -1082,7 +1092,7 @@ export function createIncrementalHmrSession(session: SandboxSession, {
       if (importmapPath && importmapPath.startsWith('/pkg/')) {
         const pkgName = importmapPath.slice(5).split('/')[0];
         const osEnv = (await session.query(osTopic, { query: 'environment' }).catch(() => null) as OsEnvironment | null);
-        if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
+        if (pkgName !== undefined && osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
           argv.push('--importmap', importmapPath);
         }
       }
@@ -1577,29 +1587,30 @@ export function extractCodeSymbols(source: string, path = ''): CodeSymbol[] {
   const push = (kind: string, name: string, line: number, sig: string): number => symbols.push({ name, kind, line, signature: sig.trim().slice(0, 140) });
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line === undefined) continue;
     const n = i + 1;
     if (ext === 'py') {
       const cls = /^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\b/u.exec(line);
-      if (cls) { push('class', cls[2], n, line); continue; }
+      if (cls && cls[2] !== undefined) { push('class', cls[2], n, line); continue; }
       const fn = /^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/u.exec(line);
-      if (fn) { push(fn[1].length > 0 ? 'method' : 'function', fn[2], n, line); continue; }
+      if (fn && fn[1] !== undefined && fn[2] !== undefined) { push(fn[1].length > 0 ? 'method' : 'function', fn[2], n, line); continue; }
     } else if (ext === 'rs') {
       const m = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b/u.exec(line);
-      if (m) { push(m[1] === 'fn' ? 'function' : m[1], m[2], n, line); continue; }
+      if (m && m[1] !== undefined && m[2] !== undefined) { push(m[1] === 'fn' ? 'function' : m[1], m[2], n, line); continue; }
     } else if (ext === 'go') {
       const fn = /^func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/u.exec(line);
-      if (fn) { push('function', fn[1], n, line); continue; }
+      if (fn && fn[1] !== undefined) { push('function', fn[1], n, line); continue; }
       const ty = /^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface)\b/u.exec(line);
-      if (ty) { push(ty[2], ty[1], n, line); continue; }
+      if (ty && ty[1] !== undefined && ty[2] !== undefined) { push(ty[2], ty[1], n, line); continue; }
     } else {
       const cls = /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(line);
-      if (cls) { push('class', cls[1], n, line); continue; }
+      if (cls && cls[1] !== undefined) { push('class', cls[1], n, line); continue; }
       const fn = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(line);
-      if (fn) { push('function', fn[1], n, line); continue; }
+      if (fn && fn[1] !== undefined) { push('function', fn[1], n, line); continue; }
       const arrow = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/u.exec(line);
-      if (arrow) { push('function', arrow[1], n, line); continue; }
+      if (arrow && arrow[1] !== undefined) { push('function', arrow[1], n, line); continue; }
       const iface = /^\s*(?:export\s+)?(interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(line);
-      if (iface) { push(iface[1], iface[2], n, line); continue; }
+      if (iface && iface[1] !== undefined && iface[2] !== undefined) { push(iface[1], iface[2], n, line); continue; }
     }
   }
   return symbols;
@@ -1636,14 +1647,14 @@ export async function searchSandboxCode(session: SandboxSession, {
   if (typeof glob === 'string' && glob.trim()) flags.push('-g', shellQuote(glob.trim()));
   const cmd = `rg ${flags.join(' ')} -- ${shellQuote(pattern)} ${shellQuote(guestPath)}`;
   const out = await execOsSandbox(session, { topic, domain: resolvedDomain, cmd, preview: true, ephemeral: 'always' });
-  const matches = [];
+  const matches: { path: string; line: number; text: string }[] = [];
   for (const line of out.stdout.split('\n')) {
     if (!line) continue;
     const m = /^([^:]+):(\d+):(.*)$/u.exec(line);
-    if (m) matches.push({ path: m[1], line: Number(m[2]), text: m[3] });
+    if (m && m[1] !== undefined && m[3] !== undefined) matches.push({ path: m[1], line: Number(m[2]), text: m[3] });
     else {
       const single = /^(\d+):(.*)$/u.exec(line);
-      if (single) matches.push({ path: guestPath, line: Number(single[1]), text: single[2] });
+      if (single && single[2] !== undefined) matches.push({ path: guestPath, line: Number(single[1]), text: single[2] });
     }
   }
   return { mode: 'search', pattern, path: guestPath, matches, count: matches.length, stderr: out.stderr };
@@ -1913,13 +1924,15 @@ function lineMatches(a: readonly string[], b: readonly string[]): Int32Array | n
     const dp = new Uint32Array((an + 1) * w);
     for (let i = an - 1; i >= 0; i--) {
       for (let j = bm - 1; j >= 0; j--) {
-        dp[i * w + j] = a[pre + i] === b[pre + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+        dp[i * w + j] = a[pre + i] === b[pre + j]
+          ? (dp[(i + 1) * w + j + 1] ?? 0) + 1
+          : Math.max(dp[(i + 1) * w + j] ?? 0, dp[i * w + j + 1] ?? 0);
       }
     }
     let i = 0, j = 0;
     while (i < an && j < bm) {
       if (a[pre + i] === b[pre + j]) { map[pre + i] = pre + j; i++; j++; }
-      else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+      else if ((dp[(i + 1) * w + j] ?? 0) >= (dp[i * w + j + 1] ?? 0)) i++;
       else j++;
     }
   }
@@ -1945,11 +1958,14 @@ function mergeText3(baseBytes: Uint8Array, oursBytes: Uint8Array, liveBytes: Uin
   let i = 0, j = 0, k = 0;
   for (;;) {
     let s = i;
-    while (s < base.length && (mo[s] < 0 || ml[s] < 0)) s++;
+    while (s < base.length && ((mo[s] ?? -1) < 0 || (ml[s] ?? -1) < 0)) s++;
     if (s >= base.length) return resolve(base.slice(i), ours.slice(j), live.slice(k)) ? UTF8_ENCODER.encode(out.join('')) : null;
-    if (s === i && mo[s] === j && ml[s] === k) { out.push(base[i]); i++; j++; k++; continue; }
-    if (!resolve(base.slice(i, s), ours.slice(j, mo[s]), live.slice(k, ml[s]))) return null;
-    i = s; j = mo[s]; k = ml[s];
+    const msO = mo[s] ?? -1;
+    const msL = ml[s] ?? -1;
+    const baseLine = base[i];
+    if (s === i && msO === j && msL === k && baseLine !== undefined) { out.push(baseLine); i++; j++; k++; continue; }
+    if (!resolve(base.slice(i, s), ours.slice(j, msO), live.slice(k, msL))) return null;
+    i = s; j = msO; k = msL;
   }
 }
 
@@ -1981,7 +1997,7 @@ function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | 
     const lastFetch = parseKernelFramesLocal(proc.stdout ?? proc.stdoutDelta)
       .findLast(f => f.type === 'progress' && f.event === 'fetch' && typeof f.url === 'string');
     if (lastFetch) {
-      const name = String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? String(lastFetch.url);
+      const name = (String(lastFetch.url).split(/[?#]/u)[0] ?? '').split('/').filter(Boolean).at(-1) ?? String(lastFetch.url);
       // The URL is the guest's: a malformed escape shows as written rather than failing the status
       try { waiting = decodeURIComponent(name); } catch { waiting = name; }
     }
@@ -2256,25 +2272,28 @@ const indexIntegerLength = (head: string): number | null => (head >= 'a' && head
 function validFractionalIndex(key: unknown): key is string {
   if (typeof key !== 'string' || key === '' || key === `A${'0'.repeat(26)}`) return false;
   if ([...key].some(c => !INDEX_DIGITS.includes(c))) return false;
-  const length = indexIntegerLength(key[0]);
+  const length = indexIntegerLength(key[0] ?? '');
   return length !== null && length <= key.length && !key.slice(length).endsWith('0');
 }
 
 /** A key between fraction `a` and the end (`fractional-indexing` midpoint with no upper bound). */
 function indexMidpoint(a: string): string {
-  const digit = a ? INDEX_DIGITS.indexOf(a[0]) : 0;
-  if (INDEX_DIGITS.length - digit > 1) return INDEX_DIGITS[Math.round(0.5 * (digit + INDEX_DIGITS.length))];
-  return INDEX_DIGITS[digit] + indexMidpoint(a.slice(1));
+  const digit = a ? INDEX_DIGITS.indexOf(a[0] ?? '') : 0;
+  if (INDEX_DIGITS.length - digit > 1) return INDEX_DIGITS[Math.round(0.5 * (digit + INDEX_DIGITS.length))] ?? 'V';
+  return (INDEX_DIGITS[digit] ?? '0') + indexMidpoint(a.slice(1));
 }
 
 function incrementIndexInteger(x: string): string | null {
   const head = x[0];
+  if (head === undefined) return null;
   const digits = x.slice(1).split('');
   let carry = true;
   for (let i = digits.length - 1; carry && i >= 0; i--) {
-    const d = INDEX_DIGITS.indexOf(digits[i]) + 1;
+    const ch = digits[i];
+    if (ch === undefined) continue;
+    const d = INDEX_DIGITS.indexOf(ch) + 1;
     if (d === INDEX_DIGITS.length) digits[i] = '0';
-    else { digits[i] = INDEX_DIGITS[d]; carry = false; }
+    else { digits[i] = INDEX_DIGITS[d] ?? '0'; carry = false; }
   }
   if (!carry) return head + digits.join('');
   if (head === 'Z') return 'a0';
@@ -2288,7 +2307,7 @@ function incrementIndexInteger(x: string): string | null {
 /** The key after `a` (`generateKeyBetween(a, null)`; `a0` for an empty scene). */
 function fractionalIndexAfter(a: string | null): string {
   if (a === null) return 'a0';
-  const integer = a.slice(0, indexIntegerLength(a[0]) ?? undefined);
+  const integer = a.slice(0, indexIntegerLength(a[0] ?? '') ?? undefined);
   const next = incrementIndexInteger(integer);
   return next === null ? integer + indexMidpoint(a.slice(integer.length)) : next;
 }
@@ -2602,7 +2621,8 @@ export async function readVfsBinary(session: SandboxReader, drive: string, rawPa
   if (offset !== size) {
     throw Object.assign(new Error(`Read ${offset} of ${size} bytes of ${vfsPath}; try again once the drive has synced.`), { code: 'file_read_incomplete' });
   }
-  if (chunks.length === 1) return chunks[0];
+  const onlyChunk = chunks.length === 1 ? chunks[0] : undefined;
+  if (onlyChunk !== undefined) return onlyChunk;
   const merged = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
   let pos = 0;
   for (const c of chunks) { merged.set(c, pos); pos += c.byteLength; }

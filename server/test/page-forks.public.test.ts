@@ -31,7 +31,7 @@ it('retains one owner allocation across retries, copies public UI only and refus
   {
     const genesis = { logId: await openPageLog(handle) };
     const files = [['index.html', '<!doctype html><h1>Branch test</h1>', 'text/html'],
-      ['configuration.json', JSON.stringify({ applicationId: handle.application.id, page_url: handle.page_url, optionalFeature: 'kept', blueprint: { removed: true }, authority: { removed: true } }), 'application/json']];
+      ['configuration.json', JSON.stringify({ applicationId: handle.application.id, page_url: handle.page_url, optionalFeature: 'kept', blueprint: { removed: true }, authority: { removed: true } }), 'application/json']] as const;
     await inDO(handle.id, async t => {
       const rows = new Map();
       for (const [path, value, type] of files) {

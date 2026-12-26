@@ -133,7 +133,7 @@ test('an address that starts answering with a filter page is left, and a redirec
   const portal: HostHandler = () => new Response(null, { status: 302, headers: { Location: 'https://portal.test/login' } });
   const captive = network({ [`${PAGE}.pages.test`]: portal });
   assert.deepEqual(await captive.transport.check(), { reachable: false, route: null, status: 302 });
-  assert.equal(captive.calls[0].redirect, 'manual');
+  assert.equal(captive.calls[0]?.redirect, 'manual');
   assert.equal((await network({ [`${PAGE}.pages.test`]: portal, 'pages.test': ok }).transport.check()).route, bare);
 });
 

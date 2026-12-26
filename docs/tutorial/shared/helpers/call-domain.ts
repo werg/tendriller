@@ -1,10 +1,12 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { pinApplicationInterface } from './pinned-interface.ts';
 import { RETAINED_FEED_IMPORTS, retainedFeedInput } from './retained-feed.ts';
+import type { RetainedEvent } from './retained-feed.ts';
 import callProgram from './programs/call-source.ts';
 
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). */
-const str = (minLength: number, maxLength: number): { type: 'string'; minLength: number; maxLength: number } =>
+const str = (minLength: number, maxLength: number): { readonly type: 'string'; readonly minLength: number; readonly maxLength: number } =>
   ({ type: 'string', minLength, maxLength });
 
 export const callTopics = Object.freeze(['call']);
@@ -19,38 +21,42 @@ export const callSignalTopics = Object.freeze({
   mediaResend: 'call/media.resend',
 });
 
+const callTranscriptAppendInput = {
+  type: 'object',
+  properties: {
+    callId: str(1, 64),
+    utteranceId: str(1, 128),
+    seq: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+    text: str(1, 4000),
+    startedAtMs: { type: 'integer', minimum: 0 },
+    endedAtMs: { type: 'integer', minimum: 0 },
+    language: str(2, 16),
+  },
+  required: ['callId', 'utteranceId', 'seq', 'text', 'startedAtMs', 'endedAtMs'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const callNoteAddInput = {
+  type: 'object',
+  properties: {
+    callId: str(1, 64),
+    kind: { type: 'string', enum: ['note', 'decision', 'action'] },
+    text: str(1, 4000),
+    refUtteranceId: str(1, 128),
+  },
+  required: ['callId', 'kind', 'text'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
 export const callCommands = Object.freeze({
   callTranscriptAppend: defineCommand({
     description: 'Persist a speaker-attributed meeting transcript utterance (opt-in transcript saving).',
-    input: {
-      type: 'object',
-      properties: {
-        callId: str(1, 64),
-        utteranceId: str(1, 128),
-        seq: { type: 'integer', minimum: 0, maximum: 1_000_000 },
-        text: str(1, 4000),
-        startedAtMs: { type: 'integer', minimum: 0 },
-        endedAtMs: { type: 'integer', minimum: 0 },
-        language: str(2, 16),
-      },
-      required: ['callId', 'utteranceId', 'seq', 'text', 'startedAtMs', 'endedAtMs'],
-      additionalProperties: false,
-    },
+    input: callTranscriptAppendInput,
     topic: 'call', command: 'callTranscriptAppend',
   }),
   callNoteAdd: defineCommand({
     description: 'Add a shared meeting note, decision, or action item.',
-    input: {
-      type: 'object',
-      properties: {
-        callId: str(1, 64),
-        kind: { type: 'string', enum: ['note', 'decision', 'action'] },
-        text: str(1, 4000),
-        refUtteranceId: str(1, 128),
-      },
-      required: ['callId', 'kind', 'text'],
-      additionalProperties: false,
-    },
+    input: callNoteAddInput,
     topic: 'call', command: 'callNoteAdd',
   }),
 });
@@ -61,6 +67,40 @@ export interface Utterance {
   startedAtMs: number;
   author?: string;
   seq?: number | null;
+}
+
+export interface PersistedUtterance {
+  utteranceId: string;
+  callId: string;
+  author: string;
+  seq: number;
+  text: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  language?: string;
+  operationId: string;
+  persisted: true;
+}
+
+export interface CallNote {
+  id: string;
+  callId: string;
+  author: string;
+  kind: 'note' | 'decision' | 'action';
+  text: string;
+  refUtteranceId?: string;
+  atMs: number;
+}
+
+export interface CallState {
+  utterances: PersistedUtterance[];
+  notes: CallNote[];
+}
+
+export interface CallFeedPage {
+  events: RetainedEvent[];
+  cursor: string;
+  hasMore: boolean;
 }
 
 export function compareUtterances(a: Utterance, b: Utterance): number {
@@ -95,31 +135,25 @@ export function readCallState(
   return view.query('call', { query: 'callState', arguments: input ?? {} });
 }
 
+const callQueryInput = {
+  type: 'object',
+  properties: {
+    callId: str(1, 64),
+    sinceMs: { type: 'integer', minimum: 0 },
+    limit: { type: 'integer', minimum: 1, maximum: 2000 },
+  },
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
 export const callQueries = Object.freeze({
-  callState: defineQuery({
+  callState: defineQuery<typeof callQueryInput, CallState>({
     description: 'Read the persisted per-person transcript and meeting notes, each by author key (speakers are named by the page\'s members).',
-    input: {
-      type: 'object',
-      properties: {
-        callId: str(1, 64),
-        sinceMs: { type: 'integer', minimum: 0 },
-        limit: { type: 'integer', minimum: 1, maximum: 2000 },
-      },
-      additionalProperties: false,
-    },
+    input: callQueryInput,
     topic: 'call', query: 'callState',
   }),
-  callTranscript: defineQuery({
+  callTranscript: defineQuery<typeof callQueryInput, PersistedUtterance[]>({
     description: 'Read ordered per-person transcript utterances for a call (usable by browsers, native agents, and hosted MCP).',
-    input: {
-      type: 'object',
-      properties: {
-        callId: str(1, 64),
-        sinceMs: { type: 'integer', minimum: 0 },
-        limit: { type: 'integer', minimum: 1, maximum: 2000 },
-      },
-      additionalProperties: false,
-    },
+    input: callQueryInput,
     topic: 'call', query: 'callTranscript',
   }),
 });
@@ -127,7 +161,7 @@ export const callQueries = Object.freeze({
 export const CALL_REDUCER_SOURCE = pinApplicationInterface(callProgram, {
   topic: 'call', commands: callCommands, queries: {
     ...callQueries,
-    feed: defineQuery({ topic: 'call', query: 'feed', description: 'Read an ordered page from the retained call feed.', input: retainedFeedInput }),
+    feed: defineQuery<typeof retainedFeedInput, CallFeedPage>({ topic: 'call', query: 'feed', description: 'Read an ordered page from the retained call feed.', input: retainedFeedInput }),
   },
 });
 export const callImports = Object.freeze({ ...RETAINED_FEED_IMPORTS, 'app/call': CALL_REDUCER_SOURCE });

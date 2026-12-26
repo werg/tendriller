@@ -57,7 +57,7 @@ test('buildPlatformManifest serializes canonically and changes hash on any platf
 
   const diff = comparePlatformManifests(first.manifest, changed.manifest);
   assert.equal(diff.ok, false);
-  assert.match(diff.differences[0], /changed file: \/_tendril\/sdk\/kit-verified-page\.mjs/);
+  assert.match(diff.differences[0] ?? '', /changed file: \/_tendril\/sdk\/kit-verified-page\.mjs/);
 
   assert.throws(() => parsePlatformManifest(first.bytes, { expectedSha256: '0'.repeat(64) }), /SHA-256 mismatch/);
   assert.throws(() => parsePlatformManifest(JSON.stringify(first.manifest, null, 2)), /canonically/);

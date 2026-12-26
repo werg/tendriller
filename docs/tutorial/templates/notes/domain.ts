@@ -1,5 +1,6 @@
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 import { RETAINED_FEED_IMPORTS } from '@tendriller/kit/helpers/retained-feed';
 import type { PhotoSource } from './evidence.ts';
@@ -16,14 +17,14 @@ const reference = {
   },
   required: ['profile', 'applicationId', 'id', 'epoch', 'bytes', 'mediaType'],
   additionalProperties: false,
-} as const;
+} as const satisfies ApplicationInputSchema;
 const evidenceSource = {
   type: 'object',
   properties: { candidateId: { type: 'string', minLength: 1, maxLength: 128 }, sha256: { type: 'string', minLength: 64, maxLength: 64 }, reference },
   required: ['candidateId', 'sha256', 'reference'],
   additionalProperties: false,
-} as const;
-const noteId = { type: 'string', minLength: 1, maxLength: 128 } as const;
+} as const satisfies ApplicationInputSchema;
+const noteId = { type: 'string', minLength: 1, maxLength: 128 } as const satisfies ApplicationInputSchema;
 
 /**
  * Pure deterministic Chronolog ES Module reducer for shared notes over `chronolog:sqlite`.
@@ -245,6 +246,56 @@ export function createNotesReader() {
   };
 }
 
+export type NotesQueryResult = Note[] | number;
+
+const putNoteInput = {
+  type: 'object',
+  properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 } },
+  required: ['noteId', 'text'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const addEvidenceInput = {
+  type: 'object',
+  properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 }, source: evidenceSource, capturedRevision: { type: 'string', maxLength: 16384 } },
+  required: ['noteId', 'text', 'source', 'capturedRevision'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const deleteNoteInput = {
+  type: 'object',
+  properties: { noteId },
+  required: ['noteId'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const forkResourcesQueryInput = {
+  type: 'object',
+  properties: { topics: { type: 'array', items: { type: 'string' } } },
+  required: ['topics'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const notesQueryInput = {
+  anyOf: [
+    { type: 'null' },
+    {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 500 },
+        before: {
+          type: 'object',
+          properties: { authorTimestampMs: { type: 'string' }, id: { type: 'string' } },
+          required: ['authorTimestampMs', 'id'],
+          additionalProperties: false,
+        },
+        count: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  ],
+} as const satisfies ApplicationInputSchema;
+
 export const definition = defineApplication({
   id: 'shared-notes',
   version: '5',
@@ -252,26 +303,30 @@ export const definition = defineApplication({
     ...pipe.commands,
     putNote: defineCommand({
       description: 'Create or edit a shared note; the current author-time projection is revisable.',
-      input: { type: 'object', properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 } }, required: ['noteId', 'text'], additionalProperties: false },
+      input: putNoteInput,
       topic: 'notes', command: 'putNote',
     }),
     addEvidence: defineCommand({
       description: 'Retain a deliberately reviewed observation and authorized encrypted content reference.',
-      input: { type: 'object', properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 }, source: evidenceSource, capturedRevision: { type: 'string', maxLength: 16384 } }, required: ['noteId', 'text', 'source', 'capturedRevision'], additionalProperties: false },
+      input: addEvidenceInput,
       topic: 'notes', command: 'addEvidence',
     }),
     deleteNote: defineCommand({
       description: 'Remove a shared note in the current projection.',
-      input: { type: 'object', properties: { noteId }, required: ['noteId'], additionalProperties: false },
+      input: deleteNoteInput,
       topic: 'notes', command: 'deleteNote',
     }),
   },
   queries: {
     ...pipe.queries,
-    forkResources: defineQuery({ description: 'Content needed by this exact notes and message view.', input: { type: 'object', properties: { topics: { type: 'array', items: { type: 'string' } } }, required: ['topics'], additionalProperties: false }, topic: 'notes', query: 'forkResources' }),
-    notes: defineQuery({
+    forkResources: defineQuery<typeof forkResourcesQueryInput, string[]>({
+      description: 'Content needed by this exact notes and message view.',
+      input: forkResourcesQueryInput,
+      topic: 'notes', query: 'forkResources',
+    }),
+    notes: defineQuery<typeof notesQueryInput, NotesQueryResult>({
       description: 'Read one bounded page of notes (null: newest page; before: older page), or their count, from one exact materialized revision.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 500 }, before: { type: 'object', properties: { authorTimestampMs: { type: 'string' }, id: { type: 'string' } }, required: ['authorTimestampMs', 'id'], additionalProperties: false }, count: { type: 'boolean' } }, additionalProperties: false }] },
+      input: notesQueryInput,
       topic: 'notes', query: 'notes',
     }),
   },

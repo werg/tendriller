@@ -60,6 +60,7 @@ export async function watchPublication(t: Tendril, req: Request, principal: Page
   });
   if (active.length >= 32) throw new HttpError(429, 'watch_limit', 'Too many publication viewers');
   const [client, server] = Object.values(new WebSocketPair());
+  if (!client || !server) throw new HttpError(500, 'websocket_pair_failed', 'Could not create WebSocket pair');
   t.ctx.acceptWebSocket(server, [tag]);
   const value: Watch = { kind: tag, protocol: 1, principal, key, current: selected(t, requestedBranch), ...(requestedBranch ? { branch: requestedBranch } : {}) };
   send(server, value, value.current);

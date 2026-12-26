@@ -213,8 +213,8 @@ export async function readVerifiedReleaseContent(
   const pin = normalizeReleaseChannelSource(source);
   if (!pin) throw error('RELEASE_CHANNEL_REQUIRED', 'Configure a trusted release channel before fetching release content.');
   const match = CAS_REF_RE.exec(String(ref ?? ''));
-  if (!match) throw error('RELEASE_CONTENT_REF_INVALID', 'Release content requires a cas:sha256-<hex> reference.');
-  const rootHash = match[1];
+  const rootHash = match?.[1];
+  if (!rootHash) throw error('RELEASE_CONTENT_REF_INVALID', 'Release content requires a cas:sha256-<hex> reference.');
   const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { publicNames }, host] = await Promise.all([
     import('@chronolog/peer-session/kernel'),
     import('@chronolog/peer-session'),

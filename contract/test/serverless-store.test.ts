@@ -160,7 +160,7 @@ test('queued public conditional writes capture all byte inputs before acquiring 
   assert.equal(typeof internal?.conditionalBatch, 'function');
   assert.equal(backend.calls.length, 1);
   assert.deepEqual(await host.store.get('revision'), bytes(2));
-  assert.deepEqual(backend.calls[0].options, { durability: 'strict' });
+  assert.deepEqual(backend.calls[0]?.options, { durability: 'strict' });
 });
 
 test('a committed conditional write with a lost reply is not retried or converted to a failed comparison', async t => {
@@ -182,7 +182,7 @@ test('enumeration and eviction capabilities remain available through the public 
   await host.store.put('metadata', bytes(3));
   assert.deepEqual(await host.store.keys!('cas/'), ['cas/a', 'cas/z']);
   const snapshot = await host.store.entries!();
-  snapshot[0].value[0] = 99;
+  snapshot[0]!.value[0] = 99;
   assert.deepEqual(await host.store.get('cas/a'), bytes(1));
   await host.store.delete!('metadata', { durability: 'strict' });
   await host.store.deleteMany!(['cas/a', 'cas/z']);

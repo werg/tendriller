@@ -34,10 +34,10 @@ it('counts SQLite writes including metadata and enforces the write burst with Re
 it('serializes competing creations in D1', async () => {
   await env.ACCOUNTS.prepare('DELETE FROM anonymous_creations').run();
   const e = { ...env, PUBLIC_UNCLAIMED_CAP:'1', PUBLIC_CREATIONS_PER_HOUR:'2' } as unknown as Env;
-  const ids = ['aaaaaaaaaaaa','bbbbbbbbbbbb'];
+  const ids = ['aaaaaaaaaaaa','bbbbbbbbbbbb'] as const;
   const replies = await Promise.all(ids.map(id => reserveAnonymousCreation(e,id)));
   expect(replies.map(r => r.status).sort()).toEqual([200,503]);
-  const first = replies[0].ok ? ids[0] : ids[1], other = first === ids[0] ? ids[1] : ids[0];
+  const first = replies[0]?.ok ? ids[0] : ids[1], other = first === ids[0] ? ids[1] : ids[0];
   await releaseAnonymousCreation(e,first);
   expect((await reserveAnonymousCreation(e,other)).ok).toBe(true);
   expect((await reopenAnonymousCreation(e,first)).status).toBe(503);

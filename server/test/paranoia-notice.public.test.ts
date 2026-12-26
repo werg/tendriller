@@ -11,7 +11,7 @@ import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createVersion, storeContent } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
 
-const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]);
+const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]!);
 const navigation = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
 
 /** A claimed page with a page log (paranoid or not), one published HTML document, and the owner's preference. */

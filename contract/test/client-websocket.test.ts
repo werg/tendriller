@@ -31,12 +31,12 @@ async function host(t: TestContext, { rejectUpgrade = false }: { rejectUpgrade?:
     socket.on('data', chunk => {
       received = Buffer.concat([received, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
       if (received.length < 6) return;
-      const length = received[1] & 127;
+      const length = (received[1] ?? 0) & 127;
       // These receive-only clients send just one bounded, masked close frame.
       if (received.length < 6 + length) return;
       const payload = Buffer.from(received.subarray(6, 6 + length));
-      for (let i = 0; i < payload.length; i++) payload[i] ^= received[2 + i % 4];
-      closed.resolve({ opcode: received[0] & 15, masked: Boolean(received[1] & 128), code: payload.readUInt16BE(0) });
+      for (let i = 0; i < payload.length; i++) payload[i] = (payload[i] ?? 0) ^ (received[2 + i % 4] ?? 0);
+      closed.resolve({ opcode: (received[0] ?? 0) & 15, masked: Boolean((received[1] ?? 0) & 128), code: payload.readUInt16BE(0) });
       socket.end(Buffer.concat([Buffer.from([0x88, payload.length]), payload]));
     });
     connected.resolve({

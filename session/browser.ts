@@ -9,26 +9,85 @@ import {
   TAB_OWNER_PROTOCOL as CHRONOLOG_TAB_OWNER_PROTOCOL,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
+import type { LogCommandOptions, LogRevision } from '@chronolog/peer-session';
 import type { RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import type { RtcPeerConnection } from '@chronolog/peer-session/webrtc';
 import { startTabRtcHost, tabLogPeers, type TabLogPeers } from './browser-rtc.ts';
 import { mark, measure, now, replayTimeline, timeline, type TimelineEntry } from './timeline.ts';
 import { openForkHandoffReceiver, type BrowserForkConfiguration } from './browser-forks.ts';
-import { pageSession, type ApplicationDefinition, type PageSession, type PageStatus } from './page-session.ts';
+import {
+  pageSession,
+  typedQuery,
+  type ApplicationDefinition,
+  type CommandInputOf,
+  type PageExtensionMethods,
+  type PageSession,
+  type PageStatus,
+  type QueryInputOf,
+  type QueryResultOf,
+  type TypedPageExtensions,
+} from './page-session.ts';
 import { noticeRefusedWrites, noticeReleaseEvents, noticeTakeover } from './refused-writes.ts';
 import { classifyLimitError, goneInAnswer, reportPageGone, reportPlatformLimit } from '../contract/limits.ts';
 import type { Caught } from './log-primitives.ts';
 
-export type { TimelineEntry, TabLogPeers, ApplicationDefinition, RemoteLogOperation };
+export { typedQuery };
+export type {
+  TimelineEntry,
+  TabLogPeers,
+  ApplicationDefinition,
+  RemoteLogOperation,
+  CommandInputOf,
+  QueryInputOf,
+  QueryResultOf,
+  PageExtensionMethods,
+  TypedPageExtensions,
+};
 export type BrowserPageStatus = PageStatus;
 
 /** What a failed open may carry. */
 export type OpenError = Caught & { readonly transient?: boolean; readonly retryAfterMs?: number };
 
-/** The page's log application session as page code sees it (`session/page-session.ts`), with its definition bound. */
-export type BrowserPageSession = PageSession & {
-  command(name: string, input?: unknown, options?: { readonly operationId?: string }): Promise<RemoteLogOperation>;
-};
+/** Typed query envelope returned by a bound application session (`bindApplicationSession`). */
+export interface BoundQueryResult<Value> {
+  readonly applicationId: string;
+  readonly revision: LogRevision;
+  readonly value: Value;
+}
+
+/**
+ * The page's log application session as page code sees it (`session/page-session.ts`), with its
+ * definition bound. When `D` is a concrete `ApplicationDefinition`, `command` and `query` are
+ * strongly typed from `D['commands']` and `D['queries']`; when `D` is the default
+ * `ApplicationDefinition`, `command` and `query` keep their untyped signatures for existing callers.
+ */
+export type BrowserPageSession<D extends ApplicationDefinition = ApplicationDefinition> =
+  string extends keyof D['commands']
+    ? string extends keyof D['queries']
+      ? PageSession & {
+          readonly definition?: D;
+          command(name: string, input?: unknown, options?: LogCommandOptions): Promise<RemoteLogOperation>;
+        }
+      : Omit<PageSession, 'query'> & {
+          readonly definition: D;
+          command(name: string, input?: unknown, options?: LogCommandOptions): Promise<RemoteLogOperation>;
+          query<K extends keyof D['queries'] & string>(
+            name: K,
+            input?: QueryInputOf<D, K>,
+          ): Promise<BoundQueryResult<QueryResultOf<D, K>>>;
+        }
+    : Omit<PageSession, 'query'> & {
+        readonly definition: D;
+        command<K extends keyof D['commands'] & string>(
+          name: K,
+          input?: CommandInputOf<D, K>,
+          options?: LogCommandOptions,
+        ): Promise<RemoteLogOperation>;
+        query<K extends keyof D['queries'] & string>(
+          name: K,
+          input?: QueryInputOf<D, K>,
+        ): Promise<BoundQueryResult<QueryResultOf<D, K>>>;
+      };
 
 /** What the page's `configuration.json` says that opening it reads. */
 export type BrowserPageConfiguration = Partial<BrowserForkConfiguration> & { readonly homeSetup?: unknown };
@@ -38,7 +97,7 @@ export interface BrowserPageRuntime {
   takeWorker?(url: string | URL): Worker | undefined;
 }
 
-export interface BrowserOwnerOptions {
+export interface BrowserOwnerOptions<D extends ApplicationDefinition = ApplicationDefinition> {
   /** Dedicated Worker URL; defaults to `./worker.mjs` relative to the current page when omitted. */
   readonly workerUrl?: string | URL;
   readonly profileId: string;
@@ -47,7 +106,7 @@ export interface BrowserOwnerOptions {
   /** Optional inline page configuration forwarded to the Worker in `boot` (skips fetching `configuration.json`). */
   readonly configuration?: BrowserPageConfiguration;
   /** The page's application definition (else the one its Worker states, `app.definition`), bound onto the session. */
-  readonly definition?: ApplicationDefinition | null;
+  readonly definition?: D | null;
   readonly createPeerConnection?: (configuration: RTCConfiguration) => RtcPeerConnection;
   readonly signal?: AbortSignal;
   /**
@@ -69,8 +128,8 @@ export interface BrowserOwnerOptions {
   readonly runtime?: BrowserPageRuntime | null;
 }
 
-export interface BrowserOwnerAttachment {
-  readonly session: BrowserPageSession;
+export interface BrowserOwnerAttachment<D extends ApplicationDefinition = ApplicationDefinition> {
+  readonly session: BrowserPageSession<D>;
   readonly mode: 'dedicated';
   /** The Worker owner this tab attached to: the same id after suspend/resume or a freeze means the same owner. */
   readonly ownerInstanceId: string;
@@ -87,7 +146,7 @@ export interface BrowserOwnerAttachment {
   readonly wake: () => void;
   readonly suspend: () => Promise<void>;
   /** Resume after `suspend()`; the owner re-sends status and one change notice, so live views re-derive. */
-  readonly resume: () => Promise<BrowserPageSession>;
+  readonly resume: () => Promise<BrowserPageSession<D>>;
   readonly detach: () => Promise<void>;
   /** Detach, then delete this browser profile's local keys, journal and persisted views on this device. */
   readonly wipe: () => Promise<void>;
@@ -95,7 +154,9 @@ export interface BrowserOwnerAttachment {
 
 interface PrivateBootGlobal {
   __TENDRIL_PRIVATE__?: {
-    takeOwner?(options: BrowserOwnerOptions): BrowserOwnerAttachment | null;
+    takeOwner?<D extends ApplicationDefinition = ApplicationDefinition>(
+      options: BrowserOwnerOptions<D>,
+    ): BrowserOwnerAttachment<ApplicationDefinition> | null;
     readonly definition?: ApplicationDefinition;
   };
 }
@@ -137,7 +198,9 @@ const WIPE_RETRY_MS = 25;
  * device that already holds the page opens from its local copy without the host at all.
  * Permanent causes (sign-in, removal, missing page, local storage) reject at once.
  */
-export async function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment> {
+export async function openBrowserOwner<D extends ApplicationDefinition = ApplicationDefinition>(
+  options: BrowserOwnerOptions<D>,
+): Promise<BrowserOwnerAttachment<D>> {
   // Two-layer encrypted private pages already opened and synced the generic Worker in
   // the boot shell; hand that live attachment directly to the decrypted app with zero
   // second Worker boot or WASM recompile, binding the app's decrypted `definition` here
@@ -147,7 +210,16 @@ export async function openBrowserOwner(options: BrowserOwnerOptions): Promise<Br
     const handed = priv.takeOwner(options);
     if (handed && handed.session) {
       const def = options.definition ?? priv.definition ?? null;
-      return def ? Object.freeze({ ...handed, session: bindApplicationSession(handed.session, def) }) : handed;
+      if (!def) return handed as unknown as BrowserOwnerAttachment<D>;
+      const bound = bindApplicationSession(handed.session, def) as unknown as BrowserPageSession<D>;
+      return Object.freeze({
+        ...handed,
+        session: bound,
+        resume: async () => {
+          await handed.resume();
+          return bound;
+        },
+      });
     }
   }
   const handoff = openForkHandoffReceiver(options.configuration);
@@ -174,8 +246,17 @@ export async function openBrowserOwner(options: BrowserOwnerOptions): Promise<Br
         noticeTakeover(opened.session);
         if (handoff) handoff.complete(await opened.session.extensions.call('forks.describe', []));
         // The page's own definition, else the one its Worker serves (`app.definition`)
-        const def = options.definition ?? priv?.definition ?? ((await opened.session.extensions?.call?.('app.definition').catch(() => null)) as ApplicationDefinition | null | undefined) ?? null;
-        return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
+        const def = options.definition ?? priv?.definition ?? (await opened.session.extensions?.call?.('app.definition').catch(() => null)) ?? null;
+        if (!def) return opened as unknown as BrowserOwnerAttachment<D>;
+        const bound = bindApplicationSession(opened.session, def) as unknown as BrowserPageSession<D>;
+        return Object.freeze({
+          ...opened,
+          session: bound,
+          resume: async () => {
+            await opened.resume();
+            return bound;
+          },
+        });
       } catch (error) {
         const gone = goneInAnswer(errorText(error as OpenError));
         if (gone) reportPageGone(gone);

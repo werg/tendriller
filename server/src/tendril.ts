@@ -347,7 +347,7 @@ export class Tendril extends DurableObject<Env> {
 
   private async handle(req: Request, principal: string): Promise<Response> {
     const url = new URL(req.url);
-    const kind = url.pathname.split("/")[1];
+    const kind = url.pathname.split("/")[1] ?? "";
     try {
       if (kind === "create") return await this.create(req);
       if (kind === "create-owned") return await this.createOwned(req);

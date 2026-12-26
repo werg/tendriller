@@ -438,7 +438,7 @@ export async function handleHomeAccountRequest(
     }, 200, HEADERS);
   }
   const oauthDelegationMatch = /^account\/oauth-clients\/([^/]+)\/delegation$/.exec(sub);
-  if (oauthDelegationMatch && m === 'POST') {
+  if (oauthDelegationMatch && oauthDelegationMatch[1] && m === 'POST') {
     requireOwnerBrowser('Changing OAuth client delegation requires your browser session.');
     const body = await readJson(req, 1024);
     const delegation = validDelegation(body.delegation);
@@ -449,7 +449,7 @@ export async function handleHomeAccountRequest(
     return json({ id, delegation }, 200, HEADERS);
   }
   const revokeOAuthMatch = /^account\/oauth-clients\/([^/]+)\/revoke$/.exec(sub);
-  if (revokeOAuthMatch && m === 'POST') {
+  if (revokeOAuthMatch && revokeOAuthMatch[1] && m === 'POST') {
     requireOwnerOrTrusted('Revoking OAuth clients requires your browser session or a trusted agent.');
     await t.env.ACCOUNTS.prepare(
       'UPDATE integration_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND account_id = ?',
@@ -457,7 +457,7 @@ export async function handleHomeAccountRequest(
     return json({ revoked: true, id: revokeOAuthMatch[1] }, 200, HEADERS);
   }
   const revokeExternalMatch = /^account\/connections\/external\/(oc_[a-z2-7]{26})\/revoke$/.exec(sub);
-  if (revokeExternalMatch && m === 'POST') {
+  if (revokeExternalMatch && revokeExternalMatch[1] && m === 'POST') {
     requireOwnerOrTrusted('Revoking external connections requires your browser session or a trusted agent.');
     await revokeOutboundConnection(t.env, accountId, revokeExternalMatch[1]);
     return json({ revoked: true, id: revokeExternalMatch[1] }, 200, HEADERS);
@@ -514,7 +514,7 @@ export async function handleHomeAccountRequest(
   }
 
   const agentDelegationMatch = /^account\/agents\/(ag_[a-z2-7]{26})\/delegation$/.exec(sub);
-  if (agentDelegationMatch && m === 'POST') {
+  if (agentDelegationMatch && agentDelegationMatch[1] && m === 'POST') {
     requireOwnerBrowser('Changing an agent’s delegation level requires your browser session.');
     const body = await readJson(req, 1024);
     const delegation = validDelegation(body.delegation);
@@ -525,14 +525,14 @@ export async function handleHomeAccountRequest(
   }
 
   const revokeMatch = /^account\/agents\/(ag_[a-z2-7]{26})\/revoke$/.exec(sub);
-  if (revokeMatch && m === 'POST') {
+  if (revokeMatch && revokeMatch[1] && m === 'POST') {
     requireOwnerOrTrusted('Revoking an agent requires your browser session or a trusted agent.');
     if (!await revokeAgent(t.env, revokeMatch[1], accountId)) throw new HttpError(404, 'not_found', 'No such agent');
     return json({ revoked: true, agent_id: revokeMatch[1] }, 200, HEADERS);
   }
 
   const activityMatch = /^account\/t\/([a-z2-7]{12})\/activity$/.exec(sub);
-  if (activityMatch && m === 'GET') {
+  if (activityMatch && activityMatch[1] && m === 'GET') {
     const owned = await t.env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id = ? AND owner_account = ?')
       .bind(activityMatch[1], accountId).first<{ id: string }>();
     if (!owned) throw new HttpError(404, 'not_found', 'Page not found in your account.');
@@ -545,7 +545,7 @@ export async function handleHomeAccountRequest(
   }
 
   const grantMatch = /^account\/t\/([a-z2-7]{12})\/agents$/.exec(sub);
-  if (grantMatch && m === 'POST') {
+  if (grantMatch && grantMatch[1] && m === 'POST') {
     requireOwnerOrTrusted('Changing agent page grants requires your browser session or a trusted agent.');
     const body = await readJson(req, 4096);
     if (typeof body.agent !== 'string' || typeof body.granted !== 'boolean') {
@@ -556,7 +556,7 @@ export async function handleHomeAccountRequest(
   }
 
   const subMatch = /^account\/t\/([a-z2-7]{12})\/subdomain$/.exec(sub);
-  if (subMatch && m === 'POST') {
+  if (subMatch && subMatch[1] && m === 'POST') {
     const body = await readJson(req, 4096);
     const rawSub = body.subdomain === undefined || body.subdomain === null ? null : typeof body.subdomain === 'string' ? body.subdomain : null;
     const result = await setPageSubdomain(t.env, accountId, subMatch[1], rawSub, actor, {
@@ -567,7 +567,7 @@ export async function handleHomeAccountRequest(
   }
 
   const forkMatch = /^account\/t\/([a-z2-7]{12})\/fork$/.exec(sub);
-  if (forkMatch && m === 'POST') {
+  if (forkMatch && forkMatch[1] && m === 'POST') {
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
     const created = await allocateFork(t.env, forkMatch[1], { accountId, name });
@@ -577,7 +577,7 @@ export async function handleHomeAccountRequest(
   // A page's log as Home manages it: who holds access, central access, and the log service's
   // signed calls Home makes as the page's Home keyring (log-service.ts `handleOwnerLogProxy`)
   const logMatch = /^account\/t\/([a-z2-7]{12})\/log\/([a-zA-Z-]{1,40})$/.exec(sub);
-  if (logMatch) {
+  if (logMatch && logMatch[1] && logMatch[2]) {
     if (m !== 'GET' && m !== 'HEAD') requireOwnerBrowser('Changing access to a page requires your browser session.');
     const owned = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ?')
       .bind(logMatch[1], accountId).first();
@@ -618,7 +618,7 @@ export async function handleHomeAccountRequest(
   }
 
   const delMatch = /^account\/t\/([a-z2-7]{12})\/delete$/.exec(sub);
-  if (delMatch && m === 'POST') {
+  if (delMatch && delMatch[1] && m === 'POST') {
     if (delMatch[1] === t.tid) {
       requireOwnerOrTrusted('Deleting your Personal Home Tendril requires your browser session or a trusted agent.');
     }

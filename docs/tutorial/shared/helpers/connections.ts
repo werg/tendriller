@@ -1,4 +1,5 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 
 // Shared team (`custody: "page"`) Tier B connection wrap-key (`K_conn`) storage inside Chronolog.
 // Because every Chronolog event is encrypted under the page's epoch key, only admitted page members
@@ -14,20 +15,22 @@ function randomConnectionKey(): string {
 
 export const pageConnectionTopics = Object.freeze(['connections/page-key']);
 
+const setPageConnectionKeyInput = {
+  type: 'object',
+  properties: {
+    connectionId: { type: 'string', minLength: 29, maxLength: 29 },
+    provider: { type: 'string', minLength: 1, maxLength: 64 },
+    connectionKey: { type: 'string', maxLength: 64 },
+    epoch: { type: 'integer', minimum: 0 },
+  },
+  required: ['connectionId', 'provider'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
 export const pageConnectionCommands = Object.freeze({
   setPageConnectionKey: defineCommand({
     description: 'Store or clear a shared team (page-custody) connection wrap key inside encrypted Chronolog state.',
-    input: {
-      type: 'object',
-      properties: {
-        connectionId: { type: 'string', minLength: 29, maxLength: 29 },
-        provider: { type: 'string', minLength: 1, maxLength: 64 },
-        connectionKey: { type: 'string', maxLength: 64 },
-        epoch: { type: 'integer', minimum: 0 },
-      },
-      required: ['connectionId', 'provider'],
-      additionalProperties: false,
-    },
+    input: setPageConnectionKeyInput,
     topic: 'connections/page-key', command: 'setPageConnectionKey',
   }),
 });
@@ -66,14 +69,20 @@ export interface RekeyPageConnectionsForAgentOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-export async function readPageConnectionKeys(view: ConnectionView): Promise<{ keys: PageConnectionKey[] }> {
-  return (await view.query('connections/page-key', { query: 'pageConnectionKeys', arguments: null })) as { keys: PageConnectionKey[] };
+export interface PageConnectionKeysResult {
+  keys: PageConnectionKey[];
 }
 
+export async function readPageConnectionKeys(view: ConnectionView): Promise<PageConnectionKeysResult> {
+  return (await view.query('connections/page-key', { query: 'pageConnectionKeys', arguments: null })) as PageConnectionKeysResult;
+}
+
+const pageConnectionKeysInput = { type: 'null' } as const satisfies ApplicationInputSchema;
+
 export const pageConnectionQueries = Object.freeze({
-  pageConnectionKeys: defineQuery({
+  pageConnectionKeys: defineQuery<typeof pageConnectionKeysInput, PageConnectionKeysResult>({
     description: 'Read materialized shared team (page-custody) connection wrap keys.',
-    input: { type: 'null' },
+    input: pageConnectionKeysInput,
     topic: 'connections/page-key', query: 'pageConnectionKeys',
   }),
 });

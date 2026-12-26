@@ -350,7 +350,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
   }
 
   const delMatch = /^mcp\/([A-Za-z0-9_-]{1,128})$/.exec(sub);
-  if (delMatch && m === 'DELETE') {
+  if (delMatch && delMatch[1] && m === 'DELETE') {
     const grantId = delMatch[1];
     const row = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', grantId);
     if (!row) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');

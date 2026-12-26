@@ -16,6 +16,6 @@ it('keeps a supplied application identity through creation and serving', async (
   const created = h as unknown as { api: string; claimed: boolean };
   expect(created.api).toBe(`https://tendriller.dev/api/agent/pages/${h.id}`); expect(created.claimed).toBe(false);
   const html = await (await req(h.page_url)).text();
-  const configuration = JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]);
+  const configuration = JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]!);
   expect(configuration.application).toEqual(application); expect(configuration).not.toHaveProperty('ws');
 });

@@ -433,7 +433,7 @@ async function updatePageSubdomain(
           "INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) SELECT ?, ?, ?, ?, ? WHERE changes() = 1",
         ).bind(swappedSubdomain, accountId, displaced.tendril_id, existingForPage.created_at, now)]))[0]
         : await move.run();
-      if (!result.meta.changes) throw new HttpError(409, "subdomain_in_use", "A page name changed concurrently. Retry the request.");
+      if (!result?.meta.changes) throw new HttpError(409, "subdomain_in_use", "A page name changed concurrently. Retry the request.");
     } else if (displaced) {
       // Atomic move from displaced page -> target page with zero gap.
       const res = await env.ACCOUNTS.prepare(

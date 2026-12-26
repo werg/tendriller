@@ -109,8 +109,8 @@ export async function resealPlaintextSecrets(db: ResealDatabase, keys: HostSecre
           throw Object.assign(Error(`Sealing ${column.table} row ${id} did not round-trip.`), { code: 'RESEAL_ROUND_TRIP_FAILED' });
         const { meta } = await db.prepare(`UPDATE ${column.table} SET ${column.column} = ? WHERE id = ? AND ${column.column} = ?`)
           .bind(next, id, stored).run();
-        if (meta.changes === 1) { sealed[column.name]++; await onSealed?.({ table: column.table, id }); }
-        else changed[column.name]++;
+        if (meta.changes === 1) { sealed[column.name] = (sealed[column.name] ?? 0) + 1; await onSealed?.({ table: column.table, id }); }
+        else changed[column.name] = (changed[column.name] ?? 0) + 1;
       }
     }
   }

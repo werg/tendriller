@@ -103,8 +103,8 @@ describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
     expect(setOrg.status).toBe(200);
     const orgBody = await setOrg.json() as { home: { orgs: Array<{ scope: string; id: string; display_name: string }> } };
     expect(orgBody.home.orgs).toHaveLength(1);
-    expect(orgBody.home.orgs[0].scope).toBe('github-org:acme');
-    expect(orgBody.home.orgs[0].display_name).toBe('Acme Corp');
+    expect(orgBody.home.orgs[0]?.scope).toBe('github-org:acme');
+    expect(orgBody.home.orgs[0]?.display_name).toBe('Acme Corp');
 
     // Teammate automatically sees the Org Home Tendril via /dashboard/home!
     const dashHomeRes = await req('/dashboard/home', { headers: { Cookie: teammate.cookie } });

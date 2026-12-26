@@ -104,13 +104,14 @@ test('a missing application stays visible and retries with capped backoff instea
   const delays = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000];
   for (let i = 0; i < delays.length; i++) {
     const status = states.at(-1)!;
+    const delay = delays[i]!;
     assert.equal(status.state, 'application_not_found');
-    assert.equal(status.retryInMs, delays[i]);
+    assert.equal(status.retryInMs, delay);
     assert.match(status.next ?? '', /tendril page new/);
     assert.equal(opens, i + 1);
     assert.equal(probes, i + 1);
     assert.equal(ended, false);
-    t.mock.timers.tick(delays[i] - 1);
+    t.mock.timers.tick(delay - 1);
     await flush();
     assert.equal(opens, i + 1);
     t.mock.timers.tick(1);

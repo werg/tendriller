@@ -306,6 +306,7 @@ export function satisfiesVersionConstraint(version: string, constraint: string):
     if (!match) return false;
     const op = match[1] || '=';
     const target = match[2];
+    if (target === undefined) return false;
     const cmp = compareSemver(version, target);
     if (cmp === null) {
       if (op === '=') { if (version.trim() !== target) return false; continue; }

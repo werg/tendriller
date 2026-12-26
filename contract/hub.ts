@@ -93,7 +93,7 @@ export function validateHubPath(path: string): string {
     fail('invalid_hub_path', 'Expected a bounded hub stream path');
   }
   const [route, query = ''] = path.split('?', 2);
-  if (!HUB_PATHS.includes(route) || /[#\s]/.test(query)) {
+  if (route === undefined || !HUB_PATHS.includes(route) || /[#\s]/.test(query)) {
     fail('invalid_hub_path', `The hub serves only ${HUB_PATHS.join(', ')}`);
   }
   return path;

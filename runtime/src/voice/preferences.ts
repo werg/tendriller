@@ -1,4 +1,4 @@
-import type { VoicePreferencesApi, VoicePreferences } from "../../../contract/voice.d.mts";
+import type { VoicePreferencesApi, VoicePreferences } from "./types";
 
 const defaults: VoicePreferences = {
   audio: false, language: null, voice: "browser",

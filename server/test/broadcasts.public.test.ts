@@ -72,8 +72,8 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     const keysDoc = await keysRes.json() as { issuer: string; keys: BroadcastPublicKey[] };
     expect(keysDoc.issuer).toBe(BASE);
     expect(keysDoc.keys.length).toBeGreaterThanOrEqual(1);
-    expect(keysDoc.keys[0].alg).toBe("ML-DSA-65");
-    expect(keysDoc.keys[0].publicKey).toMatch(/^[a-f0-9]{3904}$/);
+    expect(keysDoc.keys[0]?.alg).toBe("ML-DSA-65");
+    expect(keysDoc.keys[0]?.publicKey).toMatch(/^[a-f0-9]{3904}$/);
     expect((keysDoc.keys[0] as unknown as Record<string, unknown>).seed).toBeUndefined();
 
     const verified = await verifyBroadcastSignature(created, keysDoc.keys, { issuer: BASE });
@@ -109,7 +109,7 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
       expect(pages).toBeLessThan(20);
       const page = await (await req(`/api/broadcasts?audience=agents&since=${cursor}`, { anonymous: true })).json() as { latest_seq: number; broadcasts: SignedBroadcast[] };
       if (!page.broadcasts.length) { expect(page.latest_seq).toBe(cursor); break; }
-      expect(page.broadcasts[0].payload.seq).toBeGreaterThan(cursor);
+      expect(page.broadcasts[0]?.payload.seq).toBeGreaterThan(cursor);
       read.push(...page.broadcasts);
       cursor = page.latest_seq;
     }
@@ -309,7 +309,7 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(cl.changelog_md_url).toBe(`${BASE}/changelog.md`);
     expect(cl.entries.length).toBeGreaterThanOrEqual(2);
     expect(cl.entries.every(e => e.category === "feature")).toBe(true);
-    expect(cl.entries[0].docs_url.startsWith(`${BASE}/`)).toBe(true);
+    expect(cl.entries[0]?.docs_url.startsWith(`${BASE}/`)).toBe(true);
 
     // Filtering by a future date yields an empty list cleanly.
     const futureRes = await req("/api/changelog?since=2099-01-01", { anonymous: true });

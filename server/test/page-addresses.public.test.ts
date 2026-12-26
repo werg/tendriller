@@ -139,7 +139,7 @@ describe("the service worker of a page address", () => {
     const deviceHex = createLogIdentity().publicKeyHex;
     const attest = async (origin: string | null) => {
       const res = await req(`${base}/attest`, { method: "POST", anonymous: true, body: JSON.stringify({ deviceHex }),
-        headers: { "Content-Type": "application/json", Cookie, ...(origin === null ? {} : { Origin: origin }) } });
+        headers: { "Content-Type": "application/json", ...(Cookie ? { Cookie } : {}), ...(origin === null ? {} : { Origin: origin }) } });
       const { error } = await res.json() as { error?: { code: string } };
       return error?.code ?? res.status;
     };

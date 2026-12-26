@@ -83,7 +83,7 @@ export async function authenticateAdmin(req: Request, env: Env, now = Date.now()
   catch { throw new HttpError(503, "admin_unavailable", "Operator credentials are not configured correctly."); }
   if (!configured.length) throw new HttpError(404, "not_found");
   const match = /^[Bb][Ee][Aa][Rr][Ee][Rr] (td_admin_[a-f0-9]{64})$/.exec(req.headers.get("Authorization") ?? "");
-  if (!match) return denyCredential(req, env);
+  if (!match || !match[1]) return denyCredential(req, env);
   const hash = await sha256Hex(match[1]);
   let principal: Credential | undefined;
   for (const candidate of configured) {

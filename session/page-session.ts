@@ -3,16 +3,71 @@
 // `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
-import type { ApplicationDefinition, ApplicationDescription, ApplicationInputSchema, LogOperationInspection } from '@chronolog/peer-session';
+import {
+  defineQuery,
+  type ApplicationCommand,
+  type ApplicationDefinition,
+  type ApplicationDescription,
+  type ApplicationInput,
+  type ApplicationInputSchema,
+  type ApplicationQuery,
+  type LogOperationInspection,
+} from '@chronolog/peer-session';
 import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { withStops, type PageStops } from '../contract/page-stops.ts';
 import { principalIdOf } from '../contract/principal.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
 import type { PageShown } from './log-shown.ts';
+import type { PageExtensionMethods, TypedPageExtensions } from './page-extensions-types.d.mts';
 import { pagePresence, type PagePresence } from './presence.ts';
 import { followRefusedWrites, type RefusedWrites } from './refused-writes.ts';
 
-export type { LogApplicationSession, RemoteLogApplication, LogApplicationStatus, ApplicationDefinition, PagePresence };
+export type {
+  LogApplicationSession,
+  RemoteLogApplication,
+  LogApplicationStatus,
+  ApplicationDefinition,
+  PagePresence,
+  PageExtensionMethods,
+  TypedPageExtensions,
+};
+
+/** Input type of command `K` declared on application definition `D`. */
+export type CommandInputOf<
+  D extends ApplicationDefinition,
+  K extends keyof D['commands'] & string,
+> = D['commands'][K] extends ApplicationCommand<infer Input> ? Input : unknown;
+
+/** Input type of query `K` declared on application definition `D`. */
+export type QueryInputOf<
+  D extends ApplicationDefinition,
+  K extends keyof D['queries'] & string,
+> = D['queries'][K] extends ApplicationQuery<infer Input, unknown> ? Input : unknown;
+
+/** Result type of query `K` declared on application definition `D`. */
+export type QueryResultOf<
+  D extends ApplicationDefinition,
+  K extends keyof D['queries'] & string,
+> = D['queries'][K] extends ApplicationQuery<unknown, infer Result> ? Result : unknown;
+
+/**
+ * Curried helper wrapping `defineQuery` so callers can specify the query's `Result` type without
+ * repeating the `input` schema type parameter:
+ * `typedQuery<MyResult>()({ description: '...', topic: '...', query: '...', input: ... })`.
+ */
+export function typedQuery<Result>(): <const S extends ApplicationInputSchema>(options: {
+  readonly description: string;
+  readonly input: S;
+  readonly topic: string;
+  readonly query: string;
+}) => ApplicationQuery<ApplicationInput<S>, Result> {
+  return <const S extends ApplicationInputSchema>(options: {
+    readonly description: string;
+    readonly input: S;
+    readonly topic: string;
+    readonly query: string;
+  }) => defineQuery<S, Result>(options);
+}
 
 /** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.ts). */
 const PAGE_DOMAIN = 'app';
@@ -61,7 +116,10 @@ export interface PageGroups {
 }
 
 /** The owner methods beside the session. */
-export interface PageExtensions {
+export type PageExtensions = TypedPageExtensions;
+
+/** Untyped/mock extension shape accepted by `pageSession({ extensions })` alongside `TypedPageExtensions`. */
+export interface PageExtensionsInput {
   call(name: string, args?: readonly unknown[]): Promise<unknown>;
   subscribe?(listener: (message: unknown) => void): () => void;
 }
@@ -97,7 +155,7 @@ export interface PageSessionFields {
   /** The commands the page stands still at (contract/page-stops.ts). */
   readonly stopped: PageStops;
   readonly signals: PageSignals;
-  readonly extensions: RemoteLogApplication['extensions'];
+  readonly extensions: TypedPageExtensions & Pick<RemoteLogApplication['extensions'], 'subscribe'>;
   readonly groups?: PageGroups;
   readonly show: PageShown['show'];
   readonly setSource: PageShown['setSource'];
@@ -112,7 +170,7 @@ export type PageSession<S extends LogSession = RemoteLogApplication> = Omit<S, k
 export interface PageSessionOptions {
   applicationId?: string;
   definition?: Partial<Pick<ApplicationDefinition, 'id' | 'version' | 'commands' | 'queries'>> | null;
-  extensions?: PageExtensions | null;
+  extensions?: PageExtensions | PageExtensionsInput | null;
   id?: string;
 }
 
@@ -255,10 +313,11 @@ export function pageSession<S extends LogSession>(
   {
     applicationId = log.applicationId,
     definition = null,
-    extensions = (log as { readonly extensions?: PageExtensions }).extensions ?? null,
+    extensions = (log as { readonly extensions?: PageExtensions | PageExtensionsInput }).extensions ?? null,
     id = undefined,
   }: PageSessionOptions = {},
 ): PageSession<S> {
+  const typedExtensions = (extensions ?? null) as PageExtensions | null;
   // No write of the page waits for ever behind a command it stopped at
   const session = withStops(log);
   const rawId = typeof id === 'string' && id ? id : (session as { readonly id?: unknown }).id;
@@ -296,18 +355,18 @@ export function pageSession<S extends LogSession>(
   }));
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
   // The page's key groups, as its owner serves them (`groups.*`): who reads a topic, and whether this device does
-  const groups: PageGroups | undefined = extensions?.call ? Object.freeze({
-    status: () => extensions.call('groups.status', []),
+  const groups: PageGroups | undefined = typedExtensions?.call ? Object.freeze({
+    status: () => typedExtensions.call('groups.status', []),
     visibility: (target: Parameters<PageGroups['visibility']>[0]) =>
-      extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]) as Promise<GroupVisibility>,
+      typedExtensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]) as Promise<GroupVisibility>,
   }) : undefined;
   // Rows for another page to check, and the logs this page goes by, as its owner serves them (session/log-shown.ts)
-  const shown: Record<string, unknown> = extensions?.call ? {
-    show: (...args: unknown[]) => extensions.call('shown.show', args),
-    setSource: (...args: unknown[]) => extensions.call('shown.setSource', args),
-    sources: () => extensions.call('shown.sources', []),
+  const shown: Partial<PageShown> = typedExtensions?.call ? {
+    show: (...args) => typedExtensions.call('shown.show', args),
+    setSource: (...args) => typedExtensions.call('shown.setSource', args),
+    sources: () => typedExtensions.call('shown.sources', []),
   } : {};
-  const { refusedWrites, noted } = followRefusedWrites(session, extensions);
+  const { refusedWrites, noted } = followRefusedWrites(session, typedExtensions);
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
   const scope = (inspection: LogOperationInspection): LogOperationInspection =>
@@ -349,9 +408,9 @@ export function pageSession<S extends LogSession>(
       // The page's one presence: this device's state in sections, merged (session/presence.ts)
       if (property === 'presence') return presence;
       if (property === 'content') return content;
-      if (property === 'extensions' && extensions) return extensions;
+      if (property === 'extensions' && typedExtensions) return typedExtensions;
       if (property === 'groups' && groups) return groups;
-      if (typeof property === 'string' && Object.hasOwn(shown, property)) return shown[property];
+      if (typeof property === 'string' && Object.hasOwn(shown, property)) return shown[property as keyof PageShown];
       if (property === 'changes') return (options: { signal?: AbortSignal } = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;

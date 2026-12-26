@@ -1,9 +1,7 @@
 import type { PhononTTS } from "phonon-tts";
 import type { Bus } from "../types";
-import type { VoicePreferencesApi, SpeechStatus, SpeechOutput } from "../../../contract/voice.d.mts";
-import type { SpeechMediaSessionOptions } from "../../../contract/voice.d.mts";
-export type { SpeechMediaSessionOptions } from "../../../contract/voice.d.mts";
-export type { SpeechStatus, SpeechOutput } from "../../../contract/voice.d.mts";
+import type { SpeechMediaSessionOptions, SpeechOutput, SpeechStatus, VoicePreferencesApi } from "./types";
+export type { SpeechMediaSessionOptions, SpeechOutput, SpeechStatus } from "./types";
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const NEURAL_MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f";

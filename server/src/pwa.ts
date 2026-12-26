@@ -24,7 +24,7 @@ export function isEmojiIcon(icon: string): boolean {
 
 export function iconMediaType(icon: string): string | undefined {
   try {
-    const extension = /\.([a-z0-9]+)$/i.exec(new URL(icon).pathname)?.[1].toLowerCase();
+    const extension = /\.([a-z0-9]+)$/i.exec(new URL(icon).pathname)?.[1]?.toLowerCase();
     return extension && ({ png: "image/png", svg: "image/svg+xml", webp: "image/webp",
       jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", ico: "image/x-icon" } as Record<string, string>)[extension];
   } catch { return undefined; }

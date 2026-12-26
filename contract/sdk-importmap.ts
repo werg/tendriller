@@ -219,6 +219,7 @@ const KIT_MAIN_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*["']([^"']+
 export async function kitImportProblem(path: string, code: string, main?: string): Promise<string | null> {
   const missing = new Set<string>();
   for (const [, names, from] of code.matchAll(KIT_MAIN_IMPORT)) {
+    if (names === undefined || from === undefined) continue;
     if (from !== '@tendriller/kit' && from !== main && !/^\/.+\/kit\.mjs$/u.test(from)) continue;
     for (const name of names.split(',').map(name => name.trim().split(/\s+as\s+/u)[0])) {
       if (name && !KIT_MAIN_NAMES.includes(name)) missing.add(name);

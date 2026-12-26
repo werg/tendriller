@@ -66,14 +66,14 @@ interface CachedDecision {
 function evaluateCaps(row: DailyCounts | null, caps: (number | null)[], scope: 'account' | 'global'): CachedDecision {
   const counts = countsOf(row);
   for (let i = 0; i < caps.length; i++) {
-    const cap = caps[i];
+    const cap = caps[i] ?? null;
     if (cap !== null && counts[i]! >= cap) {
       return { exceeded: true, scope, metric: METRICS[i]!, used: counts[i]!, limit: cap, warning: null };
     }
   }
   let warning: CachedDecision['warning'] = null;
   for (let i = 0; i < caps.length; i++) {
-    const cap = caps[i];
+    const cap = caps[i] ?? null;
     if (cap === null || cap <= 0) continue;
     const pct = Math.floor((counts[i]! / cap) * 100);
     if (pct >= 80) {

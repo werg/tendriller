@@ -7,42 +7,24 @@ import {
   isBrowserLocalAvailable,
   resolveSpeechLanguage,
   startBrowserLocalStream,
-  type AsrEngineId,
 } from "./asr-engine";
 import { createVoice } from "./index";
-import type { BindDictationOptions, DictationBinding } from "../../../contract/voice.d.mts";
-export type { BindDictationOptions, DictationBinding } from "../../../contract/voice.d.mts";
-
-export type TranscriptEvent =
-  | {
-    readonly type: "status";
-    readonly state: "loading" | "listening" | "finalizing" | "idle" | "error";
-    readonly message?: string;
-    readonly engine?: Exclude<AsrEngineId, "auto">;
-  }
-  | { readonly type: "level"; readonly value: number }
-  | { readonly type: "partial"; readonly confirmed: string; readonly pending: string; readonly text: string }
-  | { readonly type: "final"; readonly text: string; readonly language: string; readonly startedAtMs: number; readonly endedAtMs: number };
-
-export interface DictationOptions {
-  /** BCP-47 language tag (e.g. "en-US", "de"). Defaults to navigator.language. */
-  readonly language?: string;
-  /** Optional explicit fallback language if `language` is unsupported (never silently defaults without this). */
-  readonly fallbackLanguage?: string;
-  /** ASR engine preference: "auto" (default Whistle streaming), "whistle", or "browser-local" (zero-download processLocally). */
-  readonly engine?: AsrEngineId;
-  /** Optional existing MediaStream (e.g. WebRTC call track) for continuous segment dictation without getUserMedia. */
-  readonly stream?: MediaStream;
-  /** AbortSignal to cancel dictation cleanly. */
-  readonly signal?: AbortSignal;
-}
-
-export interface DictationStream extends AsyncIterable<TranscriptEvent> {
-  /** Gracefully finish recording, flush pending words, emit `final`, and close the stream. */
-  stop(): void;
-  /** Immediately abort recording and close the stream without emitting `final`. */
-  cancel(): void;
-}
+import type {
+  BindDictationOptions,
+  DictationBinding,
+  DictationOptions,
+  DictationStream,
+  TranscribeAudioOptions,
+  TranscriptEvent,
+} from "./types";
+export type {
+  BindDictationOptions,
+  DictationBinding,
+  DictationOptions,
+  DictationStream,
+  TranscribeAudioOptions,
+  TranscriptEvent,
+} from "./types";
 
 /**
  * Primary streaming on-device dictation primitive returning an `AsyncIterable<TranscriptEvent>`.
@@ -253,18 +235,6 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       }
     },
   };
-}
-
-export interface TranscribeAudioOptions {
-  /** BCP-47 language tag (e.g. "en-US", "de"). Defaults to navigator.language. */
-  language?: string;
-  /** Optional explicit fallback language if `language` is unsupported. */
-  fallbackLanguage?: string;
-  /** Sample rate when passing raw Float32Array PCM samples (defaults to 16000). */
-  sampleRate?: number;
-  /** Optional model download / verification progress updates. */
-  onProgress?: (status: string) => void;
-  signal?: AbortSignal;
 }
 
 /**

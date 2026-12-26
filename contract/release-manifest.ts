@@ -91,9 +91,11 @@ export const setId = (archives: readonly OsArchive[]): string => digest(JSON.str
 export function osEntry(manifest: OsManifest): ReleaseEntry {
   const catalog = osCatalog(manifest.archives, manifest.source_commit);
   const id = setId(catalog.archives);
+  const first = catalog.archives[0];
+  if (!first) throw Error('OS manifest must contain at least one archive');
   return {
     key: prefix + id,
-    version: catalog.archives[0].version + '+os.' + id,
+    version: first.version + '+os.' + id,
     commitSha: catalog.source_commit,
     sha256: digest(osBytes(catalog)),
     urls: [origin + 'os-set-' + id + '/os.json'],

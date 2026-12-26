@@ -99,8 +99,9 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
     boot: "Your Home Tendril failed to load in this browser. Try reloading it, or recover/replace your Home Tendril below.",
     provision_failed: "We couldn't automatically set up your Personal Home right now (you may be at your active page limit or writes may be paused). Manage your plan or try provisioning below.",
   };
-  const reasonBanner = reasonMessages[view.reason]
-    ? `<p class="notice warn">${icon("shield")}<span>${escape(reasonMessages[view.reason])}</span></p>`
+  const reasonMessage = reasonMessages[view.reason];
+  const reasonBanner = reasonMessage
+    ? `<p class="notice warn">${icon("shield")}<span>${escape(reasonMessage)}</span></p>`
     : "";
   const options = view.activePages.map(p =>
     `<option value="${escape(p.id)}"${p.id === view.homes.account?.id ? " selected" : ""}>${escape(p.name ?? p.id)} (${escape(p.id)})</option>`,
@@ -219,8 +220,9 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
 
   const qrMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/qr\.svg$/.exec(url.pathname);
   if (qrMatch && req.method === "GET") {
-    if (!await owned(qrMatch[1])) return errorResponse(404, "not_found");
-    const response = await pageFetch(qrMatch[1], "summary");
+    const id = qrMatch[1];
+    if (!id || !await owned(id)) return errorResponse(404, "not_found");
+    const response = await pageFetch(id, "summary");
     if (!response.ok) return errorResponse(502, "unavailable", "Could not load the page link");
     const summary = await response.json() as { page_url: string; open_url?: string | null };
     let svg: string;
@@ -236,6 +238,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   if (deleteMatch && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid dashboard origin");
     const id = deleteMatch[1];
+    if (!id) return errorResponse(404, "not_found");
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
     if (form.get("confirm") !== id) return errorResponse(400, "confirmation_required", "Confirm deleting this page");
     if (!await owned(id)) return errorResponse(404, "not_found");
@@ -247,13 +250,15 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const forkMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/fork$/.exec(url.pathname);
   if (forkMatch && req.method === "POST") {
     try {
+      const id = forkMatch[1];
+      if (!id) throw new HttpError(404, "not_found");
       sameOrigin();
       await requireWritesOpen(env);
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
       const text = new TextDecoder().decode(await readBody(req, 4096));
       const input: Record<string, unknown> = isJson ? JSON.parse(text || "{}") : Object.fromEntries(new URLSearchParams(text));
       const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : undefined;
-      const created = await allocateFork(env, forkMatch[1], { accountId: session.accountId, name });
+      const created = await allocateFork(env, id, { accountId: session.accountId, name });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }
@@ -370,9 +375,11 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const revokeMatch = /^\/dashboard\/agents\/(ag_[a-z2-7]{26})\/revoke$/.exec(url.pathname);
   if (revokeMatch && req.method === "POST") {
     try {
+      const agentId = revokeMatch[1];
+      if (!agentId) throw new HttpError(404, "not_found", "No such agent");
       sameOrigin();
       await requireWritesOpen(env);
-      if (!await revokeAgent(env, revokeMatch[1], session.accountId)) throw new HttpError(404, "not_found", "No such agent");
+      if (!await revokeAgent(env, agentId, session.accountId)) throw new HttpError(404, "not_found", "No such agent");
       return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
@@ -380,6 +387,8 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const delegationMatch = /^\/dashboard\/(agents|oauth)\/([^/]+)\/delegation$/.exec(url.pathname);
   if (delegationMatch && req.method === "POST") {
     try {
+      const targetId = delegationMatch[2];
+      if (!targetId) throw new HttpError(404, "not_found", "No such authorization");
       sameOrigin();
       await requireWritesOpen(env);
       const kind = delegationMatch[1] === "agents" ? "agent" : "mcp";
@@ -388,11 +397,11 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
         ? (await jsonBody()).delegation
         : new URLSearchParams(new TextDecoder().decode(await readBody(req, 1024))).get("delegation");
       const delegation = validDelegation(raw);
-      if (!await setPrincipalDelegation(env, session.accountId, kind, delegationMatch[2], delegation)) {
+      if (!await setPrincipalDelegation(env, session.accountId, kind, targetId, delegation)) {
         throw new HttpError(404, "not_found", "No such authorization");
       }
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
-        return json({ kind, id: delegationMatch[2], delegation }, 200, { "Cache-Control": "no-store" });
+        return json({ kind, id: targetId, delegation }, 200, { "Cache-Control": "no-store" });
       }
       return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
@@ -407,6 +416,8 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const subdomainMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/subdomain$/.exec(url.pathname);
   if (subdomainMatch && req.method === "POST") {
     try {
+      const pageId = subdomainMatch[1];
+      if (!pageId) throw new HttpError(404, "not_found");
       sameOrigin();
       await requireWritesOpen(env);
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
@@ -428,7 +439,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
         reassign = form.get("reassign") === "1" || form.get("reassign") === "true";
         swap = form.get("swap") === "1" || form.get("swap") === "true";
       }
-      const result = await setPageSubdomain(env, session.accountId, subdomainMatch[1], rawSub, `owner:${session.accountId}`, { reassign, swap });
+      const result = await setPageSubdomain(env, session.accountId, pageId, rawSub, `owner:${session.accountId}`, { reassign, swap });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(result, 200, { "Cache-Control": "no-store" });
       }
@@ -439,23 +450,27 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const grantMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/agents$/.exec(url.pathname);
   if (grantMatch && req.method === "POST") {
     try {
+      const pageId = grantMatch[1];
+      if (!pageId) throw new HttpError(404, "not_found");
       sameOrigin();
       await requireWritesOpen(env);
       const body = await jsonBody();
       if (typeof body.agent !== "string" || typeof body.granted !== "boolean") throw new HttpError(400, "bad_request", "Expected { agent, granted }");
-      await setAgentGrant(env, session.accountId, body.agent, grantMatch[1], body.granted);
-      return json({ page: grantMatch[1], agent: body.agent, granted: body.granted });
+      await setAgentGrant(env, session.accountId, body.agent, pageId, body.granted);
+      return json({ page: pageId, agent: body.agent, granted: body.granted });
     } catch (error) { return toErrorResponse(error); }
   }
 
   const primaryMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/primary$/.exec(url.pathname);
   if (primaryMatch && req.method === "POST") {
     try {
+      const pageId = primaryMatch[1];
+      if (!pageId) throw new HttpError(404, "not_found");
       sameOrigin();
       await requireWritesOpen(env);
       const body = await jsonBody();
       if (body.agent_id !== null && typeof body.agent_id !== "string") throw new HttpError(400, "bad_request", "Expected { agent_id: string | null }");
-      const roster = await setPagePrimaryAgent(env, session.accountId, primaryMatch[1], body.agent_id);
+      const roster = await setPagePrimaryAgent(env, session.accountId, pageId, body.agent_id);
       return json(roster);
     } catch (error) { return toErrorResponse(error); }
   }
@@ -463,13 +478,15 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const shareMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/invite$/.exec(url.pathname);
   if (shareMatch && req.method === "POST") {
     try {
+      const pageId = shareMatch[1];
+      if (!pageId) throw new HttpError(404, "not_found");
       sameOrigin();
       if (!(req.headers.get("Content-Type") ?? "").startsWith("application/json")) throw new HttpError(415, "unsupported_media_type", "Expected JSON");
       await requireWritesOpen(env);
-      if (!await owned(shareMatch[1])) throw new HttpError(404, "not_found");
+      if (!await owned(pageId)) throw new HttpError(404, "not_found");
       const body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}");
       if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
-      const response = await pageFetch(shareMatch[1], "invite", {
+      const response = await pageFetch(pageId, "invite", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       if (!response.ok) return response;
@@ -486,7 +503,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   const detail = /^\/dashboard\/t\/([a-z2-7]{12})$/.exec(url.pathname);
   if (detail && req.method === "GET") {
     const id = detail[1];
-    if (!await owned(id)) return errorResponse(404, "not_found");
+    if (!id || !await owned(id)) return errorResponse(404, "not_found");
     const [response, summaryRes] = await Promise.all([
       pageFetch(id, "activity"),
       pageFetch(id, "summary").catch(() => null),

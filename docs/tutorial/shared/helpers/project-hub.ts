@@ -1,7 +1,7 @@
 import { pinApplicationInterface } from './pinned-interface.ts';
 import projectHubViewsSource from './programs/project-hub-views.source.ts';
 import { shapeHubView, resolveHubIdentity, hubAgentAliases } from './programs/project-hub-views.ts';
-import type { mapPlanFullRow } from './programs/project-hub-views.ts';
+import type { HubPlanFull, HubSession } from './programs/project-hub-views.ts';
 export { shapeHubView, resolveHubIdentity, hubAgentAliases };
 // Central Project Command Center domain (`hub` topic, chronolog:sqlite + FTS5) + agent request pipe.
 //
@@ -758,14 +758,17 @@ const applicationProgram = {
 `;
 
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). */
-const str = (minLength: number, maxLength: number): { type: 'string'; minLength: number; maxLength: number } => ({ type: 'string', minLength, maxLength });
+const str = (minLength: number, maxLength: number): { readonly type: 'string'; readonly minLength: number; readonly maxLength: number } => ({ type: 'string', minLength, maxLength });
 const idSchema = str(1, 128);
 const handleSchema = str(2, 32);
-const hubCommand = (
+const hubCommand = <
+  const P extends Readonly<Record<string, ApplicationInputSchema>>,
+  const R extends readonly (keyof P & string)[],
+>(
   action: string,
   description: string,
-  properties: Readonly<Record<string, ApplicationInputSchema>>,
-  required: readonly string[] = [],
+  properties: P,
+  required: R,
 ) => defineCommand({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
@@ -774,7 +777,7 @@ const hubCommand = (
 
 export const projectHubCommands = Object.freeze({
   ...projectHubPipe.commands,
-  setProject: hubCommand('setProject', 'Set project hub name, description, primary repo, or default harness.', { name: str(1, 160), description: str(0, 1000), primaryRepo: str(0, 128), defaultHarness: str(0, 48) }),
+  setProject: hubCommand('setProject', 'Set project hub name, description, primary repo, or default harness.', { name: str(1, 160), description: str(0, 1000), primaryRepo: str(0, 128), defaultHarness: str(0, 48) }, []),
   upsertRepo: hubCommand('upsertRepo', 'Register or update a repository in this project hub.', { id: idSchema, name: str(1, 160), path: str(0, 500), remoteUrl: str(0, 2000), defaultBranch: str(0, 120), role: { type: 'string', enum: ['primary', 'linked'] }, notes: str(0, 1000) }, ['id']),
   removeRepo: hubCommand('removeRepo', 'Remove a linked repository.', { id: idSchema }, ['id']),
   reportMachine: hubCommand('reportMachine', 'Publish machine resource usage, installed harnesses, and active processes.', { id: idSchema, hostname: str(1, 160), os: str(0, 80), arch: str(0, 40), cpuPct: { type: 'number', minimum: 0, maximum: 100 }, memUsedMb: { type: 'number', minimum: 0, maximum: 10_000_000 }, memTotalMb: { type: 'number', minimum: 0, maximum: 10_000_000 }, diskPct: { type: 'number', minimum: 0, maximum: 100 }, loadAvg: str(0, 64), harnessesJson: str(0, 4096), processesJson: str(0, 12000), runnerOnline: { type: 'boolean' } }, ['id']),
@@ -798,43 +801,86 @@ export const projectHubCommands = Object.freeze({
   logEvent: hubCommand('logEvent', 'Log a searchable project timeline event.', { text: str(1, 500), kind: { type: 'string', enum: ['info', 'milestone', 'commit', 'test', 'review', 'warning', 'error', 'session', 'deploy'] }, detail: str(0, 4000), repoId: str(0, 128), sessionId: str(0, 128), handle: str(0, 32), url: str(0, 2000) }, ['text']),
 });
 
+export interface HubPlanResult {
+  plan: HubPlanFull | null;
+}
+
+export interface HubHistoryResult {
+  identities: string[];
+  sessions: HubSession[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface HubSearchHit {
+  kind: string;
+  id: string;
+  title: string;
+  snippet: string;
+}
+
+export interface HubSearchResult {
+  hits: HubSearchHit[];
+}
+
+export interface HubAuditResult {
+  ftsCount: number;
+  ftsMapCount: number;
+  tables: Partial<Record<'sessions' | 'worktrees' | 'goals' | 'plans' | 'widgets' | 'tools' | 'events', number>>;
+}
+
+const nullQueryInput = { type: 'null' } as const satisfies ApplicationInputSchema;
+const hubPlanInput = {
+  type: 'object',
+  properties: { slug: idSchema },
+  required: ['slug'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+const hubHistoryInput = {
+  type: 'object',
+  properties: {
+    state: { type: 'string', enum: ['ended', 'all'] },
+    limit: { type: 'integer', minimum: 1, maximum: 200 },
+    offset: { type: 'integer', minimum: 0, maximum: 5000 },
+  },
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+const hubSearchInput = {
+  type: 'object',
+  properties: { q: str(1, 200) },
+  required: ['q'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
 export async function deriveHubView(view: { query(topic: string, input: { query: string; arguments: null }): unknown }): Promise<unknown> {
   return view.query(HUB_TOPIC, { query: 'hubView', arguments: null });
 }
 
 export const projectHubQueries = Object.freeze({
   ...projectHubPipe.queries,
-  hubView: defineQuery({
+  hubView: defineQuery<typeof nullQueryInput, HubView>({
     description: 'Read the lightweight project command center snapshot (repos, machines, active + latest 50 archived sessions, worktrees, goals, plan headers, channels, widgets, decisions, actions, latest 100 events); identity *Ref fields index the complete keys in this snapshot\'s identities array.',
-    input: { type: 'null' },
+    input: nullQueryInput,
     topic: HUB_TOPIC, query: 'hubView',
   }),
-  hubPlan: defineQuery({
+  hubPlan: defineQuery<typeof hubPlanInput, HubPlanResult>({
     description: 'Read the full markdown body of one plan document by slug or id.',
-    input: { type: 'object', properties: { slug: idSchema }, required: ['slug'], additionalProperties: false },
+    input: hubPlanInput,
     topic: HUB_TOPIC, query: 'hubPlan',
   }),
-  hubHistory: defineQuery({
+  hubHistory: defineQuery<typeof hubHistoryInput, HubHistoryResult>({
     description: 'Paginate historical sessions in descending updated order.',
-    input: {
-      type: 'object',
-      properties: {
-        state: { type: 'string', enum: ['ended', 'all'] },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
-        offset: { type: 'integer', minimum: 0, maximum: 5000 },
-      },
-      additionalProperties: false,
-    },
+    input: hubHistoryInput,
     topic: HUB_TOPIC, query: 'hubHistory',
   }),
-  hubSearch: defineQuery({
+  hubSearch: defineQuery<typeof hubSearchInput, HubSearchResult>({
     description: 'Full-text FTS5 search across sessions, plans, goals, worktrees, widgets, and project events.',
-    input: { type: 'object', properties: { q: str(1, 200) }, required: ['q'], additionalProperties: false },
+    input: hubSearchInput,
     topic: HUB_TOPIC, query: 'hubSearch',
   }),
-  hubAudit: defineQuery({
+  hubAudit: defineQuery<typeof nullQueryInput, HubAuditResult>({
     description: 'Inspect row counts and FTS5 index consistency for diagnostics and testing.',
-    input: { type: 'null' },
+    input: nullQueryInput,
     topic: HUB_TOPIC, query: 'hubAudit',
   }),
 });
@@ -985,8 +1031,8 @@ export function createProjectHub<Op = unknown>(session: ProjectHubSession<Op>) {
         ...(authorHandle ? { authorHandle } : {}),
         ...(sessionId ? { sessionId } : {}),
       }),
-      get: async (slug: string): Promise<ReturnType<typeof mapPlanFullRow>> =>
-        (await read<{ plan?: ReturnType<typeof mapPlanFullRow> } | null>('hubPlan', { slug }))?.plan ?? null,
+      get: async (slug: string): Promise<HubPlanFull | null> =>
+        (await read<HubPlanResult | null>('hubPlan', { slug }))?.plan ?? null,
       remove: (id: string) => submit('removePlan', { id }),
     }),
     channels: Object.freeze({
@@ -1183,9 +1229,9 @@ export function createProjectHub<Op = unknown>(session: ProjectHubSession<Op>) {
       }),
     }),
     view,
-    async history(opts: { state?: 'ended' | 'all'; limit?: number; offset?: number } = {}) { return read('hubHistory', opts); },
-    async search(q: string) { return read('hubSearch', { q }); },
-    async audit() { return read('hubAudit', null); },
+    async history(opts: { state?: 'ended' | 'all'; limit?: number; offset?: number } = {}): Promise<HubHistoryResult> { return read<HubHistoryResult>('hubHistory', opts); },
+    async search(q: string): Promise<HubSearchResult> { return read<HubSearchResult>('hubSearch', { q }); },
+    async audit(): Promise<HubAuditResult> { return read<HubAuditResult>('hubAudit', null); },
   });
 }
 

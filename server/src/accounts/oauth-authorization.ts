@@ -56,7 +56,7 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
-      <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name])}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
+      <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name] ?? name)}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
       <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
       <p class="muted" style="font-size:.88rem">${local ? `This gives access to a program on this computer (<code>${escapeHtml(local)}</code>). Allow it only if you just started connecting ${escapeHtml(client!.name)} here.` : `You return to <code>${escapeHtml(new URL(uri!).host)}</code>.`}</p>
       ${decisionForm(token, 'Allow access')}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
@@ -90,6 +90,6 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
       SELECT ?,id,?,?,?,? FROM integration_oauth_grants WHERE id=?`)
       .bind(codeHash, value.uri, value.challenge, sealedWrapKey, Math.min(expiresAt, now + 120000), grantId),
   ]);
-  if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1) reject('access_denied', 'Account session expired or authorization capacity reached', 403);
+  if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) reject('access_denied', 'Account session expired or authorization capacity reached', 403);
   return authorizationRedirect(config, value.uri as string, value.state as string, { code });
 }

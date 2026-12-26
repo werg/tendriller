@@ -235,7 +235,7 @@ describe('page request cost and admission', () => {
         const page = new URL(h.page_url);
         const response = await t.fetch(new Request('https://tendril.internal/page', {
           method: 'POST', headers: { ...ownerHeaders(h.page_url),
-            'x-tendril-key': page.pathname.split('/')[2], 'x-tendril-origin': page.origin,
+            'x-tendril-key': page.pathname.split('/')[2] ?? '', 'x-tendril-origin': page.origin,
             'x-tendril-base': page.pathname, 'x-tendril-rest': 'agents/main/disconnect' },
         }));
         expect(revoked).toBe(true);

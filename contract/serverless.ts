@@ -517,17 +517,17 @@ export function createServerlessHostAdapter({
         }));
         results = progress; // A failure answers with how far each command came
         await active(scope.signal, async ({ session }, signal) => {
-          for (let index = 0; index < commands.length; index++) {
+          for (const [index, item] of commands.entries()) {
             signal.throwIfAborted();
-            const item = commands[index];
+            const current = progress[index]!;
             // From this boundary onward a failure may hide a durably stored command.
-            progress[index] = { ...progress[index], submission: 'uncertain' };
+            progress[index] = { ...current, submission: 'uncertain' };
             const handle = handleOf(await session.command(item.command, item.input, { operationId: item.operationId }));
             // Returning means the exact signed intent is durable in the owned store.
-            progress[index] = { ...progress[index], submission: 'stored' };
-            progress[index] = { ...progress[index], operation: project(await handle.inspect()) };
+            progress[index] = { ...current, submission: 'stored' };
+            progress[index] = { ...current, submission: 'stored', operation: project(await handle.inspect()) };
             signal.throwIfAborted();
-            progress[index] = { ...progress[index], wait: item.wait ?? 'stored', operation: await observe(handle, item.wait, signal, timeoutMs) };
+            progress[index] = { ...current, submission: 'stored', wait: item.wait ?? 'stored', operation: await observe(handle, item.wait, signal, timeoutMs) };
           }
         });
         return batch ? { results: progress, complete: true } : progress[0];

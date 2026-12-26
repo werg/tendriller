@@ -1,10 +1,10 @@
 /** A declared command or query (`defineCommand`, `defineQuery`). */
 export interface PinnedRoute {
-  topic?: string;
-  command?: string;
-  query?: string;
-  description?: string;
-  input?: unknown;
+  readonly topic?: string;
+  readonly command?: string;
+  readonly query?: string;
+  readonly description?: string;
+  readonly input?: unknown;
 }
 
 export interface PinApplicationInterfaceOptions {

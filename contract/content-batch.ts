@@ -76,7 +76,7 @@ export async function putContentBatch(
     refs.push(casRef(root));
   }
   // A list links its text, so its root alone goes out
-  const roots = [...new Set(refs.map((ref, i) => (typeof ref === 'string' ? ref.slice('cas:sha256-'.length) : stored[i])))];
+  const roots = [...new Set(refs.map((ref, i) => (typeof ref === 'string' ? ref.slice('cas:sha256-'.length) : stored[i])).filter((r): r is string => r !== undefined))];
   try {
     for (let at = 0; at < roots.length; at += PUBLISH_ROOTS) await app.session.publishContent(roots.slice(at, at + PUBLISH_ROOTS));
   } catch {

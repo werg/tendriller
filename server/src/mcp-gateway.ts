@@ -978,7 +978,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   });
   if (req.method !== 'POST') return authorization || req.method === 'GET'
     ? json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' }) : challenge();
-  if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+  if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
     return authorization === null ? challenge() : json({ error: 'unsupported_media_type' }, 415);
 
   let message;
@@ -1426,12 +1426,13 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     wrapPrivateKey: access.wrap_private_key,
   };
   const applicationId = match[1];
+  if (!applicationId) throw new HttpError(404, 'not_found');
   const action = match[2];
   const opIdParam = match[3];
   const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
 
   const readJsonBody = async () => {
-    if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+    if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
       throw new HttpError(415, 'unsupported_media_type');
     try {
       const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS)));

@@ -208,14 +208,14 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
     const copies = await env.ACCOUNTS.prepare(
       'SELECT principal, COUNT(*) AS n FROM shared_file_refs WHERE page_id = ? GROUP BY principal'
-    ).bind(personalBurst[0].id).all<{principal:string|null; n:number}>();
+    ).bind(personalBurst[0]!.id).all<{principal:string|null; n:number}>();
     expect(copies.results.find(row => row.principal === 'service:home')?.n).toBeGreaterThan(1);
     // Only the rendered HTML and configuration vary per Home.
     expect(copies.results.find(row => row.principal === null)?.n).toBe(2);
 
     // Calling provision AGAIN sequentially with replaceExisting: false (Personal) returns the same ID
     const secondPersonal = await provisionHomeWithSteward(env, { accountId: owner.accountId, replaceExisting: false });
-    expect(secondPersonal.id).toBe(personalBurst[0].id);
+    expect(secondPersonal.id).toBe(personalBurst[0]?.id);
 
     // 4 concurrent Org Home provisions + 1 sequential retry with replaceExisting: false MUST return ONE Org Home (no duplicates!)
     const orgBurst = await Promise.all(
@@ -225,7 +225,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect(uniqueOrgIds.size).toBe(1);
 
     const orgRetry = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', replaceExisting: false });
-    expect(orgRetry.id).toBe(orgBurst[0].id);
+    expect(orgRetry.id).toBe(orgBurst[0]?.id);
     expect(await inDO(orgRetry.id, async t => t.db.get('home_owner_setup',null))).toMatchObject({kind:'organization',scope:'github-org:chaos-inc',organizationGroup:'github-org:chaos-inc'});
     const orgSession=await openOwnerPageSession(owner.cookie,orgRetry.open_url);
     const orgConfig=await (await req(`${orgSession.pageOrigin}/configuration.json`,{headers:{Cookie:orgSession.pageCookie}})).json() as {groups:{access:{members:string[];agents:boolean}}};

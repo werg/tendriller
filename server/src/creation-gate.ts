@@ -22,7 +22,7 @@ export async function reserveAnonymousCreation(env: Env, id: string): Promise<Re
       (SELECT COUNT(*) FROM anonymous_creations WHERE released = 0) < ?`).bind(id, now, now - 3_600_000, hour, live),
     db.prepare('SELECT id FROM anonymous_creations WHERE id = ?').bind(id),
   ]);
-  return result.results.length ? json({ ok: true }) : gateBusy();
+  return result?.results.length ? json({ ok: true }) : gateBusy();
 }
 
 export async function releaseAnonymousCreation(env: Env, id: string): Promise<Response> {
@@ -41,7 +41,7 @@ export async function reopenAnonymousCreation(env: Env, id: string): Promise<Res
       (SELECT COUNT(*) FROM anonymous_creations WHERE released = 0) < ?`).bind(id, live),
     db.prepare('SELECT released FROM anonymous_creations WHERE id = ?').bind(id),
   ]);
-  const row = status.results[0];
+  const row = status?.results[0];
   return !row ? errorResponse(404, 'not_found', 'Creation record is missing') : row.released ? gateBusy() : json({ ok: true });
 }
 

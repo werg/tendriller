@@ -244,21 +244,23 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
   const connResponse = await routeAgentConnectionsApi(req, env, url);
   if (connResponse) return connResponse;
   const page = /^\/api\/agent\/pages\/([^/]+)(?:\/(.*))?$/.exec(path);
-  if (page) {
-    if (!TENDRIL_ID_RE.test(page[1])) throw new HttpError(404, 'not_found', 'No such granted page');
-    const logCall = isAgentLogCall(page[2] ?? '');
-    const agent = await authenticateAgentRequest(env, req, page[1], logCall ? 'log' : 'agent');
+  if (page && page[1]) {
+    const pageId = page[1];
+    const subPath = page[2] ?? '';
+    if (!TENDRIL_ID_RE.test(pageId)) throw new HttpError(404, 'not_found', 'No such granted page');
+    const logCall = isAgentLogCall(subPath);
+    const agent = await authenticateAgentRequest(env, req, pageId, logCall ? 'log' : 'agent');
     if (!agent.scopes) throw new HttpError(404, 'not_found', 'No such granted page');
     if (logCall) {
-      const answer = await agentLogCall(env, req, page[1], page[2].slice('log/'.length), agent, context);
+      const answer = await agentLogCall(env, req, pageId, subPath.slice('log/'.length), agent, context);
       if (answer) return answer;
     }
-    const lifecycle = await agentPageLifecycle(env, req, page[1], page[2] ?? '', agent);
+    const lifecycle = await agentPageLifecycle(env, req, pageId, subPath, agent);
     if (lifecycle) return lifecycle;
-    const rest = safeDecode(page[2] ?? '');
+    const rest = safeDecode(subPath);
     const deleting = req.method === 'DELETE' && /^(?:subdomain|links\/[^/]+)?$/.test(rest);
-    if (!deleting && rest !== 'release') await enforcePreDoQuota(env, page[1]);
-    return forwardToPage(env, req, url, page[1], rest, agent);
+    if (!deleting && rest !== 'release') await enforcePreDoQuota(env, pageId);
+    return forwardToPage(env, req, url, pageId, rest, agent);
   }
   return null;
 }
@@ -449,9 +451,9 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
     if (String(error).includes('UNIQUE')) throw new HttpError(409, 'agent_handle_in_use', `Handle @${handle} is already in use in this account. Choose another handle.`);
     throw error;
   }
-  const account = (results[1].results[0] as { account_id?: string } | undefined)?.account_id;
+  const account = (results[1]?.results[0] as { account_id?: string } | undefined)?.account_id;
   if (!account) {
-    if (!results[0].meta.changes && ent.quotas.agents !== null) {
+    if (!results[0]?.meta.changes && ent.quotas.agents !== null) {
       const count = (await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM agents WHERE account_id=? AND revoked_at IS NULL')
         .bind(joinRow.account_id).first<{ n: number }>())?.n ?? ent.quotas.agents;
       if (count >= ent.quotas.agents) {
@@ -467,7 +469,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
         });
       }
     }
-    if (!results[0].meta.changes) throw await fail();
+    if (!results[0]?.meta.changes) throw await fail();
     throw quotaError({
       env,
       quota: 'agents',
@@ -649,7 +651,7 @@ async function listUnclaimedAgentPages(env: Env, agent: GrantedAgent, query: Pag
     FROM tendrils t WHERE t.id = ?`).bind(row.id).first<PageIndexRow>()));
   return {
     pages: indexed.filter((row): row is PageIndexRow => row !== null).map(listedPage),
-    next_cursor: rows.results.length > limit ? visible[visible.length - 1].id : null,
+    next_cursor: rows.results.length > limit ? (visible[visible.length - 1]?.id ?? null) : null,
     total: visible.length,
   };
 }

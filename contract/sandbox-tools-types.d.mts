@@ -164,6 +164,7 @@ export interface EnvLock extends EnvSettings {
 /** A `chronolog.env.json`: `format` is `chronolog-env/v1`. */
 export interface EnvManifest extends EnvSettings {
   readonly format: string;
+  readonly runtime?: string;
   readonly packages?: Readonly<Record<string, string>>;
   /** Why a package is listed, as `requiredBy` of a package. */
   readonly requiredBy?: Readonly<Record<string, readonly string[]>>;

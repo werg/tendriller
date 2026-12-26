@@ -187,9 +187,11 @@ export async function queryServiceAnalytics(
       env.ACCOUNTS.prepare("SELECT * FROM service_inventory_daily WHERE day BETWEEN ? AND ? AND captured_at <= ? ORDER BY day DESC LIMIT 1").bind(earliest, today, now),
     ]);
     if (results.some(result => !result.success)) throw new Error("analytics_unavailable");
-    const usageRows = results[0].results as unknown as UsageRow[];
-    const inventoryRows = results[1].results as unknown as InventoryRow[];
-    const latestRow = results[2].results[0] as unknown as InventoryRow | undefined;
+    const [usageResult, inventoryResult, latestResult] = results;
+    if (!usageResult || !inventoryResult || !latestResult) throw new Error("analytics_unavailable");
+    const usageRows = usageResult.results as unknown as UsageRow[];
+    const inventoryRows = inventoryResult.results as unknown as InventoryRow[];
+    const latestRow = latestResult.results[0] as unknown as InventoryRow | undefined;
     const usageByDay = new Map(usageRows.map(row => [row.day, usageValue(row)]));
     const inventoryByDay = new Map(inventoryRows.map(row => [row.day, inventoryValue(row)]));
     const totals: ServiceUsage | null = usageRows.length ? { mcpCalls: 0, mediaBytes: 0 } : null;

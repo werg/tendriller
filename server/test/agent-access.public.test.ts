@@ -97,7 +97,7 @@ it('without a page the owner named by email finds the request, picks pages and m
   const stranger = await create({ name: 'Stranger' });
   expect(await (await open(stranger, 'https://tendriller.dev/connect')).text()).not.toContain('@claude');
   // Found from the list, the code is not filled in: the person types what the agent shows
-  const bare = await (await open(h, asked.approve_url.split('?')[0])).text();
+  const bare = await (await open(h, asked.approve_url.split('?')[0]!)).text();
   expect(bare).not.toContain(asked.user_code);
   expect(bare).toContain('@claude-2');
   const byCode = await req('/connect', { method: 'POST', anonymous: true, redirect: 'manual', headers: { Cookie: h.session!, Origin: 'https://tendriller.dev', 'Content-Type': 'application/x-www-form-urlencoded' },

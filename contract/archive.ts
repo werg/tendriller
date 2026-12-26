@@ -95,7 +95,7 @@ export function packTarGz(entries: readonly TarEntryInput[], { mtime = 0 }: { re
     if (prefix) writeString(header, 345, 155, prefix);
 
     let checksum = 0;
-    for (let i = 0; i < BLOCK; i++) checksum += header[i];
+    for (let i = 0; i < BLOCK; i++) checksum += header[i] ?? 0;
     const octal = checksum.toString(8).padStart(6, '0');
     writeString(header, 148, 6, octal);
     header[154] = 0;
@@ -147,7 +147,7 @@ export function unpackTarGz(
 
     const recordedChecksum = parseOctal(header, 148, 8);
     let computed = 0;
-    for (let i = 0; i < BLOCK; i++) computed += i >= 148 && i < 156 ? 0x20 : header[i];
+    for (let i = 0; i < BLOCK; i++) computed += i >= 148 && i < 156 ? 0x20 : (header[i] ?? 0);
     if (computed !== recordedChecksum) throw fail('ARCHIVE_CHECKSUM_INVALID', 'Tar header checksum verification failed.');
 
     const rawName = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/u, '');

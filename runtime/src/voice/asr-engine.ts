@@ -3,17 +3,8 @@
 // Default engine: Streaming Cactus Whistle v4 (18.2 MB, 7 EU langs, universal single-thread WASM).
 // Optional zero-download accelerator: Browser-local SpeechRecognition (processLocally: true, desktop only).
 import { SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
-
-export type AsrEngineId = "auto" | "whistle" | "browser-local";
-
-export interface AsrEngineDescriptor {
-  readonly id: Exclude<AsrEngineId, "auto">;
-  readonly label: string;
-  readonly streaming: boolean;
-  readonly downloadBytes: number;
-  readonly languages: readonly string[];
-  readonly requiresProcessLocally?: boolean;
-}
+import type { AsrEngineDescriptor } from "./types";
+export type { AsrEngineDescriptor, AsrEngineId } from "./types";
 
 export const SPEECH_ENGINE_CATALOG: readonly AsrEngineDescriptor[] = Object.freeze([
   Object.freeze({

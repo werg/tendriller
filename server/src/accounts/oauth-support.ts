@@ -158,12 +158,13 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       unique(publicKeys.map(key => key.kid));
       const imported = await Promise.all(publicKeys.map(key => crypto.subtle.importKey('jwk', key,
         { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])));
-      if (imported.some((key, index) => publicKeys[index].alg === 'RS256' && ((key.algorithm as { modulusLength?: number }).modulusLength ?? 0) < 3072))
+      if (imported.some((key, index) => publicKeys[index]?.alg === 'RS256' && ((key.algorithm as { modulusLength?: number }).modulusLength ?? 0) < 3072))
         throw Error('Retained RSA key is too short');
       const signingAlgorithm = 'RSASSA-PKCS1-v1_5';
       const probe = new TextEncoder().encode('tendriller-oauth-configuration-v1');
       const proof = await crypto.subtle.sign(signingAlgorithm, privateKey, probe);
-      if (!await crypto.subtle.verify(signingAlgorithm, imported[0], proof, probe)) throw Error('Signing key does not match the published JWKS');
+      const firstKey = imported[0];
+      if (!firstKey || !await crypto.subtle.verify(signingAlgorithm, firstKey, proof, probe)) throw Error('Signing key does not match the published JWKS');
       return { issuer, resource, clients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
         privateKey, publicKeys, kid: active.kid, algorithm: active.alg };
     })();
@@ -192,7 +193,7 @@ export function checkedParameters(input: URLSearchParams): URLSearchParams {
   return input;
 }
 export async function form(req: Request): Promise<URLSearchParams> {
-  if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded')
+  if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded')
     reject('invalid_request', 'Use application/x-www-form-urlencoded', 415);
   let decoded: string;
   try { decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, 32768, 10000)); }

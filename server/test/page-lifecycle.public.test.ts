@@ -198,7 +198,7 @@ describe("page lifecycle", () => {
     const { owner, agent } = await accountWithAgent();
     const now = Date.now();
     const statements = Array.from({ length: 60 }, (_, i) => env.ACCOUNTS.prepare(`INSERT INTO tendrils (id, owner_account, created_at, lifetime, state, name, slug, last_active_at, reserved, archived_at)
-      VALUES (?, ?, ?, 'resident', ?, ?, ?, ?, ?, ?)`).bind(`x${String(i).padStart(2, "0")}aaaaaaaaa`.replace(/[0-9]/g, d => "abcdefghij"[Number(d)]), owner.account!, now - i * 1000,
+      VALUES (?, ?, ?, 'resident', ?, ?, ?, ?, ?, ?)`).bind(`x${String(i).padStart(2, "0")}aaaaaaaaa`.replace(/[0-9]/g, d => "abcdefghij"[Number(d)] ?? "a"), owner.account!, now - i * 1000,
       i % 3 === 0 ? "archived" : "active", i === 42 ? "Needle board" : `Session ${i}`, `session-${i}`, now - i * 1000, i * 10, i % 3 === 0 ? now : null));
     await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = NULL, account_resident_cap = NULL, account_storage_cap = NULL WHERE id = 1").run();
     try {
@@ -212,7 +212,7 @@ describe("page lifecycle", () => {
       const ids = [...first.pages, ...second.pages, ...third.pages].map(p => p.id);
       expect(new Set(ids).size).toBe(61);
       expect(ids).toContain(owner.id);
-      expect(first.pages[0].last_active_at).toBeGreaterThanOrEqual(first.pages[1].last_active_at);
+      expect(first.pages[0]!.last_active_at).toBeGreaterThanOrEqual(first.pages[1]!.last_active_at);
 
       const search = await (await dashboard(owner, "/api/account/pages?search=needle")).json() as PageListBody;
       expect(search.pages.map(p => p.name)).toEqual(["Needle board"]);

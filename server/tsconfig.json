@@ -11,6 +11,8 @@
       "@cloudflare/vitest-plugin/types"
     ],
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
     "allowJs": false,
     "noEmit": true,
     "skipLibCheck": true,

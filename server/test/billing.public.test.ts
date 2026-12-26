@@ -293,7 +293,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), billingEnv);
     expect(checkoutRes.status).toBe(303);
     expect(checkoutRes.headers.get("Location")).toBe("https://polar.sh/checkout/chk_1");
-    expect(fetched[0].body).toMatchObject({
+    expect(fetched[0]?.body).toMatchObject({
       products: ["prod_team_y"],
       external_customer_id: h.account,
       customer_ip_address: "203.0.113.5",
@@ -355,7 +355,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(checkout.status).toBe(303);
     expect(checkout.headers.get("Location")).toBe("https://polar.sh/checkout/chk_grant");
     expect(fetch).toHaveBeenCalledOnce();
-    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ products: [`prod_${plan}_m`], external_customer_id: h.account });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ products: [`prod_${plan}_m`], external_customer_id: h.account });
     expect(await getAccountEntitlements(billingEnv, h.account!)).toMatchObject({
       billingPlan: "free", plan, premiumGrant: { id: grant.id }, subscription: null,
     });

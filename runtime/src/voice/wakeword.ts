@@ -1,8 +1,8 @@
 // Opt-in wake-phrase recognition for explicitly selected voice experiences.
 // On-device Web Speech is strict: never silently fall back to vendor/cloud recognition.
 // This is transcript matching, not a dedicated low-power wake-word model.
-import type { WakeMode, WakeState } from "../../../contract/voice.d.mts";
-export type { WakeMode, WakeState } from "../../../contract/voice.d.mts";
+import type { WakeMode, WakeState } from "./types";
+export type { WakeMode, WakeState } from "./types";
 
 interface RecognitionResult { isFinal: boolean; [index: number]: { transcript: string } }
 interface RecognitionResultEvent { resultIndex: number; results: ArrayLike<RecognitionResult> }

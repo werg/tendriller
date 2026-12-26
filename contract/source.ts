@@ -101,7 +101,7 @@ const notGiven = (type: string): ((sha: string) => Promise<never>) => async sha 
 };
 const toHex = (bytes: Uint8Array): string => {
   let out = '';
-  for (const b of bytes) out += HEX[b >>> 4] + HEX[b & 15];
+  for (const b of bytes) out += (HEX[b >>> 4] ?? '') + (HEX[b & 15] ?? '');
   return out;
 };
 const concat = (parts: readonly Uint8Array[]): Uint8Array => {
@@ -260,7 +260,7 @@ export function validatePageManifest(manifest: unknown): PageManifest {
 export function redactGitRemoteUrl(raw: string): string {
   const text = String(raw ?? '').trim();
   const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/iu.exec(text);
-  if (!match) return text.replace(/[?#].*$/su, '');
+  if (!match || match[1] === undefined || match[2] === undefined || match[3] === undefined) return text.replace(/[?#].*$/su, '');
   return match[1] + match[2].replace(/^.*@/su, '') + match[3];
 }
 
@@ -285,7 +285,11 @@ const treeSortKey = (entry: { readonly mode: string; readonly name: string }): s
 const compareBytes = (a: string, b: string): number => {
   const x = encoder.encode(a);
   const y = encoder.encode(b);
-  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const xi = x[i] ?? 0;
+    const yi = y[i] ?? 0;
+    if (xi !== yi) return xi - yi;
+  }
   return x.length - y.length;
 };
 
@@ -314,7 +318,8 @@ export function decodeGitTree(body: Uint8Array): GitTreeEntry[] {
 
 function parseIdentity(text: string): GitIdentity | null {
   const m = /^(.*) <([^<>]*)> (\d+) ([+-]\d{4})$/u.exec(text);
-  return m ? { name: m[1], email: m[2], timestampSec: Number(m[3]), tzOffset: m[4] } : null;
+  if (!m || m[1] === undefined || m[2] === undefined || m[3] === undefined || m[4] === undefined) return null;
+  return { name: m[1], email: m[2], timestampSec: Number(m[3]), tzOffset: m[4] };
 }
 
 /** Decode a raw Git commit body into its fields; `headers` keeps every header line verbatim. */
@@ -324,7 +329,8 @@ export function parseGitCommit(raw: Uint8Array): ParsedGitCommit {
   const headerText = decoder.decode(raw.subarray(0, split));
   const headers: [string, string][] = [];
   for (const line of headerText.split('\n')) {
-    if (line.startsWith(' ') && headers.length) headers[headers.length - 1][1] += `\n${line.slice(1)}`;
+    const prev = headers[headers.length - 1];
+    if (line.startsWith(' ') && prev) prev[1] += `\n${line.slice(1)}`;
     else {
       const at = line.indexOf(' ');
       headers.push([line.slice(0, at), line.slice(at + 1)]);
@@ -422,7 +428,10 @@ export async function readContentList(
     } catch (error) {
       if (!wanted.length) throw error;
       const got = await nodes(wanted);
-      wanted.forEach((hash, i) => held.set(hash, got[i]));
+      wanted.forEach((hash, i) => {
+        const node = got[i];
+        if (node !== undefined) held.set(hash, node);
+      });
       continue;
     }
     return { bytes: await text(list.text), check: list.check };
@@ -621,7 +630,13 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     for (let at = 0; at < items.length;) {
       let size = 0;
       let end = at;
-      while (end < items.length && end - at < PUT_BATCH_OBJECTS && (end === at || size + items[end].bytes.byteLength <= PUT_BATCH_BYTES)) size += items[end++].bytes.byteLength;
+      while (end < items.length && end - at < PUT_BATCH_OBJECTS) {
+        const nextItem = items[end];
+        if (!nextItem) break;
+        if (end !== at && size + nextItem.bytes.byteLength > PUT_BATCH_BYTES) break;
+        size += nextItem.bytes.byteLength;
+        end++;
+      }
       const stored = await ownerCall('source.put', [topic, items.slice(at, end)]);
       if (!Array.isArray(stored) || stored.length !== end - at) throw failure('source_put_failed', 'The page\'s owner did not store the source objects.');
       refs.push(...stored);
@@ -739,7 +754,12 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       return { sha, bytes, mediaType: 'application/octet-stream' };
     })));
     const blobRefs = await putObjects(blobItems);
-    blobItems.forEach((item, i) => { known.set(item.sha, { ref: blobRefs[i] }); objects.set(item.sha, blobRefs[i]); });
+    blobItems.forEach((item, i) => {
+      const ref = blobRefs[i];
+      if (ref === undefined) throw failure('source_put_failed', 'Missing stored blob reference.');
+      known.set(item.sha, { ref });
+      objects.set(item.sha, ref);
+    });
 
     while (pending.size > 0) {
       const ready = [...pending].filter(([, { entries }]) => entries.every(e => e.mode !== TREE_MODE || known.has(e.sha)));
@@ -763,9 +783,11 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       // Each directory's text, and the content list that links it and all it names: the owner answers its reference
       const refs = await putObjects(items.map(item => ({ bytes: item.encoded, mediaType: SOURCE_TREE_MEDIA_TYPE, names: item.entries.map(e => e.ref) })));
       items.forEach((item, i) => {
-        known.set(item.sha, { ref: refs[i], files: item.files, bytes: item.bytes });
+        const ref = refs[i];
+        if (ref === undefined) throw failure('source_put_failed', 'Missing stored tree reference.');
+        known.set(item.sha, { ref, files: item.files, bytes: item.bytes });
         trees.set(item.sha, { entries: item.entries, files: item.files, bytes: item.bytes });
-        objects.set(item.sha, refs[i]);
+        objects.set(item.sha, ref);
         pending.delete(item.sha);
       });
     }
@@ -784,15 +806,18 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       const parts = path.split('/');
       for (let i = 1; i < parts.length; i++) {
         const dir = parts.slice(0, i).join('/');
+        const seg = parts[i - 1];
+        if (seg === undefined) continue;
         if (!dirs.has(dir)) {
           dirs.set(dir, new Map());
           const parent = entriesOf(parts.slice(0, i - 1).join('/'));
-          if (parent.has(parts[i - 1])) throw failure('source_path_conflict', `${dir} is both a file and a directory`);
-          parent.set(parts[i - 1], { dir });
+          if (parent.has(seg)) throw failure('source_path_conflict', `${dir} is both a file and a directory`);
+          parent.set(seg, { dir });
         }
       }
       const parent = entriesOf(parts.slice(0, -1).join('/'));
       const name = parts[parts.length - 1];
+      if (name === undefined) continue;
       if (parent.has(name)) throw failure('source_path_conflict', `${path} is both a file and a directory`);
       const sha = file.sha === undefined ? gitObjectSha('blob', file.bytes) : file.sha;
       if (file.bytes) blobs.set(sha, file.bytes);
@@ -968,17 +993,26 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     for (let i = 0; i < missing.length; i += MAX_COMMITS_PER_PUSH) chunks.push(missing.slice(i, i + MAX_COMMITS_PER_PUSH));
     if (!chunks.length) chunks.push([]);
     // Storing chunks are named by their first commit, so a retry after a partial push reuses them.
-    for (const chunk of chunks.slice(0, -1)) await submit(`${effectiveOpId.slice(0, 480)}#${chunk[0].sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) }, chunk);
+    for (const chunk of chunks.slice(0, -1)) {
+      const first = chunk[0];
+      if (!first) continue;
+      await submit(`${effectiveOpId.slice(0, 480)}#${first.sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) }, chunk);
+    }
     const tagChunks: { readonly sha: string; readonly raw: Uint8Array }[][] = [];
     for (let i = 0; i < missingTags.length; i += MAX_COMMITS_PER_PUSH) tagChunks.push(missingTags.slice(i, i + MAX_COMMITS_PER_PUSH));
-    for (const chunk of tagChunks.slice(0, -1)) await submit(`${effectiveOpId.slice(0, 480)}#t-${chunk[0].sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
+    for (const chunk of tagChunks.slice(0, -1)) {
+      const first = chunk[0];
+      if (!first) continue;
+      await submit(`${effectiveOpId.slice(0, 480)}#t-${first.sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
+    }
     const lastTags = tagChunks.at(-1)?.map(wireTag);
+    const lastChunk = chunks[chunks.length - 1] ?? [];
     const last = await submit(effectiveOpId, {
       action: 'push',
-      commits: chunks[chunks.length - 1].map(wire),
+      commits: lastChunk.map(wire),
       ...(lastTags?.length ? { tags: lastTags } : {}),
       ...(ref !== undefined ? { ref, newSha, expectedOldSha, ...(force ? { force: true } : {}), ...(cas ? { cas: true } : {}) } : {}),
-    }, chunks[chunks.length - 1]);
+    }, lastChunk);
     const record = await query({ kind: 'request', author: self(), operationId: last.operationId ?? effectiveOpId });
     return { operationId: last.operationId ?? effectiveOpId, opId: last.id, ...(record ?? {}), stored: missing.length + missingTags.length };
   }
@@ -1269,7 +1303,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       let next: string | null = null;
       for await (const file of walk(commit.treeSha, commit.treeRef)) {
         if (cursor && compareBytes(file.path, cursor) <= 0) continue;
-        if (files.length === Math.min(limit, 10_000)) { next = files[files.length - 1].path; break; }
+        if (files.length === Math.min(limit, 10_000)) { next = files[files.length - 1]?.path ?? null; break; }
         files.push({ path: file.path, mode: file.mode, sha: file.sha, bytes: file.bytes });
       }
       return { commitSha: commit.sha, treeSha: commit.treeSha, treeHash: commit.treeHash, files, cursor: next };
@@ -1292,7 +1326,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       let next: string | null = null;
       const emit = (change: SourceDiffChange): void => {
         if (next || (cursor && compareBytes(change.path, cursor) <= 0)) return;
-        if (changes.length === Math.min(limit, 10_000)) { next = changes[changes.length - 1].path; return; }
+        if (changes.length === Math.min(limit, 10_000)) { next = changes[changes.length - 1]?.path ?? null; return; }
         changes.push(change);
       };
       const entriesOf = async (sha: string | undefined, ref: SourceObjectRef | null | undefined): Promise<Map<string, SourceTreeEntry>> =>

@@ -217,7 +217,7 @@ export function reconcilePrimaryAgent(t: Tendril): string | null {
   const current = t.db.get<string | null>('primary_agent_id', null);
   const roster = pageAgents(t);
   if (current && roster.agents.some(item => item.id === current)) return current;
-  const next = roster.agents.length === 1 ? roster.agents[0].id : null;
+  const next = roster.agents.length === 1 ? (roster.agents[0]?.id ?? null) : null;
   if (next) t.db.set('primary_agent_id', next);
   else t.db.del('primary_agent_id');
   return next;

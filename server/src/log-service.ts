@@ -696,6 +696,7 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
     if (sockets.length >= MAX_SIGNAL_SOCKETS) throw new HttpError(429, 'rate_limited', 'Too many signal listeners on this page');
   }
   const [client, server] = Object.values(new WebSocketPair());
+  if (!client || !server) throw new HttpError(500, 'websocket_pair_failed', 'Could not create WebSocket pair');
   tendril.ctx.acceptWebSocket(server, [SIGNAL_TAG]);
   // Until its signed request arrives the socket is nobody's
   server.serializeAttachment({ kind: SIGNAL_TAG, acceptedAtMs: tendril.now() });
@@ -1413,7 +1414,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   }
   if (rest.startsWith('log/home/') || rest.startsWith('log/roster/')) {
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    const [, which, method] = rest.split('/');
+    const [, which, method = ''] = rest.split('/');
     return handleDelegationSourceLog(tendril, req, which as 'home' | 'roster', method, { role: 'agent', accountId, manage: agent.manage });
   }
   if (rest === 'log/home-seal') {
@@ -1874,7 +1875,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   // The Home log and the team roster log the page follows, as its devices reach them (home-delegation.ts)
   if (subPath.startsWith('/home/') || subPath.startsWith('/roster/')) {
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    const [, which, method] = subPath.split('/');
+    const [, which, method = ''] = subPath.split('/');
     return handleDelegationSourceLog(tendril, req, which as 'home' | 'roster', method, await pagePrincipal(tendril, req));
   }
 

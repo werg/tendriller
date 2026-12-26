@@ -280,6 +280,7 @@ export class AgentHub extends DurableObject<Env> {
       try { ws.close(4000, 'Replaced by a newer hub connection'); } catch { /* gone */ }
     }
     const [client, server] = Object.values(new WebSocketPair());
+    if (!client || !server) throw new HttpError(500, 'websocket_pair_failed', 'Could not create WebSocket pair');
     this.ctx.acceptWebSocket(server, [AGENT_TAG]);
     server.serializeAttachment({ agentId, connId: crypto.randomUUID() } satisfies HubAttachment);
     return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': HUB_PROTOCOL } });
@@ -346,7 +347,7 @@ export class AgentHub extends DurableObject<Env> {
     const page = frame.page, rawPath = frame.path, protocols = frame.protocols ?? [];
     const [path, query = ''] = typeof rawPath === 'string' ? rawPath.split(/\?(.*)/s, 2) : [''];
     const refuse = (status: number, code: string) => this.send({ t: 'closed', s, code: 4000 + status, reason: code }, ws);
-    if (typeof page !== 'string' || !TENDRIL_ID_RE.test(page) || typeof rawPath !== 'string' || new TextEncoder().encode(rawPath).byteLength > HUB_LIMITS.pathBytes || !HUB_PATHS.has(path) || !Array.isArray(protocols) ||
+    if (typeof page !== 'string' || !TENDRIL_ID_RE.test(page) || typeof rawPath !== 'string' || new TextEncoder().encode(rawPath).byteLength > HUB_LIMITS.pathBytes || path === undefined || !HUB_PATHS.has(path) || !Array.isArray(protocols) ||
         protocols.length > HUB_LIMITS.protocols || protocols.some(value => typeof value !== 'string' || !PROTOCOL_RE.test(value) || AGENT_TOKEN_RE.test(value))) {
       refuse(400, 'invalid_stream'); return;
     }

@@ -301,7 +301,7 @@ export async function dispatchSandboxMcpTool(
   if (name === 'page_fs_read' || name === 'page_fs_write') {
     const allowed = name === 'page_fs_read' ? ['read', 'list', 'symbols', 'search'] : ['write', 'edit', 'rm'];
     const op = typeof p.op === 'string' ? p.op : allowed[0];
-    if (!allowed.includes(op)) {
+    if (op === undefined || !allowed.includes(op)) {
       throw Object.assign(new Error(`${name}: op must be one of ${allowed.join(', ')}.`), { code: 'invalid_arguments' });
     }
     return pageFsOp(session, {
@@ -341,7 +341,7 @@ export async function dispatchSandboxMcpTool(
   if (name === 'page_notebook_read' || name === 'page_notebook_run') {
     const allowed = name === 'page_notebook_read' ? ['status', 'outputs'] : ['run', 'continue', 'fork'];
     const op = typeof p.op === 'string' ? p.op : allowed[0];
-    if (!allowed.includes(op)) {
+    if (op === undefined || !allowed.includes(op)) {
       throw Object.assign(new Error(`${name}: op must be one of ${allowed.join(', ')}.`), { code: 'invalid_arguments' });
     }
     return notebookSandboxOp(session, {

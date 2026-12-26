@@ -25,7 +25,7 @@ async function withBudget(handle: Handle, test: (t: Tendril, budget: Budget, req
     } } as RateLimit;
     const request: PageRequest = (url = handle.page_url, init = {}, rest = '_tendril/service') => {
       const page = new URL(url), headers = new Headers(init.headers ?? ownerHeaders(url));
-      headers.set('x-tendril-key', page.pathname.split('/')[2]);
+      headers.set('x-tendril-key', page.pathname.split('/')[2] ?? '');
       headers.set('x-tendril-origin', page.origin);
       headers.set('x-tendril-base', page.pathname);
       headers.set('x-tendril-rest', encodeURIComponent(rest));

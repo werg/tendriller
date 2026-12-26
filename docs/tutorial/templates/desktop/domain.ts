@@ -7,6 +7,7 @@ import { turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.ts';
 import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 import { browserImports, browserTopics } from '@chronolog/browser/domain';
 
@@ -763,9 +764,125 @@ const applicationProgram = {
 };
 `;
 
-// An open object. The runtime's schema check accepts `additionalProperties: true`; the published
-// `ApplicationInputSchema` type lists only `false | schema`, so the literal is typed as what it validates as.
-const anyObj = { type: 'object', properties: {}, additionalProperties: true } as unknown as { readonly type: 'object'; readonly properties: {} };
+export interface DesktopStyle {
+  wallpaper?: string;
+  accent?: string;
+  theme?: 'system' | 'light' | 'dark';
+  chrome?: 'glass' | 'crisp' | 'retro';
+}
+
+export interface DesktopMeta {
+  name?: string;
+  description?: string;
+  style?: DesktopStyle;
+}
+
+export interface PreviewConsoleError {
+  level: 'error' | 'warn';
+  message: string;
+  at: number;
+}
+
+export interface DesktopPreviewStatus {
+  appDir: string;
+  status: 'ok' | 'build_error' | 'runtime_error' | 'missing';
+  handlerPath?: string;
+  buildError?: string;
+  consoleErrors: PreviewConsoleError[];
+  updatedAt: number;
+  by: string;
+}
+
+export interface DesktopCompactWindow {
+  id: string;
+  kind: string;
+  title: string;
+  appName?: string;
+  pid?: string;
+  procTopic?: string;
+  owner?: string;
+  pinned?: boolean;
+  guests?: 'read' | 'write';
+  pointCount?: number;
+  latestPointId?: string | null;
+  seats?: readonly (Record<string, unknown> | null)[];
+}
+
+export interface DesktopInstalledPackageSummary {
+  name: string;
+  title: string;
+  build: string;
+  bytes: number;
+}
+
+export interface DesktopSnapshotResult {
+  format: string;
+  demoMode?: boolean;
+  desktopMeta: DesktopMeta | null;
+  previewStatus: DesktopPreviewStatus | null;
+  openWindows: DesktopCompactWindow[];
+  installedPackages: DesktopInstalledPackageSummary[];
+  registeredApps: string[];
+  forkCount: number;
+}
+
+export interface DesktopWmState {
+  format: string;
+  demoMode?: boolean;
+  desktopMeta?: DesktopMeta;
+  privateMeta?: DesktopMeta;
+  previewStatus?: DesktopPreviewStatus;
+  windows: Record<string, Record<string, unknown>>;
+  list: Record<string, unknown>[];
+  apps: Record<string, Record<string, unknown>>;
+  packages: Record<string, Record<string, unknown>>;
+  builds: Record<string, Record<string, unknown>>;
+  buildList: Record<string, unknown>[];
+  forks: Record<string, Record<string, unknown>>;
+  forkList: Record<string, unknown>[];
+  unlisted: number;
+  running: Record<string, unknown>[];
+}
+
+export interface VfsReadResult {
+  path?: string;
+  encoding?: 'utf8' | 'base64';
+  data?: string;
+  text?: string;
+  size?: number;
+  offset?: number;
+  length?: number;
+  eof?: boolean;
+  [key: string]: unknown;
+}
+
+export interface VfsDirEntry {
+  name: string;
+  path?: string;
+  kind?: string;
+  type?: string;
+  size?: number;
+  [key: string]: unknown;
+}
+
+export type VfsListResult = VfsDirEntry[] | {
+  path?: string;
+  entries: VfsDirEntry[];
+  [key: string]: unknown;
+};
+
+export interface VfsStatResult {
+  exists?: boolean;
+  path?: string;
+  kind?: string;
+  type?: string;
+  size?: number;
+  mode?: number;
+  mtimeMs?: number;
+  [key: string]: unknown;
+}
+
+const anyObj = { type: 'object', properties: {}, additionalProperties: true } as const satisfies ApplicationInputSchema;
 const desktopStyleSchema = {
   type: 'object',
   description: 'Visual theme & appearance overrides for the Desktop VM.',
@@ -776,7 +893,49 @@ const desktopStyleSchema = {
     chrome: { type: 'string', enum: ['glass', 'crisp', 'retro'], description: 'Window chrome style.' },
   },
   additionalProperties: false,
-} as const;
+} as const satisfies ApplicationInputSchema;
+
+const desktopSnapshotInput = {
+  anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }],
+} as const satisfies ApplicationInputSchema;
+
+const imageQueryInput = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: 'Window ID.' },
+    point: { type: 'string', description: 'Checkpoint point ID.' },
+  },
+  required: ['id', 'point'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const wmQueryInput = { anyOf: [{ type: 'null' }, anyObj] } as const satisfies ApplicationInputSchema;
+
+const vfsReadInput = {
+  type: 'object',
+  properties: {
+    path: { type: 'string', description: 'Absolute VFS path (without /mnt prefix, e.g. /shared/app/page.tsx).' },
+    encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Output encoding (default utf8).' },
+    offset: { type: 'integer', minimum: 0 },
+    length: { type: 'integer', minimum: 1 },
+  },
+  required: ['path'],
+  additionalProperties: true,
+} as const satisfies ApplicationInputSchema;
+
+const vfsListInput = {
+  type: 'object',
+  properties: { path: { type: 'string', description: 'Absolute VFS directory path (e.g. /shared).' } },
+  required: ['path'],
+  additionalProperties: true,
+} as const satisfies ApplicationInputSchema;
+
+const vfsStatInput = {
+  type: 'object',
+  properties: { path: { type: 'string', description: 'Absolute VFS path.' } },
+  required: ['path'],
+  additionalProperties: true,
+} as const satisfies ApplicationInputSchema;
 
 // The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
 const conversation = agentPipe();
@@ -1217,67 +1376,39 @@ export const definition = defineApplication({
   },
   queries: {
     ...conversation.queries,
-    desktopSnapshot: defineQuery({
+    desktopSnapshot: defineQuery<typeof desktopSnapshotInput, DesktopSnapshotResult>({
       description: 'Single-call concise snapshot of the desktop VM: desktopMeta, openWindows, Live Preview status/errors, installedPackages, registeredApps, and forkCount.',
-      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
+      input: desktopSnapshotInput,
       topic: 'wm',
       query: 'desktopSnapshot',
     }),
-    image: defineQuery({
+    image: defineQuery<typeof imageQueryInput, string | null>({
       description: 'Read the exact base64 bytes of a derived window checkpoint.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Window ID.' },
-          point: { type: 'string', description: 'Checkpoint point ID.' },
-        },
-        required: ['id', 'point'],
-        additionalProperties: false,
-      },
+      input: imageQueryInput,
       topic: 'wm',
       query: 'image',
     }),
-    wm: defineQuery({
+    wm: defineQuery<typeof wmQueryInput, DesktopWmState>({
       description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, packages, builds, and forks.',
-      input: { anyOf: [{ type: 'null' }, anyObj] },
+      input: wmQueryInput,
       topic: 'wm',
       query: 'wm',
     }),
-    vfsRead: defineQuery({
+    vfsRead: defineQuery<typeof vfsReadInput, VfsReadResult>({
       description: 'Read UTF-8 text or a byte range from a file in the shared VFS.',
-      input: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Absolute VFS path (without /mnt prefix, e.g. /shared/app/page.tsx).' },
-          encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Output encoding (default utf8).' },
-          offset: { type: 'integer', minimum: 0 },
-          length: { type: 'integer', minimum: 1 },
-        },
-        required: ['path'],
-        additionalProperties: true,
-      },
+      input: vfsReadInput,
       topic: 'vfs',
       query: 'readRange',
     }),
-    vfsList: defineQuery({
+    vfsList: defineQuery<typeof vfsListInput, VfsListResult>({
       description: 'List entries in a shared VFS directory.',
-      input: {
-        type: 'object',
-        properties: { path: { type: 'string', description: 'Absolute VFS directory path (e.g. /shared).' } },
-        required: ['path'],
-        additionalProperties: true,
-      },
+      input: vfsListInput,
       topic: 'vfs',
       query: 'readdir',
     }),
-    vfsStat: defineQuery({
+    vfsStat: defineQuery<typeof vfsStatInput, VfsStatResult>({
       description: 'Stat a path in the shared VFS.',
-      input: {
-        type: 'object',
-        properties: { path: { type: 'string', description: 'Absolute VFS path.' } },
-        required: ['path'],
-        additionalProperties: true,
-      },
+      input: vfsStatInput,
       topic: 'vfs',
       query: 'stat',
     }),

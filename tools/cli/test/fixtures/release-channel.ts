@@ -127,8 +127,7 @@ export async function releaseChannelFixture(
   { sandbox }: ReleaseChannelFixtureOptions = {},
 ): Promise<ReleaseChannelFixture> {
   const makeSandbox = typeof sandbox === 'function' ? sandbox : () => sandbox;
-  const members = [createLogIdentity(), createLogIdentity()];
-  const signer = members[0];
+  const signer = createLogIdentity();
   const serviceIdentity = createLogIdentity();
   const logUrl = 'https://releases.example/_tendril/log';
   let clockMs = Date.now() - 60_000;

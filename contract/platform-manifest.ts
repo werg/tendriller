@@ -60,7 +60,7 @@ export const platformDigest = (value: string | Uint8Array): string =>
 export function cspSha256(code: string): string {
   const bytes = sha256(encoder.encode(code));
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
   return `'sha256-${btoa(binary)}'`;
 }
 
@@ -196,19 +196,22 @@ export function expectedPlatformFile(
   if (pageBase && pageBase !== '/' && candidate.startsWith(pageBase + '_tendril/')) {
     candidate = '/' + candidate.slice(pageBase.length);
   }
-  if (Object.hasOwn(manifest.files, candidate)) {
-    return { ...manifest.files[candidate], canonicalPath: candidate, optional: false };
+  const exact = manifest.files[candidate];
+  if (exact !== undefined && Object.hasOwn(manifest.files, candidate)) {
+    return { ...exact, canonicalPath: candidate, optional: false };
   }
   for (const [from, to] of Object.entries(manifest.aliases ?? {})) {
     if (candidate.startsWith(from)) {
       const mapped = to + candidate.slice(from.length);
-      if (Object.hasOwn(manifest.files, mapped)) {
-        return { ...manifest.files[mapped], canonicalPath: mapped, optional: false };
+      const aliased = manifest.files[mapped];
+      if (aliased !== undefined && Object.hasOwn(manifest.files, mapped)) {
+        return { ...aliased, canonicalPath: mapped, optional: false };
       }
     }
   }
-  if (Object.hasOwn(manifest.optionalResources ?? {}, candidate)) {
-    return { ...manifest.optionalResources[candidate], canonicalPath: candidate, optional: true };
+  const optionalRecord = manifest.optionalResources?.[candidate];
+  if (optionalRecord !== undefined && Object.hasOwn(manifest.optionalResources ?? {}, candidate)) {
+    return { ...optionalRecord, canonicalPath: candidate, optional: true };
   }
   return null;
 }
@@ -267,16 +270,18 @@ export function comparePlatformManifests(
     ['optionalResource', expected.optionalResources, actual.optionalResources],
   ] as const) {
     for (const path of new Set([...Object.keys(left), ...Object.keys(right)])) {
-      if (!(path in left)) differences.push(`extra ${section}: ${path}`);
-      else if (!(path in right)) differences.push(`missing ${section}: ${path}`);
+      const leftRec = left[path];
+      const rightRec = right[path];
+      if (leftRec === undefined) differences.push(`extra ${section}: ${path}`);
+      else if (rightRec === undefined) differences.push(`missing ${section}: ${path}`);
       else if (
-        left[path].sha256 !== right[path].sha256 ||
-        left[path].size !== right[path].size ||
-        left[path].type !== right[path].type ||
-        (left[path].origins ?? 'both') !== (right[path].origins ?? 'both')
+        leftRec.sha256 !== rightRec.sha256 ||
+        leftRec.size !== rightRec.size ||
+        leftRec.type !== rightRec.type ||
+        (leftRec.origins ?? 'both') !== (rightRec.origins ?? 'both')
       ) {
         differences.push(
-          `changed ${section}: ${path} (expected ${left[path].sha256.slice(0, 12)}, got ${right[path].sha256.slice(0, 12)})`,
+          `changed ${section}: ${path} (expected ${leftRec.sha256.slice(0, 12)}, got ${rightRec.sha256.slice(0, 12)})`,
         );
       }
     }
@@ -289,8 +294,9 @@ function parseCsp(header: string): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const part of String(header || '').split(';')) {
     const tokens = part.trim().split(/\s+/u).filter(Boolean);
-    if (!tokens.length) continue;
-    const name = tokens[0].toLowerCase();
+    const first = tokens[0];
+    if (first === undefined) continue;
+    const name = first.toLowerCase();
     if (!map.has(name)) map.set(name, tokens.slice(1));
   }
   return map;
@@ -360,7 +366,7 @@ export function verifyVerifiedDocument(
       continue;
     }
     const configMatch = /^window\.__TENDRIL__=([\s\S]+);$/u.exec(body);
-    if (configMatch) {
+    if (configMatch && configMatch[1] !== undefined) {
       configScriptCount++;
       try {
         const parsed: unknown = JSON.parse(configMatch[1]);

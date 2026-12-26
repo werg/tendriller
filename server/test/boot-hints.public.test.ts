@@ -31,7 +31,7 @@ const starter = (hints: unknown): Array<[string, string, string]> => [
   ['assets/style.css', 'text/css', 'body{}'],
   [BOOT_HINTS_PATH, 'application/json', JSON.stringify(hints)],
 ];
-const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]);
+const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]!);
 
 describe('boot hints', () => {
   it('the entry document carries Link preloads for configuration, the page module graph and the Worker WASM', async () => {

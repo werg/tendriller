@@ -341,7 +341,8 @@ export async function runSourceTool(
   const tool = sourceTool(name);
   if (!tool) throw fail('unknown_tool', `Unknown source tool: ${name}`);
   const issues = validateSchema(tool.inputSchema, args ?? {});
-  if (issues.length) throw fail('invalid_arguments', `${issues[0].path} ${issues[0].message}`);
+  const first = issues[0];
+  if (first) throw fail('invalid_arguments', `${first.path} ${first.message}`);
   return tool.run(repo, args ?? {}, context);
 }
 

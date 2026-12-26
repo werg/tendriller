@@ -83,13 +83,13 @@ function fixture(
 test('healthy publication watch has zero heartbeat, HTTP reads or timers across 48 hours and accepts rollback to zero', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
-  f.sockets[0].receive(1);
+  f.sockets[0]?.receive(1);
   t.mock.timers.tick(48 * 3600000);
   await flush();
   assert.deepEqual(f.counts(), { reads: 0, sends: 0, sockets: 1 });
-  f.sockets[0].receive(2);
-  f.sockets[0].receive(1);
-  f.sockets[0].receive(0);
+  f.sockets[0]?.receive(2);
+  f.sockets[0]?.receive(1);
+  f.sockets[0]?.receive(0);
   assert.deepEqual(f.notices, [1, 2, 1, 0]);
 });
 
@@ -100,7 +100,7 @@ test('only transport failure makes one bounded HEAD observation and reconnect ba
   assert.equal(f.counts().reads, 1);
   t.mock.timers.tick(1000);
   assert.equal(f.sockets.length, 1);
-  f.sockets[0].receive(2);
+  f.sockets[0]?.receive(2);
   t.mock.timers.tick(48 * 3600000);
   await flush();
   assert.deepEqual(f.counts(), { reads: 1, sends: 0, sockets: 1 });
@@ -109,8 +109,8 @@ test('only transport failure makes one bounded HEAD observation and reconnect ba
 test('revoked and malformed watches are terminal and cannot restart after disposal or online events', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t, { response: new Response(null, { status: 403 }) });
-  f.sockets[0].receive(1);
-  f.sockets[0].onclose?.({ code: 4003 });
+  f.sockets[0]?.receive(1);
+  f.sockets[0]?.onclose?.({ code: 4003 });
   await flush();
   f.window.dispatchEvent(new Event('online'));
   f.window.dispatchEvent(new Event('pageshow'));
@@ -124,8 +124,8 @@ test('an expired sign-in session ends the watch once, as session_expired, with n
   for (const response of [new Response(null, { status: 401 }), { type: 'opaqueredirect' as const, status: 0, headers: new Headers() }]) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = fixture(t, { response });
-    f.sockets[0].receive(1);
-    f.sockets[0].onclose?.({ code: 4003 });
+    f.sockets[0]?.receive(1);
+    f.sockets[0]?.onclose?.({ code: 4003 });
     await flush();
     f.window.dispatchEvent(new Event('online'));
     t.mock.timers.tick(48 * 3600000);
@@ -140,13 +140,13 @@ test('an expired sign-in session ends the watch once, as session_expired, with n
 test('pagehide fences late responses and BFCache reconnect reconciles the selected publication', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
-  f.sockets[0].receive(1);
+  f.sockets[0]?.receive(1);
   f.window.dispatchEvent(new Event('pagehide'));
-  f.sockets[0].receive(2);
+  f.sockets[0]?.receive(2);
   assert.deepEqual(f.notices, [1]);
   f.window.dispatchEvent(new Event('pageshow'));
   assert.equal(f.sockets.length, 2);
-  f.sockets[1].receive(0);
+  f.sockets[1]?.receive(0);
   assert.deepEqual(f.notices, [1, 0]);
   f.watch.close();
   f.window.dispatchEvent(new Event('online'));
@@ -156,7 +156,7 @@ test('pagehide fences late responses and BFCache reconnect reconciles the select
 
 test('publication notices cannot inject arbitrary fields or navigation destinations', t => {
   const f = fixture(t);
-  f.sockets[0].onmessage?.({ data: JSON.stringify({ type: 'publication', version: 1, current: 2, url: 'https://untrusted.example' }) });
+  f.sockets[0]?.onmessage?.({ data: JSON.stringify({ type: 'publication', version: 1, current: 2, url: 'https://untrusted.example' }) });
   assert.deepEqual(f.notices, []);
   assert(f.statuses.some(x => x.state === 'protocol_error'));
 });
@@ -164,7 +164,7 @@ test('publication notices cannot inject arbitrary fields or navigation destinati
 test('a delayed close from an already failed stream cannot duplicate recovery requests', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
-  const stream = f.sockets[0];
+  const stream = f.sockets[0]!;
   stream.receive(1);
   stream.onerror?.();
   await flush();
@@ -174,7 +174,7 @@ test('a delayed close from an already failed stream cannot duplicate recovery re
   assert.equal(f.counts().reads, 1);
   t.mock.timers.tick(1000);
   assert.equal(f.sockets.length, 2);
-  f.sockets[1].receive(2);
+  f.sockets[1]?.receive(2);
   t.mock.timers.tick(48 * 3600000);
   assert.equal(f.counts().reads, 1);
 });
@@ -197,8 +197,8 @@ test('pagehide aborts a pending failure observation and ignores its late publica
       return new Promise<Response>(done => { resolve = done; });
     },
   });
-  f.sockets[0].receive(1);
-  f.sockets[0].onerror?.();
+  f.sockets[0]?.receive(1);
+  f.sockets[0]?.onerror?.();
   assert.equal(signal?.aborted, false);
   f.window.dispatchEvent(new Event('pagehide'));
   assert.equal(signal?.aborted, true);
@@ -208,14 +208,14 @@ test('pagehide aborts a pending failure observation and ignores its late publica
   t.mock.timers.tick(48 * 3600000);
   assert.equal(f.sockets.length, 1);
   f.window.dispatchEvent(new Event('pageshow'));
-  f.sockets[1].receive(0);
+  f.sockets[1]?.receive(0);
   assert.deepEqual(f.notices, [1, 0]);
 });
 
 test('invalid protocol cannot be restarted by online or pageshow', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
-  f.sockets[0].onmessage?.({ data: 'invalid' });
+  f.sockets[0]?.onmessage?.({ data: 'invalid' });
   f.window.dispatchEvent(new Event('online'));
   f.window.dispatchEvent(new Event('pageshow'));
   t.mock.timers.tick(48 * 3600000);
@@ -263,8 +263,8 @@ test('a 429 or 503 probe defers the reconnect until Retry-After', async t => {
   for (const status of [429, 503]) {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const f = fixture(t, { transport: () => new Response(null, { status, headers: { 'Retry-After': '120' } }) });
-    f.sockets[0].receive(1);
-    f.sockets[0].onclose?.({ code: 1006 });
+    f.sockets[0]?.receive(1);
+    f.sockets[0]?.onclose?.({ code: 1006 });
     await flush();
     assert.equal(f.statuses.at(-1)!.retryInMs, 120000);
     t.mock.timers.tick(119999);

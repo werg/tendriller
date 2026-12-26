@@ -154,7 +154,7 @@ describe("isolated operator API", () => {
     const audit = await call(customEnv, token, "/audit?limit=1");
     const first = await audit.json() as { entries: Array<{ actor: string; action: string }>; nextCursor: string | null };
     expect(first.entries).toHaveLength(1);
-    expect(first.entries[0].actor).toBe(`operator:${record.id}`);
+    expect(first.entries[0]?.actor).toBe(`operator:${record.id}`);
     expect(first.nextCursor).not.toBeNull();
     const next = await call(customEnv, token, `/audit?limit=1&before=${encodeURIComponent(first.nextCursor!)}`);
     expect(next.status).toBe(200);

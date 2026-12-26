@@ -54,6 +54,7 @@ export async function upgradeSetupWatch(t: Tendril, req: Request, principal: Age
   if (watchers.length >= 8 || watchers.filter(p => p.agentId === principal.agentId).length >= 2)
     throw new HttpError(429, 'setup_watch_full');
   const [client, server] = Object.values(new WebSocketPair());
+  if (!client || !server) throw new HttpError(500, 'websocket_pair_failed', 'Could not create WebSocket pair');
   t.ctx.acceptWebSocket(server, [TAG]);
   server.serializeAttachment({ kind: TAG, principal } satisfies Attachment);
   server.send(snapshot(t)); // Reconnection reconciles changes missed while disconnected.

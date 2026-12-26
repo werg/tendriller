@@ -79,7 +79,7 @@ describe('page installation metadata', () => {
       const manifest = await (await req(handle.page_url + '_tendril/manifest.webmanifest')).json() as Manifest;
       expect(manifest.icons).toHaveLength(4);
       expect(manifest.icons[0]).toMatchObject({ sizes: 'any', type: 'image/svg+xml', purpose: 'any' });
-      expect(manifest.icons[0].src).toMatch(new RegExp(`^/_tendril/icon-blob/${handle.id}/e-[a-z0-9]+/[a-f0-9]{32}/icon\\.svg$`));
+      expect(manifest.icons[0]?.src).toMatch(new RegExp(`^/_tendril/icon-blob/${handle.id}/e-[a-z0-9]+/[a-f0-9]{32}/icon\\.svg$`));
       expect(manifest.icons[1]).toMatchObject({ sizes: 'any', type: 'image/svg+xml', purpose: 'maskable' });
       expect(manifest.icons[2]).toEqual({ src: '/_tendril/brand/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' });
       expect(manifest.icons[3]).toEqual({ src: '/_tendril/brand/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' });

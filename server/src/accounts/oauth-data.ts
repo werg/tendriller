@@ -88,11 +88,11 @@ export async function consumeIntent(env: Env, browser: BrowserIdentity, kind: st
     AND expires_at>? AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.hash=? AND s.account_id=?
       AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL) RETURNING payload`)
     .bind(await sha256Hex(token), kind, browser.id, browser.sessionHash, Date.now(), browser.sessionHash, browser.id, Date.now()).first<{ payload: string }>();
-  if (!row) reject('access_denied', 'Authorization form expired, changed browser session or was already used', 403);
-  return object(JSON.parse(row!.payload));
+  if (!row) return reject('access_denied', 'Authorization form expired, changed browser session or was already used', 403);
+  return object(JSON.parse(row.payload));
 }
 export async function bodyObject(req: Request, allowed: string[], required = allowed): Promise<Record<string, unknown>> {
-  if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') reject('invalid_request', 'Use application/json', 415);
+  if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') reject('invalid_request', 'Use application/json', 415);
   let value: Record<string, unknown>;
   try { value = object(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, 8192, 10000)))); }
   catch { return reject('invalid_request', 'Invalid bounded JSON request'); }

@@ -610,7 +610,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json(t.renderLink(link), 201);
   }
   const deleteLink = /^links\/([A-Za-z0-9_-]{1,64})$/.exec(sub);
-  if (deleteLink && m === "DELETE") {
+  if (deleteLink && deleteLink[1] && m === "DELETE") {
     if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const id = deleteLink[1];
     if (id === "l_main") throw new HttpError(400, "cannot_delete", "The main owner link cannot be deleted");

@@ -38,6 +38,7 @@ async function publishPublicDemoPage() {
     t.db.set('open_writers', true);
     const rows = new Map();
     for (const [path, value, type] of files) {
+      if (!path || !value || !type) throw new Error('Expected tuple');
       const bytes = new TextEncoder().encode(value);
       const hash = await sha256Hex(bytes);
       await storeContent(t, bytes.slice().buffer, type);

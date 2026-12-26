@@ -85,7 +85,7 @@ test('calling hub.socket() or hub.events() during reconnect backoff does not byp
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(sockets.length, 2);
   assert.equal(hub.state, 'connected');
-  assert.ok(sockets[1].sent.some(frame => frame.t === 'open' && frame.page === 'aaaaaaaaaaaa' && frame.path === 'setup/watch'));
+  assert.ok(sockets[1]?.sent.some(frame => frame.t === 'open' && frame.page === 'aaaaaaaaaaaa' && frame.path === 'setup/watch'));
 
   offEvents();
   offBroadcasts();

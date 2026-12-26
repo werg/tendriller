@@ -267,7 +267,10 @@ async function runPool<T, R>(
   await Promise.all(Array.from({ length: limit }, async () => {
     while (next < items.length) {
       const idx = next++;
-      results[idx] = await worker(items[idx], idx);
+      const item = items[idx];
+      if (item !== undefined || idx in items) {
+        results[idx] = await worker(item as T, idx);
+      }
     }
   }));
   return results;
@@ -298,8 +301,7 @@ export function partitionWriteTreeEntries(entries: readonly VfsWriteEntry[]): {
   }
 
   const lastIndexByPath = new Map<string, number>();
-  for (let i = 0; i < ordered.length; i++) {
-    const item = ordered[i];
+  for (const [i, item] of ordered.entries()) {
     if (item.path && !guardedPaths.has(item.path)) lastIndexByPath.set(item.path, i);
   }
 
@@ -307,8 +309,7 @@ export function partitionWriteTreeEntries(entries: readonly VfsWriteEntry[]): {
   const candidates: VfsPlacedEntry[] = [];
   const inlineEntries: VfsWriteEntry[] = [];
 
-  for (let i = 0; i < ordered.length; i++) {
-    const { entry, path } = ordered[i];
+  for (const [i, { entry, path }] of ordered.entries()) {
     if (!path || guardedPaths.has(path) || !ASCII_PATH_RE.test(path) || parentDirOf(path) === '/') {
       inlineEntries.push(entry);
       continue;
@@ -340,6 +341,7 @@ function buildDirTrie(uploadedItems: readonly VfsUploadedFile[]): VfsDirNode {
     node.totalFiles++;
     for (let i = 0; i < parts.length - 1; i++) {
       const seg = parts[i];
+      if (seg === undefined) continue;
       let child = node.subdirs.get(seg);
       if (!child) {
         child = {

@@ -226,7 +226,7 @@ describe('immutable R2 byte caching', () => {
     const h = await create();
     await inDO(h.id, async t => {
       const files = new Map();
-      for (const [path, type, text] of [['index.html', 'text/html', '<html><head></head><body>private page</body></html>'], ['app.js', 'text/javascript', 'self.privateApp = true;']]) {
+      for (const [path, type, text] of [['index.html', 'text/html', '<html><head></head><body>private page</body></html>'], ['app.js', 'text/javascript', 'self.privateApp = true;']] as const) {
         const stored = await storeContent(t, new TextEncoder().encode(text).buffer as ArrayBuffer, type);
         files.set(path, { path, type, ...stored });
       }
@@ -239,7 +239,7 @@ describe('immutable R2 byte caching', () => {
       const request = (url: string, rest: string, owner = true) => {
         const page = new URL(url);
         return t.fetch(new Request('https://tendril.internal/page', { headers: {
-          ...(owner ? ownerHeaders(url) : {}), 'x-tendril-key': page.pathname.split('/')[2],
+          ...(owner ? ownerHeaders(url) : {}), 'x-tendril-key': page.pathname.split('/')[2] ?? '',
           'x-tendril-origin': page.origin, 'x-tendril-base': page.pathname, 'x-tendril-rest': encodeURIComponent(rest),
         } }));
       };

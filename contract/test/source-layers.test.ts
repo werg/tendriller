@@ -41,8 +41,10 @@ const entry = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 /** `load` over trees named by the one-letter id of their entry. */
 const loader = (trees: Record<string, TreeInput>): LoadLayer => async e => {
-  const found = trees[e.pin[0]];
-  assert.ok(found, `tree ${e.pin[0]}`);
+  const key = e.pin[0];
+  assert.ok(key !== undefined);
+  const found = trees[key];
+  assert.ok(found, `tree ${key}`);
   return tree(found);
 };
 
@@ -56,7 +58,7 @@ test('a page over a base layer: its files win, the rest shows through; list orde
   const { 'tendril.json': composed, ...rest } = texts(files);
   // `lib` is a folder in one base and a file in the one over it: the upper one stands
   assert.deepEqual(rest, { 'app.mjs': 'mine', 'lib': 'a file here', 'mine.txt': 'm', 'style.css': 'b' });
-  assert.deepEqual(JSON.parse(composed), effective);
+  assert.deepEqual(JSON.parse(composed ?? ''), effective);
   assert.equal(effective!.upstream, undefined);
   assert.equal(effective!.name, 'mine');
   assert.equal(effective!.title, undefined);
@@ -81,11 +83,11 @@ test('a library is imported by its name in every layer that named it, through it
   const { files } = await page("import { b } from 'kit';\nimport \"kit/button\";\nconst s = () => import('kit/icons/star');\nimport x from 'kitchen';\n");
   const out = texts(files);
   assert.equal(out['ui/page.mjs'], "import { b } from '../upstreams/kit/src/index.mjs';\nimport \"../upstreams/kit/src/button.mjs\";\nconst s = () => import('../upstreams/kit/src/icons/star.mjs');\nimport x from 'kitchen';\n");
-  assert.match(out['upstreams/kit/src/index.mjs'], /from '\.\.\/upstreams\/num\/index\.mjs'/u);
+  assert.match(out['upstreams/kit/src/index.mjs'] ?? '', /from '\.\.\/upstreams\/num\/index\.mjs'/u);
   assert.equal(out['upstreams/kit/tendril.json'], undefined);
   // What `exports` leaves out is not importable, and a library's own library is not the page's
   await assert.rejects(page("import 'kit/src/secret.mjs'"), { code: 'upstream_export_missing' });
-  assert.match(texts((await page("import 'num'")).files)['ui/page.mjs'], /import 'num'/u);
+  assert.match(texts((await page("import 'num'")).files)['ui/page.mjs'] ?? '', /import 'num'/u);
   // The page overrides one file of a library at its mounted path
   const own = tree({ 'tendril.json': manifest([entry('c', { as: 'kit' })]), 'page.mjs': '', 'upstreams/kit/src/button.mjs': 'export const b = 2;' });
   assert.equal(texts((await composeLayers(own, load)).files)['upstreams/kit/src/button.mjs'], 'export const b = 2;');
@@ -130,8 +132,8 @@ test("an upstream decides neither the page's name nor its rules, and runs nothin
   const silent = await compose();
   assert.deepEqual([...silent.files.keys()], ['domain.mjs', 'page.mjs', 'tendril.json']);
   assert.deepEqual(silent.manifest, { format: 'tendriller-page/v1', name: 'mine', reducers: { mine: './domain.mjs' } });
-  assert.deepEqual(silent.layers[0].offers, ['reducers', 'groups', 'worker', 'sandbox', 'configuration']);
-  assert.ok(silent.layers[0].withheld.includes('build.mjs'));
+  assert.deepEqual(silent.layers[0]?.offers, ['reducers', 'groups', 'worker', 'sandbox', 'configuration']);
+  assert.ok(silent.layers[0]?.withheld.includes('build.mjs'));
   // Named in `inherit`, a field counts, under the page's own; what the host decides never does
   const chosen = await compose(['reducers', 'configuration']);
   assert.deepEqual(chosen.manifest!.reducers, { board: './evil.mjs', mine: './domain.mjs' });
@@ -152,7 +154,7 @@ test('a manifest that reaches for a prototype, a bad entry and a bad path are re
   for (const from of ['http://a.test/', 'javascript:1', 'https://u:p@a.test/', 'nope']) assert.throws(() => normalizeUpstreamAddress(from), { code: 'upstream_address_invalid' });
   assert.equal(normalizeUpstreamAddress('https://a.test/x?k=1#y'), 'https://a.test/x/');
   assert.throws(() => validatePageManifest(manifest([entry('a', { pin: 'main' })])), { code: 'upstream_entry_invalid' });
-  assert.equal((validatePageManifest(manifest([entry('a')])).upstream as readonly UpstreamEntry[])[0].update, 'ask');
+  assert.equal((validatePageManifest(manifest([entry('a')])).upstream as readonly UpstreamEntry[])[0]?.update, 'ask');
 });
 
 test('three-way text merge: separate changes join, the same change counts once, a clash keeps both between Git markers', () => {

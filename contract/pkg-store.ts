@@ -124,7 +124,10 @@ function writeBrowserStorage(entriesObj: Record<string, PkgStoreEntry>, storage:
     if (keys.length > 256) {
       keys.sort((a, b) => (entriesObj[b]?.storedAtMs ?? 0) - (entriesObj[a]?.storedAtMs ?? 0));
       const trimmed: Record<string, PkgStoreEntry> = {};
-      for (const k of keys.slice(0, 256)) trimmed[k] = entriesObj[k];
+      for (const k of keys.slice(0, 256)) {
+        const entry = entriesObj[k];
+        if (entry !== undefined) trimmed[k] = entry;
+      }
       backing.setItem(PKG_STORE_STORAGE_KEY, JSON.stringify(trimmed));
     } else {
       backing.setItem(PKG_STORE_STORAGE_KEY, JSON.stringify(entriesObj));
@@ -250,10 +253,12 @@ export function createSharedPkgStore({
         signal,
       });
       // Only cache packages represented by a single clean `writeTree` root (`<= 80` files or native splice).
-      if (facts.length !== 1 || facts[0].updates.length !== 1 || facts[0].updates[0].command !== 'writeTree') {
+      const onlyFact = facts.length === 1 ? facts[0] : undefined;
+      const onlyUpdate = onlyFact && onlyFact.updates.length === 1 ? onlyFact.updates[0] : undefined;
+      if (!onlyUpdate || onlyUpdate.command !== 'writeTree') {
         return null;
       }
-      const treeRef = (facts[0].updates[0].input as { arguments: { tree: string } }).arguments.tree;
+      const treeRef = (onlyUpdate.input as { arguments: { tree: string } }).arguments.tree;
       return this.record({
         ...meta,
         treeRef,

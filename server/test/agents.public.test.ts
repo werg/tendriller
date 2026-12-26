@@ -28,7 +28,10 @@ async function hub(token: string) {
     /** Waits for the next frame matching `match`, keeping the others queued. */
     async until(match: (frame: Frame) => boolean): Promise<Frame> {
       const index = frames.findIndex(match);
-      if (index >= 0) return frames.splice(index, 1)[0];
+      if (index >= 0) {
+        const [found] = frames.splice(index, 1);
+        if (found !== undefined) return found;
+      }
       for (;;) {
         const frame = await new Promise<Frame>(resolve => waiting.push(resolve));
         if (match(frame)) return frame;

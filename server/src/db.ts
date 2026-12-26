@@ -200,8 +200,9 @@ export class Db {
         rows = this.all('SELECT * FROM storage_schema');
         if (rows.some(row => !Number.isSafeInteger(row.id) || !Number.isSafeInteger(row.revision))) throw new Error('malformed');
       } catch { throw new StorageSchemaError('the schema identity is malformed'); }
-      if (rows.length !== 1 || rows[0].id !== 1) throw new StorageSchemaError('the schema identity is not one row');
-      const { revision: stored, readable_from: readableFrom } = rows[0];
+      const first = rows[0];
+      if (rows.length !== 1 || !first || first.id !== 1) throw new StorageSchemaError('the schema identity is not one row');
+      const { revision: stored, readable_from: readableFrom } = first;
       if (stored < BASELINE_REVISION)
         throw new StorageSchemaError(`it is at revision ${stored}, and this release upgrades revision ${BASELINE_REVISION} and later`);
       if (stored > current && !(readableFrom && readableFrom <= current))

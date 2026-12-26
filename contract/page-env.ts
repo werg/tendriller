@@ -35,6 +35,7 @@ function* wasmSections(bytes: Uint8Array): Generator<{ id: number; start: number
   for (let at = 8; at < bytes.length;) {
     const start = at;
     const id = bytes[at++];
+    if (id === undefined) throw invalid();
     const [size, body] = leb(bytes, at);
     at = body + size;
     if (at > bytes.length) throw invalid();
@@ -47,6 +48,7 @@ function leb(bytes: Uint8Array, at: number): [number, number] {
   let value = 0;
   for (let shift = 0; shift < 35 && at < bytes.length; shift += 7) {
     const byte = bytes[at++];
+    if (byte === undefined) break;
     value += (byte & 0x7f) * 2 ** shift;
     if (byte < 0x80) return [value, at];
   }
@@ -88,7 +90,7 @@ async function wasiProgram(bytes: Uint8Array, name: string): Promise<Uint8Array>
 /** `name=spec` or `spec`. (`pypi:rich==14.0` names nothing: a name has no colon.) */
 function namedSpec(text: string): { name: string | null; spec: string } {
   const match = /^([A-Za-z0-9._+-]{1,64})=([^=].*)$/su.exec(text);
-  return match ? { name: match[1], spec: match[2] } : { name: null, spec: text };
+  return match && match[1] !== undefined && match[2] !== undefined ? { name: match[1], spec: match[2] } : { name: null, spec: text };
 }
 
 /** Its format says so; `diffEnv` checks the rest. */
@@ -125,7 +127,7 @@ async function removedNames(wanted: readonly string[], installed: Readonly<Recor
   for (const text of wanted) {
     const attr = /^nixpkgs[:#](.+)$/u.exec(text)?.[1] ?? (text.includes(':') ? null : text);
     const commands = attr === null ? [] : (await kit.catalogue()).packages.find(p => p.attr === attr)?.commands.map(c => c.name) ?? [];
-    const library = /^(?:pypi|npm):@?([^@=<>~!\s]+)/u.exec(text)?.[1].replaceAll('/', '-');
+    const library = /^(?:pypi|npm):@?([^@=<>~!\s]+)/u.exec(text)?.[1]?.replaceAll('/', '-');
     const own = [text, text.replace(/^[a-z-]+:/u, ''), ...(library ? [library] : []), ...commands].filter(name => Object.hasOwn(installed, name));
     if (!own.length) throw fail('env_not_installed', `${text} is not installed on this page. Installed: ${Object.keys(installed).sort().join(', ') || 'nothing beyond the OS image'}.`);
     for (const name of own) names.add(name);
@@ -254,7 +256,8 @@ export async function pageEnv(
     const locked = specs.length ? await kit.lockSpecs(specs, current) : ({ format: 'chronolog-env-lock/v1', packages: {} } as EnvLock);
     const packages = { ...locked.packages };
     for (const { spec, program: [name, entry] } of own) {
-      if (Object.hasOwn(packages, name) && packages[name].ref !== entry.ref) {
+      const existing = packages[name];
+      if (existing !== undefined && existing.ref !== entry.ref) {
         throw fail('env_name_taken', `Two of these are called ${name}; name one yourself: add other=${spec}`);
       }
       packages[name] = entry;
@@ -275,7 +278,8 @@ export async function pageEnv(
         const item = lock.packages[name] ?? desired[name];
         if (!item) continue;
         const { requiredBy: _, ...rest } = item;
-        const requiredBy = Object.hasOwn(current.packages, name) ? kit.joinRequiredBy(current.packages[name].requiredBy, by) : by;
+        const existing = current.packages[name];
+        const requiredBy = existing !== undefined ? kit.joinRequiredBy(existing.requiredBy, by) : by;
         desired[name] = { ...rest, ...(requiredBy ? { requiredBy } : {}) };
       }
     }
@@ -288,7 +292,7 @@ export async function pageEnv(
       replaces && prune ? {} : replaces ? libraryOnly(current.policy.env) : current.policy.env,
       asked?.env,
       name => Object.hasOwn(desired, name),
-      new Set(Object.keys(lock.packages).filter(name => current.packages[name]?.ref !== lock.packages[name].ref)),
+      new Set(Object.keys(lock.packages).filter(name => current.packages[name]?.ref !== lock.packages[name]?.ref)),
     );
     const { env: _env, ...grants } = replaces ? asked : { ...current.policy, ...asked };
     const policy = { ...grants, ...(Object.keys(env).length ? { env } : {}) };
@@ -297,24 +301,31 @@ export async function pageEnv(
       { lock: { ...settings, packages: desired, ...(same(policy, current.policy) ? {} : { policy }) }, osName: osTopic.slice('os/'.length), prune: true },
     );
     // The rest of what is written about packages is only why they are there
-    const fresh = Object.keys(diff.packages).filter(name => current.packages[name]?.ref !== desired[name].ref).sort();
+    const fresh = Object.keys(diff.packages).filter(name => {
+      const target = desired[name];
+      return target !== undefined && current.packages[name]?.ref !== target.ref;
+    }).sort();
     const kept = Object.keys(diff.packages).filter(name => !fresh.includes(name) && isAsked(desired[name]) && !isAsked(current.packages[name])).sort();
     const note = [
       kit.removalNote(removal),
       kept.length ? `${kept.join(', ')} ${kept.length > 1 ? 'were' : 'was'} here already, and now ${kept.length > 1 ? 'stay' : 'stays'} until removed by name` : null,
     ].filter(Boolean).join('. ');
+    const freshEntries = fresh.flatMap(name => {
+      const entry = desired[name];
+      return entry !== undefined ? [[name, entry] as const] : [];
+    });
     const change = {
       topic: osTopic,
       changed: diff.changed,
       preview,
-      installed: await describePackages(fresh.map(name => [name, desired[name]] as const), kit),
+      installed: await describePackages(freshEntries, kit),
       removed: diff.remove,
       ...(note ? { note } : {}),
       writes: diff.updates.map(update => `${update.topic}:${update.command}`),
     };
     if (!diff.changed || preview) return change;
 
-    const installs = fresh.map(name => desired[name]);
+    const installs = freshEntries.map(([, entry]) => entry);
     const refs = [...new Set(installs.map(item => item.ref))];
     // The host may hold the catalogue: name those by ref alone, and send them only when it does not
     const sent = provided ? refs : [...new Set(installs.filter(item => !item.catalogue).map(item => item.ref))];
@@ -337,9 +348,14 @@ export async function pageEnv(
 
     const code = done.rejectionCode ?? 'refused';
     if (code === 'os:admin_only') {
+      const askedPackages: Record<string, { ref: string }> = {};
+      for (const name of fresh) {
+        const entry = diff.packages[name];
+        if (entry !== undefined) askedPackages[name] = entry;
+      }
       return await runAsked(session, kit, {
         change,
-        diff: { packages: Object.fromEntries(fresh.map(name => [name, diff.packages[name]])), remove: diff.remove },
+        diff: { packages: askedPackages, remove: diff.remove },
         domain: resolvedDomain,
         onlyPackages: diff.updates.length === 1 && same(policy, current.policy),
       });

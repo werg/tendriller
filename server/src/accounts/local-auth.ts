@@ -155,7 +155,7 @@ export async function hashPassword(password: string, iterations = MAX_PBKDF2_ITE
 /** Constant-time PBKDF2-SHA256 verification. */
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   const m = HASH_RE.exec(encoded);
-  if (!m) return false;
+  if (!m || !m[1] || !m[2] || !m[3]) return false;
   const iterations = Number(m[1]);
   if (!Number.isSafeInteger(iterations) || iterations < 10_000 || iterations > MAX_PBKDF2_ITERATIONS) return false;
   const salt = fromBase64Url(m[2]);

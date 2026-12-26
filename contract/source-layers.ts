@@ -505,7 +505,9 @@ function diffLines(a: readonly string[], b: readonly string[]): Hunk[] {
   outer: for (let d = 0; d <= max; d++) {
     trace.push(v.slice(offset - d - 1, offset + d + 2));
     for (let k = -d; k <= d; k += 2) {
-      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1;
+      const leftV = v[offset + k - 1] ?? 0;
+      const rightV = v[offset + k + 1] ?? 0;
+      let x = k === -d || (k !== d && leftV < rightV) ? rightV : leftV + 1;
       let y = x - k;
       while (x < n && y < m && a[head + x] === b[head + y]) { x++; y++; }
       v[offset + k] = x;
@@ -515,8 +517,8 @@ function diffLines(a: readonly string[], b: readonly string[]): Hunk[] {
   if (edits < 0) return whole;
   const steps: Hunk[] = [];
   for (let d = edits, x = n, y = m; d > 0; d--) {
-    const row = trace[d];
-    const at = (k: number) => row[k + d + 1];
+    const row = trace[d]!;
+    const at = (k: number) => row[k + d + 1] ?? 0;
     const k = x - y;
     const down = k === -d || (k !== d && at(k - 1) < at(k + 1));
     const prevK = down ? k + 1 : k - 1;
@@ -560,11 +562,14 @@ export function mergeText(
   let j = 0;
   let conflicts = 0;
   const side = (hunks: Hunk[], lines: string[], lo: number, hi: number): string[] => {
+    const first = hunks[0];
     const last = hunks.at(-1);
-    return last ? lines.slice(hunks[0][2] - (hunks[0][0] - lo), last[3] + (hi - last[1])) : o.slice(lo, hi);
+    return first && last ? lines.slice(first[2] - (first[0] - lo), last[3] + (hi - last[1])) : o.slice(lo, hi);
   };
-  const closed = (lines: string[]): string[] =>
-    lines.length && !lines[lines.length - 1].endsWith('\n') ? [...lines.slice(0, -1), `${lines.at(-1)}\n`] : lines;
+  const closed = (lines: string[]): string[] => {
+    const last = lines.at(-1);
+    return last !== undefined && !last.endsWith('\n') ? [...lines.slice(0, -1), `${last}\n`] : lines;
+  };
   while (i < left.length || j < right.length) {
     const lo = Math.min(left[i]?.[0] ?? Infinity, right[j]?.[0] ?? Infinity);
     let hi = lo;
@@ -572,8 +577,10 @@ export function mergeText(
     const r: Hunk[] = [];
     for (let grew = true; grew;) {
       grew = false;
-      if (i < left.length && left[i][0] <= hi) { hi = Math.max(hi, left[i][1]); l.push(left[i++]); grew = true; }
-      if (j < right.length && right[j][0] <= hi) { hi = Math.max(hi, right[j][1]); r.push(right[j++]); grew = true; }
+      const li = left[i];
+      if (li !== undefined && li[0] <= hi) { hi = Math.max(hi, li[1]); l.push(li); i++; grew = true; }
+      const rj = right[j];
+      if (rj !== undefined && rj[0] <= hi) { hi = Math.max(hi, rj[1]); r.push(rj); j++; grew = true; }
     }
     out.push(...o.slice(at, lo));
     const mine = side(l, a, lo, hi);
@@ -634,9 +641,11 @@ export function planLayerUpdate({
     if (!old) { shadowed.push(path); continue; }
     if (sameBytes(mine, old)) { patch[path] = null; dropped.push(path); continue; }
     if (!next) { conflicts.push({ path, kind: 'deleted-upstream' }); continue; }
-    const texts = [old, mine, next].map(textOf);
-    if (texts.includes(null)) { conflicts.push({ path, kind: 'binary' }); continue; }
-    const [base, ours, theirs] = texts as string[];
+    const [base, ours, theirs] = [textOf(old), textOf(mine), textOf(next)];
+    if (base === null || ours === null || theirs === null) {
+      conflicts.push({ path, kind: 'binary' });
+      continue;
+    }
     const result = mergeText(base, ours, theirs, labels);
     const bytes = encoder.encode(result.text);
     if (result.conflicts) conflicts.push({ path, kind: 'content', hunks: result.conflicts });
@@ -667,8 +676,10 @@ function programFiles({ files, manifest }: Pick<Composed, 'files' | 'manifest'>)
     seen.add(path);
     const text = SCRIPT_RE.test(path) ? textOf(files.get(path)!.bytes) : null;
     for (const match of text?.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\bnew\s+URL\s*\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/gu) ?? []) {
+      const spec = match[1];
+      if (spec === undefined) continue;
       const parts = path.split('/').slice(0, -1);
-      for (const part of match[1].split(/[?#]/u)[0].split('/')) {
+      for (const part of (spec.split(/[?#]/u)[0] ?? '').split('/')) {
         if (part === '..') parts.pop();
         else if (part !== '.') parts.push(part);
       }

@@ -1,30 +1,23 @@
-import type { SpeechStatus } from "../../../contract/voice.d.mts";
 import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { createSpeechOutput } from "./output";
 import { createPreferences } from "./preferences";
 import { SpeechCapture, classifyCaptureError } from "./capture";
 import { getSharedSpeechWorker, decodeAudioToPcm16k } from "./shared-worker";
-import { WakeWordCapture, type WakeMode, type WakeState } from "./wakeword";
+import { WakeWordCapture } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
 import { acquireMicrophoneSession, type MicrophoneSession } from "./microphone";
 import { loadSpeechResources, SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
-import type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.d.mts";
-export type { VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus } from "../../../contract/voice.d.mts";
+import type { SpeechStatus, VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus, WakeMode, WakeState } from "./types";
 
+export type * from "./types";
 export { matchWakePhrase } from "./wakeword";
-export type { WakeMode, WakeState } from "./wakeword";
 export { mountVoiceControls } from "./controls";
-export type { VoiceControlsOptions } from "./controls";
 export { createStreamTranscriber } from "./transcriber";
-export type { StreamTranscriber, StreamTranscriberOptions, StreamTranscriptSegment, StreamTranscriberStatus } from "./transcriber";
 export { ContinuousPcmSegmenter, PcmResampler, PcmVoiceSegmenter } from "./pcm";
 export type { ContinuousPcmSegment } from "./pcm";
 export { SPEECH_DOWNLOAD_BYTES, SPEECH_MODEL_BYTES, SPEECH_LANGUAGES } from "./resources";
 export { dictate, transcribeAudio, bindDictation } from "./dictation";
-export type { TranscriptEvent, DictationOptions, DictationStream, TranscribeAudioOptions, BindDictationOptions, DictationBinding } from "./dictation";
 export { SPEECH_ENGINE_CATALOG, UnsupportedLanguageError, resolveSpeechLanguage, isBrowserLocalAvailable } from "./asr-engine";
-export type { AsrEngineId, AsrEngineDescriptor } from "./asr-engine";
-export type { SpeechStreamPartial } from "./shared-worker";
 export { classifyCaptureError, decodeAudioToPcm16k };
 
 type InputSession = { kind: "capture" | WakeMode; epoch: number; abort: AbortController; lease?: MicrophoneSession; released: boolean };

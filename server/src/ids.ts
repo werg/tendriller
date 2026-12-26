@@ -24,7 +24,8 @@ export function sixDigits(): string {
   // Rejection sampling to avoid modulo bias.
   for (;;) {
     crypto.getRandomValues(buf);
-    if (buf[0] < 4_294_000_000) return String(buf[0] % 1_000_000).padStart(6, "0");
+    const v = buf[0]!;
+    if (v < 4_294_000_000) return String(v % 1_000_000).padStart(6, "0");
   }
 }
 

@@ -104,11 +104,13 @@ export async function verifyWorkflow(
   need(jobs.total_count === jobs.jobs.length, 'Incomplete job list');
   for (const name of checks) {
     const matches = jobs.jobs.filter(job => job.name === name);
+    const job = matches[0];
     need(
       matches.length === 1 &&
-        matches[0].run_attempt <= Number(c.run_attempt) &&
-        matches[0].head_sha === c.sha &&
-        matches[0].conclusion === 'success',
+        job !== undefined &&
+        job.run_attempt <= Number(c.run_attempt) &&
+        job.head_sha === c.sha &&
+        job.conclusion === 'success',
       'Required check incomplete: ' + name
     );
   }

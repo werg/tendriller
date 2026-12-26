@@ -105,7 +105,7 @@ describe("isolated branch page hosts", () => {
       env.ACCOUNTS.prepare("INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(await sha256Hex(session), account, now, now + 60_000),
     ]);
-    const pageKey = new URL(handle.page_url).pathname.split("/")[2];
+    const pageKey = new URL(handle.page_url).pathname.split("/")[2]!;
     const claim = await route(new Request(`${preview.PUBLIC_BASE}/auth/page?tendril=${handle.id}&key=${pageKey}`, {
       headers: { Cookie: `__Host-tendriller=${session}` },
     }), preview);
@@ -126,7 +126,7 @@ describe("isolated branch page hosts", () => {
 
   it("reports only pages belonging to this preview", async () => {
     const handle = await create({ claim: false, listener: false });
-    const pageKey = new URL(handle.page_url).pathname.split("/")[2];
+    const pageKey = new URL(handle.page_url).pathname.split("/")[2]!;
     const previewPage = pageUrl(preview, handle.id, pageKey);
     const config = { ...preview, TURNSTILE_SECRET_KEY: "test-preview-secret" };
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({

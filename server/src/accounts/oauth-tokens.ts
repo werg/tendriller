@@ -13,9 +13,10 @@ async function clientIdentity(req: Request, params: URLSearchParams, config: OAu
   if (params.has('client_secret')) reject('invalid_client', 'Use the registered client authentication method', 401);
   if (authorization !== null) {
     const basic = /^Basic ([A-Za-z0-9+/]+={0,2})$/iu.exec(authorization);
-    if (!basic) reject('invalid_client', 'Invalid client authentication', 401);
+    const basicPayload = basic?.[1];
+    if (!basicPayload) return reject('invalid_client', 'Invalid client authentication', 401);
     try {
-      const decoded = atob(basic![1]), separator = decoded.indexOf(':');
+      const decoded = atob(basicPayload), separator = decoded.indexOf(':');
       if (separator < 0) throw Error('Missing separator');
       const decode = (value: string) => decodeURIComponent(value.replace(/\+/g, ' '));
       const supplied = decode(decoded.slice(0, separator)); secret = decode(decoded.slice(separator + 1));
@@ -60,7 +61,7 @@ async function issue(env: Env, config: OAuthConfig, grant: OAuthGrant, client: O
       SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM integration_oauth_access WHERE hash=?) AND EXISTS(${liveGrantSql})`)
       .bind(refreshHash, grant.id, now, grant.expires_at, hash, ...liveBindings)] : []),
   ]);
-  if (previousHash && results[0].meta.changes !== 1) {
+  if (previousHash && results[0]?.meta.changes !== 1) {
     const previous = await env.ACCOUNTS.prepare('SELECT used_at FROM integration_oauth_refresh WHERE hash=? AND grant_id=?')
       .bind(previousHash, grant.id).first<{ used_at: number | null }>();
     if (previous?.used_at !== null && previous?.used_at !== undefined) await revokeGrant(env, grant.id);
@@ -137,9 +138,10 @@ export async function inspectAccessToken(env: Env, config: OAuthConfig, token: s
       !registeredGrant(config, access)) return null;
   let wrapPrivateKey: Uint8Array | null = null;
   const parts = token.split('.');
-  if (parts.length === 3) {
+  const payloadPart = parts.length === 3 ? parts[1] : undefined;
+  if (payloadPart) {
     try {
-      const claims = JSON.parse(new TextDecoder().decode(unbase64url(parts[1]))) as { wk?: unknown };
+      const claims = JSON.parse(new TextDecoder().decode(unbase64url(payloadPart))) as { wk?: unknown };
       if (typeof claims.wk === 'string' && claims.wk) {
         wrapPrivateKey = await unsealTokenWrapKey(env.OAUTH_SIGNING_JWK ?? '', access.grant_id, claims.wk);
       }

@@ -26,7 +26,7 @@ function limitParam(url: URL): number {
 }
 
 async function body(req: Request, allowed: readonly string[]): Promise<Record<string, unknown>> {
-  if (req.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+  if (req.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     throw new HttpError(415, "unsupported_media_type", "Administration requires application/json.");
   }
   const input: unknown = await readJson(req, 4096);

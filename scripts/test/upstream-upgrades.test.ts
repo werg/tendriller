@@ -432,7 +432,7 @@ test("rollback targets on a private page are the group's earlier private release
   assert.equal(rolled.treeRoot, first.treeRoot);
   assert.equal(rolled.revision, 3);
   const current = (await session.extensions.call('privatePub.list', []) as { publicationsByGroup: Record<string, PrivateReleasesState> }).publicationsByGroup.default.branches.main.current;
-  const opened = await session.extensions.call('privatePub.open', [{ release: current }]) as { files: { path: string; bytes: Uint8Array }[] };
+  const opened = await session.extensions.call('privatePub.open', [{ release: current }]);
   const htmlFile = opened.files.find(f => f.path === 'app.html');
   assert.ok(htmlFile);
   assert.equal(new TextDecoder().decode(htmlFile.bytes), '<title>First</title>');

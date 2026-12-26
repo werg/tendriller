@@ -86,7 +86,7 @@ const decoder = new TextDecoder();
 
 function bytesToBase64url(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
 }
 
@@ -186,7 +186,7 @@ export function consumeConnectionCallbackFragment(
 ): ConnectionHandoffPayload | null {
   const hash = typeof loc?.hash === 'string' ? loc.hash : '';
   const match = /(?:^#|&)tendril-connection=([A-Za-z0-9_-]+)/u.exec(hash);
-  if (!match) return null;
+  if (!match || match[1] === undefined) return null;
   try {
     const parsed = JSON.parse(decoder.decode(base64urlToBytes(match[1]))) as ConnectionHandoffPayload | null;
     if (!parsed || typeof parsed !== 'object' || !parsed.connection) return null;

@@ -616,7 +616,7 @@ export async function acceptTeamInvite(env: Env, accountId: string, accountEmail
     ).bind(accountId, now, row.id, now),
     bumpTeamRoster(env, row.team_id, now),
   ]);
-  if (!claimed.meta.changes) {
+  if (!claimed?.meta.changes) {
     // A concurrent retry by this recipient may have completed the transaction.
     const winner = await env.ACCOUNTS.prepare('SELECT redeemed_by FROM team_invites WHERE id = ?').bind(row.id).first<{redeemed_by: string | null}>();
     const member = winner?.redeemed_by === accountId ? await teamMembership(env, row.team_id, accountId, now) : null;

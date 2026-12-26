@@ -114,7 +114,9 @@ export function decodeHistoryEventsCursor(cursor: string | null | undefined): {
   const pending = new Map<string, DeliveredCommand>();
   for (const entry of obj.d) {
     if (!Array.isArray(entry) || entry.length !== 3 || !entry.every(item => typeof item === 'string')) throw invalidCursor();
-    pending.set(entry[0], { digest: entry[1], domain: entry[2] });
+    const [factId, digest, domain] = entry;
+    if (factId === undefined || digest === undefined || domain === undefined) throw invalidCursor();
+    pending.set(factId, { digest, domain });
   }
   return { final: obj.f, pending };
 }

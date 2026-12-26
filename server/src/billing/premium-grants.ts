@@ -100,11 +100,11 @@ export async function createPremiumGrant(env: Env, actor: string, input: CreateP
       .bind(input.id, input.plan, now, expiresAt, actor, input.reason, input.accountId),
     env.ACCOUNTS.prepare("SELECT * FROM premium_grants WHERE id = ?").bind(input.id),
   ]);
-  const row = selected.results?.[0] as GrantRow | undefined;
+  const row = selected?.results?.[0] as GrantRow | undefined;
   if (!row) throw new HttpError(404, "eligible_account_not_found", "No active account with that ID is eligible for a grant.");
   const result = grant(row);
   assertSameRequest(result, actor, input, expiresAt);
-  return { grant: result, created: (inserted.meta.changes ?? 0) > 0 };
+  return { grant: result, created: (inserted?.meta.changes ?? 0) > 0 };
 }
 
 export async function revokePremiumGrant(env: Env, actor: string, id: string, reason: string, now = Date.now()): Promise<{ grant: PremiumGrant; revoked: boolean }> {
@@ -117,9 +117,9 @@ export async function revokePremiumGrant(env: Env, actor: string, id: string, re
       .bind(now, actor, reason, id),
     env.ACCOUNTS.prepare("SELECT * FROM premium_grants WHERE id = ?").bind(id),
   ]);
-  const row = selected.results?.[0] as GrantRow | undefined;
+  const row = selected?.results?.[0] as GrantRow | undefined;
   if (!row) throw new HttpError(404, "premium_grant_not_found");
-  return { grant: grant(row), revoked: (updated.meta.changes ?? 0) > 0 };
+  return { grant: grant(row), revoked: (updated?.meta.changes ?? 0) > 0 };
 }
 
 /** Account-scoped history only; there is no account or page enumeration here. */
@@ -139,7 +139,7 @@ export async function listPremiumGrants(env: Env, accountId: string, options: { 
     : env.ACCOUNTS.prepare("SELECT * FROM premium_grants WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").bind(accountId, limit + 1);
   const rows = (await query.all<GrantRow>()).results;
   const grants = rows.slice(0, limit).map(grant);
-  return { grants, nextCursor: rows.length > limit ? grants[grants.length - 1].id : null };
+  return { grants, nextCursor: rows.length > limit ? (grants[grants.length - 1]?.id ?? null) : null };
 }
 
 /** Application checks use their operation clock; SQL quota guards use SQLite's live clock. */

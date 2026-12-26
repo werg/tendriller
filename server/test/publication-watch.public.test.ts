@@ -137,8 +137,9 @@ it('requires page authentication, exact origin and protocol; caps subscriptions 
     expect((await req(endpoint(h), { headers: { Upgrade: 'websocket' } })).status).toBe(400);
     for (let i = 0; i < 32; i++) watches.push(await subscribe(h));
     expect((await req(endpoint(h), { headers })).status).toBe(429);
-    const closed = new Promise<number>(resolve => watches[0].socket.addEventListener('close', event => resolve(event.code), { once: true }));
-    watches[0].socket.send('{}');
+    const first = watches[0]!;
+    const closed = new Promise<number>(resolve => first.socket.addEventListener('close', event => resolve(event.code), { once: true }));
+    first.socket.send('{}');
     expect(await closed).toBe(1008);
     watches.push(await subscribe(h));
   } finally { for (const watch of watches) watch.socket.close(); }

@@ -39,8 +39,16 @@ const projects: readonly { readonly name: string; readonly config: string }[] = 
   { name: 'tools', config: 'tsconfig.tools.json' },
   { name: 'tests', config: 'tsconfig.tests.json' },
 ];
-for (const { config } of projects) {
-  const args = [tsc, '-p', config, '--noEmit'];
+for (const { name, config } of projects) {
+  const args = [
+    tsc,
+    '-p',
+    config,
+    '--noEmit',
+    '--incremental',
+    '--tsBuildInfoFile',
+    `.build/${name}.tsbuildinfo`,
+  ];
   const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
   if (result.status !== 0) process.exit(result.status ?? 1);
 }

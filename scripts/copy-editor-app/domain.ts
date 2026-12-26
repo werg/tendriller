@@ -1,5 +1,6 @@
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import type { ApplicationInputSchema } from '@chronolog/peer-session';
 
 export interface CopyEditItem {
   key: string;
@@ -180,14 +181,45 @@ export const topics = Object.freeze({
   }),
 });
 
-const copyKey = { type: 'string', minLength: 1, maxLength: 160 } as const;
-const copyText = { type: 'string', maxLength: 4000 } as const;
+const copyKey = { type: 'string', minLength: 1, maxLength: 160 } as const satisfies ApplicationInputSchema;
+const copyText = { type: 'string', maxLength: 4000 } as const satisfies ApplicationInputSchema;
 const editItem = {
   type: 'object',
   properties: { key: copyKey, before: copyText, after: copyText },
   required: ['key', 'before', 'after'],
   additionalProperties: false,
-} as const;
+} as const satisfies ApplicationInputSchema;
+
+const undoEditInput = {
+  type: 'object',
+  properties: { key: copyKey },
+  required: ['key'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const submitBatchInput = {
+  type: 'object',
+  properties: {
+    batchId: { type: 'string', minLength: 1, maxLength: 128 },
+    page: { type: 'string', minLength: 1, maxLength: 128 },
+    note: { type: 'string', maxLength: 2000 },
+    edits: { type: 'array', maxItems: 200, items: editItem },
+  },
+  required: ['batchId', 'page', 'note', 'edits'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const markAppliedInput = {
+  type: 'object',
+  properties: {
+    batchId: { type: 'string', minLength: 1, maxLength: 128 },
+    keys: { type: 'array', maxItems: 200, items: copyKey },
+  },
+  required: ['batchId', 'keys'],
+  additionalProperties: false,
+} as const satisfies ApplicationInputSchema;
+
+const stateQueryInput = { type: 'null' } as const satisfies ApplicationInputSchema;
 
 /** Derives current pending copy edits, submitted-but-unapplied edits, and batches from one coherent Chronolog snapshot. */
 export async function deriveCopyState(view: CopyQueryView): Promise<CopyEditorState> {
@@ -205,42 +237,24 @@ export const definition = defineApplication({
     }),
     undoEdit: defineCommand({
       description: 'Revert a pending inline copy edit.',
-      input: { type: 'object', properties: { key: copyKey }, required: ['key'], additionalProperties: false },
+      input: undoEditInput,
       topic: 'copy', command: 'undoEdit',
     }),
     submitBatch: defineCommand({
       description: 'Submit pending copy edits and an optional note to the repo agent.',
-      input: {
-        type: 'object',
-        properties: {
-          batchId: { type: 'string', minLength: 1, maxLength: 128 },
-          page: { type: 'string', minLength: 1, maxLength: 128 },
-          note: { type: 'string', maxLength: 2000 },
-          edits: { type: 'array', maxItems: 200, items: editItem },
-        },
-        required: ['batchId', 'page', 'note', 'edits'],
-        additionalProperties: false,
-      },
+      input: submitBatchInput,
       topic: 'copy', command: 'submitBatch',
     }),
     markApplied: defineCommand({
       description: 'Record that the agent applied submitted keys into server/src/site-copy.json.',
-      input: {
-        type: 'object',
-        properties: {
-          batchId: { type: 'string', minLength: 1, maxLength: 128 },
-          keys: { type: 'array', maxItems: 200, items: copyKey },
-        },
-        required: ['batchId', 'keys'],
-        additionalProperties: false,
-      },
+      input: markAppliedInput,
       topic: 'copy', command: 'markApplied',
     }),
   },
   queries: {
-    state: defineQuery({
+    state: defineQuery<typeof stateQueryInput, CopyEditorState>({
       description: 'Derive pending inline copy edits and submitted batches from one coherent snapshot.',
-      input: { type: 'null' },
+      input: stateQueryInput,
       topic: 'copy', query: 'state',
     }),
   },

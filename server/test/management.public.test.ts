@@ -107,9 +107,9 @@ it('keeps expired page-only links visible and revocable so their slots can be re
   const html = await (await req(manageUrl)).text();
   expect(html).toContain('Expired tablet 0');
   expect(html).toContain('Expired');
-  expect(html).toContain(`name="link_id" value="${links[0].id}"`);
+  expect(html).toContain(`name="link_id" value="${links[0]!.id}"`);
   const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
-  expect((await req(manageUrl, { method: 'POST', headers, body: `action=revoke-link&link_id=${links[0].id}` })).status).toBe(200);
+  expect((await req(manageUrl, { method: 'POST', headers, body: `action=revoke-link&link_id=${links[0]!.id}` })).status).toBe(200);
   expect((await req(manageUrl, { method: 'POST', headers, body: 'action=create-link&role=display&label=Replacement' })).status).toBe(200);
 });
 

@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
-import type { EnvManifest, PageEnvKit } from '../../../contract/sandbox-tools-types.d.mts';
+import type { EnvManifest, EnvSearchResult, PageEnvKit } from '../../../contract/sandbox-tools-types.d.mts';
 import { resolveWasiPackageSpec } from './nix-wasi.ts';
 import { importWasmOsModule } from './wasm-os-runtime.ts';
 
@@ -13,7 +13,7 @@ import { importWasmOsModule } from './wasm-os-runtime.ts';
 const BATCH_BYTES = 32 * 1024 * 1024;
 
 interface EnvEditModule {
-  searchPackages: (query: string) => Promise<unknown>;
+  searchPackages: (query: string) => Promise<readonly EnvSearchResult[]>;
   addPackages: (
     manifest: EnvManifest | null,
     specs: readonly string[],
