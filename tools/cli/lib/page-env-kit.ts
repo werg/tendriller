@@ -15,7 +15,7 @@ const BATCH_BYTES = 32 * 1024 * 1024;
 interface EnvEditModule {
   searchPackages: (query: string) => Promise<readonly EnvSearchResult[]>;
   addPackages: (
-    manifest: EnvManifest | null,
+    manifest: (EnvManifest & { runtime?: string }) | null,
     specs: readonly string[],
   ) => Promise<{
     added: Record<string, string>;
