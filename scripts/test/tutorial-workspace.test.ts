@@ -216,6 +216,6 @@ test('page:new requires an empty page folder and open readiness, then copies its
   const resumed = JSON.parse((await npm(['page:new', '--', 'notes'])).stdout) as { resumed: boolean };
   assert.equal(resumed.resumed, true);
   assert.equal(fresh.calls.filter(([method, path]) => method === 'POST' && path === '/api/agent/pages').length, 1, 'a retry never creates a second page');
-  await assert.rejects(run(process.execPath, ['setup.mjs', 'unknown', 'notes'], { cwd: directory, env: kitEnv }),
+  await assert.rejects(run(process.execPath, ['setup.ts', 'unknown', 'notes'], { cwd: directory, env: kitEnv }),
     (error: ExecFileException) => error.code !== 0 && /Use new, init/.test(error.stderr ?? '') && error.stdout === '');
 });

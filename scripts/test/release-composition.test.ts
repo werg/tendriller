@@ -53,7 +53,7 @@ function fixture(t: TestContext, {
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3';
   const contract = 3;
-  writeFileSync(join(root, '.gitignore'), 'node_modules/@tendriller/kit\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
+  writeFileSync(join(root, '.gitignore'), 'node_modules/\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
   writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz', '@chronolog/pack': 'file:pack.tgz' } });
   const name = '@chronolog/wasm-os';
   const resolved = 'file:os.tgz';

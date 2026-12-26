@@ -38,7 +38,7 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "etag": "d4ebe6f0721a0d00ad45414a35c51938"
   },
   "freedoom-3.json": {
-    "sha256": "b6555b8891b928fcb7b751906b56058c5bc45ed8c3421c344106304532c8e97",
+    "sha256": "b6555b88910b328fcb7b751906b56058c5bc45ed8c3421c344106304532c8e97",
     "size": 3145727,
     "etag": "2a567bf07d50174e952911e9fe027c29"
   },
@@ -88,7 +88,7 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "etag": "e29bdc2524d5b51e5987a4ebaef32858"
   },
   "puzzle-filling.json": {
-    "sha256": "65b4be8773e40c9c1447b3c576056be13aa187673f87ba9f97332891074f8ddb",
+    "sha256": "65b4be8773e40c9c1447b3c576056be13aa187673f87ba3f97332891074f8ddb",
     "size": 207266,
     "etag": "8f437eb682f4a2a705b6503d1a7b1037"
   },
@@ -253,7 +253,7 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "etag": "937e4541cf0150890302ad76866762c5"
   },
   "puzzle-unruly.json": {
-    "sha256": "5d951b21bea3951ffc097143a46504d2a6f83f956838ee7831049cfdecb8bb65",
+    "sha256": "5d951b21bea3951ffc097143a46d54e4c8f83f956838ee7831049cfdecb8bb65",
     "size": 205978,
     "etag": "7084cb91364280b5d88b350733f4c9b5"
   },
